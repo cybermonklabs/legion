@@ -43,8 +43,8 @@ const (
 	// refused naming both.
 	sourceMoves
 	// sourceAmbiguous is a source that two refs of the class that decides match, which git's push
-	// refuses as well, and that git names to the hook by no ref's full name: the push is refused as
-	// a setup failure that says so.
+	// refuses as well, and whose name on the hook's line is not the full name of a ref below
+	// refs/<dir>/ that still exists: the push is refused as a setup failure that says so.
 	sourceAmbiguous
 	// sourceSignalled is a SIGTERM to the command while it holds the push: the command ends with
 	// 128 plus the signal and starts no reread, and the remote receives nothing.
@@ -59,18 +59,19 @@ const (
 // no check, after that clearing; it refuses one that names another object then:
 // the refusal names the source's object when checked and now, says nothing was sent and to push
 // again, and the remote receives nothing. A source that names what it named when checked goes
-// out as checked. A ref git names to the hook by its full name, which it does for a branch, a tag
-// or another ref below refs/<dir>/ that the pushed name matched, is read as that ref, whatever
+// out as checked. A branch, a tag or another ref below refs/<dir>/ that the pushed name matched,
+// which git names to the hook by its full name, is read as that ref while it exists, whatever
 // else that full name matches: over a local path such a push goes out beside a ref named for the
-// full name, since git's native transport sends the ref it named, and over HTTP git refuses it
-// itself. Any other source that two refs of the class that decides now match, which git's push
-// refuses as well, is refused as a setup failure. Each row pushes its source to refs/heads/result
-// while a check, the push step of a trusted destination, or for a push to a local path the
-// clearing itself holds the push, and changes the repository in that time, after which it expects
-// one outcome of the reread (sourceOutcome). The pre-push hook runs this test binary as `legion`
-// (TestMain), and a trusted row names it a push step and a trusted list of the row's own
-// (testPrepushListEnv, testPrepushCheckEnv). A push from inside a bare repository runs the hook
-// with the environment git gives it there, which the command must know to clear the push as local.
+// full name under refs/, refs/tags/ or refs/heads/, since git's native transport sends the ref it
+// named, and over HTTP git refuses it itself. Any other source that two refs of the class that
+// decides now match, which git's push refuses as well, is refused as a setup failure. Each row
+// pushes its source to refs/heads/result while a check, the push step of a trusted destination,
+// or for a push to a local path the clearing itself holds the push, and changes the repository in
+// that time, after which it expects one outcome of the reread (sourceOutcome). The pre-push hook
+// runs this test binary as `legion` (TestMain), and a trusted row names it a push step and a
+// trusted list of the row's own (testPrepushListEnv, testPrepushCheckEnv). A push from inside a
+// bare repository runs the hook with the environment git gives it there, which the command must
+// know to clear the push as local.
 func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
