@@ -635,10 +635,13 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # A leg that restored the Go caches runs the connections command with `go run`, in about
+      # 2 s; one whose go refuses (ci-leg.sh hostgo) builds it with Bazel, whose changed options
+      # cost a fresh analysis of its packages, 17-36 s.
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}" --bazel
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}" ${{ steps.restores.outputs.host-go != 'true' && '--bazel' || '' }}
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"

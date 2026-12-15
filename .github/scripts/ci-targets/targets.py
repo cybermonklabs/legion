@@ -65,11 +65,13 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      host go command, pack into legs of their own before the class's other tests. The two groups
      share the legs the class's tests would take together, each starting from its own leg count,
      and while the two counts exceed that number the group whose legs would carry the least work
-     each gives one up: only a host-go leg restores the host Go caches, and in every other leg the
-     host go refuses to run (ci-leg.sh hostgo), and the split adds no leg. A class that selects no test
-     still takes one leg, with an empty part: GitHub fails a job whose matrix has no row, and no
-     job's `if:` reads a selection, so the job's one leg validates its empty part and skips its
-     setup (ci-leg.sh restores' empty=true).
+     each gives one up, so the split adds no leg. The split stands only where its longest leg is
+     no longer than the class's tests packed together plus the Go setup a leg without host-go saves
+     (HOST_GO_SECONDS); otherwise the class packs together. Only a leg whose part holds a host-go
+     test restores the host Go caches, and in every other leg the host go refuses to run
+     (ci-leg.sh hostgo). A class that selects no test still takes one leg, with an empty part:
+     GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the job's
+     one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
      the data of every Dispatch Playwright target, whose contracts bundle the leg then builds;
@@ -158,10 +160,15 @@ USERNS_TAG = "requires-userns"
 # this tag. Only an arm64 or x86_64 leg whose part holds one restores the host Go caches
 # (go-daemon, go-envoy-test, go-envoy-race, go-envoy-infra); in every other leg of those classes
 # the host go refuses to run (ci-leg.sh hostgo), naming the tag. So each class packs its tagged
-# tests into legs of their own, its first legs, and its other tests into the rest. A browser leg
-# restores no Go cache, so the tag places no browser test.
+# tests into legs of their own, its first legs, and its other tests into the rest, where that
+# lengthens its longest leg by no more than HOST_GO_SECONDS. A browser leg restores no Go cache, so
+# the tag places no browser test.
 HOST_GO_TAG = "host-go"
 HOST_GO_JOBS = ("test-arm64", "test-x86_64")
+# The Go setup a leg without host-go saves, in seconds: setup-go, the Go cache restores and their
+# chmod steps, the median of the host-go legs less that of the others, in run 49546740381
+# (test-arm64: 124 s against 21 s) and run 49546708557 (test-x86_64: 86 s against 8 s).
+HOST_GO_SECONDS = {"test-arm64": 103, "test-x86_64": 78}
 # The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
 # pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
@@ -593,21 +600,27 @@ def select(args):
         # legs the class's tests would take together (leg_count over both), so the split adds no
         # leg, each paying its own setup: each group on its own would be held only to its own
         # longest test, and the other tests' group, without the longest tests, would take more
-        # legs. Where those legs are one, it takes both groups.
+        # legs. The split stands only where its longest leg is no longer than the class's tests
+        # packed together, plus the Go setup a leg without host-go saves (HOST_GO_SECONDS): a small
+        # host-go group can push the other tests onto one leg fewer. Otherwise, and where the
+        # shared legs are one, the class packs together, and each part's host_go fact still says
+        # whether that leg restores the caches.
         host = {label: seconds for label, seconds in others.items()
                 if job in HOST_GO_JOBS and HOST_GO_TAG in tests[label]["tags"]}
         plain = {label: seconds for label, seconds in others.items() if label not in host}
         room = most - 1 if image else most
         together = leg_count(others, room)
+        whole, whole_loads = pack(others, together)
         counts = group_counts([host, plain], together)
-        if counts is None:
-            host, plain = others, {}
-            counts = [together, 0]
-        parts, predicted = [], []
-        for group, count in zip((host, plain), counts):
-            packed, loads = pack(group, count)
-            parts += packed
-            predicted += loads
+        parts, predicted = whole, whole_loads
+        if counts is not None and host and plain:
+            split, split_loads = [], []
+            for group, count in zip((host, plain), counts):
+                packed, loads = pack(group, count)
+                split += packed
+                split_loads += loads
+            if max(split_loads) <= max(whole_loads) + HOST_GO_SECONDS[job]:
+                parts, predicted = split, split_loads
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)

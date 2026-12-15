@@ -104,12 +104,15 @@ A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five
 ### Host-go legs
 
 A test that starts the host `go` command (`go build`, `go list`, `go vet`, `go run`, a `go test` of its own), or Bazel's own go (`tools`) with the build cache that `GOCACHE` names, carries the `host-go` tag.
-In `test-arm64` and `test-x86_64` the selector packs those tests into legs of their own, the class's first legs, and the class's other tests into the rest; each group takes its own leg count, and where the two exceed the job's maximum the group whose legs would then carry the least work each gives up a leg, so the job's leg count and the route counts above are unchanged.
+In `test-arm64` and `test-x86_64` the selector packs those tests into legs of their own, the class's first legs, and the class's other tests into the rest.
+The two groups share the legs the class's tests would take together (`leg_count` over both), each starting from its own count; while the two exceed that number, the group whose legs would then carry the least work each gives one up, so the split adds no leg, and the job's leg count and the route counts above are unchanged.
+The split stands only where its longest leg is no longer than the class's tests packed together plus the Go setup a leg without host-go saves (`HOST_GO_SECONDS`: 103 s on arm64, 78 s on x86_64, measured in runs 49546740381 and 49546708557); otherwise the class packs together, since a small host-go group can push the other tests onto one leg fewer.
 A leg's `host_go` fact says whether its part holds one.
 Only such a leg restores the host Go caches (go-daemon, go-envoy-test, go-envoy-race, and go-envoy-infra for the infra module's tests): 62–147 seconds a leg in #9174's run 49459588372, about 47 runner-minutes a run, which the other legs paid for a toolchain none of their tests called.
 In every other leg with tests, `ci-leg.sh hostgo`, after setup-bazel, replaces the go setup-go installed with a program that fails, naming the test that started it (`$TEST_TARGET`) and the tag, so an untagged reader fails at once, by name, instead of building from nothing; the real go stays beside it as `go.host`, which `ci-leg.sh hostgo-return` puts back after the leg's ordinary run, for the evidence step's `go tool test2json` and leg 1's graph checks.
 The refusal changes no test's key: `PATH`, `GOROOT`, `GOCACHE` and `GOMODCACHE` keep their values, a tag without one of Bazel's execution-requirement prefixes reaches no action, and `LEGION_RUNNER_TOOLS` hashes `gofmt`, not `go`.
-The Postgres ceiling check, which ran `go run`, builds the connections command with Bazel in these legs (`pg-connection-ceiling.sh --bazel`).
+The Postgres ceiling check, which runs `go run`, builds the connections command with Bazel in a leg that refused its go (`pg-connection-ceiling.sh --bazel`); that `bazel run` changes the build options, so Bazel analyses its 163 packages again, 17–36 s, which a leg that restored the Go caches skips with `go run` in about 2 s.
+Nothing refuses a test that runs Bazel's own go without the tag: it would build from an empty `GOCACHE`, slowly but without failing, so that tag is kept by hand.
 A browser leg restores no Go cache, so the tag places no browser test.
 
 ## Slow tests and placements

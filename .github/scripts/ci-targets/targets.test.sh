@@ -23,8 +23,10 @@
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses. The arm64 and x86_64 tests tagged host-go pack into legs
-# of their own before the class's other tests, sharing its maximum, and a leg's host_go fact is
-# whether its part holds one; a browser test's tag places nothing.
+# of their own before the class's other tests, the two groups sharing the legs the class's tests would
+# take together, unless that lengthens the longest leg by more than the Go setup a leg saves, where the
+# class packs together; a leg's host_go fact is whether its part holds one; a browser test's tag places
+# nothing.
 # slow: every test tagged slow measures above 600 s uncached in the table, a test tagged slow with no
 # row or a row at or below it refuses by name, and no test carries both slow and
 # merge-group-placement; select places by the tags alone.
@@ -1266,8 +1268,12 @@ class HostGo(unittest.TestCase):
     """The tests tagged host-go, which start the host go command, pack into legs of their own in
     test-arm64 and test-x86_64, before the class's other tests. A leg's host_go fact says whether its
     part holds one, which decides whether the leg restores the host Go caches and whether its host
-    go refuses to run (ci-leg.sh restores and hostgo). Every label still runs in exactly one leg,
-    and the two groups share the class's maximum. A browser test's tag places nothing."""
+    go refuses to run (ci-leg.sh restores and hostgo). Every label still runs in exactly one leg. The
+    two groups share the legs the class's tests would take together (leg_count over both), each
+    starting from its own count; while the two exceed that number, the group whose legs would then
+    carry the least work each gives one up, so the split adds no leg. Where the split's longest leg
+    would be longer than the class packed together by more than HOST_GO_SECONDS, the class packs
+    together. A browser test's tag places nothing."""
 
     def fixture(self, plain, host, tags=(), seconds=600):
         graph, rows = {}, {}
@@ -1335,6 +1341,41 @@ class HostGo(unittest.TestCase):
         self.assertEqual(self.legs(graph, "test-arm64", fixture), [True, True, False, False])
         loads = sorted(entry["predicted_test_seconds"] for entry in graph.selection()["legs"]["test-arm64"].values())
         self.assertEqual(loads, [1800, 3000, 3000, 3000])
+
+    def selection_of(self, rows, tagged):
+        """A merge-group selection of arm64 tests with the given uncached seconds, the tagged ones
+        host-go: its legs, as a list of (host_go, sorted labels, predicted seconds)."""
+        fixture = {label: {"kind": "go_test", "tags": ["host-go"]} if label in tagged else {"kind": "sh_test", "tags": []} for label in rows}
+        graph = Graph(graph=fixture, table={"targets": {label: {"uncached_seconds": s} for label, s in rows.items()}})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        return [(legs[n]["host_go"], sorted(legs[n]["labels"]), legs[n]["predicted_test_seconds"])
+                for n in sorted(legs, key=int)]
+
+    def test_the_split_stands_where_it_lengthens_the_longest_leg_by_less_than_the_go_setup(self):
+        # Seven other tests of 600 s, one of 80 s, and a tagged one of 500 s take eight legs
+        # together, the longest 600 s. Split, the tagged test has a leg of its own and the other
+        # eight share seven: the longest is 680 s, 80 s more, which is less than the 103 s of Go
+        # setup each of those seven legs saves, so the split stands.
+        rows = {f"//plain:p{n}_test": 600 for n in range(7)} | {"//plain:short_test": 80, "//hostgo:h_test": 500}
+        legs = self.selection_of(rows, {"//hostgo:h_test"})
+        self.assertEqual([host for host, _, _ in legs], [True] + [False] * 7)
+        self.assertEqual(legs[0][1], ["//hostgo:h_test"])
+        self.assertEqual(sorted(seconds for _, _, seconds in legs), [500] + [600] * 6 + [680])
+
+    def test_the_class_packs_together_where_the_split_would_lengthen_its_longest_leg_more(self):
+        # Eight other tests of 550 s and a tagged one of 100 s take eight legs together, the
+        # longest 650 s. Split, the other eight would share seven legs, the longest 1,100 s: 450 s
+        # more than together, beyond the 103 s of Go setup a leg saves, so the class packs together.
+        # The tagged test shares its leg, which alone restores the Go caches.
+        rows = {f"//plain:p{n}_test": 550 for n in range(8)} | {"//hostgo:h_test": 100}
+        legs = self.selection_of(rows, {"//hostgo:h_test"})
+        self.assertEqual(len(legs), 8)
+        self.assertEqual(sorted(seconds for _, _, seconds in legs), [550] * 7 + [650])
+        restoring = [labels for host, labels, _ in legs if host]
+        self.assertEqual(len(restoring), 1, legs)
+        self.assertIn("//hostgo:h_test", restoring[0])
+        self.assertEqual(len(restoring[0]), 2, restoring)
 
     def test_a_class_with_no_tagged_test_has_no_host_go_leg_and_the_tag_alone_places(self):
         # The control: the same tests untagged take legs that restore nothing; one tagged test takes
