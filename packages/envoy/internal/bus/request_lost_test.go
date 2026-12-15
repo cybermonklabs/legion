@@ -1459,15 +1459,44 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 // sent nothing (ErrReconnecting), which its caller reads as a forward not known to have left the
 // process. Each row holds the request as its confirmed publish begins (beforeConfirmedPublish),
 // drops the connection through the hold, waits for the client to reconnect, and lets the request
-// go once the watch has ended. The request must answer before its own window,
+// go once the watch has ended.
+//
+// A request made under its caller's lock (WithLockHeld) makes itself again only through its wait
+// for its connection, which under the lock waits for nothing (connForRequest): with the connection
+// back, it is sent again at once and answers its reply, as the unmarked rows do; with the
+// connection still down, it answers the loss at once, unsent, and sends nothing. Those rows are the
+// stored read and the core request (a forward does not make itself again). A still-down row cuts
+// the link and refuses every redial (ReplyHold.Cut) instead of dropping it, and lets the request go
+// once the connection reads down. Every request must answer before its own window,
 // flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
 //
-// The negative control is publishConfirmedOn making the publish under the caller's context rather
-// than the watch's: the request is sent on the connection that came back and answers the loss,
-// sent, which each row fails on.
+// The negative controls are publishConfirmedOn making the publish under the caller's context
+// rather than the watch's, where a request is sent on the connection that came back and answers
+// the loss, sent, unless the server's reply is already in its inbox (readyReply), which each
+// reconnecting row fails on, and connForRequest waiting for the connection under the caller's
+// lock, where each still-down row waits out its window. A still-down row passes the first
+// control: with the connection down, nats.go refuses the publish (`bus: NATS is reconnecting`),
+// and the request's wait for its connection answers the same loss.
 func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnderThatWatch(t *testing.T) {
 	t.Parallel()
+	type lossCase struct {
+		form confirmedRequestForm
+		// down is whether the connection stays down, every redial refused, when the request is let
+		// go.
+		down bool
+	}
+	var cases []lossCase
 	for _, form := range confirmedRequestForms("ses_lost_before_publish") {
+		cases = append(cases, lossCase{form: form})
+		if form.retries {
+			back, down := form, form
+			back.name, back.mark = form.name+" under its caller's lock, its connection back", WithLockHeld
+			down.name, down.mark = form.name+" under its caller's lock, its connection still down", WithLockHeld
+			cases = append(cases, lossCase{form: back}, lossCase{form: down, down: true})
+		}
+	}
+	for _, lost := range cases {
+		form := lost.form
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
@@ -1501,26 +1530,40 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			client.beforeConfirmedPublish.Store(&begins)
 			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
 			reconnects := conn.Stats().Reconnects
-			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
+			ctx, cancel := context.WithTimeout(form.marked(context.Background()), flushAfterDropWindow)
 			defer cancel()
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
 			testwait.Receive(t, "the request's confirmed publish to begin", entered)
-			hold.Drop()
-			testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
-				count := conn.Stats().Reconnects
-				return count, count > reconnects && conn.IsConnected()
-			})
+			if lost.down {
+				hold.Cut()
+				t.Cleanup(hold.Restore)
+				testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
+					status := conn.Status()
+					return status, status == nats.RECONNECTING
+				})
+			} else {
+				hold.Drop()
+				testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
+					count := conn.Stats().Reconnects
+					return count, count > reconnects && conn.IsConnected()
+				})
+			}
 			letGo()
 			got := testwait.Receive(t, "the request's answer", answers)
-			if form.retries {
+			switch {
+			case lost.down:
+				if !errors.Is(got, ErrRequestLostWithConnection) || !RequestUnsent(got) || errors.Is(got, nats.ErrConnectionClosed) || ctx.Err() != nil {
+					t.Fatalf("a request made under its caller's lock whose connection was lost before its publish and is still down answered %v (its window ended: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
+				}
+			case form.retries:
 				if got != nil || ctx.Err() != nil {
 					t.Fatalf("a request whose connection was lost before its publish answered %v (its window ended: %v), want its reply, the request made again on the connection that came back", got, ctx.Err())
 				}
-				return
-			}
-			if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || ctx.Err() != nil {
-				t.Fatalf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
+			default:
+				if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || ctx.Err() != nil {
+					t.Fatalf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
+				}
 			}
 		})
 	}
