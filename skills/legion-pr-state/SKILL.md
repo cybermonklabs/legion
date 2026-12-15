@@ -37,8 +37,8 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 
    Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
    - it names another head than `headRefOid`, or none reached you
-   - a required commit status is not listed, or a required check is not listed and the list says it left checks out
-   - a required check names an App (`integration_id`) that its listed run does not name
+   - a required check or commit status is in neither list
+   - a required check or status names an App (`integration_id`) that its listed entry does not name
    - you need a run's log or `.output` (`merge-window`'s title)
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
