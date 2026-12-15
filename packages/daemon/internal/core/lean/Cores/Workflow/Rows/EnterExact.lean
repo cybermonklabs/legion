@@ -115,6 +115,36 @@ def Busy (s : State) (t : Task) : Prop :=
 def EndedTail (ended : Notice) (tail : List Effect) : Prop :=
   ended.kind = "" ∧ tail = [] ∨ ended.kind ≠ "" ∧ ∃ n, tail = [n] ∧ n.kind = EffectNotice ∧ n.notice = ended
 
+/-- A withdrawal an entry of `t` at the step `step` may emit from `st` (doc.go 311-312, the moot), and no other:
+
+* the moot of a task Owed holds for `t`'s place and `step`'s role, by EntrySuperseded (doc.go 617-618 and 393-394:
+  every task still owed for that place and role is mooted as entry superseded), Kind "step", Subject
+  "<issue>/<task>/<place>/<role>/<entry>" of its run and Episode its effect (doc.go 302-303, 104-105);
+* the moot of a held start AgentWaiters holds for `t`, one with an Episode (doc.go 109, 396: its earlier waits
+  withdrawn), Kind "start", Subject "<issue>/<task>/<place>/<role>/agent-wait" and Episode its Episode (doc.go
+  304-305), by EntrySuperseded, or by RunEnd where its Generation is not `st`'s (doc.go 383: a prior generation moots
+  it by RunEnd).
+
+Every other field of the effect is its zero value. -/
+def MootOf (st : Stepping) (t : Task) (step : LineStep) (x : Effect) : Prop :=
+  (∃ o ∈ st.s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = step.role ∧
+    x = { (default : Effect) with
+      id := x.id, kind := EffectMoot,
+      moot := { kind := ObligationStep,
+                subject := st.s.issue ++ "/" ++ o.task ++ "/" ++ toString o.place ++ "/" ++ o.role ++ "/" ++
+                  toString o.entry,
+                episode := o.effect, by_ := Core.EntrySuperseded } }) ∨
+  (∃ w ∈ st.s.agentWaiters, w.task = t.id ∧ w.episode ≠ 0 ∧
+    x = { (default : Effect) with
+      id := x.id, kind := EffectMoot,
+      moot := { kind := "start",
+                subject := st.s.issue ++ "/" ++ w.task ++ "/" ++ toString w.place ++ "/" ++ w.role ++ "/agent-wait",
+                episode := w.episode,
+                by_ := if w.generation = st.s.generation then Core.EntrySuperseded else Core.RunEnd } })
+
+instance (st : Stepping) (t : Task) (step : LineStep) (x : Effect) : Decidable (MootOf st t step x) := by
+  unfold MootOf; infer_instance
+
 /-- doc.go 650-652: the reason of the wait on open children: the review's approval or request for changes where the
 move left reviewing, else the completion of `from` by the role it left, and the open children, each with the Status
 that holds it. -/
@@ -487,12 +517,12 @@ theorem rememberHeld_eq (q : Stepping) (task : String) :
     | exact ⟨q.s.runningAgents, rfl⟩
     | exact remember_eq _ _ _ _
 
-theorem emit_moot {q X : Stepping} {E : Effect} (hE : E.kind = EffectMoot) {ow : List Owed} {L : Core.EffectID}
-    {ms : List Effect} (hX : X = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms })
-    (hms : ∀ x ∈ ms, x.kind = EffectMoot) :
+theorem emit_moot {q X : Stepping} {E : Effect} {P : Effect → Prop} {ow : List Owed} {L : Core.EffectID}
+    {ms : List Effect} (hE : P { E with id := L + 1 })
+    (hX : X = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms }) (hms : ∀ x ∈ ms, P x) :
     (emit X E).2 =
       { q with s.owed := ow, s.lastEffect := L + 1, effects := q.effects ++ (ms ++ [{ E with id := L + 1 }]) } ∧
-    ∀ x ∈ ms ++ [{ E with id := L + 1 }], x.kind = EffectMoot := by
+    ∀ x ∈ ms ++ [{ E with id := L + 1 }], P x := by
   subst hX
   refine ⟨by simp only [emit, List.append_assoc], fun x hx => ?_⟩
   rcases List.mem_append.1 hx with hx | hx
@@ -500,23 +530,37 @@ theorem emit_moot {q X : Stepping} {E : Effect} (hE : E.kind = EffectMoot) {ow :
   · rw [List.mem_singleton.1 hx]
     exact hE
 
+/-- `mootOwed` withdraws only tasks `q` owes that `m` matches, each by `by_`, with the moot of its run. -/
 theorem mootOwed_eq (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     ∃ ow L ms, mootOwed q m by_ = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms } ∧
-      ∀ x ∈ ms, x.kind = EffectMoot := by
+      ∀ x ∈ ms, ∃ o ∈ q.s.owed, m o = true ∧ x = { (default : Effect) with
+        id := x.id, kind := EffectMoot,
+        moot := { kind := ObligationStep, subject := subjectOf q.s.issue o.task o.place o.role o.entry,
+                  episode := o.effect, by_ := by_ } } := by
+  let Q : Effect → Prop := fun x => ∃ o ∈ q.s.owed, m o = true ∧ x = { (default : Effect) with
+    id := x.id, kind := EffectMoot,
+    moot := { kind := ObligationStep, subject := subjectOf q.s.issue o.task o.place o.role o.entry,
+              episode := o.effect, by_ := by_ } }
   let P : Stepping × List Owed → Prop := fun r =>
-    ∃ ow L ms, r.1 = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms } ∧
-      ∀ x ∈ ms, x.kind = EffectMoot
+    ∃ ow L ms, r.1 = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms } ∧ ∀ x ∈ ms, Q x
   unfold mootOwed
   simp only [Id.run_bind]
   generalize hr : (forIn q.s.owed (q, ([] : List Owed)) _ : Id (Stepping × List Owed)) = r
   have hP : P r := by
     rw [← hr]
-    refine forIn_inv _ _ _ P ⟨q.s.owed, q.s.lastEffect, [], by simp, by simp⟩ ?_
-    intro o b hb
+    refine forIn_inv_mem _ _ _ P ⟨q.s.owed, q.s.lastEffect, [], by simp, by simp⟩ ?_
+    intro o ho b hb
+    obtain ⟨b1, b2⟩ := b
     obtain ⟨ow, L, ms, hb1, hb2⟩ := hb
+    simp only at hb1
+    subst hb1
     split
-    · exact ⟨ow, L, ms, hb1, hb2⟩
-    · exact ⟨ow, _, _, (emit_moot (by exact rfl) hb1 hb2).1, (emit_moot (by exact rfl) hb1 hb2).2⟩
+    · exact ⟨ow, L, ms, rfl, hb2⟩
+    · rename_i hm
+      have hm' : m o = true := by simpa using hm
+      have key := fun (E : Effect) (hE : Q { E with id := L + 1 }) =>
+        emit_moot (q := q) (ow := ow) (L := L) (ms := ms) (P := Q) hE rfl hb2
+      exact ⟨ow, _, _, key _ (by exact ⟨o, ho, hm', rfl⟩)⟩
   obtain ⟨ow, L, ms, h1, h2⟩ := hP
   revert h1
   rcases r with ⟨r1, r2⟩
@@ -541,18 +585,50 @@ def startWithdrawals (issue : String) (generation : Int64) (task : String) (by_ 
         startWithdrawals issue generation task by_ (last + 1) ws
     else startWithdrawals issue generation task by_ last ws
 
-theorem startWithdrawals_moots (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
+/-- Each withdrawal of `startWithdrawals` is the moot of a held start of `task` with an episode, of the list. -/
+theorem startWithdrawals_spec (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
     ∀ (last : Core.EffectID) (ws : List AgentWaiter), ∀ x ∈ startWithdrawals issue generation task by_ last ws,
-      x.kind = EffectMoot
+      ∃ w ∈ ws, w.task = task ∧ w.episode ≠ 0 ∧ x = { (default : Effect) with
+        id := x.id, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject issue w, episode := w.episode,
+                  by_ := if w.generation != generation then Core.RunEnd else by_ } }
   | _, [] => by simp [startWithdrawals]
   | last, w :: ws => by
     unfold startWithdrawals
     split
-    · intro x hx
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hc
+      intro x hx
       rcases List.mem_cons.1 hx with rfl | hx
-      · rfl
-      · exact startWithdrawals_moots issue generation task by_ _ ws x hx
-    · exact startWithdrawals_moots issue generation task by_ _ ws
+      · exact ⟨w, List.mem_cons_self, hc.1, hc.2, rfl⟩
+      · obtain ⟨w', hw', h⟩ := startWithdrawals_spec issue generation task by_ _ ws x hx
+        exact ⟨w', List.mem_cons_of_mem _ hw', h⟩
+    · intro x hx
+      obtain ⟨w', hw', h⟩ := startWithdrawals_spec issue generation task by_ _ ws x hx
+      exact ⟨w', List.mem_cons_of_mem _ hw', h⟩
+
+theorem mootOf_owed {st : Stepping} {t : Task} {step : LineStep} {x : Effect} {o : Owed} (ho : o ∈ st.s.owed)
+    (hm : (o.task == t.id && o.place == t.«at» && o.role == step.role) = true)
+    (hx : x = { (default : Effect) with
+      id := x.id, kind := EffectMoot,
+      moot := { kind := ObligationStep, subject := subjectOf st.s.issue o.task o.place o.role o.entry,
+                episode := o.effect, by_ := Core.EntrySuperseded } }) :
+    MootOf st t step x := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at hm
+  exact Or.inl ⟨o, ho, hm.1.1, hm.1.2, hm.2, hx⟩
+
+theorem mootOf_wait {st : Stepping} {t : Task} {step : LineStep} {x : Effect} {w : AgentWaiter}
+    (hw : w ∈ st.s.agentWaiters) (ht : w.task = t.id) (he : w.episode ≠ 0)
+    (hx : x = { (default : Effect) with
+      id := x.id, kind := EffectMoot,
+      moot := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode,
+                by_ := if w.generation != st.s.generation then Core.RunEnd else Core.EntrySuperseded } }) :
+    MootOf st t step x := by
+  have hb : (if (w.generation != st.s.generation) = true then Core.RunEnd else Core.EntrySuperseded) =
+      (if w.generation = st.s.generation then Core.EntrySuperseded else Core.RunEnd) := by
+    by_cases h : w.generation = st.s.generation <;> simp [h]
+  rw [hb] at hx
+  exact Or.inr ⟨w, hw, ht, he, hx⟩
 
 abbrev agentTaskStep (task : String) (by_ : Core.Withdrawal) (_ : AgentWaiter) (p : Stepping × Nat) :
     Id (ForInStep (Stepping × Nat)) :=
@@ -697,7 +773,11 @@ theorem mem_put_of_ne [Inhabited α] {l : List α} {v y : α} {cmp : α → α �
 theorem waitAgent_shape (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     let out := waitAgent q t step start since
     ∃ ms aa op w cmp,
-      out.effects = q.effects ++ ms ++ [aa] ++ [op] ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      out.effects = q.effects ++ ms ++ [aa] ++ [op] ∧
+      (∀ x ∈ ms, ∃ w ∈ q.s.agentWaiters, w.task = t.id ∧ w.episode ≠ 0 ∧ x = { (default : Effect) with
+        id := x.id, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject q.s.issue w, episode := w.episode,
+                  by_ := if w.generation != q.s.generation then Core.RunEnd else Core.EntrySuperseded } }) ∧
       aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
         claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
@@ -718,7 +798,7 @@ theorem waitAgent_shape (q : Stepping) (t : Task) (step : LineStep) (start : Owe
   simp only [Id.run_pure]
   rw [mootAgentTask_spec]
   dsimp only [emit]
-  refine ⟨_, _, _, _, _, rfl, startWithdrawals_moots _ _ _ _ _ _, rfl, rfl,
+  refine ⟨_, _, _, _, _, rfl, startWithdrawals_spec _ _ _ _ _ _, rfl, rfl,
     ⟨rfl, rfl, rfl, rfl, fun hk => absurd hk (show EffectAwaitAgent ≠ EffectOweTask by decide),
       fun _ => ⟨rfl, rfl, rfl⟩⟩, rfl,
     fun y hy h => hy (Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.1 (Ordering.then_eq_eq.1 h).2).1),
@@ -809,7 +889,7 @@ theorem readyTail_shape (X : Stepping) (t : Task) (step : LineStep) (claim : Str
 theorem enterReady_shape (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
     let out := enterReady q t step claim mb c reason ended false default
-    ∃ ms ot op tail, out.effects = q.effects ++ ms ++ [ot] ++ [op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+    ∃ ms ot op tail, out.effects = q.effects ++ ms ++ [ot] ++ [op] ++ tail ∧ (∀ x ∈ ms, MootOf q t step x) ∧
       ot.kind = EffectOweTask ∧
       ot.owe = { (default : Owe) with
         claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
@@ -842,8 +922,10 @@ theorem enterReady_shape (q : Stepping) (t : Task) (step : LineStep) (claim : St
   refine ⟨startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters ++ ms2,
     ot, op, tail, h1.trans (by simp only [List.append_assoc]), fun x hx => ?_, h2, h3, h4, h5, h6, h7, h8⟩
   rcases List.mem_append.1 hx with hx | hx
-  · exact startWithdrawals_moots _ _ _ _ _ _ x hx
-  · exact hms2 x hx
+  · obtain ⟨w, hw, ht, he, hxe⟩ := startWithdrawals_spec _ _ _ _ _ _ x hx
+    exact mootOf_wait hw ht he hxe
+  · obtain ⟨o, ho, hm, hxe⟩ := hms2 x hx
+    exact mootOf_owed ho hm hxe
 
 theorem keys_loop : ∀ (l : List OpenChild) (acc : List String),
     Id.run (forIn (m := Id) l acc fun child (r : List String) =>
@@ -916,7 +998,7 @@ theorem busyBlock_shape (st : Stepping) (t : Task) (step : LineStep) (c : Handof
     (ended : Notice) :
     let out := busyBlock st t step c reason ended
     ∃ ms aa op tail w cmp,
-      out.effects = st.effects ++ ms ++ [aa] ++ [op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      out.effects = st.effects ++ ms ++ [aa] ++ [op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧
       aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
@@ -949,8 +1031,10 @@ theorem busyBlock_shape (st : Stepping) (t : Task) (step : LineStep) (c : Handof
   · rw [t1, e1]
     simp only [List.append_assoc]
   · rcases List.mem_append.1 hx with hx | hx
-    · exact hms1 x hx
-    · exact e2 x hx
+    · obtain ⟨o, ho, hm, hxe⟩ := hms1 x hx
+      exact mootOf_owed ho hm hxe
+    · obtain ⟨w, hw, ht, he, hxe⟩ := e2 x hx
+      exact mootOf_wait hw ht he hxe
   · rw [t4, e6]
   · rw [t3, f1]
   · rw [t5, f2]
@@ -1047,12 +1131,14 @@ its merge (doc.go 602-654), by the cause that answers first:
   step emits exactly `await_children`, naming the start without an entry (doc.go 289-290), and the awaiting-children
   notice to the Owner in place of the move's phase-finished notice (doc.go 653-654); no agent wait and nothing owed;
 * else the agent of its step's claim is busy (`Busy`, doc.go 602-604): `t` keeps its state and every field but its
-  Wait, which is "agent"; the step emits withdrawals, then exactly one `await_agent`, the start without an entry
+  Wait, which is "agent"; the step emits withdrawals of `t`'s own owes and waits only (`MootOf`), then exactly one
+  `await_agent`, the start without an entry
   (doc.go 283-284), followed by its open (`OpenRight`, doc.go 302-307), then the move's phase-finished notice
   (doc.go 605-606); AgentWaiters holds one wait of `t`, whose Start is that start and whose Episode is that effect's
   id, every other wait it holds was there before and is of another task (doc.go 396, its earlier waits withdrawn),
   and every wait of another task stays; ChildrenWait is kept;
-* else `t` is unchanged; the step emits withdrawals, then exactly one `owe_task` carrying the role's next entry
+* else `t` is unchanged; the step emits withdrawals of `t`'s own owes and waits only (`MootOf`), then exactly one
+  `owe_task` carrying the role's next entry
   (doc.go 614-619), followed by its open, then the move's phase-finished notice; AgentWaiters loses `t`'s waits and
   gains none, and ChildrenWait is kept.
 
@@ -1083,7 +1169,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
         n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
     (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
       out.s.tasks.getD k default = { t with wait := WaitAgent } ∧
-      ∃ ms aa op tail w, out.effects = st.effects ++ ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ∃ ms aa op tail w, out.effects = st.effects ++ ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧
         aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
@@ -1098,7 +1184,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
         out.s.childrenWait = st.s.childrenWait) ∧
     (¬ ChildrenHold st.s t ended.phase → ¬ Busy st.s t →
       out.s.tasks.getD k default = t ∧
-      ∃ ms ot op tail, out.effects = st.effects ++ ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ∃ ms ot op tail, out.effects = st.effects ++ ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧
         ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
@@ -1163,6 +1249,33 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
 
 /-- info: 'Workflow.Rows.enter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enter_exact
+
+/-! ## `MootOf` refuses the moot of another task's owe
+
+Task `b` is owed at place 1 for the implementer; task `a` enters place 1 of an implementer's step. The moot of `b`'s
+owe, as `mootOwed` writes it, is a moot (the clause `x.kind = EffectMoot` takes it), and `MootOf` refuses it; the
+same moot of an owe of `a` there passes. -/
+
+def mootCtlOwed (task : String) : Owed :=
+  { effect := 7, claim := "c", task, place := 1, role := "implementer", entry := 3 }
+
+def mootCtlState (task : String) : Stepping :=
+  { s := { (default : State) with issue := "I", owed := [mootCtlOwed task] }, effects := [], «at» := 0 }
+
+def mootCtlTask : Task := { (default : Task) with id := "a", «at» := 1 }
+
+def mootCtlStep : LineStep := { (default : LineStep) with role := "implementer" }
+
+def mootCtlMoot (task : String) : Effect := { (default : Effect) with
+  id := 8, kind := EffectMoot,
+  moot := { kind := ObligationStep, subject := subjectOf "I" task 1 "implementer" 3, episode := 7,
+            by_ := Core.EntrySuperseded } }
+
+theorem mootCtl_kind : (mootCtlMoot "b").kind = EffectMoot := rfl
+
+theorem mootCtl_refused : ¬ MootOf (mootCtlState "b") mootCtlTask mootCtlStep (mootCtlMoot "b") := by decide
+
+theorem mootCtl_own : MootOf (mootCtlState "a") mootCtlTask mootCtlStep (mootCtlMoot "a") := by decide
 
 namespace EnterExact
 
@@ -1313,7 +1426,7 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (tells : List E
     (∀ i, starts i out = starts i st + one id i) ∧
     (Busy st.s Y →
       out.s.tasks.getD k default = { Y with wait := WaitAgent } ∧
-      ∃ ms aa op tl, out.effects = st.effects ++ ms ++ [aa, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ∃ ms aa op tl, out.effects = st.effects ++ ms ++ [aa, op] ++ tl ∧ (∀ x ∈ ms, MootOf st Y step x) ∧
         Quiet tl ∧ aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place := Y.«at», phase := step.phase,
@@ -1321,7 +1434,7 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (tells : List E
         OpenRight st.s.issue st.s.owner aa op) ∧
     (¬ Busy st.s Y →
       out.s.tasks.getD k default = Y ∧
-      ∃ ms ot op tl, out.effects = st.effects ++ ms ++ [ot, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ∃ ms ot op tl, out.effects = st.effects ++ ms ++ [ot, op] ++ tl ∧ (∀ x ∈ ms, MootOf st Y step x) ∧
         Quiet tl ∧ ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place := Y.«at», phase := step.phase,
@@ -1450,7 +1563,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
       out.s.tasks.getD k default = { X with
         «at» := place, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1, reruns := 0,
         rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold } ∧
-      ∃ ms aa op tl, out.effects = st.effects ++ ms ++ [aa, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ∃ ms aa op tl, out.effects = st.effects ++ ms ++ [aa, op] ++ tl ∧ (∀ x ∈ ms, MootOf st R step x) ∧
         Quiet tl ∧ aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place, phase := step.phase, movedBack := true,
@@ -1460,7 +1573,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
       out.s.tasks.getD k default = { X with
         «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0,
         rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold } ∧
-      ∃ ms ot op tl, out.effects = st.effects ++ ms ++ [ot, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ∃ ms ot op tl, out.effects = st.effects ++ ms ++ [ot, op] ++ tl ∧ (∀ x ∈ ms, MootOf st R step x) ∧
         Quiet tl ∧ ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place, phase := step.phase,
@@ -1497,16 +1610,22 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
         claim := step.claim, role := step.role, task := id, place, phase := step.phase, movedBack := true,
         report := carried, reason, failed := why } := by
       rw [haw, hs, hRat]
-    refine ⟨?_, ms, aa, op, tl, he, hms, htl, hak, haw', ?_, hor⟩
+    refine ⟨?_, ms, aa, op, tl, he, fun x hx => ?_, htl, hak, haw', ?_, hor⟩
     · rw [hT, hRe]
+    · have h := hms x hx
+      rw [hs] at h
+      exact h
     · simp [goodStart, specOf, hak, haw', hs, hs', hRat, step, EffectAwaitAgent, EffectOweTask, EffectAwaitChildren]
   · obtain ⟨hT, ms, ot, op, tl, he, hms, htl, hok, how, hor⟩ := hN hb
     have how' : ot.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := id, place, phase := step.phase,
         entry := nextEntry st.s step.role, movedBack := true, report := carried, reason, failed := why } := by
       rw [how, hs, hRat]
-    refine ⟨?_, ms, ot, op, tl, he, hms, htl, hok, how', ?_, hor⟩
+    refine ⟨?_, ms, ot, op, tl, he, fun x hx => ?_, htl, hok, how', ?_, hor⟩
     · rw [hT, hRe]
+    · have h := hms x hx
+      rw [hs] at h
+      exact h
     · simp [goodStart, specOf, hok, how', hs, hs', hRat, step, EffectOweTask]
 
 /-- info: 'Workflow.Rows.returnInput_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
