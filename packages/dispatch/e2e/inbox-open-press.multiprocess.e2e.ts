@@ -997,7 +997,9 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
 
   // The production seed writes enough WAL to request checkpoints while it loads, and the last one,
   // paced against `checkpoint_timeout`, would write the seed's dirty buffers through the presses
-  // (e2e/harness-postgres.ts). One taken now, at once, leaves the timed presses none owed.
+  // (e2e/harness-postgres.ts). One taken now, at once, hands them to the kernel before the presses;
+  // with fsync off the kernel writes them to disk on its own schedule, and the io pressure the run
+  // records over its timed phase shows any of that writeback.
   await sql("checkpoint");
   const pressureAtStart = readPressure();
   const armed = await fetch(new URL("/_proxy/bodies/arm", baseUrl), {

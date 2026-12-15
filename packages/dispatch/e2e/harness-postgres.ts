@@ -129,9 +129,9 @@ function positiveWholeNumber(text: string): number | undefined {
 /** A stack's server. Its data dies with the run, so each setting here but the first and the
  *  buffer pool gives up something only a database that outlives its run can use. What each costs
  *  if the database were real is on its own line. Measured in an issue pod over two stacks and 58
- *  rows of `inbox` and `search`, none of them moves the reset's own median (51.5 ms before, 52.0 ms
- *  after): they take work off a stack's server that this pod's two cores were not short of, and
- *  the runner's four are.
+ *  rows of `inbox` and `search` before the buffer pool was among them, none of them moves the
+ *  reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
+ *  this pod's two cores were not short of, and the runner's four are.
  *
  *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
  *  postgresql.conf.sample. A shared_preload_libraries override must include it.

@@ -738,7 +738,9 @@ type queryer interface {
 // form logs none.
 const batchLocalSetting = `select set_config($1, $2, true)`
 
-// queueBatchLocalSetting sets name to value for the rest of batch's statements alone.
+// queueBatchLocalSetting sets name to value until the transaction that runs batch ends: the
+// batch's own implicit transaction when a pool sends it, all of a transaction's later statements
+// when that transaction sends it.
 func queueBatchLocalSetting(batch *pgx.Batch, name, value string) {
 	batch.Queue(batchLocalSetting, name, value)
 }

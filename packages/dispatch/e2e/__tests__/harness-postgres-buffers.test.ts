@@ -1,6 +1,6 @@
-/** A stack's Postgres holds the production-seeded stack's whole database in its buffer pool
- *  (`shared_buffers`, e2e/harness-postgres.ts), so no read of the c-open gate's presses goes to
- *  the operating system.
+/** A stack's Postgres can hold the production-seeded stack's whole database in its buffer pool
+ *  (`shared_buffers`, e2e/harness-postgres.ts), so a read of the c-open gate's presses need not go
+ *  to the operating system.
  *
  *  The live row starts one stack from the binaries provider, fills its database to the size of
  *  the production-seeded stack's, and reads every row back: no block may come from outside the

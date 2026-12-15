@@ -368,8 +368,8 @@ function startDecisionDocumentReads(client: QueryClient, answer: AskRead, thread
 
 /** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
  *  conversation's, a live event has marked it stale since it was last read, and nothing draws it.
- *  The base drew these threads from their owner's list, which the issue page reads again when that
- *  event lands there, so drawing the stale read could show less than the base. It runs before the
+ *  The thread's owner list, which the issue page reads again when that event lands there, already
+ *  holds the change, so drawing the stale read could show less than that list. It runs before the
  *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's cold,
  *  timed read, which the open waits on. */
 export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
