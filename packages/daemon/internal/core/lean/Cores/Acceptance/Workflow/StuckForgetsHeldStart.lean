@@ -12,7 +12,7 @@ agent waits: the taken state's for a stuck or still report, the entry's own for 
 reviewer, whom task `b` holds, under a held start whose obligation is open. `broken` is `Workflow.step` except on one
 input, `b`'s reviewer's valid report at its undecided round, which it takes as the copy does and then empties
 `agentWaiters`, emitting no `moot`. `refutes` shows `ValidReportAdvances` rejects it; it still satisfies every C5
-statement of the entry (`satisfies_c5`). Once `b` stops and its reviewer is free, the copy starts `a`'s held start at
+statement of the entry (`satisfies_c5`). Once `b` is done and its reviewer is free, the copy starts `a`'s held start at
 the start's work point (`close` started, then `owe_task`); after `broken`, the same work point does nothing, so the
 open start obligation never closes (`held_start_lost`).
 -/
@@ -60,8 +60,8 @@ theorem satisfies_c5 : Transport.AllC5 broken := by
   · obtain ⟨rfl, rfl⟩ := h
     exact case_facts.2.2.2.1 ha
 
-/-- `b` stopped, so `a`'s reviewer is free. -/
-def freeB (s : State) : State := { s with tasks := s.tasks.set 1 { s.tasks.getD 1 default with state := TaskStopped } }
+/-- `b` done, so `a`'s reviewer is free. -/
+def freeB (s : State) : State := { s with tasks := s.tasks.set 1 { s.tasks.getD 1 default with state := TaskDone } }
 
 /-- At `a`'s start's work point, after the copy's step the start closes `started` and `a`'s reviewer is owed; after
 `broken`, nothing happens. -/
