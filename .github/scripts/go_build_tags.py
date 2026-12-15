@@ -16,13 +16,14 @@ substitution drops trailing empty lines and with them a last set with no tag:
       GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
     done <<< "$flags"
 
-The first set is every tag a build constraint of the module names. Then, for each file no set
-so far compiles whose constraint names a tag, every choice of that file's own tags is tried over
-each later set in turn, and the first that compiles the file and every file only that set
-compiled replaces that set; where none does, the choices are tried over the rest of the first
-set, and the first one under which the file compiles is added as a set. A set past the first
-compiles again every package whose files it changes and every package that imports one, so the
-fewer sets there are, the fewer times a change's importers compile. Whether a file compiles
+The first set is every tag a build constraint of the module names, less each tag the module
+names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
+each file no set so far compiles whose constraint names a tag, every choice of that file's own
+tags is tried over each later set in turn, and the first that compiles the file and every file
+only that set compiled replaces that set; where none does, the choices are tried over the rest of
+the first set, and the first one under which the file compiles is added as a set. A set past the
+first compiles again every package whose files it changes and every package that imports one, so
+the fewer sets there are, the fewer times a change's importers compile. Whether a file compiles
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
@@ -170,6 +171,18 @@ def constraint_names(path: Path) -> set:
     return {name for line in constraint_lines(path) for name in NAME.findall(line)}
 
 
+def negated_only(paths: list) -> set:
+    """The names the constraints of `paths` name only right after a `!`, such as cipher_no_aws in
+    `//go:build !cipher_no_aws`. It reads the text alone, so a caller checks with go list what
+    leaving such a tag out compiles (_first)."""
+    plain, negated = set(), set()
+    for path in paths:
+        for line in constraint_lines(path):
+            for match in NAME.finditer(line):
+                (negated if line[:match.start()].rstrip().endswith("!") else plain).add(match.group())
+    return negated - plain
+
+
 def is_tag(name: str, known: tuple) -> bool:
     oses, arches = known
     return not (name in oses or name in arches or name in NOT_TAGS or NOT_TAG_PATTERN.fullmatch(name)
@@ -287,17 +300,37 @@ def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: li
     return False
 
 
+def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs: list, cache: dict,
+           **env) -> tuple:
+    """(the first set, the files it compiles): every tag, less each tag the files name only as
+    `!tag` whose absence still compiles every file every tag compiles. Such a tag only takes files
+    out, and each file it takes out would need a later set, which compiles again every package that
+    imports that file's package. Leaving them all out is tried first, with one listing, then each
+    alone."""
+    listed = compiled(module, goos, goarch, every, dirs, cache=cache, **env)
+    out = sorted(negated_only(files) & set(every))
+    for drop in ([out] if out else []) + ([[tag] for tag in out] if len(out) > 1 else []):
+        chosen = sorted(set(every) - set(drop))
+        files_of_chosen = compiled(module, goos, goarch, chosen, dirs, cache=cache, **env)
+        if listed <= files_of_chosen:
+            every, listed = chosen, files_of_chosen
+            if drop is out:
+                break
+    return every, listed
+
+
 def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
     """(tag sets that cover `files`, the resolved paths compiled under them, each file's own tags,
     the files' directories) for goos/goarch. Its listings are cached for this call alone: a later
     call may read files that changed since."""
     known = platforms(module)
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
-    every = sorted(set().union(*own.values()))
     dirs = sorted({path.parent for path in files})
     cache: dict = {}
-    sets = [every]
-    listed = [compiled(module, goos, goarch, every, dirs, cache=cache, **env)]
+    first, files_of_first = _first(module, goos, goarch, files, sorted(set().union(*own.values())), dirs, cache,
+                                   **env)
+    sets = [first]
+    listed = [files_of_first]
     for path, tags in own.items():
         resolved = str(path.resolve())
         if (not tags or any(resolved in files_of_set for files_of_set in listed)
