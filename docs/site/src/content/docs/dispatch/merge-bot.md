@@ -56,7 +56,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   be the bot App's. The staging worker fetches with the push token too. With none of the three set,
   the bot writes as Dispatch's own App. A ruleset that requires `merge-bot` from one App passes only
   on that App's run, so the bot's App is the App such a ruleset names. The
-  `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`.
+  `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`: the bot
+  App's ID, or `DISPATCH_APP_ID` where none of the three is set, which logs 0 when
+  `DISPATCH_APP_ID` is unset too.
 
   Set, change or unset the three settings only while each of the bot's repositories is in `off`
   or `print` mode and nothing is in flight: no unfinished tree check
