@@ -1031,15 +1031,15 @@ func readIndex(data []byte, size int) ([]indexEntry, error) {
 		if version == 4 {
 			// A path of version 4 is how many bytes to drop from the end of the path before, then
 			// what follows them.
-			strip, n := indexVarint(entry[name:])
-			if n == 0 || strip > uint64(len(previous)) {
+			drop, n := indexVarint(entry[name:])
+			if n == 0 || drop > uint64(len(previous)) {
 				return nil, errors.New("an entry's path drops more than the path before it holds")
 			}
 			end := bytes.IndexByte(entry[name+n:], 0)
 			if end < 0 {
 				return nil, errIndexCut
 			}
-			e.path = previous[:len(previous)-int(strip)] + string(entry[name+n:name+n+end])
+			e.path = previous[:len(previous)-int(drop)] + string(entry[name+n:name+n+end])
 			next = at + name + n + end + 1
 		} else {
 			end := bytes.IndexByte(entry[name:], 0)
