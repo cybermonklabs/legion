@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -901,6 +903,9 @@ type parityPair struct {
 	// spent is whether writer has made a writer's read the read-only stack did not make, so the
 	// next read's oracle is built again.
 	spent bool
+	// tracer is installed on the pool of every stack built after it is set (testServerOptions'
+	// tracer); nil leaves the pools untraced.
+	tracer pgx.QueryTracer
 }
 
 // parityStep is one step of a row and the moment of the row's clock it ran at.
@@ -946,6 +951,7 @@ func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
 		documentClock: stack.documentClock,
+		tracer:        p.tracer,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)

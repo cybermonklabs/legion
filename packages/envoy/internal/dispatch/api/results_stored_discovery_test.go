@@ -7,8 +7,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -18,11 +22,13 @@ import (
 
 // results_stored_discovery_test.go holds the failed-discovery rule of a results read that answers
 // from stored answers alone. A result commit no basis names, whose pull requests have no answered
-// read stored or at which a stored open head is unattributed for the issue, may head a pull
-// request Dispatch has not stored. So the read answers not known in the repository whose discovery
-// failed, owes the delivery reconcile the missing read, and asks GitHub nothing about it. An
-// unknown answer names a linked repository only where that repository's own discovery failed: a
-// reader takes the repository it names for the one whose read did not answer.
+// read stored, at which a stored open head is unattributed for the issue, or whose stored heads
+// the database fails to read, may head a pull request Dispatch has not stored. So the read answers
+// not known in the repository whose discovery failed, owes the delivery reconcile the missing read,
+// and asks GitHub nothing about it. An unknown answer names a linked repository only where that
+// repository's own discovery failed: a reader takes the repository it names for the one whose read
+// did not answer. It also holds a linked repository that two results' rows spell in two cases as
+// one repository, each result answering as a read of its own row alone answers it.
 
 // The commits of the results whose pull requests a row's discoveries ask about: two of parityRepo
 // and one of parityLinkedRepo that no stored head names, one both repositories hold, and the head
@@ -35,6 +41,10 @@ const (
 	linkedMergeCommit    = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
 	sharedCommit         = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
 )
+
+// capitalLinkedRepo is parityLinkedRepo spelled with capitals, as GitHub spells a head's
+// repository on a row the record route writes from it; GitHub reads it as the same repository.
+const capitalLinkedRepo = "Acme/Tools"
 
 // The names a row gives the results it records, which its failures name.
 const (
@@ -65,14 +75,15 @@ var (
 // is open at headCommit, where k1 holds a pass and k3 a fail, which links pull request 7 of
 // parityLinkedRepo, and whose k1 holds passes at two commits of its own repository and one of the
 // linked repository that no head names. Each row fails the discovery of one commit: no answered read
-// of its pull requests is stored, or a stored open head at it is unattributed for the issue. While
-// it fails, every k1 result no basis names reads unknown for read_failed, the results at the head
-// stand there, and k1 and k3 read their pass unknown for read_failed, each subject keeping its own
-// state; the linked result names parityLinkedRepo where the linked discovery failed and no
-// repository where the own one did. Each read, by a read-only caller and by a writer, asks GitHub
-// nothing but check runs, and owes exactly the missing read. Once the reconcile stores GitHub's
-// answer naming no pull request, or a complete write attributes the head, each result no basis
-// names stands at another commit and the checks answer yes and no.
+// of its pull requests is stored, a stored open head at it is unattributed for the issue, or the
+// database fails the read of the heads stored at it. While it fails, every k1 result no basis names
+// reads unknown for read_failed, the results at the head stand there, and k1 and k3 read their pass
+// unknown for read_failed, each subject keeping its own state; the linked result names
+// parityLinkedRepo where the linked discovery failed and no repository where the own one did. Each
+// read, by a read-only caller and by a writer, asks GitHub nothing but check runs, and owes exactly
+// the missing read, and nothing where the database read failed. Once the reconcile stores GitHub's
+// answer naming no pull request, a complete write attributes the head, or the database answers,
+// each result no basis names stands at another commit and the checks answer yes and no.
 func TestAFailedDiscoveryOfALinkedCommitNamesTheLinkedRepository(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -128,6 +139,26 @@ func TestAFailedDiscoveryOfALinkedCommitNamesTheLinkedRepository(t *testing.T) {
 			mend: func(t *testing.T, r *discoveryStack) {
 				r.completeHead(t, parityRepo, 62, unheadedCommit)
 			},
+		},
+		{
+			name: "the database fails the read of the heads stored at the linked commit",
+			fault: func(t *testing.T, r *discoveryStack) {
+				r.answered(t, parityRepo, unheadedCommit, secondUnheadedCommit)
+				r.answered(t, parityLinkedRepo, linkedUnheadedCommit)
+				r.heads.fail(linkedUnheadedCommit)
+			},
+			linked: readFailed + ofLinked,
+			mend:   func(_ *testing.T, r *discoveryStack) { r.heads.fail("") },
+		},
+		{
+			name: "control: the database fails the read of the heads stored at an own commit, so the linked result names no repository",
+			fault: func(t *testing.T, r *discoveryStack) {
+				r.answered(t, parityRepo, unheadedCommit, secondUnheadedCommit)
+				r.answered(t, parityLinkedRepo, linkedUnheadedCommit)
+				r.heads.fail(unheadedCommit)
+			},
+			linked: readFailed,
+			mend:   func(_ *testing.T, r *discoveryStack) { r.heads.fail("") },
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -469,7 +500,8 @@ func TestABranchCheckReadsAFailedDiscoveryAsItsKnownMergesAllow(t *testing.T) {
 // discoveries alone: an own discovery that fails leaves its result and its pass unknown for
 // read_failed, or an `after_merge` check comparing with nothing for read_failed in place of
 // not_merged, while a failed linked discovery leaves its answer standing. A branch check scoped to a
-// linked repository, whose merge may be in any repository, reads every repository's. A check CI
+// linked repository, whose merge may be in any repository, reads every repository's, and names its
+// branch as the check spells that repository, whatever case a result's row spells it in. A check CI
 // proves keeps a subject's answer from its runs while the failed linked discovery leaves its pass
 // unknown, and one scoped to the own repository keeps its yes.
 func TestAScopedCheckReadsOnlyTheFailedDiscoveriesItsScopeReads(t *testing.T) {
@@ -541,6 +573,18 @@ func TestAScopedCheckReadsOnlyTheFailedDiscoveriesItsScopeReads(t *testing.T) {
 			after:     map[string]string{passAtUnheaded: model.CommitOtherCommit},
 			passAfter: noResult,
 		},
+		{
+			name:         "default_branch scoped to a linked repository names its branch as the check spells the repository when the result's row spells it in capitals",
+			verification: scoped("d1", `when="default_branch" ci_repo="`+parityLinkedRepo+`"`), check: "d1",
+			arrange: func(t *testing.T, r *discoveryStack) {
+				r.recordLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
+				r.spell(t, linkedTrunkPass, capitalLinkedRepo)
+				writeBranchAnswer(t, r.database(), parityLinkedRepo, "main", linkedUnheadedCommit, true)
+			},
+			compared: "[branch main" + ofLinked + "]",
+			before:   map[string]string{linkedTrunkPass: atMain + ofLinked},
+			pass:     model.PassStandsYes,
+		},
 	} {
 		row.linked, row.link = tools, 7
 		t.Run(row.name, func(t *testing.T) {
@@ -576,6 +620,108 @@ func TestAScopedCheckReadsOnlyTheFailedDiscoveriesItsScopeReads(t *testing.T) {
 		wantPassStands(t, mended, read, "c2", model.PassStandsYes, headBasis41+": yes")
 		r.owes(t, mended)
 	})
+}
+
+// TestTwoSpellingsOfALinkedRepositoryAreOneRepository reads two passes of one check at one commit
+// of parityLinkedRepo, whose rows spell the repository alike or in two cases: the record route
+// keeps a head's repository as GitHub spells it and a link's lowercased, and GitHub reads both as
+// one repository. Whichever spelling the read walks first, it owes the missing read once, and each
+// result names the repository as its own row does, as a read of that row alone names it. A
+// `before_merge` check (k1) owes the commit's pull requests and reads each result unknown for
+// read_failed until the reconcile answers them, then at another commit. A `default_branch` check
+// (d1) owes whether the linked main carries the commit and reads each result unknown until the
+// reconcile answers that it does, asking GitHub once, then at that main. An `after_merge` check
+// (m1) of an issue whose linked pull request merged into main owes that answer once and reads each
+// result unknown while it is owed.
+func TestTwoSpellingsOfALinkedRepositoryAreOneRepository(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	const (
+		olderAtLinked = "the older pass at the commit of the linked repository"
+		newerAtLinked = "the newer pass at the commit of the linked repository"
+	)
+	// A read walks a check's results newest first (results_rows.go), so it walks the repository by
+	// the newer row's spelling.
+	spellings := []struct{ name, older, newer string }{
+		{"control: both rows spelled as the link spells the repository", parityLinkedRepo, parityLinkedRepo},
+		{"control: both rows spelled in capitals", capitalLinkedRepo, capitalLinkedRepo},
+		{"the older row spelled in capitals, the newer one walked first", capitalLinkedRepo, parityLinkedRepo},
+		{"the newer row, walked first, spelled in capitals", parityLinkedRepo, capitalLinkedRepo},
+	}
+	record := func(t *testing.T, r *discoveryStack, check, older, newer string) {
+		t.Helper()
+		r.recordLinked(t, olderAtLinked, check, linkedUnheadedCommit)
+		r.recordLinked(t, newerAtLinked, check, linkedUnheadedCommit)
+		r.spell(t, olderAtLinked, older)
+		r.spell(t, newerAtLinked, newer)
+	}
+	onMainOwed := []owedRead{{kind: "commit_on_branch", repo: parityLinkedRepo, ref: "main", sha: linkedUnheadedCommit}}
+	notPlaced := model.PassStandsUnknown + " (" + model.PassStandsReasonNotPlaced + ")"
+	for _, spelled := range spellings {
+		each := func(stands string) map[string]string {
+			return map[string]string{olderAtLinked: stands + " of " + spelled.older, newerAtLinked: stands + " of " + spelled.newer}
+		}
+		t.Run("before_merge: "+spelled.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDiscoveryHeadIssue(t, appKey, parityLinked{held: []string{linkedUnheadedCommit}, states: map[int]string{7: "open"}})
+			record(t, r, "k1", spelled.older, spelled.newer)
+
+			failing := "the read while no read of the commit's pull requests is stored"
+			read := r.read(t, failing)
+			r.wantStands(t, failing, read, each(readFailed))
+			wantPassStands(t, failing, read, "k1", readFailedPass, headBasis41+": yes")
+			r.owes(t, failing, linkedOwed...)
+
+			r.drain(t, linkedOwed)
+			mended := "the read once the reconcile answered the commit's pull requests"
+			read = r.read(t, mended)
+			r.wantStands(t, mended, read, each(model.CommitOtherCommit))
+			wantPassStands(t, mended, read, "k1", model.PassStandsYes, headBasis41+": yes")
+			r.owes(t, mended)
+		})
+		t.Run("default_branch: "+spelled.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDiscoveryStack(t, appKey, parityLinked{
+				held: []string{linkedUnheadedCommit}, states: map[int]string{7: "open"},
+				branches: map[string][]string{"main": {linkedUnheadedCommit}},
+			}, 7)
+			r.upload(t, parityBeforeMergeCheck+"\n"+parityDefaultBranchCheck)
+			record(t, r, "d1", spelled.older, spelled.newer)
+
+			failing := "the read while no answer of whether the linked main carries the commit is stored"
+			read := r.read(t, failing)
+			wantCompared(t, failing, read, "d1", "[branch main]")
+			r.wantStands(t, failing, read, each(readFailed))
+			wantPassStands(t, failing, read, "d1", notPlaced)
+			r.owes(t, failing, onMainOwed...)
+
+			drained := drainOwedReads(t, r.stack, "whether the linked main carries the commit")
+			if drained[parityLinkedCall(parityCompare)] != 1 || drained[parityLinkedCall(parityPulls)] != 0 {
+				t.Errorf("the delivery reconcile sent GitHub %s, want one comparison of the linked repository and no read of its pull requests", githubRequests(drained))
+			}
+			mended := "the read once the reconcile answered that the linked main carries the commit"
+			read = r.read(t, mended)
+			r.wantStands(t, mended, read, each(model.CommitAtBasis+" branch main"))
+			wantPassStands(t, mended, read, "d1", model.PassStandsYes)
+			r.owes(t, mended)
+		})
+		t.Run("after_merge: "+spelled.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDiscoveryStack(t, appKey, parityLinked{
+				held: []string{linkedUnheadedCommit, linkedMergedHead, linkedMergeCommit}, states: map[int]string{10: "merged"},
+			}, 10)
+			r.upload(t, parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
+			writeKnownMergeOnBase(t, r.database(), parityLinkedRepo, 10, linkedMergedHead, "", "main", linkedMergeCommit)
+			writeBranchAnswer(t, r.database(), parityLinkedRepo, "main", linkedMergeCommit, true)
+			record(t, r, "m1", spelled.older, spelled.newer)
+
+			owing := "the read while no answer of whether the linked main carries the commit is stored"
+			read := r.read(t, owing)
+			r.wantStands(t, owing, read, each(readFailed))
+			wantPassStands(t, owing, read, "m1", notPlaced)
+			r.owes(t, owing, onMainOwed...)
+		})
+	}
 }
 
 // run uploads the row's document beside k1, through seed where one is given, arranges and reads the
@@ -621,6 +767,8 @@ type discoveryStack struct {
 	issue  string
 	ids    map[string]string
 	checks map[string]string
+	// heads fails the read of the heads stored at the commit it names, on the stack's pool.
+	heads *storedHeadsFault
 }
 
 // newDiscoveryStack builds the stack, its issue linking the pull request link of parityLinkedRepo
@@ -628,9 +776,11 @@ type discoveryStack struct {
 func newDiscoveryStack(t *testing.T, appKey string, linked parityLinked, link int) *discoveryStack {
 	t.Helper()
 	identity := newParityIdentity(t, appKey)
+	heads := &storedHeadsFault{}
+	identity.tracer = heads
 	r := &discoveryStack{
 		caller: identity.caller, clock: identity.clock, stack: identity.stack(t, "the row's Dispatch", parityWriterToken),
-		ids: map[string]string{}, checks: map[string]string{},
+		ids: map[string]string{}, checks: map[string]string{}, heads: heads,
 	}
 	r.stack.github.linksTo(linked)
 	r.issue = issueInRepository(t, r.stack.rig.handler, "FDS", parityRepo, "Work whose discoveries are stored").Key
@@ -663,6 +813,42 @@ func (r *discoveryStack) database() *store.Store {
 func (r *discoveryStack) upload(t *testing.T, verification string) {
 	t.Helper()
 	uploadDocument(t, r.stack.rig.handler, "/api/v1/issues/"+r.issue, "verification.md", verification)
+}
+
+// storedHeadsFault fails the results read's read of the pull request heads stored at one commit
+// (delivery.HeadStoredAt) as a database read that does not answer fails, by handing that statement
+// alone a cancelled context. The statement is told by its text: should the text change, the fault
+// misses it, and a row reading through the fault answers where it wants unknown.
+type storedHeadsFault struct {
+	sha atomic.Pointer[string]
+}
+
+// fail fails each read of the heads stored at sha from now on, and with "" fails none.
+func (f *storedHeadsFault) fail(sha string) {
+	f.sha.Store(&sha)
+}
+
+func (f *storedHeadsFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sha := f.sha.Load()
+	if sha == nil || *sha == "" || len(data.Args) != 3 || data.Args[1] != *sha ||
+		!strings.Contains(data.SQL, "bool_or(not attribution_complete") {
+		return ctx
+	}
+	failing, cancel := context.WithCancel(ctx)
+	cancel()
+	return failing
+}
+
+func (*storedHeadsFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// spell stores repo as the repository of the result named name, as the record route stores a
+// head's repository as GitHub spells it.
+func (r *discoveryStack) spell(t *testing.T, name, repo string) {
+	t.Helper()
+	if _, err := r.database().Pool.Exec(context.Background(),
+		`update check_results set commit_repo = $2 where id = $1::uuid`, r.ids[name], repo); err != nil {
+		t.Fatalf("store %s as the repository of %s: %v", repo, name, err)
+	}
 }
 
 // record records verdict of check at commit as the result named name, and answers the repository
