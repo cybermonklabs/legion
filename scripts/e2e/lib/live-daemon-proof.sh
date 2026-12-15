@@ -43,8 +43,7 @@
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
 # approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
 # longer than that. The driver check builds with STAMP when the caller gives one
-# (build_daemon_driver's second argument), and owner-steps-client.sh alone gives one; a handed
-# DRIVER was stamped, or not, by its caller.
+# (build_daemon_driver's second argument); a handed DRIVER uses its caller's stamp.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -178,9 +177,8 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # test binary, from root's packages/daemon into OUT. The driver check builds with it, and so does
 # a caller that builds the driver before the run and hands it over as DRIVER. STAMP, when given
 # and not empty, is the merge order `scripts/daemon-contract-order.sh --stamp` printed, which the
-# build writes into the binary (`-X` of api.contractOrder). With none, the binary numbers its
-# entries by id, as every driver but owner-steps-client.sh's does: that one alone pairs this
-# daemon with the plugin of another commit, whose number names the entries of main's order.
+# build writes into the binary (`-X` of api.contractOrder). Cross-tree proofs need this order
+# because the paired release's contract numbers follow main's merge order, not entry id order.
 build_daemon_driver() {
   local ldflags=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")

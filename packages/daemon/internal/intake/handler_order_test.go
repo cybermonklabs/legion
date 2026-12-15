@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -216,7 +217,7 @@ func orderedIssue(t *testing.T, pool *pgxpool.Pool, records record.Store, key st
 func seedOrderedIssue(t *testing.T, pool *pgxpool.Pool, records record.Store, issue record.Issue) {
 	t.Helper()
 	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-		return records.PutIssue(context.Background(), tx, issue)
+		return recordtest.WriteIssue(context.Background(), tx, records, issue)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", issue.Key, err)
 	}
