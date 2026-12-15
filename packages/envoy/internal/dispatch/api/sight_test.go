@@ -734,7 +734,10 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, read.Code, read.Body.String())
 		}
-		return decodeBody[specFormRead](t, read).Root
+		if root := decodeBody[specFormRead](t, read).Root; root != nil {
+			return *root
+		}
+		return ""
 	}
 	if control := rootOf(sightControl); control != f.hidden.issue {
 		t.Fatalf("the spec form of %s as %s, who sees HIDDEN, names the root %q, want %s", document, sightControl, control, f.hidden.issue)

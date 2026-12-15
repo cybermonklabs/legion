@@ -180,17 +180,17 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 // the one read or one the caller sees (access.DocumentClause). The judgment itself is every
 // reader's (approvedSpecTexts), so two readers meet one rule and each is told only what it may
 // read. A viewer that sees every row is answered the root and every finding.
-func specFormAnswerFor(ctx context.Context, q store.Queryer, read, root string, findings []specFormFinding) (string, []specFormFinding, error) {
+func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding) (*string, []specFormFinding, error) {
 	if !viewerHidesRows(ctx) {
 		return root, findings, nil
 	}
-	if root != "" {
-		seen, err := seenIssueKeys(ctx, q, []string{root})
+	if root != nil && *root != "" {
+		seen, err := seenIssueKeys(ctx, q, []string{*root})
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		if len(seen) == 0 {
-			root = ""
+			root = nil
 		}
 	}
 	var ids []string
@@ -206,11 +206,11 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read, root string, 
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
-		return "", nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+		return nil, nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return "", nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+		return nil, nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
 	}
 	return root, slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool {
 		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
