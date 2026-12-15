@@ -69,13 +69,30 @@ def show(label, r, brief):
         print('    debug', line[:300])
 
 
+def table(label, r):
+    """One line per repeat: what Claude Code said of F, and the verdict after the reference."""
+    v = r.get('verdict') or {}
+    lines = r.get('timeline', [])
+    f_states = ['%s %+.3f' % (e['line'].get('state'), e['t']) for e in lines if e['src'] == 'stdout' and e['line'].get('type') == 'command_lifecycle' and e['names_F']]
+    f_results = ['%s/%s/%s %+.3f' % (e['line'].get('subtype'), e['line'].get('num_turns'), (e['line'].get('errors') or [''])[0][:12], e['t'])
+                 for e in lines if e['src'] == 'stdout' and e['line'].get('type') == 'result' and e['names_F']]
+    echoes = ['%+.3f' % e['t'] for e in lines if e['src'] == 'stdout' and e['line'].get('type') == 'user' and e['names_F']]
+    ref_t = r.get('ref_t')
+    models = [e for e in lines if e['src'] == 'model']
+    after = [e for e in models if ref_t is not None and e['t'] > ref_t]
+    print('%s | %s | %s | r%s | sign %s | ref %s | F states %s | F results %s | F echoes %s | model requests %d, after ref %d, holding F after ref %d | ran later %s | evidence %s' % (
+        label, r.get('case'), r.get('version'), r.get('repeat'), r.get('sign_t'), ref_t, f_states, f_results, echoes, len(models), len(after),
+        sum(1 for e in after if e['names_F']), v.get('ran_later'), [e['what'] for e in v.get('evidence', [])]))
+
+
 def main():
     root = pathlib.Path(sys.argv[1])
     brief = '--brief' in sys.argv
+    out = table if '--table' in sys.argv else (lambda label, r: show(label, r, brief))
     for path in sorted(root.glob('native-*/*/report.json')):
-        show('native', json.loads(path.read_text()), brief)
+        out('native', json.loads(path.read_text()))
     for path in sorted(root.glob('bridge-*/*-report.json')):
-        show('bridge', json.loads(path.read_text()), brief)
+        out('bridge', json.loads(path.read_text()))
 
 
 if __name__ == '__main__':
