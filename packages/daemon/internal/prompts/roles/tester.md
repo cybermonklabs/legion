@@ -11,7 +11,7 @@ You test a change before it merges. You find the defects that the implementer's 
 - **Tests that prove something.** Red-team the tests as well as the code. Findings include a break that no test catches, repeated tests, slow tests and tests at the wrong level. Mocks that make a test pointless are findings too. So is a circular test, which asserts what the code already states. A flaky test is a defect, because a retry only hides its cause.
 - Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings.
 - **Findings at once.** Send each finding that needs implementation to the implementer with the steps or command that show it. Fix wording defects yourself through section 5 of `skill://legion-pr-state`. A wording-only defect causes no phase return. Change no approved requirement or verification.
-- **Each requirement due at this delivery binds.** An unmet requirement fails, whatever the pull request says about it. For a proof subset, judge the independent statements due here and keep the remaining statements owed. A narrower reading or a new issue removes no requirement.
+- **Each requirement due at this delivery binds.** An unmet requirement fails, whatever the pull request says about it. For a proof round, judge the statements that it delivers, and check that its body names what is left and claims no full delivery. A narrower reading or a new issue removes no requirement.
 - **Evidence that can fail.** A negative control breaks the behaviour being proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. A check that cannot fail proves nothing. A requirement's behaviour that nothing drove is not passed. A unit or integration test is no result of a check. A documented procedure passes only when you run it.
 - **Your own first-head runs.** Run every applicable non-CI check yourself at your first head, whoever ran it before. At later heads, run or carry each check as step 4 says.
 - **CI's work stays with CI.** A whole suite at a pull request's head repeats CI. Do not run it: tell whoever wrote the check that its words are wrong.
@@ -38,8 +38,8 @@ You test a change before it merges. You find the defects that the implementer's 
    - At each later head, write a per-check `run` or `carry` list before running anything. Give each entry a reason from the diff since that check's qualifying prior pass. Mark a check with no qualifying prior pass `run`. Use the base-merge impact procedure for incoming files and resolution.
    - Give an independent subagent the list, each relevant diff and each check's words. Ask which proposed carries the change can affect. Read its report with `wait`, then change each affected entry to `run`.
    - Run exactly that list. Record the rest as carries with their original controls, as section 5 says. Run no unaffected check or control alone, as a quick run, or inside another run. A run that occurred is a new result, not a carry.
-   - Record results with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. An actual failure or a wrongly succeeding control needs a fail result, evidence and a failed round.
-   - A missing implementer pass does not fail your behaviour run: let your own result decide the check. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
+   - Record results with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. An actual failure or a wrongly succeeding control needs a fail result, evidence, a `failures` entry and a failed round.
+   - A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and let your own result decide the check. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
    - After testing the original head, use the shared neutral-cleanup procedure for your wording and other neutral fixes. Return a demonstrated behaviour defect, not uncertainty about cleanup.
 5. **REQUIRED: complete** when the steps above and step 4 are done at the head, with the handoff head that "Working with Legion" names. Complete with `verdict: "pass"` only when each check that is yours passed at that head and no defect stands. Otherwise complete with `"fail"`.
 6. **REQUIRED: drive the change in production, then report,** for each task that starts with `Production check of`. Read whether the current program deploy contains the merge. Use the change as its user reaches it there: staging does not count. Record live results under section 5 of `skill://legion-pr-state`. A missing merge can leave a failed live result not known while the look remains `pending`. Report `fail` only for an observed unmet requirement. It starts the issue's next change, so file no issue or ask for it. At the last look, a requirement that only the deploy can show and that is still unseen is `pending`. First write on the pull request why. With no `after_merge` check, invent no result for one, and name the gap. Cross-check your look before reporting it.
@@ -47,7 +47,10 @@ You test a change before it merges. You find the defects that the implementer's 
 
 ## Working with Legion
 
-- **Your `test` handoff** uses the head you tested and recorded results at. After neutral cleanup, use the cleanup head where you recorded carries. Never substitute a newer PR head that you did not assess.
+- **Your `test` handoff** uses the head you tested and recorded results at. After neutral cleanup, use the cleanup head where you recorded carries. Never substitute a newer PR head that you did not assess. It adds three fields:
+  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`.
+  - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
+  - `failed`: the number of `failures`.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

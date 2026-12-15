@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The role texts keep a decision for an agent in its task's thread: a reply on the task's plan
+  block, or an issue comment that mentions the agent's role. Each role reads those decisions when
+  it starts its task, and the architect writes a plan version only when what Legion reads from the
+  plan changes. A fresh reader reads a later plan, spec or Verification version only when it
+  changes a task's steps or scope, a requirement or a check, and reads only its change since the
+  last version that a reader passed. The plan-review skill and its agent say the same, the planner
+  still records each pass with `dispatch plan-approve`, and a blocker that a planner disputes with
+  evidence goes to the issue's architect. A parent architect reviews a child's spec and
+  Verification versions until it approves one, then only a version that changes a requirement,
+  the verification or the scope, an added or stronger check included. Only a new or changed
+  requirement or a weaker check needs the person's approval; until the design gate stops holding
+  work, any other change that must still go into an approved document closes the gate, so the root
+  architect asks for re-approval and says that the version changes no requirement and weakens no
+  check. A person's later request that changes what an issue delivers goes into its spec as a
+  changed requirement, and becomes a new issue only when it is work that a person must see or
+  decide on its own. A proof delivery merges in rounds, each naming what it delivers and what is
+  left, and the architect records what is left with `report_defect` after its sign-off, so the
+  issue's next change carries it. A required check that also fails on the base is the merger's to
+  fix in a separate pull request against the base, which the architect takes to its merge, and no
+  other role waits for it. The implementer's pull request body names under "Proven by" only a run
+  that has happened, its diff read before the handoff reads each merge of the base as its remerge
+  diff, and every role's brief to a subagent states as fact only what it checked.
+time: 2026-12-12T18:05:04Z
+custom:
+  Issue: pr9118

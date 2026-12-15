@@ -53,7 +53,7 @@ Argue that each proposed child should not exist before keeping it.
 - **A finite approved outcome.**
   Give each delivery a finish line.
   Add no recurring duty to a running delivery.
-  Record a new request made after approval as new work on a new issue.
+  A person's request after approval that changes what the issue must deliver is a changed requirement of this spec; record it as a new issue only when it is work that a person must see or decide on its own.
   Resolve circular release conditions with a recorded decision.
   A condition based on a person's decision needs that person's decision to change.
 
@@ -114,13 +114,15 @@ When a change touches it, rewrite in the outline the parts the change touches, t
 ## Approval
 
 - Request approval of the spec and `verification.md` (`--include-verification`) after each ask block is answered or waived and each claim checked.
-  Request renewed approval only when requirements or verification change, not for a version number alone.
+  Request renewed approval for a new or changed requirement or a weaker check, never for a version number alone.
   An unrun check never delays the request.
 
 - After approval, version only a change to an outcome, its limits, the scope, what a check shows, cost, risk or a person's decision, all at once.
   Put other fixes, such as order, staging or test procedure, in the plan or a comment.
   An exact undo can restore approval.
-  A stricter gate after approval needs the person's decision just as a weaker one does.
+  A new or changed requirement or a weaker check needs the person's decision; a stronger check needs none.
+  Any other version still makes the approval stale, and a Legion design gate that records the document then holds each issue's first phase and each merger that has not started until approval returns.
+  So, until the design gate stops holding work, request approval for such a version too, and say that it changes no requirement and weakens no check.
 
 ## The plan
 

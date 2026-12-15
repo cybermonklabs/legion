@@ -18,8 +18,7 @@ A measurement outranks any line here.
 
 - Agents are engineers: they get the privileges their work needs.
 
-- A new or changed requirement, or a stronger or weaker check, waits for a person's approval.
-  No other fix needs one.
+- A new or changed requirement, or a weaker check, waits for a person's approval; no other fix needs one.
 
 - Start with the standard answer, then make it agent-native.
 

@@ -22,13 +22,13 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 
 | Signal in the record | Advice |
 | --- | --- |
-| Several approved pull requests of one delivery wait for the merge queue. | Coordinate their mergers for one supported queue trip. Wait for no future work to fill a batch. Each merger acts only on its authorized pull requests. |
+| Several approved pull requests of one delivery wait for the merge queue. | Have their mergers enter the queue together, as `skill://legion-pr-state` part 3 says. |
 | A pull request stays open a long time, or goes through many review rounds. | Check whether it is too big to review well. Count the merge-train trips before splitting it into independently mergeable parts. A plan element need not become a separate pull request. |
 | Many pull requests of the tree are open at once. | Choose the next independently deployable change and finish it before starting more. Forecast no future pull request count. |
 | So much work is in flight that the work conflicts with itself. | Compare the files changed by open pull requests before more parallel work. Fix or separate the shared hotspot first, then order work that still touches the same files. |
 | A pull request has nobody who drives it to its merge. | Name its owner, and have that owner take it to the merge. |
 | Workers wait for another daemon turn to answer each other. | Have them talk directly on Envoy and settle the open points at one head. |
-| About three testing or review returns, or a repeated finding after repair. | Have the planner, tester, reviewer and implementer agree one root-cause plan and finish together at one head. Count test returns from the record, without waiting for an engine review-round notice. |
+| About three testing or review returns, or a repeated finding after repair. | Have the planner, tester, reviewer and implementer agree one root-cause plan and finish together at one head. Count test returns from the record, without waiting for a `pr-blocked` notice. |
 | The same blocker is reported again. | Ask what changed since the last report, and what evidence makes it real. Diagnose and staff its repair before off-path work starts. |
 | A blocker on the path to the goal is unstaffed, including a stuck P0. | Diagnose it and assign its repair before off-path work. Ask the person only for a decision or access the team cannot provide. |
 | Work is paused by stopping its task. | A stopped task keeps any admission slot that phase keeps. Pause through backlog instead: the project's controller moves the issue. An architect writes backlog or icebox on its own child only when a person asked for that move, or as the first step of a restart. |
@@ -43,4 +43,4 @@ A `pr-blocked` notice means that counted review rounds reached the cap. Requests
 - **Narrow the repair:** name the findings that the repair must answer, and drop no requirement.
 - **Split the delivery:** move an independently mergeable part to another pull request of the same team. Count the queue trips. Unfinished work stays required unless the person approves a changed goal.
 
-A changed requirement or check needs the person's decision, whether it makes the gate weaker or stronger. A round count ends no owed work.
+A new or changed requirement or a weaker check needs the person's decision; a stronger check needs none. A round count ends no owed work.

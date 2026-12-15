@@ -1,6 +1,6 @@
 ---
 name: legion-pr-state
-description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion issue branch, qualify check evidence, or make a tester or reviewer cleanup."
+description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion issue branch, qualify check evidence, or make a tester's, reviewer's or accepting architect's cleanup."
 ---
 
 # A pull request's state
@@ -9,7 +9,7 @@ Read what GitHub says about a pull request, and act on what it means, not on how
 
 **Done when:**
 - you named the cause that holds the pull request, with the reads that show it
-- you took the act that the cause calls for, or identified a permission or decision that only the architect or a person can provide
+- you took the act that the cause calls for, or told the architect
 
 ## 1. Read the pull request
 
@@ -46,14 +46,14 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md` and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
-6. **A required check that fails on the base too is yours to fix,** when it stops your step. Find its cause and fix it in this issue's work, so the work's required review and checks cover the fix. Do not hand the fix to the architect and wait.
+6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, never in this issue's approved change, and the tree's architect takes that pull request to its merge as its part says for a pull request that no merger merges. Once that fix merges, the merger merges the base forward only where a trigger of part 4 holds. No other role waits for that fix.
 
 ## 3. A refused merge or a queue entry
 
 - **A refused merge:** GitHub's refusal text can name the wrong cause. Read the merge state, the review decision and the base's rules, and take the row of part 1.
 - **An open conversation:** only the base's rule `required_review_thread_resolution` holds a merge for an open review thread. Legion reads no thread. Merge nothing, and send GitHub's refusal to the reviewer and the architect. Only the pull request's author can resolve a thread: the reviewer names each settled thread to the implementer by node id, and the implementer resolves it. A repository that wants this gate sets the rule, with `dismiss_stale_reviews_on_push` and `require_last_push_approval` off.
 - **A queue entry:** read `skill://legion-pr-state/references/merge-queue.md` when the pull request is queued, the queue removed it, or its merge group failed.
-- **Ready pull requests of one tree:** coordinate with their mergers for one supported queue trip. Wait for no future work to fill a batch. Each merger acts only on the pull requests its task authorizes.
+- **Ready pull requests of one tree:** coordinate with their mergers so that they enter the merge queue together, for one trip that the queue can batch. Wait for no future work to fill a batch. Each merger acts only on the pull requests its task authorizes.
 
 ## 4. Merge the base
 

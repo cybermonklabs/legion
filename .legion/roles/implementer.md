@@ -44,6 +44,7 @@
   Check a held-back job's targets with its own commands, as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
 - **No test of a prompt's words.**
+  `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md` states the rule: no test compares, counts, requires or forbids the words of a role prompt, a skill or a task agent. Prove such a change by the check its spec names.
 
 - **The architecture records.**
   When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md` in the same pull request.

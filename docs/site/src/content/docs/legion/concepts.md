@@ -153,7 +153,8 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews the child's spec until it approves a version, then only a version that changes its requirements, verification or scope, and a
+gate and asks you nothing. The architect above it reviews the child's spec until it approves a
+version, then only a version that changes its requirements, verification or scope, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
@@ -601,9 +602,10 @@ step's start and at a resume, and so does the task of the step its fail sends th
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
-pod or an order of work it must keep. A worker writes its handoff once, when it completes its
-phase. What other records hold stays out of it: the diff, the pull request body, each check's
-result, the GitHub review, and `plan.md` with its plan checks and its departures from the spec.
+pod or an order of work it must keep. The tester's body also keeps `implementerProof`, `failures`
+and `failed`. A worker writes its handoff once, when it completes its phase. What other records
+hold stays out of it: the diff, the pull request body, each check's result, the GitHub review, and
+`plan.md` with its plan checks and its departures from the spec.
 
 A completion that ends a phase with a handoff names its record, and the daemon reads that record back from Dispatch before
 it moves the issue: it refuses a record another session wrote, one of another issue, phase or
@@ -885,20 +887,22 @@ cancel ended: neither is a sign of an outside fault. The log of the job that dec
 remaining check decides the cause. A failure of the change itself sends the issue back. A failure
 the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
 tree is git's own merge of the head and the base's tip gives the tree that already failed. A check
-that fails on the base too is the merger's to fix in the issue's own work, under that work's
-review and checks, and the fixed head enters the queue once they pass. A cause that is not the
-entry's fault has one of four signs: `runner shutdown`, `lost communication`,
-`cancelled from outside` (a cancel
-before the job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
+that fails on the base too is the merger's to fix in a separate pull request against the base,
+under that pull request's own review and checks, never in the issue's approved change; once that
+fix merges, the merger merges the base forward. A cause that is not the entry's fault has one of
+four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel before the
+job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
 re-run and enters the head the daemon's message names again, once for that removal. It records
 that entry in a comment on the issue whose first line starts
 `Merge queue entry entered again at <head> for removal <id>:` and that names the deciding job and
 the sign, so a second message of the same removal makes no second entry, and a later removal of
 the same head, with an id of its own, gets its own. The same failure, the same deciding job with
-the same sign, gets at most two entries again: at its third removal the merger enters nothing,
+the same sign, gets at most two entries again: at its third removal the merger enters nothing and
 posts a comment on the issue whose first line starts
 `Merge queue entry not entered again at <head> for removal <id>:` and that names the three
-removals' ids, the job and the sign, and tells the architect once. A sign that is not the entry's
+removals' ids, the job and the sign. A repeated `flaky test` is a defect of code that the change
+does not reach, which the merger fixes in a separate pull request against the base; for a sign
+outside the repository, it tells the architect once. A sign that is not the entry's
 fault can come from the change itself, such as a hosted runner starved of CPU or memory by the
 change, so an entry again at every removal could spend a merge-group run at each one. Outside the
 queue, a job that failed outside the repository keeps its one more run.
@@ -922,9 +926,9 @@ other than `merge-window` that failed on the entry's own merge group, as a check
 status of that commit: the merger takes nothing out, reads the log of the job that decided each
 such check and acts by the cause, as above. A failure of the change itself sends the issue back,
 and one the base's newer code causes gets a merge of the base that adapts the change, the push of
-a new head taking the entry out in either case. A check that fails on the base too is fixed in the
-issue's own work, as above. For any other cause the merger takes nothing out, tells the
-architect once and watches on: where the
+a new head taking the entry out in either case. A check that fails on the base too is fixed in a
+separate pull request against the base, as above. For any other cause the merger takes nothing
+out, tells the architect once and watches on: where the
 queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a later passing group
 can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
 behind it again. A removal that GitHub makes later is handled as above. A failed `merge-window`

@@ -31,7 +31,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
    - A step that needs a whole suite at the pull request's head names the job of the pull request's run that runs it. For a suite that run holds back, the step names that suite's own commands for the targets that the change reaches, within the pod's limits, such as `bazel test` with the flags of its CI configuration: the merge group runs the suite.
-3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** A later version needs this step again only when it changes a task's steps or scope. When a finding repeats, diagnose why the earlier repair failed. Change the method or root-cause approach before another round. Do not submit the same approach again or use an attempt cap to end owed work.
+3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** Record its pass with `dispatch plan-approve` at the version that it approved. A later version needs this step again only when it changes a task's steps or scope. When a finding repeats, diagnose why the earlier repair failed. Change the method or root-cause approach before another round. Do not submit the same approach again or use an attempt cap to end owed work.
 4. **REQUIRED: complete** when step 3 approved a version. A plan waits on no merge of another pull request: write that need in the plan.
 
 After about three testing or review returns, agree one root-cause plan with the tester, reviewer and implementer on Envoy. The plan answers every finding. Write and review a new plan version only when its steps or scope change. Then finish together instead of repeating the same round.
@@ -48,5 +48,5 @@ After about three testing or review returns, agree one root-cause plan with the 
 | --- | --- | --- |
 | `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, in the form above. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Write `:::plan_task` blocks instead. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: step 3 approves the plan, and no person reviews it. |
 | `skill://legion-fast-feedback` | Before you design the tests (step 1). | |
-| `skill://legion-plan-review` | You finish a plan version (step 3). | |
+| `skill://legion-plan-review` | You finish a plan, or a later version that changes a task's steps or scope (step 3). | |
 | `skill://ce-doc-review` | `skill://legion-plan-review` runs it. | Run it in its non-interactive mode. |

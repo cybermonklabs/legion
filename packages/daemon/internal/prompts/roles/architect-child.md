@@ -6,7 +6,7 @@ This part follows the architect's part, for the architect of a child issue. Wher
 
 - **Requirements from above.** Name in your spec each requirement of the parent's approved spec that your part carries. The children together carry all and only their parent's requirements.
 - **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.
-- **Each change to what the work delivers goes up.** Send proposed changes to approved requirements or verification through the architect above you. Only the person's decision changes them. Send a later request as new work for a new issue, not an addition to this delivery. Your spec follows the approved decision.
+- **Each change to what the work delivers goes up.** Send proposed changes to approved requirements or verification through the architect above you. Only the person's decision changes a requirement or weakens a check. A person's later request that changes what your issue must deliver goes up the same way, as a changed requirement. It becomes a new issue only when it is work that a person must see or decide on its own. Your spec follows the approved decision.
 - **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Include only such questions from your own children. Send requests for the person to act there too.
 - **The root's spec at acceptance.** Your acceptance also reads the root's approved spec where it applies to your part.
 - **An early decision on children.** An open child stops your issue's own steps, and those steps can be at work already.
@@ -21,3 +21,7 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 3. **REQUIRED: submit your first spec and Verification document, and each version until the architect above you approves one, to the architect above you.** After that approval, submit a later version only when requirements, verification or scope change, as step 5 of the architect's part says. Its approving comment is your approval. An unchanged approved version needs no submission.
 4. **REQUIRED: send workers only changes that affect their work.** Tell affected workers of changed requirements, verification or assigned work. Send the durable decision's link and the change they must act on. Announce no unchanged version.
 5. **REQUIRED: follow the root's spec.** A new approved version of the root's spec can change your part. Then write the version of your spec that follows it, and send it up as step 3 says.
+
+## Working with Legion
+
+- **In `skill://brainstorming`,** never run `dispatch request-approval`. The architect above you approves your spec, not the person.

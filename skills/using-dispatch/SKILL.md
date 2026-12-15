@@ -51,7 +51,7 @@ Record each accepted request before work starts.
 For work on an issue, add or update its plan task.
 For a separate deliverable, use an issue.
 Use an ask only when a person's answer is needed.
-Record a later request that adds an outcome as new work on a new issue, not a new duty of the running delivery.
+A person's later request that changes what an issue must deliver is a changed requirement of that issue's spec; record it as a new issue only when it is work that a person must see or decide on its own.
 Attach architectural work to its components, the root issue first.
 Update a component's note front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.
 

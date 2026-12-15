@@ -1,6 +1,6 @@
 ---
 name: legion-plan-review
-description: "Use when a plan version is finished and must be reviewed before it is approved, registered or handed to the roles that build it."
+description: "Use when a plan is finished, or a later version changes a task's steps or scope, and must be reviewed before it is approved, registered or handed to the roles that build it."
 ---
 
 # Plan review
@@ -36,5 +36,5 @@ Find each fault of a finished plan that would derail the work. Use several fresh
    - A finding that the spec, the code or a recorded decision rules out gets your answer with that evidence. Write it in a comment on your task's block.
    - A finding that would cross a boundary of the Design goes to the architect as a question on your task. So does one that would change a goal, a requirement or a non-goal. Do not complete while it is open.
    - `ce-doc-review` may edit the copy. Treat each edit as a finding, and carry into the plan only the ones that you accept.
-4. **Review the changed version.** Give each lens that found something, and each `plan-reviewer` lens whose material changed, a new call. Give it the change since the last version it passed, or the whole plan where it passed none, with its earlier blockers. After the pass, review again only a version that changes a task's steps or scope. When a finding repeats after your repair, or `plan-reviewer` answers `No progress`, start no identical round. Find why the repair failed and change method at the cause: settle a disputed fact from its source, or redesign the task from the code that defines the behaviour. Send to the architect only a decision that step 3 gives it. No round count ends owed work.
+4. **Review the changed version.** Give each lens that found something, and each `plan-reviewer` lens whose material changed, a new call. Give it the change since the last version that a reader passed, or the whole plan where none passed, with its earlier blockers. After the pass, a version goes to review again only when it changes a task's steps or scope: then to both `plan-reviewer` calls and to each lens whose material it changes. When a finding repeats after your repair, or `plan-reviewer` answers `No progress`, start no identical round. Find why the repair failed and change method at the cause: settle a disputed fact from its source, or redesign the task from the code that defines the behaviour. When a reviewer keeps a blocker that you answered with evidence from its source, write the dispute, with both sides' evidence, as a comment on your task's block. The issue's architect decides it as a plan-authority question, and the next call gets that decision. Send the architect only such a dispute or a decision that step 3 gives it. No round count ends owed work.
 5. **Name the result.** The pass is both `plan-reviewer` answers `approved` for the current steps and scope, with no other finding left undecided. Name the version each verdict read in your completion.
