@@ -23,8 +23,9 @@ const LateCountUncountableLine = "workflow: a step's late count is dropped, its 
 
 // dropStaleLateCounts resolves each late count kept more than record.LateCountKept ago from the
 // final totals the store now holds (applyCommittedFinals): a count whose awaited launches all have
-// their final totals kept — one whose count transaction landed those totals but rolled back before
-// it wrote the record — is written onto its record (writeLateAnswers), not dropped, so the drop's
+// their final totals kept — those totals kept by each launch's own final write (writeFinal), after
+// the count's transaction gave up without writing the record — is written onto its record
+// (writeLateAnswers), not dropped, so the drop's
 // words stay true. A count still lacking a launch's final totals is dropped, with one
 // LateCountDroppedLine naming only the launches whose final totals are still missing, the step,
 // the agent and the bound; its record keeps saying it does not know its calls.
@@ -39,12 +40,12 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if len(missing) == 0 {
-			written, err := e.writeLateAnswers(ctx, tx, count, spans)
+			written, reason, err := e.writeLateAnswers(ctx, tx, count, spans)
 			if err != nil {
 				return err
 			}
 			if !written {
-				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, countFailureReason(spans))
+				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, reason)
 			}
 			continue
 		}
@@ -113,12 +114,13 @@ func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count reco
 	return spans, missing, nil
 }
 
-// writeLateAnswers writes count's answers where they can be counted and reports whether it wrote.
+// writeLateAnswers writes count's answers where they can be counted and reports whether it wrote,
+// and, where it did not, the reason countStep gives (what the dropped-count warning logs).
 // The caller has already dropped the late count in the same transaction.
-func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.LateCount, spans []launchSpan) (bool, error) {
-	setModel, answers := countStep(spans)
+func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.LateCount, spans []launchSpan) (bool, string, error) {
+	setModel, answers, reason := countStep(spans)
 	if answers == nil {
-		return false, nil
+		return false, reason, nil
 	}
 	write := count.Record
 	write.Answers = answers
@@ -126,10 +128,10 @@ func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.L
 		write.SetModel = &setModel
 	}
 	if err := e.enqueue(ctx, tx, count.Issue, write); err != nil {
-		return false, err
+		return false, "", err
 	}
 	e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "agent", count.Record.Agent)
-	return true, nil
+	return true, "", nil
 }
 
 // lateCountOf is the late count of the end of a run whose record is write and whose launches are
@@ -184,7 +186,7 @@ func keepingPointless(spans []launchSpan) bool {
 			probe[i].end = span.start
 		}
 	}
-	_, answers := countStep(probe)
+	_, answers, _ := countStep(probe)
 	return answers == nil
 }
 
@@ -237,44 +239,12 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 	if err := e.store.DropLateCount(ctx, tx, count.Record.ID); err != nil {
 		return err
 	}
-	written, err := e.writeLateAnswers(ctx, tx, count, spans)
+	written, reason, err := e.writeLateAnswers(ctx, tx, count, spans)
 	if err != nil {
 		return err
 	}
 	if !written {
-		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, countFailureReason(spans))
+		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, reason)
 	}
 	return nil
-}
-
-// countFailureReason explains why countStep could not count a run whose final totals are present.
-func countFailureReason(spans []launchSpan) string {
-	for _, span := range spans {
-		switch {
-		case span.start == nil:
-			return "start totals missing"
-		case span.end == nil:
-			return "end totals missing"
-		case span.end.Overflowed:
-			return "final totals overflowed"
-		case span.end.OutsideForm != span.start.OutsideForm:
-			return "outside-form calls changed"
-		}
-		before := make(map[string]uint64, len(span.start.Counts))
-		for _, count := range span.start.Counts {
-			before[count.Model] = count.Calls
-		}
-		for _, count := range span.end.Counts {
-			if count.Calls < before[count.Model] {
-				return "model call counts decreased"
-			}
-			delete(before, count.Model)
-		}
-		for _, calls := range before {
-			if calls > 0 {
-				return "model call counts decreased"
-			}
-		}
-	}
-	return "answer list is invalid"
 }

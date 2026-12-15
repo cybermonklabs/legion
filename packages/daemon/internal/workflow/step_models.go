@@ -432,11 +432,12 @@ func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token
 // overflowed. They are nil too where a count outside the form changed, or a count fell. They are
 // nil where they break a rule of a step record's answers (record.CheckAnswers): more than
 // steprecord.AnswersMax models remain, a name is outside the form of a step's agent text, or a
-// count is past the most an int64 holds.
-func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
+// count is past the most an int64 holds. The third result is empty when the answers are known, and
+// otherwise names why they are nil (the reason the dropped-count warning logs).
+func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	if len(spans) == 0 {
 		none := []record.ModelCalls{}
-		return "", &none
+		return "", &none, ""
 	}
 	setModel := spans[0].setModel
 	for _, span := range spans[1:] {
@@ -449,8 +450,15 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 	}
 	sums := map[string]uint64{}
 	for _, span := range spans {
-		if span.start == nil || span.end == nil || span.end.Overflowed || span.end.OutsideForm != span.start.OutsideForm {
-			return setModel, nil
+		switch {
+		case span.start == nil:
+			return setModel, nil, "start totals missing"
+		case span.end == nil:
+			return setModel, nil, "end totals missing"
+		case span.end.Overflowed:
+			return setModel, nil, "final totals overflowed"
+		case span.end.OutsideForm != span.start.OutsideForm:
+			return setModel, nil, "outside-form calls changed"
 		}
 		before := map[string]uint64{}
 		for _, count := range span.start.Counts {
@@ -459,7 +467,7 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 		for _, count := range span.end.Counts {
 			earlier := before[count.Model]
 			if count.Calls < earlier {
-				return setModel, nil
+				return setModel, nil, "model call counts decreased"
 			}
 			delete(before, count.Model)
 			if count.Calls > earlier {
@@ -468,7 +476,7 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 		}
 		for _, earlier := range before {
 			if earlier > 0 {
-				return setModel, nil
+				return setModel, nil, "model call counts decreased"
 			}
 		}
 	}
@@ -480,9 +488,9 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 		return cmp.Or(cmp.Compare(b.Calls, a.Calls), cmp.Compare(a.Model, b.Model))
 	})
 	if fault, _ := record.CheckAnswers(answers); fault != steprecord.AnswersHold {
-		return setModel, nil
+		return setModel, nil, "answer list is invalid"
 	}
-	return setModel, &answers
+	return setModel, &answers, ""
 }
 
 // writeCounts gives write, the end of a step's run whose start is start, what the run's
@@ -516,7 +524,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 		return nil
 	}
 	spans, used, awaits := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx), factPending(ctx))
-	setModel, answers := countStep(spans)
+	setModel, answers, _ := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel
 	}

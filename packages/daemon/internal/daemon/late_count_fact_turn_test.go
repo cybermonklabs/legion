@@ -34,8 +34,8 @@ import (
 // The mutation that makes it fail: drop the FactTurn call from countLateFinal (begin the
 // transaction straight away, as before the fix). Then every count begins its transaction, takes a
 // connection and waits on the held lock, so this many connections queue on the lock at once and
-// the peak below is the number of counts, not one — which is the pool exhaustion S4 names: a burst
-// of ended launches holds every connection behind one long fact.
+// the peak below is the number of counts, not one — which is the pool exhaustion this guards
+// against: a burst of ended launches holds every connection behind one long fact.
 func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -209,6 +209,10 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	if err := intake.SerializeFacts(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
+	var factPID int32
+	if err := fact.QueryRow(ctx, "select pg_backend_pid()").Scan(&factPID); err != nil {
+		t.Fatal(err)
+	}
 	if err := records.KeepLateCount(ctx, fact, count); err != nil {
 		t.Fatal(err)
 	}
@@ -224,11 +228,13 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 		close(done)
 	}()
 	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+		// The production count's backend queues on the advisory fact lock the ending transaction
+		// holds, so pg_blocking_pids names factPID for it (never a database-wide waiter count).
 		var waiting bool
-		err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting)
+		err := observer.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, factPID).Scan(&waiting)
 		return err == nil && waiting
 	}) {
-		t.Fatal("the production late count did not wait for the fact lock")
+		t.Fatal("the production late count did not wait on the fact lock the ending transaction holds")
 	}
 	if err := fact.Commit(ctx); err != nil {
 		t.Fatal(err)

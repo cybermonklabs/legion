@@ -1550,7 +1550,10 @@ const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
 // clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
-// is stamped with that clock's time. It answers the reads that gave totals.
+// is stamped with that clock's time. It answers the reads that gave totals (FactReads), and marks
+// in FactPendingFinals every launch whose final totals are still on the way: each write already
+// under way, each read the shim refused because its harness exited, and each gone launch the pump
+// passed. The step end awaits those marks.
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
@@ -1604,6 +1607,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		w.awaitKept(bounded, under, clock, started)
 		read.Wait()
 		var follow []keptWrite
+		pending = workflow.FactPendingFinals{}
+		for _, write := range under {
+			pending[write.key] = true
+		}
 		for _, launch := range launches {
 			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
@@ -1611,7 +1618,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				reason := totalsFailure(launch.err)
 				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
 				if finalsFollow(launch.err) {
-					follow = append(follow, sup.finals.expect(key))
+					if !pending[key] {
+						follow = append(follow, sup.finals.expect(key))
+					}
+					pending[key] = true
 				} else if reason == "no connection" {
 					gone = append(gone, launch.token)
 				}
@@ -1624,15 +1634,17 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
 			select {
 			case <-sup.streamPassed():
-				follow = append(follow, sup.finals.underWay(gone)...)
 			case <-bounded.Done():
 			}
-		}
-		if len(follow) > 0 {
-			pending = workflow.FactPendingFinals{}
-			for _, write := range follow {
+			for _, write := range sup.finals.underWay(gone) {
+				if !pending[write.key] {
+					follow = append(follow, write)
+				}
 				pending[write.key] = true
 			}
+		}
+		if len(pending) == 0 {
+			pending = nil
 		}
 		w.awaitKept(bounded, follow, clock, started)
 	}

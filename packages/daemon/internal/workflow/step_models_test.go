@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -112,7 +111,7 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 		{"a set model outside the form is none", []launchSpan{{setModel: "a b", start: fromZero, end: totalsOf("a b")}}, "", answered()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setModel, answers := countStep(tc.spans)
+			setModel, answers, _ := countStep(tc.spans)
 			if setModel != tc.setModel || !reflect.DeepEqual(answers, tc.answers) {
 				t.Fatalf("countStep = %q, %s; want %q, %s", setModel, shownAnswers(answers), tc.setModel, shownAnswers(tc.answers))
 			}
@@ -582,65 +581,6 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	}
 }
 
-// A final committed while an end holds the fact lock is counted after the end commits its row.
-func TestALateFinalWaitsForTheEndingFactsLock(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	count := lateCountFixture()
-	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	if err := intake.SerializeFacts(t.Context(), tx); err != nil {
-		t.Fatal(err)
-	}
-	if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-		t.Fatal(err)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
-	})
-	pid := make(chan int32, 1)
-	result := make(chan error, 1)
-	go func() {
-		result <- store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			var id int32
-			if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&id); err != nil {
-				return err
-			}
-			pid <- id
-			if err := intake.SerializeFacts(ctx, tx); err != nil {
-				return err
-			}
-			return engine.CountLateFinal(ctx, tx)
-		})
-	}()
-	id := testwait.Receive(t, "the late count's transaction", pid)
-	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
-		var waiting bool
-		err := pool.QueryRow(t.Context(), `select exists(select 1 from pg_locks where pid = $1 and locktype = 'advisory' and not granted)`, id).Scan(&waiting)
-		return err == nil && waiting
-	}) {
-		t.Fatal("the late count did not wait for the ending fact's advisory lock")
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit the ending fact: %v", err)
-	}
-	if err := testwait.Receive(t, "the late count after the end committed", result); err != nil {
-		t.Fatal(err)
-	}
-	writes := stepWrites(t, pool, count.Issue)
-	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
-	if len(writes) != 1 || !reflect.DeepEqual(writes[0].Answers, want) {
-		t.Fatalf("writes after the fact lock = %+v, want one write of %v", writes, want)
-	}
-}
-
 // When only one final was kept, the stale-drop line names only the launch still lacking totals.
 func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 	t.Parallel()
@@ -885,7 +825,7 @@ func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
 }
 
 // A failed count reports the condition that made its answers unknown.
-func TestCountFailureReasonNamesTheUncountableTotals(t *testing.T) {
+func TestCountStepNamesTheUncountableTotals(t *testing.T) {
 	t.Parallel()
 	start := totalsOf(modelA, calls(modelA, 2))
 	smaller := totalsOf(modelA, calls(modelA, 1))
@@ -906,11 +846,12 @@ func TestCountFailureReasonNamesTheUncountableTotals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spans := []launchSpan{tc.span}
-			if _, answers := countStep(spans); answers != nil {
+			_, answers, reason := countStep(spans)
+			if answers != nil {
 				t.Fatalf("countStep returned %v, want unknown answers", answers)
 			}
-			if got := countFailureReason(spans); got != tc.want {
-				t.Fatalf("countFailureReason = %q, want %q", got, tc.want)
+			if reason != tc.want {
+				t.Fatalf("countStep reason = %q, want %q", reason, tc.want)
 			}
 		})
 	}

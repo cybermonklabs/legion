@@ -28,4 +28,3 @@ create table step_late_counts (
   kept_at timestamptz not null default now()
 );
 create index step_late_counts_project on step_late_counts (project);
-create index step_late_counts_agent on step_late_counts (agent);

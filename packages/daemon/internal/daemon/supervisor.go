@@ -624,8 +624,8 @@ func (s *supervision) countLateFinal(key record.LaunchKey) {
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
 	defer cancel()
 	notCounted := func(err error) {
-		s.log.Warn("worker stream: the steps that awaited a launch's final totals were not counted, so they do not know their calls",
-			"claim", string(key.Claim), "generation", key.Generation, "error", err)
+		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
+			"trigger_claim", string(key.Claim), "trigger_generation", key.Generation, "error", err)
 	}
 	turn, err := s.supervisor.store.Pool().FactTurn(ctx)
 	if err != nil {

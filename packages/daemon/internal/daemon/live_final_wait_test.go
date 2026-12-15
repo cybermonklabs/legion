@@ -79,6 +79,60 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("the live launch with a held final was not marked pending: %+v", got.pending)
 		}
 	})
+	// The connection is already gone and its final write began before the read. The pass mark
+	// cannot answer before the held write exhausts the bound, but that begun write still proves
+	// that the harness exited.
+	t.Run("a gone launch with a write begun before the read is marked at the bound", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		walk.sup.streamPassed = func() <-chan struct{} { return make(chan struct{}) }
+		end := walk.sup.finals.begin(liveFinalLaunch)
+		t.Cleanup(end)
+		done := make(chan workflow.FactPendingFinals, 1)
+		go func() {
+			_, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+			done <- pending
+		}()
+		testwait.Receive(t, "the wait for the held final", walk.waits())
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the bound ran %d timers, want one", fired)
+		}
+		pending := testwait.Receive(t, "the fact after its bound ended", done)
+		if !pending[liveFinalLaunch] {
+			t.Fatalf("the gone launch with a begun final was not marked pending: %+v", pending)
+		}
+	})
+	// A connected launch answers its live read, but its final write began before the read and is
+	// still under way at the bound. The fact keeps the live totals and marks the launch too, since
+	// the begun write proves a final frame is on the way.
+	t.Run("a connected launch whose final write began before the read is marked too", func(t *testing.T) {
+		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
+			return runtime.LaunchTotals{Generation: 2}, nil
+		})
+		end := walk.sup.finals.begin(liveFinalLaunch)
+		t.Cleanup(end)
+		type result struct {
+			reads   workflow.FactReads
+			pending workflow.FactPendingFinals
+		}
+		done := make(chan result, 1)
+		go func() {
+			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+			done <- result{reads, pending}
+		}()
+		testwait.Receive(t, "the wait for the launch's begun final", walk.waits())
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the bound ran %d timers, want one", fired)
+		}
+		got := testwait.Receive(t, "the fact after its bound ended", done)
+		if _, _, ok := readOf(got.reads, totalsPlanner); !ok {
+			t.Fatalf("the live read gave no totals: %+v", got.reads)
+		}
+		if !got.pending[liveFinalLaunch] {
+			t.Fatalf("the connected launch's begun final was not marked pending: %+v", got.pending)
+		}
+	})
 	// A launch with no connection waits for the final totals the stream read, once the pump has
 	// taken its frames. That launch is marked too.
 	t.Run("a launch with no connection the pump passed is marked", func(t *testing.T) {
