@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Taking the `legion` label off a root whose run started now stops its work as a move to `backlog` does: the daemon saves the work of its workspace to origin, stops its agents with their sessions kept, deletes its pod and gives its admission slot back. The root keeps its generation, phase and the status Dispatch shows. Putting the label back brings it back as a `todo` brings back a root in `backlog`, on a slot, with the worker of its phase resumed on its session; a `todo` while the label is off brings nothing back. A label taken off while the daemon was down pauses the root at the boot. Before, the root ran on, kept its slot and saved nothing. A child runs under its tree with or without the label, so its label still changes nothing.
+time: 2026-12-15T17:28:17Z
+custom:
+    Issue: INFRA-3570

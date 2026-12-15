@@ -538,6 +538,7 @@ go_test(
         "kept_notice_controller_test.go",
         "kept_relay_version_test.go",
         "kubernetes_test.go",
+        "label_pause_test.go",
         "late_completion_live_test.go",
         "late_person_handover_prepare_test.go",
         "launch_profile_runs_test.go",

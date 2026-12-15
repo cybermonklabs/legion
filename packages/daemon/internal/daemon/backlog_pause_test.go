@@ -192,12 +192,16 @@ func (r *backlogShimSaver) workspaceWork(issue string, heads []string, save bool
 	}
 }
 
-func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime) (*backlogShimSaver, fixturegit.Runner, string, string) {
+// backlogWorkOnRealShim is a role's real shim of issue over a workspace on the issue's branch that
+// holds a commit origin does not hold and an uncommitted edit, and the runtime over pods that sends
+// that shim each save and read of the workspace. It answers the origin's runner and path and the
+// unpushed commit.
+func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime, issue string) (*backlogShimSaver, fixturegit.Runner, string, string) {
 	t.Helper()
 	testbin.RequireJJFilters(t)
 	root := t.TempDir()
 	home, remote, seed := filepath.Join(root, "home"), filepath.Join(root, "origin.git"), filepath.Join(root, "seed")
-	clone, work := filepath.Join(root, "clone"), filepath.Join(root, "legion-2")
+	clone, work := filepath.Join(root, "clone"), filepath.Join(root, strings.ToLower(issue))
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -211,12 +215,12 @@ func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime) (*backlogShimSa
 	run.Run(seed, "git", "add", "-A")
 	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
 	run.Run(seed, "git", "remote", "add", "origin", remote)
-	run.Run(seed, "git", "push", "--quiet", "origin", "main", "main:refs/heads/legion/"+doorChild)
+	run.Run(seed, "git", "push", "--quiet", "origin", "main", "main:refs/heads/legion/"+issue)
 	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
 	run.Run(clone, append([]string{jj}, fixturegit.JJInit(clone, true)[1:]...)...)
 	run.Run(clone, jj, "config", "set", "-R", clone, "--repo", "git.abandon-unreachable-commits", "false")
-	run.Run(clone, jj, "bookmark", "track", "-R", clone, "main@origin", "legion/"+doorChild+"@origin")
-	run.Run(clone, jj, "workspace", "add", "-R", clone, "--name", filepath.Base(work), "-r", "legion/"+doorChild, work)
+	run.Run(clone, jj, "bookmark", "track", "-R", clone, "main@origin", "legion/"+issue+"@origin")
+	run.Run(clone, jj, "workspace", "add", "-R", clone, "--name", filepath.Base(work), "-r", "legion/"+issue, work)
 	if err := os.WriteFile(filepath.Join(work, "committed.txt"), []byte("committed work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +245,7 @@ func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime) (*backlogShimSa
 		defer close(done)
 		_, _ = workershim.Run(ctx, workershim.Config{Network: "unix", Address: path, BootToken: "backlog-test",
 			Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
-			Env:  append(fixtureenv.Isolated(home), "LEGION_WORKSPACE="+work, "LEGION_ISSUE="+doorChild), Log: io.Discard})
+			Env:  append(fixtureenv.Isolated(home), "LEGION_WORKSPACE="+work, "LEGION_ISSUE="+issue), Log: io.Discard})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
@@ -277,7 +281,7 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	pods := &podEndingRuntime{Runtime: rig.rt}
-	saver, run, remote, unpushed := backlogWorkOnRealShim(t, pods)
+	saver, run, remote, unpushed := backlogWorkOnRealShim(t, pods, doorChild)
 	rig.sup.deps.Runtime = saver
 	before, architect := startedChild(t, rig)
 	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")

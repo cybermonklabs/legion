@@ -110,6 +110,7 @@ go_test(
         "issue_moved_test.go",
         "kept_approval_document_test.go",
         "kept_changes_request_test.go",
+        "label_pause_test.go",
         "label_test.go",
         "late_settlement_carry_test.go",
         "line_order_test.go",

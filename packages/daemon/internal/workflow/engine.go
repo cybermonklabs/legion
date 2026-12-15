@@ -711,6 +711,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
+	// The legion label taken off a root or put back on it moves the root's work whatever its status
+	// does (labelMove), so it is taken here, past the sequence fence and before the status fence,
+	// as the links below are.
+	labelled, err := e.labelMove(ctx, tx, issue, fact)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	// The issue's links to pull requests are Dispatch's, and an event newer than the record's names
 	// them whole wherever it names them at all (intake.DispatchIssue.LinksKnown), whatever its
 	// status does, so they are taken here, past the sequence fence and before the status fence: an
@@ -728,6 +735,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
 			return intake.Result{}, err
 		}
+	}
+	if labelled {
+		return intake.Result{}, nil
 	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
@@ -780,7 +790,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
 	if fact.Status == "todo" && issue.Backlog != nil {
-		return intake.Result{}, e.returnFromBacklog(ctx, tx, *issue)
+		return intake.Result{}, e.returnFromBacklog(ctx, tx, *issue, fact.HandedOver)
 	}
 	// A todo written on a held root whose tree does not linger releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not

@@ -248,9 +248,11 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 }
 
 // Taking the label off a waiting root drops it from the line, as moving it out of todo does, and
-// putting the label back queues it again. Taking it off a root already running changes nothing: the
-// label hands work to Legion, and taking it off gives back no slot of a tree it is running.
-func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing.T) {
+// putting the label back queues it again. Admission takes no slot of a running root whose label
+// came off: the engine pauses that root as a move to backlog does, and its slot comes back once the
+// pause has saved its work and its pod is gone (the daemon's
+// TestTakingTheLabelOffARunningRootPausesItAsAMoveToBacklogDoes).
+func TestTakingTheLabelOffAWaitingRootDequeuesItAndAdmissionTakesNoRunningRootsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))

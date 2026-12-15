@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // BacklogStatus is the Dispatch status that pauses an issue (R36): an issue in the workflow moved
@@ -49,9 +51,17 @@ func (i Issue) StoppedForBacklog() bool {
 
 // ReturnsFromBacklog is whether a todo brought a saved pause back into the workflow: the issue
 // stands in the line (Waiting, LineReturnedFromBacklog), and its promotion starts its claims where
-// they stopped, at once on the slot it still holds, or on the slot admission gives it.
+// they stopped, at once on the slot it still holds, or on the slot admission gives it. A root
+// whose legion label is off (LabelOff) comes back only once the label is back on it.
 func (i Issue) ReturnsFromBacklog() bool {
-	return i.StoppedForBacklog() && InWorkflow(i)
+	return i.StoppedForBacklog() && InWorkflow(i) && !i.LabelOff()
+}
+
+// LabelOff is whether issue is a root whose legion label is off (HandedOver): nothing hands it to
+// Legion, so the daemon runs nothing of it, and taking the label off a root whose run started
+// pauses it as a move to backlog does (workflow's labelMove).
+func (i Issue) LabelOff() bool {
+	return claim.IsTreeRoot(i.Key, i.Tree) && !i.HandedOver
 }
 
 func backlogPauseOf(at, savedAt, releasedAt *time.Time, failure string, heads []string) *BacklogPause {

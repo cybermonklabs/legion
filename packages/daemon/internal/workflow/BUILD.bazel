@@ -37,6 +37,7 @@ go_library(
         "hold_began.go",
         "hooks.go",
         "idle.go",
+        "label.go",
         "line.go",
         "linger.go",
         "links.go",

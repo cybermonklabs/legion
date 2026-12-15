@@ -1796,7 +1796,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	if summary.Status != stored.Status && stored.Behind(summary.Seq) {
+	if (summary.Status != stored.Status || workflow.LabelMoves(*stored, summary)) && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
 		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
 		// so it runs through the engine's own transition table first — leave/beginLinger out of
@@ -1813,9 +1813,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// echoed back by a boot listing taken before the daemon's own reassert landed — is level,
 		// not a change to apply: status stays what recordObservation below already knows, an
 		// admitted root's or a live tree's own state, not the record it briefly showed on
-		// Dispatch. Re-read afterward: the engine's own write (phase, hold, linger) must not be
-		// clobbered by recordObservation writing back the stale copy this call fetched before the
-		// engine ran.
+		// Dispatch. A snapshot that takes the legion label off a root or puts it back is such a
+		// change too, whatever its status (workflow.LabelMoves): the engine pauses the root or
+		// brings it back as the label's event would. Re-read afterward: the engine's own write
+		// (phase, hold, linger) must not be clobbered by recordObservation writing back the stale
+		// copy this call fetched before the engine ran.
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
 		}

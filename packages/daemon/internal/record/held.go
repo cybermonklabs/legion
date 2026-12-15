@@ -349,7 +349,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 		return HeldTreeClosed, []string{issue.Tree}
 	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
 		return HeldTreeParked, []string{issue.Tree}
-	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
+	case issue.LabelOff():
 		return HeldLabelOff, nil
 	}
 	if ancestry := liveAncestry(issue, facts.Live); len(ancestry) > 0 {

@@ -1139,8 +1139,9 @@ func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime
 			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, and its launcher could not read its workspace: %w", issue.Key, err)
 		}
 		if work.Changed || work.Count > 0 {
-			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, so no shim can push the work its workspace holds (%s); push it, or move %s to todo so its roles run, then to backlog again",
-				issue.Key, declineReason(work), issue.Key)
+			_, back := workflow.PauseWords(issue)
+			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, so no shim can push the work its workspace holds (%s); push it, or %s so its roles run, then pause it again",
+				issue.Key, declineReason(work), back)
 		}
 		return runtime.SavedWork{PodUID: work.PodUID}, nil
 	}
