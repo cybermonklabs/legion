@@ -600,11 +600,13 @@ type admissionSight struct {
 
 // refuseLost reads what person sees again once an access change has been heard since sight was
 // read, and answers a person who no longer sees room 404, as a room nobody holds (refuseUnseen);
-// with no change heard it reads nothing. A change heard while that read ran may postdate the
-// snapshot it read, so it reads again until a read spans no change. Every answer the admission
-// gives after its first read of sight asks it first, from after the last read or wait that answer
-// depends on, since any answer but that 404 tells a document from a room nobody holds, and so does
-// the hand-over to ygo.
+// with no change heard it reads nothing. An open viewer sees every row while no project is
+// private, so for one it first asks the private watch, one read shared by every ask made after the
+// same announcement, and while no project is private reads nothing more. A change heard while a
+// read ran may postdate the snapshot it read, so it reads again until a read spans no change. Every
+// answer the admission gives after its first read of sight asks it first, from after the last read
+// or wait that answer depends on, since any answer but that 404 tells a document from a room nobody
+// holds, and so does the hand-over to ygo.
 func (s *Service) refuseLost(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
 	for {
 		changes := s.accessChanges.Load()
@@ -612,6 +614,18 @@ func (s *Service) refuseLost(w http.ResponseWriter, r *http.Request, person, roo
 			return false
 		}
 		sight.changes = changes
+		if sight.open {
+			private, err := s.privateWatch.AnyPrivate(r.Context())
+			if err != nil {
+				s.log().Warn("dispatch: refuse a document socket: read whether any project is private", "room", room, "error", err)
+				http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+				return true
+			}
+			if !private {
+				sight.seesEveryRow = true
+				continue
+			}
+		}
 		if s.refuseUnseen(w, r, person, room, sight) {
 			return true
 		}

@@ -93,11 +93,11 @@ type socketEnd struct {
 	parts [][]byte
 	// judging counts the access judgments asked of the socket and not answered yet (hold,
 	// release). While one is, a frame other than a close waits (awaitJudgments), so no document
-	// data overtakes a judgment that may close the socket; judged wakes it, and so does closed,
-	// set once ygo has closed the connection, where a frame waiting would hold up ygo's teardown.
+	// data overtakes a judgment that may close the socket; judged wakes it. stopped is set once the
+	// connection is ending (stop), which wakes such a frame too, and drops it.
 	judging int
 	judged  sync.Cond
-	closed  bool
+	stopped bool
 	// onHold, set by a test, runs as a frame begins to wait for a judgment.
 	onHold func()
 }
@@ -135,10 +135,22 @@ func (e *socketEnd) wake() {
 	e.judged.Broadcast()
 }
 
-// awaitJudgments waits while a judgment is unanswered and the socket has neither ended nor been
-// closed; e.mu is held.
+// stop marks the connection as ending - the page's side of it ended (a read failed, or the page
+// sent its close, awarenessLimitConn) or ygo closed it (socketEndConn.Close) - and wakes a frame
+// waiting on a judgment, which is then dropped, as is every frame but a close after it. ygo's
+// teardown waits for its writer before it closes the connection, so a frame that went on waiting
+// for a judgment whose read has stalled would hold the socket's handler for as long as that read.
+func (e *socketEnd) stop() {
+	e.mu.Lock()
+	e.stopped = true
+	e.mu.Unlock()
+	e.judged.Broadcast()
+}
+
+// awaitJudgments waits while a judgment is unanswered and the socket has neither ended nor
+// stopped; e.mu is held.
 func (e *socketEnd) awaitJudgments() {
-	for held := false; e.judging > 0 && !e.closed; {
+	for held := false; e.judging > 0 && !e.stopped; {
 		e.noteEnd()
 		if e.ended {
 			return
@@ -241,9 +253,9 @@ func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
 }
 
 // admits decides the frame whose header begins with first: every frame before the end, and after
-// it a close frame alone.
+// it, or once the connection is ending (stop), a close frame alone.
 func (e *socketEnd) admits(first byte) bool {
-	return !e.ended || first&0x0f == gws.CloseMessage
+	return !e.ended && !e.stopped || first&0x0f == gws.CloseMessage
 }
 
 // socketEndConn is a document socket's connection under ygo's writes: each write puts on the
@@ -271,12 +283,9 @@ func (c *socketEndConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Close wakes a frame waiting on a judgment (awaitJudgments) before it closes the connection, so
-// ygo's teardown waits on no judgment.
+// Close stops the end (stop) before it closes the connection, so ygo's teardown waits on no
+// judgment.
 func (c *socketEndConn) Close() error {
-	c.end.mu.Lock()
-	c.end.closed = true
-	c.end.mu.Unlock()
-	c.end.judged.Broadcast()
+	c.end.stop()
 	return c.Conn.Close()
 }

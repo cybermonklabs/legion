@@ -415,6 +415,107 @@ func hideAsRoomLoads(t *testing.T, database *store.Store, service *Service, gate
 	return hid
 }
 
+// An announcement heard while ygo loads the room, with no project private, costs the socket of a
+// full member no read of what that person sees: the judgment at ygo's first answer (refuseLost)
+// and the recheck the announcement asks (stillReads) each take the private watch's one read for
+// that announcement, and the socket is admitted. The announcement is made at the start of the
+// load's read of the document's retired clients (storetest.StatementGate), armed in the
+// admission's hook just before the socket is held (afterSocketAdmitted).
+func TestAnAnnouncementDuringTheRoomLoadWhileNoProjectIsPrivateResolvesNobody(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	recorder := &storetest.StatementRecorder{}
+	hidden := createDocuments(t, database, 1)[0]
+	traced := storetest.TracedStore(t, database, multitracer.New(gate, recorder))
+	watch := access.NewPrivateWatch(traced.Pool)
+	service, server := newSightService(t, traced, watch)
+	rechecked := make(chan string, 8)
+	service.afterAccessRecheck = func(room string) { rechecked <- room }
+	var from atomic.Int64
+	var announced atomic.Bool
+	service.afterSocketAdmitted = func(room string) {
+		if room != hidden {
+			return
+		}
+		gate.Arm(func(data pgx.TraceQueryStartData) bool {
+			return strings.Contains(data.SQL, "select client from doc_retired_clients where artifact_id = $1") &&
+				len(data.Args) == 1 && data.Args[0] == hidden
+		}, func(context.Context, *pgx.Conn) {
+			from.Store(int64(len(recorder.Statements())))
+			announced.Store(true)
+			watch.Moved()
+			service.AccessChanged()
+		})
+	}
+
+	admitSocketAs(t, server.URL, hidden, outsider, "the outsider's socket whose room load an announcement overtook")
+	if !announced.Load() {
+		t.Fatal("the room's load never read the document's retired clients, so no announcement came during it and nothing here is tested")
+	}
+	testwait.Receive(t, "the outsider's socket's recheck of the announcement", rechecked)
+	resolve := access.Marker + "VisibleProjectsSQL */"
+	if resolved := countHolding(recorder.Statements()[from.Load():], resolve); resolved != 0 {
+		t.Fatalf("an announcement during the room's load, with no project private, resolved what a full member sees %d times, want none", resolved)
+	}
+}
+
+// A page that leaves while an access judgment asked of its socket waits on a stalled read does not
+// hold the socket's handler: the read side's end stops the socket's end (socketEnd.stop), which
+// drops the frame ygo's writer was holding for the judgment, so ygo's teardown, which waits for
+// that writer, ends, and the handler returns while the judgment's read is still held. The read is
+// held at its start (storetest.StatementGate) until the test lets it go or its context ends, as a
+// stalled statement ends at its context's cancel.
+func TestAPageThatLeavesIsNotHeldByAPendingAccessJudgment(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	hidden := createDocuments(t, database, 1)[0]
+	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
+	held := make(chan struct{}, 8)
+	service.afterFrameHeld = func(room string) {
+		if room == hidden {
+			select {
+			case held <- struct{}{}:
+			default:
+			}
+		}
+	}
+	returned := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		service.ServeHTTP(w, r)
+		close(returned)
+	}))
+	testcleanup.Add(t, server.Close)
+	connection := admitSocketAs(t, server.URL, hidden, outsider, "the outsider's socket while no project is private")
+	requireRoomServes(t, connection, hidden, "the outsider's socket before the access change")
+
+	if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+		t.Fatalf("make the document's project private: %v", err)
+	}
+	stopped, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	testcleanup.Add(t, func() { released.Do(func() { close(release) }) })
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL */")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		close(stopped)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	service.AccessChanged()
+	testwait.Receive(t, "the recheck's read of what the outsider sees, held at its start", stopped)
+	sendSyncStep1(t, connection, hidden)
+	testwait.Receive(t, "the room's answer to the page's request, held for the judgment", held)
+
+	_ = connection.Close()
+	testwait.Receive(t, "the socket's handler returning while the judgment's read is still held", returned)
+}
+
 // socketEvent is what a test's reader of a document socket meets: a frame the server let out (held
 // false), a frame held by the socket's end for an access judgment (held true, from the service's
 // hook), or the socket's end (err).
