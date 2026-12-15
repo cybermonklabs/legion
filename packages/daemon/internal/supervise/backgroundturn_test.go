@@ -114,7 +114,7 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			if got := h.claim().ServingRun(); got != 7 {
 				t.Fatalf("during the task's turn the claim serves run %d, want the task's 7", got)
 			}
-			if got := h.claim().ServingEntry(); got != 1 {
+			if got := h.claim().ServingEntry(""); got != 1 {
 				t.Fatalf("during the task's turn the claim serves entry %d, want the task's 1", got)
 			}
 			delivery := h.pending().ID

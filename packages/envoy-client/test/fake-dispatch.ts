@@ -11,7 +11,7 @@
 //
 //   * `fakeLatestHandoff` — the one call `findHandoffReport` makes of Dispatch.
 //
-// `LatestHandoff` lives in a package that depends on this one, so the shape it needs is declared
+// `LatestOwnHandoff` lives in a package that depends on this one, so the shape it needs is declared
 // here structurally rather than imported back.
 import type { ServerWebSocket } from "bun";
 
@@ -241,8 +241,12 @@ export interface FakeHandoffRecord {
   readonly body: string;
 }
 
-/** The newest handoff record of an issue's phase, as pi-shared's `LatestHandoff` reads it. */
-export type FakeLatestHandoff = (issue: string, word: string) => Promise<FakeHandoffRecord>;
+/** The newest handoff record of an issue's phase that the pane's session wrote, or `undefined`
+ * where it wrote none, as pi-shared's `LatestOwnHandoff` reads it. */
+export type FakeLatestHandoff = (
+  issue: string,
+  word: string
+) => Promise<FakeHandoffRecord | undefined>;
 
 /** A Dispatch answering one thing for every phase's newest record, and every read it was asked. */
 export interface FakeHandoffDispatch {
@@ -253,7 +257,9 @@ export interface FakeHandoffDispatch {
 }
 
 /** A Dispatch answering `answer` for every phase's newest record, recording each read. */
-export function fakeLatestHandoff(answer: () => Promise<FakeHandoffRecord>): FakeHandoffDispatch {
+export function fakeLatestHandoff(
+  answer: () => Promise<FakeHandoffRecord | undefined>
+): FakeHandoffDispatch {
   const reads: string[] = [];
   return {
     latestHandoff: async (issue, word) => {

@@ -28,7 +28,7 @@ func newTurnReportHold(t *testing.T) *turnReportHold {
 	r.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return r.bot, nil }
 	turnEnd := r.clock.Now()
 	r.retryAt = turnEnd.Add(reportGrace)
-	r.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	r.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		switch {
 		case r.running:
 			return AdoptionBackgroundHold{Holder: testToken, HolderGeneration: 1, Kinds: []string{"async-job"}, Since: turnEnd}, nil

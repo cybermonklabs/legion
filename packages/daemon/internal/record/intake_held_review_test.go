@@ -31,7 +31,7 @@ func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *test
 	message := failingMessage("LEGION", 100)
 	var failureID, reviewID int64
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issueFixture("LEGION-1")))
+		must(t, writeIssue(ctx, tx, NewStore(), issueFixture("LEGION-1")))
 		must(t, NewStore().PutPullRequest(ctx, tx, PullRequest{Issue: "LEGION-1", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-1",
 			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
 		must(t, KeepPullRequestFact(ctx, tx, KeptPullRequestFact{Project: "LEGION", Repo: "sjawhar/legion", Number: 42, Kind: "review", Source: "github",

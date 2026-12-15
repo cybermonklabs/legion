@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  At the `20261214162916 open-steps-task-required` contract entry, an architect's `sign_off` (`POST /legion/v1/signoff`) or `request_backward_move` (`POST /legion/v1/phase/backward`) that names no `task` is refused `409 TASK_REQUIRED`, naming the tasks, where steps of two or more tasks of the issue are running, and records nothing.
+  Before, the route took the issue's latest open run as the run the request is of, which could be the run of a task other than the one the act moves, so the fence under the fact lock held that other task's run.
+time: 2026-12-14T16:29:16Z
+custom:
+    Issue: pr6145
