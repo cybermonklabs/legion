@@ -104,10 +104,10 @@ go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directo
 the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
 build job of release-envoy-infra.yaml).
 
-A job restores a family only where its own host go reads one: a run step's go build, run, test or
-vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
-such as daemon_test's builds of the Envoy binaries or a go vet target. Bazel compiles a job's own
-Go tests with its own Go SDK and reads no family. Two jobs restore none. plugin-pack's tests run
+A job restores a family only where its own host go reads one: a run step's go build, run, test or vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), such as a daemon test's host-built `legion` command or a go vet target.
+Bazel compiles a job's own Go tests with its own Go SDK and reads no family.
+Two jobs restore none.
+plugin-pack's tests run
 Oh My Pi, `bun pm pack` and tar; its host go runs `go env` and bazel-test's
 `go tool test2json`, which reads no module and builds the standard library's cmd/test2json into
 an empty build cache in each run, so the job pays for that build rather than for a restore of
@@ -202,8 +202,9 @@ The fill's x86_64 leg builds the test binary of every package (`go test -c -o /d
 and the race build of five packages, whose objects are cache entries of their own. Those five are
 four packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
 internal/sessionproxy and internal/shimwire) and the package of the
-`daemon-go/race-daemon` unit (internal/daemon); the units' other targets (admit's operation tests
-and internal/rolefile in the first, cmd/legion in the second) are not in it. Those units are Bazel runs under `--config=race`,
+`daemon-go/race-daemon` unit (internal/daemon).
+The first unit's other targets (admit's operation tests, internal/rolefile and internal/testbuild) and the second's (cmd/legion) are not in it.
+Those units are Bazel runs under `--config=race`,
 whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
 `legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the

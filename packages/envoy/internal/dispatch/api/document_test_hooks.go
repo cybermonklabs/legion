@@ -11,8 +11,10 @@ import (
 )
 
 // The document test hooks: mounted by routes() only when Deps.TestHooksEnabled is set, so the
-// multiprocess suite (cmd/dispatch) can read and steer one process's rooms. Each answers 404
-// TEST_HOOKS_OFF when the document service carries no test hooks (docs.Deps.TestHooks).
+// multiprocess suite (cmd/dispatch) can read and steer one process's rooms, and the task progress
+// rollout rows (cmd/dispatch's twobuild_task_progress_test.go) one process's task progress worker.
+// Each answers 404 TEST_HOOKS_OFF when the document service carries no test hooks
+// (docs.Deps.TestHooks).
 
 // documentTestHooks is the document service's test hook surface (docs.Service). It is reached by
 // assertion rather than through docs.API, so the API every handler and test double implements
@@ -25,6 +27,9 @@ type documentTestHooks interface {
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
+	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -51,9 +56,9 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
-	case errors.Is(err, docs.ErrLiveWritePauseArmed):
+	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrTaskProgressPauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
-	case errors.Is(err, docs.ErrLiveWritePauseNotArmed):
+	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
 		writeError(w, r, apicode.TestHookFailed, err.Error())
@@ -208,4 +213,56 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
+}
+
+// readTaskProgressWorker answers what this process's task progress worker has done since the
+// service started (docs.Service.ReadTaskProgressWorker): {"boot_done": bool, "pause":
+// "running"|"pausing"|"paused", "rounds": n, "last_round": {"number": n, "cause":
+// "boot"|"maintenance", "drift_left": bool} or null, "maintenance": "<Go duration>"}.
+func (s *server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	state, err := hooks.ReadTaskProgressWorker()
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
+}
+
+// pauseTaskProgressWorker asks this process's task progress worker to pause and answers its state
+// once the worker holds at rest under the pause: after the round it ran as the pause was asked
+// has ended, with no transaction and no owner lock of its own open
+// (docs.Service.PauseTaskProgressWorker). It waits for that as long as the request lasts, and a
+// request that ends first withdraws the pause. 409 PAUSE_ARMED where a pause is asked or held
+// already; 404 PAUSE_NOT_ARMED where a resume withdrew this one first.
+func (s *server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	state, err := hooks.PauseTaskProgressWorker(r.Context())
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
+}
+
+// resumeTaskProgressWorker ends the pause of this process's task progress worker and answers its
+// state (docs.Service.ResumeTaskProgressWorker): a held worker goes back to its wait for its tick,
+// and runs no round on the resume's account. 404 PAUSE_NOT_ARMED where no pause is asked or held.
+func (s *server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	state, err := hooks.ResumeTaskProgressWorker()
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
 }
