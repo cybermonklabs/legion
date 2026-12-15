@@ -162,8 +162,12 @@ func TestAKnownSessionWatchCreatedWithNoDeadlineWaitsTheServeWaitForItsAnswer(t 
 	release := func() { once.Do(thaw) }
 	t.Cleanup(release)
 	created := make(chan watchAnswer, 1)
+	// The watch's context names no deadline, the row's subject; the test cancels it at its end, so
+	// the watcher it made ends with the test.
+	watchCtx, cancelWatch := context.WithCancel(context.Background())
+	t.Cleanup(cancelWatch)
 	go func() {
-		watcher, err := known.watch().KV().WatchKeys(context.Background(), ">")
+		watcher, err := known.watch().KV().WatchKeys(watchCtx, ">")
 		created <- watchAnswer{watcher: watcher, err: err}
 	}()
 	testwait.Until(t, "the server to make the consumer whose create's answer it holds", func() (int, bool) {
