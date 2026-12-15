@@ -1,8 +1,8 @@
-name: scratch boot compare
-# Scratch measurement for INFRA-6469 (#9627): does the OpenAPI emitter change slow Dispatch's
-# boot? Each job runs the two tests that failed in envoy-go leg 3 of run 49612850940, alone, five
-# times, at one commit: 8a83649a, the main commit #9627's merge brought in, and 527ea053, that
-# merge. The steps are ci-job-envoy-go.yaml's, cut to what these tests need.
+name: scratch boot interleaved
+# The boot comparison of scratch-boot-compare.yaml, with the runner confound removed: one job, one
+# runner, one Postgres service, which checks out main 8a83649a and the merge 527ea053 in turn,
+# five rounds, and runs the same two tests each time. Each round's subtest seconds are the
+# comparison; the package's compile time is not.
 # A push to its own branch runs it; this file is never meant to reach main.
 on:
   push:
@@ -17,17 +17,8 @@ env:
 
 jobs:
   boot:
-    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: base-8a83649a
-            sha: 8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a
-          - name: head-527ea053
-            sha: 527ea053b38c0b2db147a45f015bd170493a3ef4
     services:
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
@@ -47,10 +38,12 @@ jobs:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      BASE: 8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a
+      HEAD_SHA: 527ea053b38c0b2db147a45f015bd170493a3ef4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -66,19 +59,16 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Say which commit this job runs
-        run: git log --oneline -1
-      - name: Run the two boot tests alone, five times
-        working-directory: packages/envoy
+      - name: Five rounds of base then head, on this runner
         run: |
           set -euo pipefail
-          go test ./cmd/dispatch/ -count=5 -v -timeout=40m \
-            -run '^(TestDispatchBootFillsIssueSessionsBeforeItStartsAReader|TestTheServerFillsTheCoverageCountsAfterItListens)$' \
-            2>&1 | tee "$RUNNER_TEMP/boot.log"
-      - name: The seconds each run took, and each boot the log timed
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          grep -E '^(=== RUN|--- (PASS|FAIL)|    --- (PASS|FAIL))' "$RUNNER_TEMP/boot.log" | grep -E '(PASS|FAIL)' || true
-          echo "--- lines naming a boot wait or a listen"
-          grep -nE 'dispatch: listening|waited for Dispatch|gave up waiting for Dispatch' "$RUNNER_TEMP/boot.log" | head -40 || true
+          tests='^(TestDispatchBootFillsIssueSessionsBeforeItStartsAReader|TestTheServerFillsTheCoverageCountsAfterItListens)$'
+          for round in 1 2 3 4 5; do
+            for side in BASE HEAD_SHA; do
+              sha=${!side}
+              git checkout -q --detach "$sha"
+              echo "=== round $round $side $sha"
+              (cd packages/envoy && go test ./cmd/dispatch/ -count=1 -v -timeout=20m -run "$tests") \
+                | grep -E '^    --- (PASS|FAIL)|^ok |^FAIL' | sed "s/^/round=$round side=$side /"
+            done
+          done
