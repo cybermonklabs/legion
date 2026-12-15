@@ -2153,10 +2153,19 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
 		}
 	}
-	// The control's seven refused rows, and the code each is refused with: only a Legion daemon's
-	// session writes the six records, only P's daemon or a person clears P's controller, and
-	// other-project-worker is none of them.
-	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutStepCommits": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN", "PutProjectController": "ROLE_HOLDER_FORBIDDEN"}
+	// The control's seven refused rows, each with the code it is refused with and the rule that
+	// refuses it: only a Legion daemon's session writes the six records, only P's daemon or a person
+	// clears P's controller, and other-project-worker is none of them.
+	daemonOnly := fmt.Sprintf("only a Legion daemon's session writes it, and %s is none", other.session)
+	refusedRows := map[string]struct{ code, rule string }{
+		"PutStep":              {steprecord.CodeWriter, daemonOnly},
+		"PutStepRating":        {steprecord.CodeWriter, daemonOnly},
+		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
+		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
+		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
+		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
+		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
+	}
 	for _, write := range withQ {
 		if write.read {
 			continue
@@ -2179,10 +2188,10 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("the control's %s through %s wrote nothing that names %s (%s; the proxy recorded %+v), want a write on %s's objects", write.write, write.client, rigP, write.outcome, write.records, rigP)
 			continue
 		}
-		if code, refused := refusedRecords[write.write]; refused && write.client == "the daemon's client" {
+		if want, refused := refusedRows[write.write]; refused && write.client == "the daemon's client" {
 			for _, record := range addressed {
-				if record.Status != http.StatusForbidden || record.Code != code {
-					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s is no Legion daemon's session", write.write, write.client, record.Method, record.Route, record.Status, record.Code, code, other.session)
+				if record.Status != http.StatusForbidden || record.Code != want.code {
+					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s", write.write, write.client, record.Method, record.Route, record.Status, record.Code, want.code, want.rule)
 				}
 			}
 			continue

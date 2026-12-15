@@ -79,6 +79,22 @@ func (rig *controllerAPIRig) readController(t *testing.T, project string) contro
 	return decodeBody[controllerAPIRecord](t, read)
 }
 
+// controllerChanges counts the project.controller_changed events of project.
+func (rig *controllerAPIRig) controllerChanges(t *testing.T, project string) int64 {
+	t.Helper()
+	return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
+}
+
+// storedControllerWrittenAt is the written_at of project's binding as project_controllers holds it.
+func (rig *controllerAPIRig) storedControllerWrittenAt(t *testing.T, project string) *time.Time {
+	t.Helper()
+	var writtenAt *time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `select written_at from project_controllers where project_key = $1`, project).Scan(&writtenAt); err != nil {
+		t.Fatalf("read the stored written_at of %s's controller: %v", project, err)
+	}
+	return writtenAt
+}
+
 func requireControllerRecord(t *testing.T, got controllerAPIRecord, session *string, writtenAt *time.Time, revision *int64) {
 	t.Helper()
 	if !stringPointersEqual(got.Session, session) || (got.WrittenAt == nil) != (writtenAt == nil) ||
@@ -269,9 +285,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	other := rig.publishRevision(t, otherControllerProject, new("other-controller-session"), 1)
 	requireControllerRecord(t, other, new("other-controller-session"), other.WrittenAt, new(int64(1)))
 
-	projectEvents := func() int64 {
-		return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
-	}
+	projectEvents := func() int64 { return rig.controllerChanges(t, project) }
 	republished := rig.publishRevision(t, project, new(brokerTestSession), 1)
 	requireControllerRecord(t, republished, new(brokerTestSession), stored.WrittenAt, new(int64(1)))
 	if n := projectEvents(); n != 1 {
@@ -539,23 +553,20 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	rig.broker.Says("person-scoped", personScopedTokenAnswer(rig.caller.jkt))
 	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
 	scopeless := personalTokenHolding(t, rig.database)
-	changes := func() int64 {
-		return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
-	}
-	type sender func(*testing.T, map[string]any) *httptest.ResponseRecorder
-	brokerTokenOn := func(token, target string) sender {
+	type clearRequest func(*testing.T, map[string]any) *httptest.ResponseRecorder
+	brokerTokenOn := func(token, target string) clearRequest {
 		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 			t.Helper()
 			return rig.send(t, token, http.MethodPut, target, body)
 		}
 	}
-	brokerToken := func(token string) sender { return brokerTokenOn(token, path) }
+	brokerToken := func(token string) clearRequest { return brokerTokenOn(token, path) }
 	// bearer sends a credential that proves no session, so the body names the session it acts for.
-	bearer := func(token string, actor map[string]any) sender {
+	bearer := func(token string, actor map[string]any) clearRequest {
 		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 			t.Helper()
 			body["actor"] = actor
-			return rig.serve(brokerRequest(t, http.MethodPut, path, body, "Bearer "+token, ""))
+			return bearerTokenRequest(t, rig.handler, http.MethodPut, path, token, body)
 		}
 	}
 	var revision int64
@@ -568,7 +579,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	bound := bind(t)
 	for _, refused := range []struct {
 		name string
-		send sender
+		send clearRequest
 	}{
 		{"a worker of the project", brokerToken("phase")},
 		{"a worker of the project on /api/v2", brokerTokenOn("phase", "/api/v2/projects/"+project+"/controller")},
@@ -579,11 +590,11 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		{"a person's token without the person scope", bearer(scopeless, sessionActor())},
 	} {
 		t.Run("refused/"+refused.name, func(t *testing.T) {
-			before := changes()
+			before := rig.controllerChanges(t, project)
 			answer := refused.send(t, map[string]any{"session": nil, "revision": revision + 1})
 			requireRefused(t, answer, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
 			requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), bound.WrittenAt, new(revision))
-			if after := changes(); after != before {
+			if after := rig.controllerChanges(t, project); after != before {
 				t.Errorf("a refused clear appended %d controller change events", after-before)
 			}
 		})
@@ -591,7 +602,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 
 	for _, cleared := range []struct {
 		name string
-		send sender
+		send clearRequest
 		// revised is whether the clear is the daemon's own, which advances the revision.
 		revised bool
 	}{
@@ -608,7 +619,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	} {
 		t.Run("cleared/"+cleared.name, func(t *testing.T) {
 			restored := bind(t)
-			before := changes()
+			before := rig.controllerChanges(t, project)
 			answer := cleared.send(t, map[string]any{"session": nil})
 			requireTaken(t, "clear by "+cleared.name, answer, http.StatusOK)
 			if cleared.revised {
@@ -618,9 +629,10 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
 				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
 			}
-			requireControllerRecord(t, record, nil, record.WrittenAt, new(revision))
-			requireControllerRecord(t, rig.readController(t, project), nil, record.WrittenAt, new(revision))
-			if after := changes(); after != before+1 {
+			stored := rig.storedControllerWrittenAt(t, project)
+			requireControllerRecord(t, record, nil, stored, new(revision))
+			requireControllerRecord(t, rig.readController(t, project), nil, stored, new(revision))
+			if after := rig.controllerChanges(t, project); after != before+1 {
 				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)
 			}
 		})

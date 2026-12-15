@@ -28,7 +28,6 @@ type projectControllerRecord struct {
 
 type projectControllerState struct {
 	projectControllerRecord
-	private          bool
 	publishedSession *string
 }
 
@@ -47,10 +46,10 @@ type projectControllerChange struct {
 func readProjectController(ctx context.Context, q queryer, key string) (projectControllerState, error) {
 	var state projectControllerState
 	err := q.QueryRow(ctx, `
-		select p.visibility = 'private', c.session, c.written_at, c.publication_revision, c.published_session
+		select c.session, c.written_at, c.publication_revision, c.published_session
 		from projects p left join project_controllers c on c.project_key = p.key
 		where p.key = $1
-	`, key).Scan(&state.private, &state.Session, &state.WrittenAt, &state.Revision, &state.publishedSession)
+	`, key).Scan(&state.Session, &state.WrittenAt, &state.Revision, &state.publishedSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return projectControllerState{}, errProjectNotFound()
 	}
@@ -162,11 +161,6 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	before, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		return projectControllerRecord{}, err
-	}
-	// Match the project write gate under the owner's lock as well: a visibility change
-	// between the gate and this write must not allow a foreign scoped credential to clear it.
-	if writer.callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{writer.callerProject}}, key, before.private) {
-		return projectControllerRecord{}, outsideProjectScopeError(writer.callerProject)
 	}
 	if revision != nil && before.Revision != nil {
 		// At the same revision only the same daemon intent is valid, including after a manual clear.

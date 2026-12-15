@@ -4,8 +4,8 @@ body: |-
   null `session` sent to `PUT /api/v1/projects/{key}/controller` or its `/api/v2` route. The
   daemon clears it with its own broker credential holding `legion-status`; a person clears it
   from a signed-in browser or with a token that holds the `person` scope. Every other
-  credential that may write the project, a worker or the controller of the project, another
-  project's daemon and the shared agent token among them, is refused 403
+  credential that may write the project, a worker's or the controller's own broker token,
+  another project's daemon and the shared agent token among them, is refused 403
   `ROLE_HOLDER_FORBIDDEN`, and the binding stays as it was. Before, any credential that may
   write a public project could clear its binding, which took the controller's P0 writes away
   until the daemon published again.
