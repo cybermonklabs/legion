@@ -20,12 +20,14 @@ sha256sum "$T"/legion "$T"/claude-* "$T"/tap.py "$T"/hook.py "$S"/* | tee "$R/to
 export E6_TOOLS="$T" PYTHONPATH="$S"
 status=0
 for version in 2.1.310 2.1.311; do
-  E6_ROOT="$R/native-$version" python3 "$S/rehand_native.py" --version "$version"
-  code=$?; echo "rehand native $version exit $code"; [ "$code" = 0 ] || status=1
+  if [ "${REHAND_SKIP_NATIVE:-}" != 1 ]; then
+    E6_ROOT="$R/native-$version" python3 "$S/rehand_native.py" --version "$version"
+    code=$?; echo "rehand native $version exit $code"; [ "$code" = 0 ] || status=1
+  fi
   for row in false-after-bound true-after-bound; do
     E6_ROOT="$R/bridge-$version" E6_BRIDGE=legion E6_DEBUG_FILE=1 python3 "$S/rehand_bridge.py" --head "$head" --version "$version" --row "$row"
     code=$?; echo "rehand bridge $version $row exit $code"; [ "$code" = 0 ] || status=1
   done
 done
-mkdir -p "$R/inputs" && cp "$S"/* "$R/inputs/"
+mkdir -p "$R/inputs" && cp "$S"/*.py "$S"/*.sh "$R/inputs/"
 exit "$status"

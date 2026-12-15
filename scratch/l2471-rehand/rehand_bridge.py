@@ -155,7 +155,10 @@ def run(cancel_false):
     try:
         e_id = case.deliver('RH_HOLD_E long turn')
         report['E'] = {'delivery': e_id, 'uuid': case.attempts[e_id]}
-        case.until(lambda: watch.turn and requests_naming('RH_HOLD_E'), "E's model call at the stand-in", 30)
+        # requests.jsonl gets E's request only once the stand-in answers it; the hold's own event
+        # comes when the request arrives.
+        case.until(lambda: watch.turn and any(r.get('event') == 'e_request_held' for r in e6.rows(case.d / 'events.jsonl')),
+                   "E's model call held at the stand-in", 30)
         if cancel_false:
             assert case.control(op='hold_next_user').get('outcome') == 'armed'
         assert case.control(op='hold_interrupt', seconds=HOLD_INTERRUPT).get('outcome') == 'armed'
@@ -238,6 +241,7 @@ def summarize():
     out['tap'] = [{'t': rel(r['mono']), 'event': r['event'], 'source': r.get('source'),
                    'frame': {k: r.get('frame', {}).get(k) for k in ('type', 'uuid')} | {'request': r.get('frame', {}).get('request')}} for r in writes()
                   if r['event'] != 'write' or r.get('frame', {}).get('type') == 'control_request' or r.get('frame', {}).get('uuid') in {report.get(n, {}).get('uuid') for n in 'EFGN'}]
+    out['e_request_held_t'] = [rel(r['mono']) for r in e6.rows(case.d / 'events.jsonl') if r.get('event') == 'e_request_held']
     out['control_responses'] = [{'t': rel(mono), 'response': row.get('response')} for mono, row in native if row.get('type') == 'control_response']
     out['results'] = [{'t': rel(mono), 'subtype': row.get('subtype'), 'terminal_reason': row.get('terminal_reason'), 'names': row.get('user_message_uuids')}
                       for mono, row in native if row.get('type') == 'result']
