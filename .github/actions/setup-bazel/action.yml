@@ -80,6 +80,11 @@ outputs:
 runs:
   using: composite
   steps:
+    # One block of steps a concern, in this order: the run's identity; the install and ~/.bazelrc;
+    # the repository cache; the sandbox; the remote cache; the runner's identities; the report. A
+    # new step goes at the end of its concern's block, so new steps of two concerns go in
+    # different places, with another concern's steps between them.
+
     # The run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
     # GITHUB_SHA) in $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
     # target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
@@ -88,21 +93,31 @@ runs:
       shell: bash
       run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
 
-    # bazelisk, Bazel and bazel-diff (install.sh), the host Go's caches (go-env.sh), and
-    # ~/.bazelrc's repository cache, downloader config and jobs (home-rc.sh).
+    # bazelisk, Bazel and bazel-diff, the host Go's caches and ~/.bazelrc's repository cache,
+    # downloader config and jobs (install.sh, which runs go-env.sh and home-rc.sh).
     # why: .github/ci-notes/ci-caches.md#the-downloader-config
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
-      run: |
-        set -euo pipefail
-        bash "$GITHUB_ACTION_PATH/install.sh"
-        bash "$GITHUB_ACTION_PATH/go-env.sh"
-        downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
-        echo "setup-bazel: repository cache under /tmp/legion-bazel," \
-          "downloader config $downloader_config"
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+
+    # The shared repository cache for this OS and architecture, which ~/.bazelrc names, restored
+    # from the Actions cache unless `restore-cache` is 'false'. .github/workflows/ci-caches.yaml's
+    # bazel-repository job saves it into main's shared scope under this key, one entry per OS and
+    # architecture; no job of ci.yaml saves it. At the exact commit a fill saved (a branch filled by
+    # `only: bazel`), the key hits directly; on every other commit the restore-keys prefix takes
+    # main's latest save for this platform. Any external repository the shared entry lacks is
+    # still downloaded. The action sets no Bazel disk cache: the remote cache below holds the
+    # builds and test results a job reuses. Bazel still runs on every invocation and decides which
+    # builds and sandboxed test results have matching inputs; external tests always execute.
+    - if: inputs.restore-cache != 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
     # linux-sandbox for the job's sandboxed actions (sandbox.sh).
     # why: .github/ci-notes/ci-caches.md#the-sandbox
@@ -110,22 +125,6 @@ runs:
       name: Allow linux-sandbox's user namespaces
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/sandbox.sh"
-
-    # The shared repository cache for this OS and architecture, restored from the Actions cache
-    # unless `restore-cache` is 'false'. .github/workflows/ci-caches.yaml's bazel-repository job
-    # saves it into main's shared scope under this key, one entry per OS and architecture; no job of
-    # ci.yaml saves it. At the exact commit a fill saved (a branch filled by `only: bazel`), the key
-    # hits directly; on every other commit the restore-keys prefix takes main's latest save for this
-    # platform. Any external repository the shared entry lacks is still downloaded. The action sets
-    # no Bazel disk cache: the remote cache below holds the builds and test results a job reuses.
-    # Bazel still runs on every invocation and decides which builds and sandboxed test results have
-    # matching inputs; external tests always execute.
-    - if: inputs.restore-cache != 'false'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/repository-cache
-        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
     # The remote cache (remote-cache.sh says what it does). The cache needs all four R2 inputs, or
     # all three S3 inputs, and a run that is not from a fork. A fork or an empty input starts no

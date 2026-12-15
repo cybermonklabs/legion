@@ -208,7 +208,14 @@ whole=$(smoke_options "$root")
 check "--config=smoke reads the smoke tag from .bazelrc" "$(is "$whole" "--@rules_go//go/config:tags=smoke")"
 check "and the same from the file .bazelrc imports" "$(is "$(smoke_options "$work/root-imported")" "$whole")"
 rm "$work/root-imported/bazel/rc/go.bazelrc"
-check "an import of a file that is gone reads nothing" "$(is "$(smoke_options "$work/root-imported")" "")"
+status=0
+gone=$(smoke_options "$work/root-imported" 2> "$work/err") || status=$?
+check "an import of a file that is gone fails, rather than read as no configuration" "$(is "$status" 1)"
+check "names the import and the missing file" \
+  "$(contains "$(cat "$work/err")" "root-imported/.bazelrc imports .*root-imported/bazel/rc/go.bazelrc, which is not a file of the checkout")"
+check "and prints no options" "$(is "$gone" "")"
+rm "$work/root-imported/.bazelrc"
+check "a checkout with no .bazelrc reads no configuration" "$(is "$(smoke_options "$work/root-imported")" "")"
 
 echo "case: a package no module of the checkout holds stays its import path"
 list=$(python3 "$tool" --from-run "$run" --root "$work/root-run/packages/envoy/internal" 2> /dev/null) || true

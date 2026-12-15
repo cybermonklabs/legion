@@ -4,7 +4,7 @@
 # no-sandbox tests that invoke the host go command (bazel/rc/ci-test-env.bazelrc passes the three
 # to the tests). sandbox.sh makes the two caches writable under linux-sandbox.
 #
-# Usage (the action's install step): EXPORT_GO_ENV=true|false bash go-env.sh
+# Usage (install.sh runs it, before bazel-diff's fetch): EXPORT_GO_ENV=true|false bash go-env.sh
 set -euo pipefail
 if [ "$EXPORT_GO_ENV" = true ]; then
   {

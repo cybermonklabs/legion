@@ -657,16 +657,34 @@ printf '# moved\nbuild:ci --lockfile_mode=warn\n' > "$root/bazel/rc/moved.bazelr
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 leg ordinary test-arm64 1
-check "the run receives an identity" "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=")" 1)"
+edited_runtime=$(cd "$root" && { sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; printf 'build:ci --lockfile_mode=warn\n'; } | sha256sum)
+check "the run receives the identity of the edited line written in .bazelrc itself" \
+  "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=${edited_runtime%% *}")" 1)"
 check "and not the identity of the line before the edit" \
   "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 0)"
-new_case "an rc import of another form fails the leg"
-printf 'try-import %%workspace%%/user.bazelrc\n' > "$root/.bazelrc"
-select_leg test-arm64 1 '["//:pass_test"]'
-leg service test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the line" "$(contains "$err" 'has "try-import %workspace%/user.bazelrc"')"
-check "runs no Bazel" "$(is "$calls" "")"
+new_case "an imported rc file the leg cannot read fails the leg"
+chmod 000 "$root/bazel/rc/moved.bazelrc"
+if [ -r "$root/bazel/rc/moved.bazelrc" ]; then
+  # A root user reads a file whatever its mode, so this case cannot make it unreadable.
+  check "the unreadable-file case runs as a user that a mode of 000 keeps out (it runs as root)" false
+else
+  select_leg test-arm64 1 '["//:pass_test"]'
+  leg service test-arm64 1
+  check "exits 1" "$(is "$status" 1)"
+  check "names the file" "$(contains "$err" 'bazel/rc/moved.bazelrc is missing or unreadable')"
+  check "runs no Bazel" "$(is "$calls" "")"
+fi
+chmod 644 "$root/bazel/rc/moved.bazelrc"
+for refused in 'try-import %workspace%/user.bazelrc' 'import %workspace%/bazel/rc/../outside.bazelrc' \
+  'import %workspace%/bazel/rc/nested/moved.bazelrc'; do
+  new_case "an rc import of another form fails the leg: $refused"
+  printf '%s\n' "$refused" > "$root/.bazelrc"
+  select_leg test-arm64 1 '["//:pass_test"]'
+  leg service test-arm64 1
+  check "exits 1" "$(is "$status" 1)"
+  check "names the line" "$(contains "$err" "has \"$refused\"")"
+  check "runs no Bazel" "$(is "$calls" "")"
+done
 printf '# comment\nbuild:ci --lockfile_mode=error\n' > "$root/.bazelrc"
 rm -r "$root/bazel/rc"
 

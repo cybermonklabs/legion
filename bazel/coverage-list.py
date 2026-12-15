@@ -431,25 +431,29 @@ class Checkout:
     def bazelrc(self):
         """{config: [options]} of the root's .bazelrc, with each file it imports
         (`import %workspace%/<path>`) read in the import's place, '' for the lines of no config;
-        build, test and common lines alike, since a test command reads all three."""
+        build, test and common lines alike, since a test command reads all three. A checkout with
+        no .bazelrc has no configuration; an imported file that is missing fails the list, since
+        its configurations would be lost."""
         if self._rc is None:
             rc = {}
 
             def read(path):
-                if not path.is_file():
-                    return
                 for line in path.read_text().splitlines():
                     words = shlex.split(line, comments=True)
                     if not words:
                         continue
                     if words[0] == "import" and len(words) == 2 and words[1].startswith("%workspace%/"):
-                        read(self.root / words[1][len("%workspace%/"):])
+                        imported = self.root / words[1][len("%workspace%/"):]
+                        if not imported.is_file():
+                            raise Failed(f"{path} imports {imported}, which is not a file of the checkout")
+                        read(imported)
                         continue
                     command, _, config = words[0].partition(":")
                     if command in ("build", "test", "common"):
                         rc.setdefault(config, []).extend(words[1:])
 
-            read(self.root / ".bazelrc")
+            if (self.root / ".bazelrc").is_file():
+                read(self.root / ".bazelrc")
             self._rc = rc
         return self._rc
 

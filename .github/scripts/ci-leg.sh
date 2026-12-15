@@ -248,22 +248,24 @@ fail() {
 }
 
 # rc_options <rc file>: the lines of an rc file that set an option, in the order Bazel reads them,
-# each `import %workspace%/bazel/rc/<name>` line replaced by the option lines of the file it names,
-# so a line moved between those files changes no identity and a line edited in any of them does.
-# Any other import, a try-import among them, fails: the runtime identity and the pull request's
-# selection (ci-targets/targets.py) read only the files under bazel/rc/.
+# each `import %workspace%/bazel/rc/<name>.bazelrc` line replaced by the option lines of the file it
+# names, so a line moved between those files changes no identity and a line edited in any of them
+# does. A file it cannot read fails, and so does any other import (a try-import, a path outside
+# bazel/rc/): the runtime identity and the pull request's selection (ci-targets/targets.py) read
+# only the files directly under bazel/rc/.
 rc_options() {
   local line
-  [ -f "$1" ] || fail "$1 is missing: it is part of the test runtime identity"
-  while IFS= read -r line; do
-    if [[ $line =~ ^[[:space:]]*import[[:space:]]+%workspace%/(bazel/rc/[^[:space:]]+)[[:space:]]*$ ]]; then
-      rc_options "${BASH_REMATCH[1]}"
+  [ -f "$1" ] && [ -r "$1" ] || fail "$1 is missing or unreadable: it is part of the test runtime identity"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ $line =~ ^[[:space:]]*import[[:space:]]+%workspace%/bazel/rc/([A-Za-z0-9_][A-Za-z0-9._-]*\.bazelrc)[[:space:]]*$ ]]; then
+      rc_options "bazel/rc/${BASH_REMATCH[1]}"
     elif [[ $line =~ ^[[:space:]]*(try-)?import([[:space:]]|$) ]]; then
-      fail "$1 has \"$line\", and the test runtime identity reads only \`import %workspace%/bazel/rc/<name>\`"
+      fail "$1 has \"$line\", and the test runtime identity reads only \`import %workspace%/bazel/rc/<name>.bazelrc\`"
     else
       printf '%s\n' "$line"
     fi
-  done < <(grep -Ev '^[[:space:]]*(#|$)' "$1" || true)
+  done < "$1"
 }
 
 # field <name>: the manifest's field as text: a string or a number as itself, any other value as

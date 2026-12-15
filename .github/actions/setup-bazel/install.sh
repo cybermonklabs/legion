@@ -5,9 +5,10 @@
 # runner's machine (`bazelisk`, `bazel` and `bazel-diff`, or their `-aarch64` rows on an arm64
 # runner), fetched with .github/scripts/ci-tools.sh and held to the row's one digest, from the
 # release asset or, where that does not serve the bytes, from the copy in
-# ghcr.io/cybermonklabs/legion/ci.
+# ghcr.io/cybermonklabs/legion/ci. Between the two it runs go-env.sh (the export-go-env input),
+# and last home-rc.sh, which writes ~/.bazelrc.
 #
-# Usage (the action's install step): WITH_BAZEL_DIFF=true|false bash install.sh
+# Usage (the action's install step): WITH_BAZEL_DIFF=true|false EXPORT_GO_ENV=true|false bash install.sh
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -63,9 +64,14 @@ printf '%s' "$digest" > "$home/downloads/metadata/bazelbuild/bazel-$version-linu
   echo "BAZELISK_HOME=$home"
   echo "BAZELISK_VERIFY_SHA256=$digest"
 } >> "$GITHUB_ENV"
+bash "$script_dir/go-env.sh"
 if [ "$WITH_BAZEL_DIFF" = true ]; then
   ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
   chmod +x "$bin/bazel-diff"
 fi
 echo "$bin" >> "$GITHUB_PATH"
-echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row"
+# ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
+# job reads, bazel-diff's in the detached base worktree among them.
+# why: .github/ci-notes/ci-caches.md#the-downloader-config
+downloader_config=$(bash "$script_dir/home-rc.sh")
+echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
