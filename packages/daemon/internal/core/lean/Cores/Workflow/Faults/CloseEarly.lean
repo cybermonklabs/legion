@@ -200,12 +200,13 @@ open C5Witness in
 /-- Another claim reports the planner's step; the planner's owed task closes `advanced` anyway. -/
 theorem refutes : ¬ CloseOnlyAtOutcome step := by
   intro h
-  obtain ⟨o, -, -, ⟨-, hk, -⟩ | ⟨-, -, hT, -⟩⟩ :=
+  obtain ⟨o, -, -, ⟨-, hk, -⟩ | ⟨-, -, hT, -⟩⟩ | ⟨hs, -⟩ :=
     h (owing (at_ 1) (owedAt 1 Planner "p")) (NewReport 200 { planner with claim := "q" })
       ((step (owing (at_ 1) (owedAt 1 Planner "p")) (NewReport 200 { planner with claim := "q" })).2.getD 0
         default) (by decide) (by decide)
   · exact absurd hk (by decide)
   · exact absurd hT (by decide)
+  · exact absurd hs (by decide)
 
 /-- info: 'Workflow.Faults.CloseEarly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

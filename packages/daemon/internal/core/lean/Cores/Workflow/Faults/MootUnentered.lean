@@ -142,7 +142,7 @@ theorem take_mutant_appends :
 
 theorem old_accepts_take :
     MootOK auditStateTake auditEvent (stepWithTake auditStateTake auditEvent).2 auditMootTake := by
-  refine ⟨auditOwed, Or.inl (by decide), rfl, Or.inr ⟨rfl, Or.inr (Or.inl ?_)⟩⟩
+  refine Or.inl ⟨auditOwed, Or.inl (by decide), rfl, Or.inr ⟨rfl, Or.inr (Or.inl ?_)⟩⟩
   exact ⟨auditTake, by decide, by decide, by decide, by decide, by decide⟩
 
 theorem unchanged_emits_no_moot :
@@ -155,7 +155,7 @@ theorem mutant_appends :
 
 theorem old_accepts_fabricated :
     MootOK auditState auditEvent (step auditState auditEvent).2 auditMoot := by
-  refine ⟨auditOwed, Or.inl (by decide), rfl, Or.inr ⟨rfl, Or.inr (Or.inr ?_)⟩⟩
+  refine Or.inl ⟨auditOwed, Or.inl (by decide), rfl, Or.inr ⟨rfl, Or.inr (Or.inr ?_)⟩⟩
   exact ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
 
 def settleSource : Task :=
