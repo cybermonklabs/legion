@@ -193,8 +193,8 @@ function leastMove(top: number, bottom: number, box: VisibleBox): number {
   return 0;
 }
 
-/** The part of the column the reader sees on the screen: from its visible top (`visibleTop`),
- *  under the band its scroll padding keeps clear for the phone's strip, to its foot. */
+/** The part of the column that counts as in view: from its visible top (`visibleTop`), under the
+ *  band its scroll padding keeps clear for the phone's strip, to its foot. */
 interface VisibleBox {
   readonly bottom: number;
   readonly height: number;
@@ -1889,7 +1889,7 @@ function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefin
 
 /** Whether `element`, drawn in `column`'s content, would stand wholly outside the column's visible
  *  box (`visibleBox`) with the column scrolled to `top`: a card whose foot stands within the band
- *  the column keeps clear for the phone's strip is not in the reader's sight. */
+ *  the column keeps clear for the phone's strip counts as out of view. */
 function outsideAt(element: Element, column: HTMLElement, top: number): boolean {
   const box = visibleBox(column);
   const rect = element.getBoundingClientRect();

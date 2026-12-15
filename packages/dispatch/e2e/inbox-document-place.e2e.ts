@@ -1048,9 +1048,8 @@ function belowTheStrip(page: Page, selector: string) {
 }
 
 /** Slides the strip away with a scroll of the reader's and brings it back with another, and reads
- *  that the column stands where each scroll left it two frames after the strip moved: the band
- *  the column keeps clear for the strip comes and goes with it as scroll padding, which moves no
- *  scroll. */
+ *  that the column stands where each scroll left it two frames after the strip moved: the strip
+ *  slides over the column and writes no scroll. */
 async function expectStripMovesNoScroll(page: Page): Promise<void> {
   const scroller = paneScroller(page);
   const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -1077,7 +1076,7 @@ async function expectStripMovesNoScroll(page: Page): Promise<void> {
 // the comment's mark, which the placement brings to the column's visible top, and the far
 // decision's question, whose card the placement brings up to the column's foot, stand at or below
 // the strip's foot, never under it; at 1024 px nothing lies over the column. On a phone the strip
-// then goes and comes back with the reader's scrolls, and its band with it, moving no scroll.
+// then goes and comes back with the reader's scrolls, moving no scroll.
 // SLOW(>=2s): a spec thread and two decisions seeded, each opened and left until the placement's
 // own limit has passed.
 test("below 1280 px the placed comment's mark and the placed decision's question stand under the strip's foot, with the strip in place @phone", async ({

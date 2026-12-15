@@ -1110,8 +1110,8 @@ for (const { grow, name } of GROWTHS) {
 }
 
 // A fall-back's card whose foot stands within the band the column keeps clear for the phone's
-// strip is out of the reader's sight, so it counts as wholly outside the column: it opens at its
-// first unread reply (rule 8 of the order table below), which comes to the band's foot.
+// strip counts as wholly outside the column: it opens at its first unread reply (rule 8 of the
+// order table below), which comes to the band's foot.
 test("in a column that keeps a band clear at its top, a fall-back whose card ends within the band opens at its first unread reply under the band", async () => {
   const held = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation(() => held.promise);
@@ -1123,7 +1123,7 @@ test("in a column that keeps a band clear at its top, a fall-back whose card end
     scroller.style.scrollPaddingTop = `${STRIP_BAND}px`;
     await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"] - STRIP_BAND));
     // The reader takes the column down until the card the thread falls back to ends 30 px down
-    // the column, behind the strip.
+    // the column, within the band.
     const readerAt = CARD_HEIGHT - 30;
     act(() => {
       scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 100 }));
