@@ -4,6 +4,7 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.RoundRules
+import Cores.Workflow.GateRules
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
