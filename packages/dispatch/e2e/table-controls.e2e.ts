@@ -16,6 +16,7 @@
 import type { APIResponse, Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
+import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import * as theme from "../web/src/theme/classes";
 import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";
 import {
@@ -4156,8 +4157,23 @@ test.describe("R8's rows and cards", () => {
   });
 });
 
+/** The page's record of the row below's wheel steps over one table's box: how many wheel steps the
+ *  box has heard, each `scrollTop` it reported, and each row the focus entered (null for a focus
+ *  in no row), each with the number of steps heard by then. */
+interface WheelRecord {
+  steps: number;
+  readonly places: [number, number][];
+  readonly entered: [number, string | null][];
+}
+
+declare global {
+  interface Window {
+    __wheelRecord?: { readonly record: WheelRecord; readonly stop: AbortController };
+  }
+}
+
 // SLOW(>=2s): 120 issues and 120 pull requests seeded, and two tables each scrolled by 25 wheel
-// steps with a settled read after each.
+// steps, every place the box takes on the way recorded.
 // `@firefox` and `@webkit`: a focused row a virtual table takes away fires no `focusout` in these
 // engines, and each engine lands a wheel step's scroll over its own frames.
 // INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6y_): with a row's checkbox focused, 20
@@ -4172,10 +4188,12 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   await page.setViewportSize({ height: 900, width: 1440 });
   const main = page.getByTestId("main-content");
 
-  /** Sends 25 wheel steps of 100 px with the pointer over `box`, reads its `scrollTop` once each
-   *  has settled, and answers those reads with what went wrong: a read more than 1 px above the
-   *  one before it, the focus in any row but `picked`, and a box that ended less than 1,500 px
-   *  below where it started. It answers where the focus ended too. */
+  /** Sends 25 wheel steps of 100 px with the pointer over `box`, one after the other, while the
+   *  page records every `scrollTop` the box reports on the way (each `scroll` event) and every row
+   *  the focus enters (each `focusin`), each with the number of wheel steps the box had heard by
+   *  then. It answers what went wrong: a place more than 1 px above the one before it, the focus
+   *  in any row but `picked` at any moment, and a box that ended less than 1,500 px below where it
+   *  started. It answers where the focus ended too. */
   const wheelOver = async (box: Locator, rowAttribute: string, picked: string) => {
     await box.scrollIntoViewIfNeeded();
     // `scrollIntoViewIfNeeded` waited above for the box to be visible and stable, so it has a box.
@@ -4186,26 +4204,56 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
     // for itself. Measured in WebKit with the pointer at the box's middle: the box stopped at
     // 400 px for the last 20 steps.
     await page.mouse.move(area.x + 4, area.y + area.height / 2);
-    const readings = [await settledScrollTop(box, WHEEL_STILL_FRAMES)];
+    const start = await settledScrollTop(box, WHEEL_STILL_FRAMES);
+    await box.evaluate((node, attribute) => {
+      const record: WheelRecord = { entered: [], places: [], steps: 0 };
+      const stop = new AbortController();
+      // Passive, so the record leaves the browser's own scroll of each step as it was.
+      node.addEventListener("wheel", () => record.steps++, { passive: true, signal: stop.signal });
+      node.addEventListener("scroll", () => record.places.push([record.steps, node.scrollTop]), {
+        signal: stop.signal,
+      });
+      document.addEventListener(
+        "focusin",
+        (event) => {
+          const row =
+            event.target instanceof Element ? event.target.closest(`[${attribute}]`) : null;
+          record.entered.push([record.steps, row?.getAttribute(attribute) ?? null]);
+        },
+        { capture: true, signal: stop.signal }
+      );
+      window.__wheelRecord = { record, stop };
+    }, rowAttribute);
+    for (let step = 1; step <= 25; step++) await page.mouse.wheel(0, 100);
+    // `settledScrollTop` waits until the box held still for three frames, by which every hand-off
+    // of a loss has run (`WHEEL_STILL_FRAMES`): that is where the steps left the box and the focus.
+    const end = await settledScrollTop(box, WHEEL_STILL_FRAMES);
+    const { entered, places } = await page.evaluate(() => {
+      const kept = window.__wheelRecord;
+      if (kept === undefined) throw new Error("the page kept no record of the wheel steps");
+      kept.stop.abort();
+      delete window.__wheelRecord;
+      return kept.record;
+    });
+    const readings: (readonly [number, number])[] = [[0, start], ...places, [25, end]];
     const wrong: string[] = [];
-    for (let step = 1; step <= 25; step++) {
-      await page.mouse.wheel(0, 100);
-      // `settledScrollTop` waits until the box held still for three frames: that is the reading.
-      const top = await settledScrollTop(box, WHEEL_STILL_FRAMES);
-      const before = readings.at(-1) ?? 0;
-      if (top < before - 1) wrong.push(`step ${step} pulled the box back from ${before} to ${top}`);
-      readings.push(top);
-      // Read after the box held still for three frames, by which every hand-off of a loss has run
-      // (`WHEEL_STILL_FRAMES`), so the focus read is where the step left it.
-      const focused = await focusedRowOf(page, rowAttribute);
-      if (focused !== null && focused !== picked) {
-        wrong.push(`after step ${step} the focus is in ${focused}`);
+    for (const [index, [steps, top]] of readings.entries()) {
+      const before = readings[index - 1]?.[1] ?? top;
+      if (top < before - 1) {
+        wrong.push(`after wheel step ${steps} the box went back from ${before} to ${top}`);
       }
     }
-    const moved = (readings.at(-1) ?? 0) - (readings[0] ?? 0);
+    for (const [steps, row] of entered) {
+      if (row !== null && row !== picked) {
+        wrong.push(`after wheel step ${steps} the focus went into ${row}`);
+      }
+    }
+    const focused = await focusedRowOf(page, rowAttribute);
+    if (focused !== null && focused !== picked) wrong.push(`the focus ends in ${focused}`);
+    const moved = end - start;
     if (moved < 1_500) wrong.push(`the box ended ${moved} px below where it started`);
     const ended = await page.evaluate(() => document.activeElement?.tagName ?? "nothing");
-    return { ended, readings, wrong };
+    return { ended, readings: readings.map(([, top]) => Math.round(top)), wrong };
   };
 
   // The project List, on one page of 120 issues, far more than its box draws. Each title differs
@@ -5117,6 +5165,61 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
+/** Makes `count` issues under `epic` in `project`, titled `${title} 0` on, ten writes at a time.
+ *  The rows that seed through this read the issues in the order the List draws them, never in the
+ *  order they were made, so no write waits on the one before it. */
+async function createEpicRows(
+  epic: string,
+  project: string,
+  count: number,
+  title: string
+): Promise<void> {
+  let next = 0;
+  const writer = async () => {
+    for (let index = next++; index < count; index = next++) {
+      await createIssue({ parent: epic, project, title: `${title} ${index}` });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(10, count) }, writer));
+}
+
+/** Installs the page's clock (`page.clock`) before the page loads, and puts the browser's own
+ *  `requestAnimationFrame` and `cancelAnimationFrame` back over the clock's in each document the
+ *  page loads from then on: a row spends an app timer at once, and the page's frames are still the
+ *  ones the browser draws. Playwright 1.64.1 keeps the browser's two, bound, in
+ *  `__pwClock.builtins`, as `readHeader` (`ask-header-reader.ts`) reads them. A row checks each
+ *  load with `expectBrowserFrames`. */
+async function installClockKeepingFrames(page: Page): Promise<void> {
+  await page.clock.install();
+  // A page's init scripts run after its context's, and `page.clock.install` adds the clock's to
+  // the context, so this one runs once the clock has put its own frames in.
+  await page.addInitScript(() => {
+    const clock = Reflect.get(window, "__pwClock") as
+      | {
+          builtins?: {
+            cancelAnimationFrame?: typeof cancelAnimationFrame;
+            requestAnimationFrame?: typeof requestAnimationFrame;
+          };
+        }
+      | undefined;
+    const request = clock?.builtins?.requestAnimationFrame;
+    const cancel = clock?.builtins?.cancelAnimationFrame;
+    if (typeof request !== "function" || typeof cancel !== "function") return;
+    window.requestAnimationFrame = request;
+    window.cancelAnimationFrame = cancel;
+    Reflect.set(window, "__browserFrames", true);
+  });
+}
+
+/** Fails where the page loaded last draws its frames on the page's clock rather than the
+ *  browser's: where `installClockKeepingFrames` found no frames of the browser's to put back. */
+async function expectBrowserFrames(page: Page): Promise<void> {
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__browserFrames") === true),
+    "the page's clock left no requestAnimationFrame of the browser's to put back (__pwClock.builtins)"
+  ).toBe(true);
+}
+
 /** The record the row below keeps in the page of the project List's offline Take out of epic:
  *  whether the page has heard that the browser is offline, the animation frames counted from the
  *  press on, every element a `focusin` reached with the frame it reached it in, and the selection
@@ -5143,7 +5246,7 @@ declare global {
 }
 
 // SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it with the
-// browser offline, the 30 s request deadline waited out on the wall clock at each.
+// browser offline, the List's read after them held to its bound, which the page's clock spends.
 // INFRA-3135, round 24 (the tester's, measured in builds Jobs infra-3135-d-h, -d2-h, -d2h2 and
 // -d-b, -d2-b at 3fce6150 and da0804df, on the wall clock): the project List, narrowed by its
 // Epic filter to one epic of 44 issues, its box scrolled half way; the reader marks two adjacent
@@ -5165,31 +5268,30 @@ declare global {
 // to Rows per page in WebKit 6 times, at 390 with the window scrolled 22 px. The architect's
 // round-24 brief: past the deadline the focus goes to the marked row's checkbox, and the bar goes
 // in the same render. The rulings of 2026-11-21 06:0xZ and 09:0xZ: the bar's hand-off goes to a
-// row, never to the body, and scrolls nothing; the pager is no row. The row waits the deadline out
-// on the wall clock, as the row that Save delivery settings keeps the keyboard focus through a
-// save whose re-read the browser cannot send does. The page's own clock fakes
-// `requestAnimationFrame`, on which the bar's frame and an armed press's wait of a frame and a
-// task both rest (`afterComponents`, components/after-components.ts), and on it WebKit's landing does
-// not show: in builds Job infra-3135-dred-k5lxv at 3fce6150 this row on the page's clock passed
-// 3 of 3 in WebKit, and failed in Chromium and Firefox at 1440 on the frame alone. The row counts
-// the page's animation frames from the press on, as the measurements above did. Without that
-// count it failed in WebKit 1 of 3 (infra-3135-dred2-bnb7t), so WebKit's landing rests on the
-// frames the page draws; with it, it failed at 1440 9 of 9 (infra-3135-dred3-k9mrh): WebKit on
-// Rows per page, Chromium and Firefox on the frame, the checkbox taking the focus a frame after
-// the bar went. Whichever way the bar goes, the row holds the same rule and its message names the
+// row, never to the body, and scrolls nothing; the pager is no row. The page's own clock
+// (`page.clock`) fakes `requestAnimationFrame`, on which the bar's frame and an armed press's wait
+// of a frame and a task both rest (`afterComponents`, components/after-components.ts), and on it
+// WebKit's landing does not show: in builds Job infra-3135-dred-k5lxv at 3fce6150 this row on the
+// page's clock passed 3 of 3 in WebKit, and failed in Chromium and Firefox at 1440 on the frame
+// alone. So the row spends the deadline on the page's clock with the browser's own frames put
+// back over the clock's (`installClockKeepingFrames`): the page's timers run on its clock, and its
+// frames are drawn as on the wall clock. The row counts the page's animation frames from the press
+// on, as the measurements above did. Without that count it failed in WebKit 1 of 3
+// (infra-3135-dred2-bnb7t), so WebKit's landing rests on the frames the page draws; with it, it
+// failed at 1440 9 of 9 (infra-3135-dred3-k9mrh): WebKit on Rows per page, Chromium and Firefox on
+// the frame, the checkbox taking the focus a frame after the bar went. Whichever way the bar goes,
+// the row holds the same rule and its message names the
 // way. A focused control taken away with its bar, for which WebKit fires no `focusout`, and
 // WebKit's own landing (Firefox lands where Chromium does): the clause of the `webkit` project
 // that names the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @webkit", async ({
   page,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createEpicRows(epic.key, "CORE", 44, "Epic row");
   // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
@@ -5285,6 +5387,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       };
     });
   const wrong: string[] = [];
+  await installClockKeepingFrames(page);
   for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
@@ -5292,6 +5395,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     const where = `project List at ${size.width}x${size.height}, two rows taken out of the epic offline`;
     await page.setViewportSize(size);
     await page.goto(view);
+    await expectBrowserFrames(page);
     await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(6);
     // The window brings the table's box to just below the app's 56 px header, so its rows are in
     // the window at either width, and the box scrolls half way down its rows.
@@ -5402,10 +5506,19 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         .poll(() => landed, { message: `${where}: the two writes never both landed` })
         .toBe(true);
       // The row's claim is a span of time: the bar goes at the request deadline, 30 s after the
-      // press, or sooner where the List's read settles first, and the row waits for its going on
-      // the wall clock with room to spare. A bar that never goes is the record's to say, below.
+      // writes landed, or sooner where the List's read settles first. The action's hold through
+      // that read begins in the turn its writes' answers end, the one that sets the notice saying
+      // what it did (`perform`, issues-table-actions.ts), and its bound is a timer of the page's
+      // clock (`readWithinBound`, api/read-bound.ts). So once that notice is drawn, the row spends
+      // the bound at once where the bar still stands. A bar that never goes is the record's to
+      // say, below.
+      await expect(
+        page.getByRole("status").filter({ hasText: "Took 2 issues out of their epics." }),
+        `${where}: the List never said what Take out of epic did`
+      ).toBeVisible();
+      if ((await bar.count()) > 0) await page.clock.fastForward(REQUEST_DEADLINE_MS);
       await expect(bar)
-        .toHaveCount(0, { timeout: REQUEST_DEADLINE_MS + 15_000 })
+        .toHaveCount(0)
         .catch(() => undefined);
       // The bar's hand-off runs after the commit that took the bar away, so it is done after
       // these frames.
@@ -7193,9 +7306,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
   await createProject({ key: "CUT", name: "Cut" });
   const epic = await createIssue({ project: "CUT", title: "Cut epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 60; index++) {
-    await createIssue({ parent: epic.key, project: "CUT", title: `Cut row ${index}` });
-  }
+  await createEpicRows(epic.key, "CUT", 60, "Cut row");
   const view = `/projects/CUT/issues?f.epic=${encodeURIComponent(`${epic.key} · Cut epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
@@ -7272,6 +7383,10 @@ test("Take out of epic with the row now at the place of the row marked last cut 
     { height: 664, lift: true, width: 390 },
   ]) {
     await page.setViewportSize({ height: size.height, width: size.width });
+    // One load at each size: each press below takes its two rows out of the epic, and the List's
+    // read after it draws the rest with the bar gone and nothing marked, as a load would.
+    await page.goto(view);
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(12);
     for (const [edge, part] of [
       ["bottom", 0.3],
       ["bottom", 0.7],
@@ -7279,15 +7394,13 @@ test("Take out of epic with the row now at the place of the row marked last cut 
       ["header", 0.7],
     ] as const) {
       const where = `project List at ${size.width}x${size.height} with the mark of the row marked last cut by ${part * 100}% ${edge === "bottom" ? "at the box's bottom edge" : "under its sticky header"}`;
-      await page.goto(view);
-      await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(12);
       // At 390 the window brings the table's box to just below the app's header; at 1440 the box
       // stands whole in the window, which stays at its top. The box scrolls half way down its rows.
       await box.evaluate((node, lift) => {
         if (lift) window.scrollBy(0, node.getBoundingClientRect().top - 60);
         node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
       }, size.lift);
-      await settledScrollTop(page);
+      if (size.lift) await settledScrollTop(page);
       await settledScrollTop(box);
       await expect.poll(async () => (await drawn()).shown.length).toBeGreaterThanOrEqual(3);
       // The rows read once the box has held still and the poll above found them in sight; they
@@ -7382,6 +7495,9 @@ test("with the agent list refused, the project List's header filters keep each c
   const claimed = await createIssue({ project: "CORE", title: "Lantern repair" });
   await patchIssue(claimed.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
   await claimByRunningSession(claimed.key);
+  // The page's clock is the row's: the shell's 15 s poll of the list runs on it, so the row moves
+  // it to the next poll rather than waiting that poll out.
+  await page.clock.install();
   let holding = false;
   const held: Route[] = [];
   await page.route(
@@ -7450,11 +7566,12 @@ test("with the agent list refused, the project List's header filters keep each c
   // count the list does not decide is drawn.
   await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
   await expect.poll(() => lacking("first read refused"), { timeout: 10_000 }).toEqual([]);
-  // The shell's next poll of the list (every 15 s, `AGENT_REGISTRY_POLL_MS`) is held: its read is
-  // out while the filters are read again.
+  // The shell's next poll of the list (every 15 s, `AGENT_REGISTRY_POLL_MS`), which the row moves
+  // the page's clock to, is held: its read is out while the filters are read again.
   holding = true;
+  await page.clock.fastForward(AGENT_REGISTRY_POLL_MS);
   await expect
-    .poll(() => held.length, { message: "a later poll of the agent list", timeout: 20_000 })
+    .poll(() => held.length, { message: "a later poll of the agent list" })
     .toBeGreaterThan(0);
   const whileOut = await lacking("a later poll held");
   holding = false;
