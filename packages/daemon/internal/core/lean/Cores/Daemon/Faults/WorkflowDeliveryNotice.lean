@@ -169,14 +169,9 @@ theorem dropped_carry_refutes_sufficient :
     ¬ NoticeCarrySufficient dropTableCarry := by
   obtain ⟨hkind, hheld, hmem, hpart, hshow, hcarry, ended, kept⟩ := dropped_carry_case
   refine ⟨ended, fun h => ?_⟩
-  have h0 : Reached stepWorkflowDelivery defaultLimits Delivery.Witness.defaults
-      WorkflowDeliveryWitness.initial := Reached.init rfl rfl
-  have h1 : Reached stepWorkflowDelivery defaultLimits Delivery.Witness.defaults afterStop :=
-    Reached.step (workflowDeliveryWorkflowEvent WorkflowWitness.stopped) h0
-  have h2 : Reached stepWorkflowDelivery defaultLimits Delivery.Witness.defaults afterPublish :=
-    Reached.step WorkflowDeliveryWitness.published h1
+  have hnd : (afterPublish.notices.map (·.notice)).Nodup := by decide +kernel
   have gone := h defaultLimits Delivery.Witness.defaults afterPublish ownShown binding
-    (stop_only defaultLimits Delivery.Witness.defaults afterPublish h2) hkind hheld hmem hpart hshow hcarry
+    hnd hkind hheld hmem hpart hshow hcarry
   exact Bool.false_ne_true (kept.symm.trans gone)
 
 /--

@@ -50,7 +50,7 @@ def NoticeCarryRequired (route : Route) : Prop :=
       f.delivery.noticeCarried.notice == b.notice) = true
 
 def NoticeCarrySufficient (route : Route) : Prop :=
-  ∀ l dl s e b, BindInv s → b.ref.kind = Workflow.ObligationNotice →
+  ∀ l dl s e b, (s.notices.map (·.notice)).Nodup → b.ref.kind = Workflow.ObligationNotice →
     (find? b.ref s.workflow.table.entries).isSome = true → b ∈ s.notices →
     e.part = partDelivery → e.delivery.kind = Delivery.EventNoticeShown →
     (∃ f ∈ (Delivery.step dl s.delivery e.delivery).2,
@@ -505,7 +505,7 @@ theorem notice_carry_sufficient : NoticeCarrySufficient stepWorkflowDelivery := 
   rw [hroute, (deliver_fields l dl ⟨s, []⟩ e.delivery).1]
   apply Option.isNone_iff_eq_none.2
   apply fold_ends_bound l e.delivery.«at» b hkind
-  · exact hinv.2.1
+  · exact hinv
   · exact hb
   · exact Option.isSome_iff_exists.1 hheld
   · intro g hg hgk
