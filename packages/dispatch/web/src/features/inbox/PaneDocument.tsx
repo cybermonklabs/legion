@@ -82,6 +82,14 @@ import { holdSection, type SectionHold } from "./pane-placement";
  */
 export const DOCUMENT_SETTLE_MS = 200;
 
+/**
+ * How long a thread's own read may stay out before its document is built without waiting for it:
+ * the open's 200 ms target. A read answered within the target is the open's normal case, whose
+ * first draw the editor's build must not delay; one still out past it has missed the target
+ * already, so the document is built then and shows at its section in about the base's time.
+ */
+export const THREAD_READ_GRACE_MS = 200;
+
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
@@ -985,16 +993,16 @@ function earlyDecisionOf(
  * early once its block's readiness, its ask and its owner's closed state have all answered: the
  * block's header, its question and the footer the placed card would choose for the same facts,
  * all at once; until then it draws the skeleton, and a readiness read that fails leaves it to
- * the path with no early form. Its document is built once the selection has settled on it, but
- * for first content that has answered and not yet drawn, which the build waits for until it draws
- * or the open's bound passes, so the build never delays it; a thread whose own read is still out
- * has nothing drawn to delay, and its document is built as the base builds it. A document already
- * built for another item of it stays. Once the editor draws the block, the thread, or the
- * decision's footer, moves into it with no further press: it is drawn once, through a portal into
- * an element this pane owns, and that element is moved into the block's slot, so React keeps
- * every instance in it. A decision's footer has an element of its own, so the footer its block
- * received stays in that block, drawn as the block's own, while the reader selects other
- * decisions or threads of the document.
+ * the path with no early form. Its document is built once the selection has settled on it and
+ * that first content has drawn - or its read gave up, or stayed out past the open's target
+ * (`THREAD_READ_GRACE_MS`), or the open's bound passed - so the build never delays that draw; a
+ * read still out past the target has missed it already, and its document is built as the base
+ * builds it. A document already built for another item of it stays. Once the editor draws the
+ * block, the thread, or the decision's footer, moves into it with no further press: it is drawn
+ * once, through a portal into an element this pane owns, and that element is moved into the
+ * block's slot, so React keeps every instance in it. A decision's footer has an element of its
+ * own, so the footer its block received stays in that block, drawn as the block's own, while the
+ * reader selects other decisions or threads of the document.
  *
  * Memoized: its owner is drawn again with every render of the column above it, and draws it with
  * the pane last handed, which `DocumentPane` keeps while it draws the same.
@@ -1022,7 +1030,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const placedRef = useRef(false);
   // The item whose first content has drawn, given up its read, or outlived the open's bound.
   const [drawnItem, setDrawnItem] = useState<string | undefined>(undefined);
-  // The item whose thread's own read is out with nothing yet drawn (`placement.reading`).
+  // The item whose thread's own read has stayed out past `THREAD_READ_GRACE_MS` with nothing yet
+  // drawn (`placement.reading`).
   const [readingItem, setReadingItem] = useState<string | undefined>(undefined);
   // The document whose editor this pane has built.
   const [builtFor, setBuiltFor] = useState<string | undefined>(undefined);
@@ -1295,8 +1304,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       },
       reading: (threadId) => {
         if (threadId !== itemRef.current) return () => {};
-        setReadingItem(threadId);
-        return () => setReadingItem((current) => (current === threadId ? undefined : current));
+        const grace = window.setTimeout(() => setReadingItem(threadId), THREAD_READ_GRACE_MS);
+        return () => {
+          window.clearTimeout(grace);
+          setReadingItem((current) => (current === threadId ? undefined : current));
+        };
       },
     }),
     [fellBack, scroller, writes]

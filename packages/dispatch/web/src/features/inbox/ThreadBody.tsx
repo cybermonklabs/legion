@@ -496,9 +496,9 @@ function CommentThreadBody({
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
-  // A document owner builds its document while this thread's read is out, which has nothing drawn
-  // for the build to delay, and otherwise waits on this thread's content before it builds; a read
-  // given up is content it will never have.
+  // A document owner waits on this thread's content before it builds its document, but for a read
+  // still out past the open's target, which has nothing drawn for the build to delay; a read given
+  // up is content it will never have.
   const placement = use(DocumentThreadPlacementContext);
   const gaveUp = comments.isError;
   const out = comments.isPending;

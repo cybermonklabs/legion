@@ -34,6 +34,7 @@ import {
   DocumentPane,
   type DocumentPaneProps,
   type PaneThread,
+  THREAD_READ_GRACE_MS,
 } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
@@ -311,7 +312,8 @@ test("an anchored thread reads and draws its replies, and no quote, before its d
 });
 
 // The base builds the document once it is read, whatever the thread's own read does, and so does
-// the column: a thread whose read is still out has nothing drawn for the build to delay.
+// the column once that read has stayed out past the open's target: it has missed the target, and
+// has nothing drawn for the build to delay.
 test("a ready document is built and placed at its section while its thread read is held, and the thread then draws under its block moving nothing", async () => {
   jest.useFakeTimers();
   const held = Promise.withResolvers<typeof THREAD_READ>();
@@ -321,8 +323,9 @@ test("a ready document is built and placed at its section while its thread read 
   try {
     const scroller = screen.getByTestId("inbox-pane-scroller");
     const writes = recordScrollWrites(scroller);
-    await tick(DOCUMENT_SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS);
     expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    await tick(THREAD_READ_GRACE_MS);
     await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
     act(() => runtime.sync());
     await onRealTurns(
@@ -350,6 +353,43 @@ test("a ready document is built and placed at its section while its thread read 
   } finally {
     view.unmount();
     layout.restore();
+    realClock();
+  }
+});
+
+// A thread read answered within the open's target is the open's normal case: its first draw comes
+// before the editor's build, even where the document is ready first.
+test("a thread whose read answers within the open's target draws before its ready document is built", async () => {
+  jest.useFakeTimers();
+  const documentRead = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => documentRead.promise);
+  const second = Promise.withResolvers<typeof SECOND_THREAD_READ>();
+  getComment.mockImplementation((id) =>
+    id === "comment-5" ? second.promise : new Promise(() => {})
+  );
+  const { rerender, runtime, view } = renderPane(issueThread());
+  try {
+    // The column has settled on the document, whose read is still out, when the reader moves to
+    // its next thread: that document is ready the moment its read lands.
+    await tick(DOCUMENT_SETTLE_MS * 2);
+    act(() => rerender(SECOND_THREAD));
+    await act(async () => documentRead.resolve(spec("artifact-1")));
+    await tick(THREAD_READ_GRACE_MS / 2);
+    expect(runtime.connections).toHaveLength(0);
+    await act(async () => second.resolve(SECOND_THREAD_READ));
+    await onRealTurns(
+      () => screen.queryByText("Only while it renews.") !== null,
+      "the second thread drawn"
+    );
+    expect(runtime.connections).toHaveLength(0);
+    // The thread's first content is drawn two frames on, and the document is built then.
+    await tick(100);
+    await onRealTurns(
+      () => runtime.connections.length === 1,
+      "the document built once the thread drew"
+    );
+  } finally {
+    view.unmount();
     realClock();
   }
 });
