@@ -359,7 +359,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
-	if err := hideUnseenParents(r.Context(), pool, viewer, page.Checks); err != nil {
+	if err := holdNearCopyChecks(r.Context(), pool, viewer, page.Checks); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -397,7 +397,7 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 
 // readNearCopyCheck reads the one row of the uuid id with its spec, the row both versions' read of
 // one near-copy check answers, or pgx.ErrNoRows where no row has that id or viewer does not see its
-// project, with its parent left out where viewer does not see the parent's (hideUnseenParents).
+// project, held to viewer (holdNearCopyChecks).
 func readNearCopyCheck(ctx context.Context, q queryer, viewer model.Viewer, id string) (model.NearCopyCheck, error) {
 	var check model.NearCopyCheck
 	if err := scanNearCopyCheck(q.QueryRow(ctx, `
@@ -406,18 +406,32 @@ func readNearCopyCheck(ctx context.Context, q queryer, viewer model.Viewer, id s
 		return model.NearCopyCheck{}, err
 	}
 	held := []model.NearCopyCheck{check}
-	if err := hideUnseenParents(ctx, q, viewer, held); err != nil {
+	if err := holdNearCopyChecks(ctx, q, viewer, held); err != nil {
 		return model.NearCopyCheck{}, err
 	}
 	return held[0], nil
 }
 
-// hideUnseenParents leaves out of checks each parent in a project viewer does not see: a create may
+// holdNearCopyChecks answers blank the actor of each of checks that is a session viewer does not
+// see (actorsSeenBy), and leaves out each parent in a project viewer does not see: a create may
 // name a parent of another project, and its row keeps the parent it named, which is no row of the
-// project the row is read under. A viewer that sees every row reads every parent, with no read.
-func hideUnseenParents(ctx context.Context, q queryer, viewer model.Viewer, checks []model.NearCopyCheck) error {
+// project the row is read under. A viewer that sees every row reads every actor and parent, with
+// no read.
+func holdNearCopyChecks(ctx context.Context, q queryer, viewer model.Viewer, checks []model.NearCopyCheck) error {
 	if viewerSeesEveryRow(viewer) {
 		return nil
+	}
+	actors := make([]model.Actor, len(checks))
+	writers := make([]*model.Actor, len(checks))
+	for index, check := range checks {
+		actors[index] = model.Actor{Kind: check.ActorKind, ID: check.ActorID}
+		writers[index] = &actors[index]
+	}
+	if err := actorsSeenBy(ctx, q, viewer, writers); err != nil {
+		return err
+	}
+	for index := range checks {
+		checks[index].ActorKind, checks[index].ActorID = actors[index].Kind, actors[index].ID
 	}
 	var parents []string
 	for _, check := range checks {
