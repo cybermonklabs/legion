@@ -2624,6 +2624,80 @@ func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T
 	}
 }
 
+// After a restart, before any read of the transcript has succeeded, a stop of the turn running
+// does not withdraw a claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, held on
+// Dispatch's read or queued once read: Claude Code may have run that Send before the restart. The
+// stop records its intent for the card, naming its Send, and the card waits for a read. A read
+// that finds the Send's row answers the card taken; one that finds none withdraws it with the
+// stop's words and posts that withdrawal to Dispatch. Claude Code never reads the card. A head that
+// withdraws the card at the stop tells the person to send again a Send that ran.
+func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		queued, ran bool
+	}{
+		{name: "held on Dispatch's read, the transcript holds its Send's row", ran: true},
+		{name: "held on Dispatch's read, no row"},
+		{name: "queued once read, the transcript holds its Send's row", queued: true, ran: true},
+		{name: "queued once read, no row", queued: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+				if row.queued {
+					return WithdrawalRead{}
+				}
+				return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+			}}
+			files, clock := &journalFiles{}, &stopClock{}
+			var unreadable string
+			r := heldRig(t, held, files, clock, nil, func(config string) {
+				if row.ran {
+					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(heldTag(releasedCardMessage)))
+				}
+				// A directory where the transcript file goes fails every read of it.
+				unreadable = filepath.Join(config, "projects", "unreadable")
+				if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			})
+			w := r.idleWatch()
+			r.prompt("prompt", "cancelscript queued,started,init,echo,line:P-started,waitinterrupt,aborted:self")
+			turn := w.turnState("watch", true)
+			r.logged(notJSONLogged("P-started"))
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run")))
+			if row.queued {
+				r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
+			} else {
+				r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+			}
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			stop.stopAnswer("stop", "stopped")
+			if intent := r.journalHolds(JournalStopTarget, heldTag(releasedCardEvent)); intent == nil || intent.Message != releasedCardMessage {
+				t.Fatalf("the stop's intent for the card is %+v, want one naming its Send %s:\n%+v", intent, releasedCardMessage, r.journal())
+			}
+			cards.noAnswer()
+			if err := os.RemoveAll(unreadable); err != nil {
+				t.Fatal(err)
+			}
+			clock.raise(10 * rereadDelay)
+			if row.ran {
+				if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+					t.Fatalf("the card got %+v, want taken: the transcript holds its Send's row", got)
+				}
+			} else {
+				withdrawn := "withdrawn by a stop of turn " + turn
+				cards.withdrawnAnswer(releasedCardEvent)
+				r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
+			}
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "the card must not run") }) {
+				t.Fatalf("Claude Code read the card:\n%s", claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
 // A rewrite drops the Sends settled for good and every response record a restart does not read,
 // and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
 // owed Send with responses of its capture after its handover stays undecided, the Send whose
