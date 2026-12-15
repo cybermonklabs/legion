@@ -209,6 +209,9 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     the file leave the recorded re-emission without the message, so it re-emits no delivery, and
 //     where they hold "<local-command-stdout>" or "<bash-stdout>" the message is appended to the
 //     transcript first (appendTranscriptRow);
+//   - in either, a recorded re-emission of the input comes after a started row of that input,
+//     which the fake writes where none came since it read the input: Claude Code 2.1.310 and
+//     2.1.311 write it before the echo of each line they run (echoTakes);
 //   - "foreign-result-<queued|started>-<named|unnamed>": the input queued (and started), then,
 //     after the bridge's interrupt and the test's "foreign-result" release, a result of another
 //     turn, naming another input or none; after the "own-result" release, the input's own start,
@@ -245,7 +248,16 @@ func fakeClaude() int {
 		fmt.Fprintf(record, "env %s=%s\n", name, os.Getenv(name))
 	}
 	out := json.NewEncoder(os.Stdout)
-	emit := func(v any) { _ = out.Encode(v) }
+	var inputUUID string
+	// inputPending is a user line read whose result the fake has not written yet; inputStarted is a
+	// started row of it written since it was read.
+	var inputPending, inputStarted bool
+	emit := func(v any) {
+		if row, ok := v.(map[string]any); ok && row["type"] == "command_lifecycle" && row["state"] == "started" && row["command_uuid"] == inputUUID {
+			inputStarted = true
+		}
+		_ = out.Encode(v)
+	}
 	// released waits for the test to create name beside the record, and takes it.
 	released := func(name string) {
 		path := filepath.Join(filepath.Dir(os.Getenv("FAKE_CLAUDE_RECORD")), name)
@@ -257,8 +269,6 @@ func fakeClaude() int {
 		emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": blocks}})
 	}
 	text := func(t string) map[string]any { return map[string]any{"type": "text", "text": t} }
-	var inputUUID string
-	var inputPending bool
 	// named names the input a fake result answers, as Claude Code 2.1.310 does for an input with
 	// a uuid (e6Recorded[40]). The seed carries none, so its result names none.
 	named := func(line map[string]any) map[string]any {
@@ -324,7 +334,7 @@ func fakeClaude() int {
 		}
 		err := json.Unmarshal(in.line, &input)
 		if input.Type == "user" {
-			inputUUID, inputPending = input.UUID, true
+			inputUUID, inputPending, inputStarted = input.UUID, true, false
 		}
 		return input, err
 	}
@@ -348,6 +358,11 @@ func fakeClaude() int {
 			// (playStopFixture): it is no echo of the input.
 			if frame["isReplay"] == true && frame["message"] != nil {
 				frame["uuid"], changed = inputUUID, true
+				// Claude Code writes the started row of each line it runs before that line's echo
+				// (echoTakes), and a recording cut to the turn's own lines holds none of it.
+				if !inputStarted && inputUUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == "" {
+					emit(map[string]any{"type": "command_lifecycle", "command_uuid": inputUUID, "state": "started"})
+				}
 			}
 			if frame["type"] == "result" || frame["type"] == "system" && frame["subtype"] == "init" {
 				named(frame)
