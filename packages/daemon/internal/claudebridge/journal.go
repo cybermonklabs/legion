@@ -253,6 +253,7 @@ type JournalRecord struct {
 	Data            []byte           `json:"data,omitempty"`
 	CaptureID       string           `json:"capture_id,omitempty"`
 	Reason          string           `json:"reason,omitempty"`
+	Drop            string           `json:"drop,omitempty"`
 	Dev             uint64           `json:"dev,omitempty"`
 	Ino             uint64           `json:"ino,omitempty"`
 	Size            int64            `json:"size,omitempty"`
@@ -366,13 +367,15 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 
 // JournalReceipt is a settled, refused or transcript_unread line the plugin has not acknowledged
 // yet. Count is the refusal number for a refused line, and zero for any other. Reason is the error
-// a refused or transcript_unread line carries where its record names one (Journal.Receipts); no
-// ack names it.
+// a refused or transcript_unread line carries where its record names one, and Drop the lasting
+// drop a refused line names where its record names one (InboxAnswer.Drop), which no record an
+// older bridge wrote does. Journal.Receipts sets both; no ack names either.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
 	Count   int
 	Reason  string
+	Drop    string
 }
 
 // JournalHolds answers whether the restored transcript holds the delivery: its own row, or a
@@ -818,7 +821,8 @@ func (j *Journal) Receipts() []JournalReceipt {
 	}
 	slices.SortFunc(receipts, func(a, b JournalReceipt) int { return cmp.Compare(owed[a].Seq, owed[b].Seq) })
 	for i := range receipts {
-		receipts[i].Reason = owed[receipts[i]].Reason
+		r := owed[receipts[i]]
+		receipts[i].Reason, receipts[i].Drop = r.Reason, r.Drop
 	}
 	return receipts
 }

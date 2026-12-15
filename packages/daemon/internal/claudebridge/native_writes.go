@@ -370,7 +370,7 @@ func (b *bridge) transcriptEvidence(written, dropped map[string]struct{}) {
 			b.decideTaken(uuid, JournalEvidenceRow)
 		case drop:
 			if _, earlier := b.native[uuid]; !earlier {
-				b.decideNotTaken(uuid, "a UserPromptSubmit hook dropped it from Claude Code's queue")
+				b.decideNotTaken(uuid, droppedByHook, "a UserPromptSubmit hook dropped it from Claude Code's queue")
 			}
 		}
 	}

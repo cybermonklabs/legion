@@ -271,13 +271,14 @@ func TestAResubmittedFrameIsAnsweredFromWhatTheBridgeHolds(t *testing.T) {
 }
 
 // B: a delivery whose third refusal the journal holds is refused, given up, and never handed over
-// again; its three refused lines stay owed until acknowledged.
+// again; its three refused lines stay owed until acknowledged, each naming the lasting drop its
+// record names, and none where the record names none, as one an older bridge wrote.
 func TestAThirdJournaledRefusalGivesTheResubmittedFrameUp(t *testing.T) {
 	seed, _ := earlierHandover(t, nil, []JournalRecord{
 		{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID},
 		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1},
 		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 2},
-		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 3},
+		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 3, Drop: droppedByHook},
 	}, nil)
 	r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -290,8 +291,10 @@ func TestAThirdJournaledRefusalGivesTheResubmittedFrameUp(t *testing.T) {
 		t.Fatalf("the given-up frame was handed over %d times", n)
 	}
 	receipts := r.receiptClient("receipts")
-	for count := 1; count <= 3; count++ {
-		receipts.receipt(JournalAckRefused, "send", dispatchUUID, count)
+	for i, want := range []string{"", "", droppedByHook} {
+		if got := receipts.receipt(JournalAckRefused, "send", dispatchUUID, i+1); got.Drop != want {
+			t.Fatalf("refused line %d names the drop %q, want %q", i+1, got.Drop, want)
+		}
 	}
 }
 

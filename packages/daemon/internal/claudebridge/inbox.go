@@ -83,7 +83,11 @@ type InboxDelivery struct {
 
 // InboxAnswer is the answer to one inbox line. RowUUID names, on a take, the row id of the bridge's
 // own the line was handed over under (InboxDelivery.RehandUUID), and is left out where it was handed
-// over under its own uuid.
+// over under its own uuid. Drop names, on an answer that Claude Code did not take the line, the
+// lasting drop Claude Code showed of it (droppedByHook, droppedAtPromptCheck), after which it never
+// runs the line: claude-envoy posts the Send's error reply that names it where Envoy gives the
+// frame up. It is left out where Claude Code showed none, and a client that predates it reads the
+// answer as the refusal it always was.
 type InboxAnswer struct {
 	ID        string    `json:"id"`
 	OK        bool      `json:"ok"`
@@ -92,7 +96,17 @@ type InboxAnswer struct {
 	Outcome   string    `json:"outcome,omitempty"`
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
 	RowUUID   string    `json:"row_uuid,omitempty"`
+	Drop      string    `json:"drop,omitempty"`
 }
+
+const (
+	// droppedByHook names a UserPromptSubmit hook's drop of the line from Claude Code's queue
+	// (dropByHook) or block of it at its turn's start (dropBlockedByHook).
+	droppedByHook = "hook"
+	// droppedAtPromptCheck names a result that names the line with no turn and a prompt_check
+	// error (dropPromptCheck).
+	droppedAtPromptCheck = "prompt_check"
+)
 
 const (
 	// codeLegacyUnknown answers an exact line the bridge did not write because a line of its
@@ -223,6 +237,15 @@ func (d delivery) respond(err error) {
 		answer.RowUUID = d.row
 	}
 	d.answer <- answer
+}
+
+// respondNotTaken answers d errNotTaken, naming drop, the lasting drop Claude Code showed of its
+// line, where it showed one (InboxAnswer.Drop), and where an answer is owed (respond).
+func (d delivery) respondNotTaken(drop string) {
+	if d.answer == nil {
+		return
+	}
+	d.answer <- InboxAnswer{ID: d.id, Error: errNotTaken.Error(), Drop: drop}
 }
 
 // refuse answers d with a refusal that carries code, and reason as its error, where an answer is

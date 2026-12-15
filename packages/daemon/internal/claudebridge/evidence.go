@@ -201,12 +201,12 @@ func (b *bridge) resultEvidence(in resultInputs) {
 			delete(b.handed, uuid)
 		case named && in.promptCheck:
 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
-			b.decideNotTaken(uuid, "a prompt_check result names it")
+			b.decideNotTaken(uuid, droppedAtPromptCheck, "a prompt_check result names it")
 		case named && len(in.named) == 1 && in.turns >= 1:
 			b.decideTaken(uuid, JournalEvidenceResult)
 		case named && len(in.named) == 1 && in.blocked:
 			b.leftQueue(cmp.Or(h.row, uuid), dropBlockedByHook)
-			b.decideNotTaken(uuid, "a UserPromptSubmit hook blocked it at its turn's start")
+			b.decideNotTaken(uuid, droppedByHook, "a UserPromptSubmit hook blocked it at its turn's start")
 		case named && len(in.named) == 1:
 			b.log.Printf("a result names %s alone with no turn and no hook's block, which decides nothing of it", uuid)
 		case named:
@@ -455,13 +455,13 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 }
 
 // decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
-// Claude Code refused it: why.
-func (b *bridge) decideNotTaken(uuid, why string) {
+// Claude Code refused it: why, and drop, the lasting drop that evidence shows (InboxAnswer.Drop).
+func (b *bridge) decideNotTaken(uuid, drop, why string) {
 	found := b.takeEach(uuid)
 	delete(b.handed, uuid)
 	for _, d := range found {
 		b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
-		b.answerNotTaken(d)
+		b.answerNotTaken(d, drop)
 	}
 	b.startQueued()
 }
@@ -558,15 +558,16 @@ func (b *bridge) holdUndecided(d delivery) {
 
 // answerNotTaken answers d not taken: a pending request with errNotTaken, and a marked delivery
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
-// durable (Journal.Receipts). A line the bridge owns (delivery.owned), whose client sends no other
-// line of it, is handed over once more (offerAgain). This retires d's local held count; Dispatch
-// clears the attempt only when it records the outcome. Output after its frame is not its own.
-func (b *bridge) answerNotTaken(d delivery) {
+// durable (Journal.Receipts); each names drop, the lasting drop Claude Code showed of its line,
+// where it showed one. A line the bridge owns (delivery.owned), whose client sends no other line of
+// it, is handed over once more (offerAgain). This retires d's local held count; Dispatch clears
+// the attempt only when it records the outcome. Output after its frame is not its own.
+func (b *bridge) answerNotTaken(d delivery, drop string) {
 	b.retireHeld(d)
 	b.notTaken(d)
 	if d.answer != nil || d.uuid == "" {
 		b.refusedLine(d, false)
-		d.respond(errNotTaken)
+		d.respondNotTaken(drop)
 		return
 	}
 	if !d.receipts {
@@ -577,7 +578,7 @@ func (b *bridge) answerNotTaken(d delivery) {
 	}
 	s := b.attemptOf(d)
 	s.refused++
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused}},
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Drop: drop}},
 		durable: func() {}, unwritable: keepTrying})
 }
 

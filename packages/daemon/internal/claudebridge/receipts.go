@@ -24,7 +24,9 @@ import (
 // {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused"|"transcript_unread","count":n},
 // count only for a refused line, and the bridge journals the ack, which retires that line. A
 // refused line of a stop's withdrawal, the one refusal whose record carries a reason, says so
-// ("withdrawn":true) and carries the stop's words as its error.
+// ("withdrawn":true) and carries the stop's words as its error. A refused line of a frame Claude
+// Code dropped for good names that drop ("drop":"hook"|"prompt_check"), as the answer to a line
+// does (InboxAnswer.Drop), where its record names one.
 //
 // A settled line goes out only once a sync of the transcript covers its take's row, since Claude
 // Code never syncs it and the client's receipt is its last record of the take (publishReceipts).
@@ -63,7 +65,8 @@ import (
 // settled line {"kind":"settled","id":...,"uuid":...,"row_uuid":...}; every other line and ack
 // stays keyed by the attempt's own uuid.
 
-// receiptLine is one settled, refused, transcript_unread or rehand line.
+// receiptLine is one settled, refused, transcript_unread or rehand line. A refused line names the
+// lasting drop its refusal shows (Drop, InboxAnswer.Drop), where its record names one.
 type receiptLine struct {
 	Kind      string `json:"kind"`
 	ID        string `json:"id"`
@@ -72,6 +75,7 @@ type receiptLine struct {
 	Count     int    `json:"count,omitempty"`
 	Withdrawn bool   `json:"withdrawn,omitempty"`
 	RowUUID   string `json:"row_uuid,omitempty"`
+	Drop      string `json:"drop,omitempty"`
 }
 
 // receiptAck is a client's acknowledgement of one receipt line.
@@ -214,7 +218,7 @@ func (b *bridge) publishReceipts() {
 			case JournalAckSettled:
 				line.RowUUID = b.rowUUIDs[r.Attempt]
 			case JournalAckRefused:
-				line.Error, line.Count, line.Withdrawn = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != ""
+				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "", r.Drop
 			case JournalAckUnsynced:
 				line.Error = r.Reason
 			}

@@ -2181,7 +2181,7 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 		{name: "superseded", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
 			b.supersede(line, "the transcript holds another attempt's row")
 		}},
-		{name: "not taken", refuse: func(_ *testing.T, b *bridge, _, card delivery) { b.answerNotTaken(card) }},
+		{name: "not taken", refuse: func(_ *testing.T, b *bridge, _, card delivery) { b.answerNotTaken(card, "") }},
 		{name: "not in the transcript a read loaded", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
 			b.native, b.unechoed, b.covered = map[string]struct{}{}, []delivery{line}, 1
 			b.answerUnechoed(nil)

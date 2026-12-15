@@ -1764,6 +1764,7 @@ type wireLine struct {
 	OK      bool   `json:"ok"`
 	Code    string `json:"code"`
 	Error   string `json:"error"`
+	Drop    string `json:"drop"`
 }
 
 // lineFor is c's next line, which must come within five seconds, a bound far past the milliseconds

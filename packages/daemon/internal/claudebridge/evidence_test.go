@@ -448,7 +448,7 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 // behind it (leftForGood). A head that writes the redelivery again under its own uuid writes a
 // line Claude Code skips; one that holds a marked redelivery undecided leaves it unrun.
 func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(t *testing.T) {
-	leftForGood(t, "script queued,started,init,result:self:0:pc,cancelled")
+	leftForGood(t, "script queued,started,init,result:self:0:pc,cancelled", droppedAtPromptCheck)
 }
 
 // A UserPromptSubmit hook drops a person's Send from Claude Code's queue, as the transcript records
@@ -458,7 +458,7 @@ func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(
 // Send's own uuid writes a line Claude Code skips; one that holds a marked redelivery undecided
 // leaves it unrun.
 func TestARedeliveryOfALineAHookDroppedRunsUnderARowOfItsOwn(t *testing.T) {
-	leftForGood(t, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1")
+	leftForGood(t, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1", droppedByHook)
 }
 
 // A UserPromptSubmit hook that blocks a person's Send at its own turn's start leaves no removal row:
@@ -468,13 +468,14 @@ func TestARedeliveryOfALineAHookDroppedRunsUnderARowOfItsOwn(t *testing.T) {
 // line left Claude Code's queue for good, so Envoy's redelivery goes as leftForGood says. A head
 // leaves the Send undecided and its line unanswered.
 //
-// Where the hook blocks every redelivery too, each is refused not taken, under a new row id each
-// time, and the relay gives the frame up at its third failed delivery (RELAY_ATTEMPTS_BEFORE_FAILED
-// in packages/envoy-client/src/consumer-delivery.ts), with the session's failure notice naming the
-// Send's Dispatch message and attempt (reportFailed in packages/claude-envoy/src/envoy-channel-server.ts);
-// the transcript holds the hook's block notice of each line.
+// Where the hook blocks every redelivery too, each is refused not taken, naming the hook's drop,
+// under a new row id each time, and the relay gives the frame up at its third failed delivery
+// (RELAY_ATTEMPTS_BEFORE_FAILED in packages/envoy-client/src/consumer-delivery.ts): the plugin
+// posts the Send's error reply that names that drop (reportFailed in
+// packages/claude-envoy/src/envoy-channel-server.ts); the transcript holds the hook's block notice
+// of each line.
 func TestASendAHookBlocksAtItsTurnsStartIsNotTakenAndRunsUnderARowOfItsOwn(t *testing.T) {
-	leftForGood(t, "script queued,started,init:self,blocked,result:self:0,completed")
+	leftForGood(t, "script queued,started,init:self,blocked,result:self:0,completed", droppedByHook)
 }
 
 // A success result that names a person's Send alone with num_turns 0 and comes after no hook's
@@ -498,7 +499,8 @@ func TestASuccessWithNoTurnAndNoHooksBlockDecidesNothing(t *testing.T) {
 
 // leftForGood has a person's Send's line read by Claude Code and, as script plays it, leave Claude
 // Code's queue for good with no run, so the line is answered not taken (at once, or undecided and
-// then refused on the receipts connection), and Envoy redelivers it:
+// then refused on the receipts connection, either naming drop, the lasting drop), and Envoy
+// redelivers it:
 //   - marked rehand_uuid: the redelivery goes to Claude Code under a row id of the bridge's own,
 //     which the bridge announces on the receipts connection and writes nothing under until the
 //     plugin acknowledges it; it runs once, under that id, answered taken naming it, and then N,
@@ -506,7 +508,7 @@ func TestASuccessWithNoTurnAndNoHooksBlockDecidesNothing(t *testing.T) {
 //   - an older plugin's line: the client knows no row id of the bridge's own, so the redelivery is
 //     held undecided, answered so, nothing more of it goes to Claude Code, and N waits behind it,
 //     answered undecided too, until the next start.
-func leftForGood(t *testing.T, script string) {
+func leftForGood(t *testing.T, script, drop string) {
 	t.Helper()
 	for _, row := range []struct {
 		name string
@@ -526,8 +528,16 @@ func leftForGood(t *testing.T, script string) {
 			inbox.writeLine(line("send", dispatchUUID, script))
 			switch got := inbox.lineFor("the answer of send"); {
 			case got.ID == "send" && !got.OK && got.Error == errNotTaken.Error():
+				if got.Drop != drop {
+					t.Fatalf("the Send's not-taken answer names the drop %q, want %q", got.Drop, drop)
+				}
 			case got.ID == "send" && !got.OK && got.Code == codeUndecided:
-				for refused := receipts.lineFor("the refused line of send"); refused.Kind != JournalAckRefused || refused.ID != "send"; refused = receipts.lineFor("the refused line of send") {
+				refused := receipts.lineFor("the refused line of send")
+				for refused.Kind != JournalAckRefused || refused.ID != "send" {
+					refused = receipts.lineFor("the refused line of send")
+				}
+				if refused.Drop != drop {
+					t.Fatalf("the Send's refused line names the drop %q, want %q", refused.Drop, drop)
 				}
 			default:
 				t.Fatalf("the Send got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
@@ -848,8 +858,8 @@ func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
 			r.stepEnds()
 			switch row.want {
 			case "refused":
-				if got := inbox.answer(); got != notTaken("fold") {
-					t.Fatalf("the dropped fold was answered %+v, want not taken", got)
+				if got, want := inbox.answer(), (InboxAnswer{ID: "fold", Error: errNotTaken.Error(), Drop: droppedByHook}); got != want {
+					t.Fatalf("the dropped fold was answered %+v, want %+v: not taken, naming the hook's drop", got, want)
 				}
 			case "taken":
 				if got := inbox.answer(); got != (InboxAnswer{ID: "fold", OK: true}) {
@@ -876,7 +886,7 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	withTestJournal(t, b)
 	owned := delivery{id: releasedCardMessage, uuid: releasedCardMessage, message: releasedCardMessage, content: "say it", derived: true, owned: true}
 	for refusals := 1; refusals <= 3; refusals++ {
-		b.answerNotTaken(owned)
+		b.answerNotTaken(owned, "")
 		settleJournal(t, b)
 		queued := slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == owned.uuid && q.owned && q.content == owned.content })
 		if queued != (refusals < 3) {
@@ -888,11 +898,11 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 		b.queue = nil
 	}
 	answer := make(chan InboxAnswer, 1)
-	b.answerNotTaken(delivery{id: "waiting", uuid: otherUUID, message: "dispatch-waiting", derived: true, answer: answer})
+	b.answerNotTaken(delivery{id: "waiting", uuid: otherUUID, message: "dispatch-waiting", derived: true, answer: answer}, "")
 	if got := <-answer; got != notTaken("waiting") {
 		t.Fatalf("a line its client waits on got %+v, want not taken", got)
 	}
-	b.answerNotTaken(delivery{id: "card", uuid: exactUUID, message: "dispatch-card", card: releasedCardEvent})
+	b.answerNotTaken(delivery{id: "card", uuid: exactUUID, message: "dispatch-card", card: releasedCardEvent}, "")
 	if len(b.queue) != 0 {
 		t.Fatalf("the bridge queued %+v, want nothing but an owned Send", b.queue)
 	}
@@ -1516,7 +1526,7 @@ func TestAnOwnedLineClaudeCodeDidNotTakeIsHeldNotWrittenAgain(t *testing.T) {
 	settle()
 	b.taking = nil
 	owned.answer, owned.owned = nil, true
-	b.answerNotTaken(owned)
+	b.answerNotTaken(owned, "")
 	settle()
 	g := delivery{id: "dispatch-g", uuid: heldTag("dispatch-g"), message: "dispatch-g", content: "say G", derived: true, answer: make(chan InboxAnswer, 1)}
 	b.queue = append(b.queue, g)
