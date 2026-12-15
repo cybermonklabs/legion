@@ -63,8 +63,8 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	record := KnownSession{SessionID: "ses_known_day", Topics: topics}
 	// Each write and marker pass runs under the test's own deadline, and each wait for the watcher
 	// ends there too (testwait.Until): the day is 145 writes of 1.2 MB, and a request whose context
-	// names no deadline takes nats.go's five seconds, which a loaded machine can outlast with nothing
-	// wrong.
+	// names no deadline ends at a fixed wait of five or ten seconds on the wall clock (nats.go's, the
+	// bus's or the store's), which a loaded machine can outlast with nothing wrong.
 	ctx := testwait.Context(t)
 	if err := known.RecordWithin(ctx, record); err != nil {
 		t.Fatalf("record the session: %v", err)
