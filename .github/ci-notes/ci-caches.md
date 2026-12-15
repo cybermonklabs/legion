@@ -203,7 +203,7 @@ and the race build of five packages, whose objects are cache entries of their ow
 four packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
 internal/sessionproxy and internal/shimwire) and the package of the
 `daemon-go/race-daemon` unit (internal/daemon).
-The first unit's other targets, admit's operation tests and internal/testbuild's test, are not in it; the second has none.
+The first unit's other targets (admit's operation tests, internal/rolefile and internal/testbuild) and the second's (cmd/legion) are not in it.
 Those units are Bazel runs under `--config=race`,
 whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
