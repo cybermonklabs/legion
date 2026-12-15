@@ -242,6 +242,8 @@ def settleState : State :=
     tasks := [settleSource, settleWaiting]
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true }
     runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }]
+    -- Task `b`'s auditor step completed, so its work stands and the settle moves `b` on (doc.go; LEGION 81211bb4).
+    rows := [{ (default : Row) with task := "b", place := 1, role := "auditor", completed := 1 }]
     owed := [{ effect := 9, claim := "m", task := "b", place := 2, role := Merger, entry := 1 }]
     lastEffect := 9 }
 
