@@ -604,19 +604,20 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 // withdrawCancelled withdraws the deliveries of the frame uuid, which Claude Code dropped unrun at
 // p's cancel: it is never handed over again. The journal holds the frame's handover, so each line
 // of a person's Send is withdrawn, and p names it, only once its withdrawal is durable
-// (recordsFirst); any other delivery is answered not taken. A withdrawal p's answer cannot name
-// reaches Dispatch as one made after a stop's bound does: through the line's own answer, or for a
-// claude-envoy 7.3.0 Send through the bridge's reply (withdrawRecorded). Where p did not take
-// (released), each such line goes back to the queue instead, to be handed over again in its order
-// (giveBack); until its released record is durable the line is withheld, as a withdrawal waiting
-// for its record is, so no later delivery is handed over first (sendable). Where the frame was the
-// last of p's step and no turn of Claude Code's ran on that step, p ends it (endUnrunStep).
+// (recordsFirst); any other delivery is answered not taken. A Send the bridge answered
+// transcript_unread, whose owed mark alone keeps the frame, is such a line too (lateDropped). A
+// withdrawal p's answer cannot name reaches Dispatch as one made after a stop's bound does: through
+// the line's own answer, or for a claude-envoy 7.3.0 Send through the bridge's reply
+// (withdrawRecorded). Where p did not take (released), each such line goes back to the queue
+// instead, to be handed over again in its order (giveBack); until its released record is durable
+// the line is withheld, as a withdrawal waiting for its record is, so no later delivery is handed
+// over first (sendable). Where the frame was the last of p's step and no turn of Claude Code's ran
+// on that step, p ends it (endUnrunStep).
 func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	if b.handed[uuid] == nil {
 		return
 	}
-	ds := b.takeEach(uuid)
-	b.lateDropped(uuid)
+	ds := append(b.takeEach(uuid), b.lateDropped(uuid)...)
 	delete(b.handed, uuid)
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
 	for _, d := range ds {

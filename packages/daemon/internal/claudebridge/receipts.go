@@ -586,29 +586,30 @@ func (b *bridge) decideLate() {
 	}
 }
 
-// lateDropped withdraws the owed Send of the frame uuid, one an owed mark keeps that no take or
-// refused record answers and nothing else of the bridge holds, which Claude Code dropped unrun at a
-// stop's own cancel (withdrawCancelled): its word that the frame never ran, the one positive
-// evidence of a non-take this bridge reads. It records what a restart's withdrawal of a Send a stop
-// targeted records (withdrawStopped): the withdrawal of its message, so no later restart hands it
-// over again after its client was told to send it again, and its refusal with the stop's words,
-// whose refused line says the stop withdrew it (recordWithdrawal).
-func (b *bridge) lateDropped(uuid string) {
+// lateDropped is the owed Send of the frame uuid, one an owed mark keeps that no take or refused
+// record answers and nothing else of the bridge holds, with its exact frame, which Claude Code
+// dropped unrun at a stop's own cancel (withdrawCancelled): its word that the frame never ran, the
+// one positive evidence of a non-take this bridge reads. The stop holds it as it holds each line of
+// a frame it cancelled, until its outcome: where it took, it records the withdrawal of the Send's
+// message, so no later restart hands it over again after its client was told to send it again,
+// and its refusal with the stop's words, whose refused line says the stop withdrew it, as a
+// restart's withdrawal of a Send a stop targeted records (withdrawStopped); where it did not, the
+// frame goes back to the queue (giveBack).
+func (b *bridge) lateDropped(uuid string) []delivery {
 	h := b.handed[uuid]
 	if b.journal == nil || h == nil || h.stop == nil {
-		return
+		return nil
 	}
+	var dropped []delivery
 	for _, late := range b.journal.owedSends() {
 		a := late.attempt
 		if a.UUID != uuid || b.holdsDelivery(uuid) || b.decisionQueued(a) {
 			continue
 		}
-		b.log.Printf("Envoy delivery %s, answered %s, was dropped unrun at a stop's cancel, so Claude Code did not take it: it is withdrawn, and a refused line follows", a.ID, codeTranscriptUnread)
-		d := delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true, owned: true}
-		b.retireHeld(d)
-		b.notTaken(d)
-		b.recordWithdrawal(d, stopReason(h.stop))
+		b.log.Printf("Envoy delivery %s, answered %s, was dropped unrun at a stop's cancel, so Claude Code did not take it: the stop's outcome decides it", a.ID, codeTranscriptUnread)
+		dropped = append(dropped, delivery{id: a.ID, uuid: a.UUID, message: late.message, line: b.attempts[a].handover.Line, receipts: true, owned: true})
 	}
+	return dropped
 }
 
 // holdsDelivery is whether a delivery of uuid waits in the bridge for evidence, a record or the
