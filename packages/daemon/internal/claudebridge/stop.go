@@ -24,6 +24,9 @@ const (
 	// stopAnswerRoom is the part of the wait a stop's line states that the bridge leaves for its
 	// answer to reach the plugin.
 	stopAnswerRoom = 500 * time.Millisecond
+	// maxStopWait is the longest wait a stop's line may state: Dispatch's route gives a stop up
+	// within seconds, and a longer bound would hold the stop's queue for nothing.
+	maxStopWait = 60 * time.Second
 )
 
 // stopRequest is a stop line: wait is how long its plugin waits for the answer (wait_ms), and 0

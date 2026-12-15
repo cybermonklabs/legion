@@ -99,7 +99,7 @@
 //   - {"id":"<request-id>","kind":"stop","turn":"<turn-id>","wait_ms":<ms>} stops only the named
 //     turn. wait_ms is how long the client waits for the reply; the stop's bound is that wait
 //     less 500 ms, or three seconds where the line has no wait_ms, as claude-envoy 7.3.0's has
-//     none. A wait_ms of 500 or less is refused.
+//     none. A wait_ms of 500 or less, or above 60000, is refused.
 //     A reply with ok:true has outcome stopped, nothing, or not_taken. A stopped reply
 //     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
 //     A stale or idle request returns nothing. If the stop does not settle within its bound,
