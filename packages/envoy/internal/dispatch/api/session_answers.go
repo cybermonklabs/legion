@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -105,6 +109,10 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if items, err = s.heldSessionAnswers(r, items); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items}
 	if limited {
 		response.Items = sessionAnswersWithin(items, maxChars)
@@ -115,6 +123,76 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusOK, response)
 }
+
+// heldSessionAnswers is items as r's caller may read them: every one for a viewer that sees every
+// row, and otherwise those sessionAnswersReadable keeps. Both versions of the answers read hold
+// the whole window before they count, page or cut it at max_chars.
+func (s *server) heldSessionAnswers(r *http.Request, items []model.SessionAnswer) ([]model.SessionAnswer, error) {
+	viewer, held, err := s.heldViewer(r)
+	if err != nil || !held {
+		return items, err
+	}
+	return sessionAnswersReadable(r.Context(), s.deps.Store.Pool, viewer, items)
+}
+
+// sessionAnswersReadable is items less each one viewer may not read, as it stands now whatever cut
+// ctx reads at (sessionAnswersUnreadable).
+func sessionAnswersReadable(ctx context.Context, q queryer, viewer model.Viewer, items []model.SessionAnswer) ([]model.SessionAnswer, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	var asks, comments, messages []string
+	for _, item := range items {
+		switch item.Kind {
+		case model.SessionAnswerKindAnswer, model.SessionAnswerKindDeclined:
+			asks = append(asks, item.ID)
+		case model.SessionAnswerKindComment:
+			comments = append(comments, item.ID)
+		case model.SessionAnswerKindMessage:
+			messages = append(messages, item.ID)
+		}
+	}
+	rows, err := q.Query(asof.WithoutCut(ctx), sessionAnswersUnreadable, asks, comments, messages, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which answers the caller may not read: %w", err)
+	}
+	defer rows.Close()
+	unreadable := map[[2]string]bool{}
+	for rows.Next() {
+		var row [2]string
+		if err := rows.Scan(&row[0], &row[1]); err != nil {
+			return nil, fmt.Errorf("read which answers the caller may not read: %w", err)
+		}
+		unreadable[row] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read which answers the caller may not read: %w", err)
+	}
+	return slices.DeleteFunc(items, func(item model.SessionAnswer) bool {
+		row := "ask"
+		switch item.Kind {
+		case model.SessionAnswerKindComment:
+			row = "comment"
+		case model.SessionAnswerKindMessage:
+			row = "message"
+		}
+		return unreadable[[2]string{row, item.ID}]
+	}), nil
+}
+
+// sessionAnswersUnreadable is each row among the asks $1, the comments $2 and the messages $3,
+// each by its id as text as sessionanswers.List reads it, that the viewer bound at $4 may not
+// read: an ask, whose answer or decline an item carries, and a comment by its owner
+// (access.ItemOwnerClause), and a message by its issue or its conversation (access.MessageClause).
+var sessionAnswersUnreadable = `
+	select 'ask', a.id::text from asks a
+	where a.id::text = any($1::text[]) and not ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$4") + `
+	union all
+	select 'comment', c.id::text from comments c
+	where c.id::text = any($2::text[]) and not ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4") + `
+	union all
+	select 'message', m.id::text from messages m
+	where m.id::text = any($3::text[]) and not ` + access.MessageClause("m", "$4")
 
 // parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no
 // older than sessionAnswersOldest before now and not after now, or sessionAnswersWindow before

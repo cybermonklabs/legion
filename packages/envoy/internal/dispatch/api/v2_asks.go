@@ -10,6 +10,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -626,6 +628,55 @@ func askSource(source string) (kind, id string, err error) {
 	return kind, id, nil
 }
 
+// askSourceRows is the kind of row each source kind askSource reads names, as the sight gate reads
+// a row of that kind (sightStatements).
+var askSourceRows = map[string]projectPath{
+	"artifact": projectPathArtifact, "ask": projectPathAsk, "comment": projectPathComment, "message": projectPathMessage,
+}
+
+// askSourceHidden answers whether the source kind and id name is a row viewer does not see, its id
+// written short resolved as readQuestionMap resolves it; a prefix that names no source is the
+// map's to answer. Its error is one writeIDPrefixError writes.
+func (s *server) askSourceHidden(ctx context.Context, who model.Actor, human bool, kind, id string, viewer model.Viewer) (bool, error) {
+	if mentions.IsIDPrefix(id) {
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		if err != nil || whole == "" {
+			return false, err
+		}
+		id = whole
+	}
+	return s.askSourceRowHidden(ctx, askSourceRows[kind], id, viewer)
+}
+
+// askSourceRowHidden answers whether the row of the kind path names with the id id is one viewer
+// does not see (sightStatements); a row nobody holds and an id that is no uuid are not.
+func (s *server) askSourceRowHidden(ctx context.Context, path projectPath, id string, viewer model.Viewer) (bool, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return false, nil
+	}
+	var sees bool
+	err = s.deps.Store.Pool.QueryRow(ctx, sightStatements[path].statement, parsed.String(), access.VisibilityArgument(viewer)).Scan(&sees)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the caller sees the question source %s: %w", id, err)
+	}
+	return !sees, nil
+}
+
+// askSourceMissing answers as readQuestionMap answers a source nobody holds: a document's own id
+// written whole is that id with no question, and any other source belongs to no document, 404
+// NOT_FOUND. It writes the refusal itself and answers false.
+func (s *server) askSourceMissing(w http.ResponseWriter, r *http.Request, kind, id string) (referenceQuestions, bool) {
+	if parsed, err := uuid.Parse(id); kind == "artifact" && err == nil {
+		return referenceQuestions{Document: parsed.String(), Questions: []referenceQuestion{}}, true
+	}
+	s.writeHandlerError(w, r, errorf(apicode.NotFound, "the text of %s %s belongs to no document", kind, id))
+	return referenceQuestions{}, false
+}
+
 // listAsksV2 answers GET /api/v2/asks: the asks the filters keep, across projects, one page of
 // them and the counts beside it, read in one snapshot; with a source, the question map of that
 // source's document, one row per question block, paged in memory, since one document's questions
@@ -637,6 +688,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := actor.Recorded()
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
@@ -651,9 +707,32 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
-		if !ok {
-			return
+		// A source the caller does not see answers as a source nobody holds, judged before the map
+		// is read, since the map refuses a deleted document by naming it; so does a source whose
+		// text belongs to a document the caller does not see.
+		var answer referenceQuestions
+		hidden := false
+		if held {
+			if hidden, err = s.askSourceHidden(r.Context(), who, human, kind, id, viewer); err != nil {
+				s.writeIDPrefixError(w, r, err)
+				return
+			}
+		}
+		if !hidden {
+			if answer, ok = s.readQuestionMap(w, r, who, kind, id, human); !ok {
+				return
+			}
+			if held && kind != "artifact" {
+				if hidden, err = s.askSourceRowHidden(r.Context(), projectPathArtifact, answer.Document, viewer); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+		}
+		if hidden {
+			if answer, ok = s.askSourceMissing(w, r, kind, id); !ok {
+				return
+			}
 		}
 		questions = &answer
 		ids := make([]string, 0, len(answer.Questions))
@@ -700,6 +779,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.To != nil {
 		read.where("a.created_at < " + read.argument(*query.To))
+	}
+	if held {
+		read.where(inboxAskSeenBy(read.argument(access.VisibilityArgument(viewer))))
 	}
 
 	answer := askListV2{}
