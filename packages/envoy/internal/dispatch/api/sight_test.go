@@ -37,10 +37,11 @@ const (
 // a comment and a message on its issue, and HIDDEN's issue with a check result. Two links cross
 // from SEEN into HIDDEN: hiddenChild, an issue of HIDDEN whose parent is SEEN's issue, and
 // seenWaiting, an issue of SEEN blocked by HIDDEN's issue. hiddenSession acted in HIDDEN
-// (session_projects) and holds hiddenFile, a file of its conversation.
+// (session_projects) and holds hiddenFile, a file of its conversation. empty is EMPTY's fixture,
+// which the mounted walk alone builds (seedEmptyProject).
 type sightFixture struct {
 	rig                       *brokerTokenRig
-	seen, hidden              projectFixture
+	seen, hidden, empty       projectFixture
 	hiddenChild, seenWaiting  string
 	hiddenSession, hiddenFile string
 	hiddenNoLonger            func(t *testing.T)
@@ -125,8 +126,31 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 		case route.ProjectOf == projectPathResult:
 			return of.result
 		}
+	case "slug":
+		if strings.Contains(route.Pattern, "/issues/{key}/artifacts/") {
+			return f.lookup(`select slug from artifacts where issue_key = $1 order by created_at limit 1`, of.issue)
+		}
+		return f.lookup(`select slug from artifacts where id::text = $1`, of.document)
+	case "block_id":
+		return f.lookup(`select block_id from document_blocks where artifact_id::text = $1 order by block_id limit 1`, of.document)
+	case "number":
+		return "1"
+	case "phase":
+		return sightHandoffPhase
 	}
 	return "x"
+}
+
+// sightHandoffPhase is the phase of the handoff the mounted walk's seeds write on HIDDEN's issue.
+const sightHandoffPhase = "implement"
+
+// lookup is the one text value query answers for arg, or x where it answers none.
+func (f *sightFixture) lookup(query, arg string) string {
+	var value string
+	if err := f.rig.database.Pool.QueryRow(context.Background(), query, arg).Scan(&value); err != nil {
+		return "x"
+	}
+	return value
 }
 
 // path is route's pattern with each wildcard filled from of (value), and the {id} the path's row

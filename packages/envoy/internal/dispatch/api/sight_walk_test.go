@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -29,7 +31,8 @@ type sightCall struct {
 }
 
 // sightQueryValue is the value of of's fixture that a query key of a /api/v2 row takes, and false
-// for a key that names no project, issue, session or row.
+// for a key that names no project, issue, session or row. A session is HIDDEN's own session, and
+// one nobody holds for any other project's fixture.
 func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, bool) {
 	switch key {
 	case "project":
@@ -40,6 +43,7 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 		if of.key == sightHidden {
 			return f.hiddenSession, true
 		}
+		return "x", true
 	case "q", "query", "words":
 		return of.key, true
 	case "artifact", "document":
@@ -116,25 +120,143 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
+// sightKnownLeaks names, for each row, the fields of its answer that still name HIDDEN's rows to a
+// viewer that does not see HIDDEN: the links an issue of SEEN holds into HIDDEN, a parent's child,
+// a blocked_by target, and the events and maps that carry them. They are E2a's to hold, with its
+// clauses on issues, events and maps. E2a must empty this list, and A7, which makes VLX private,
+// requires it empty. The walk fails on a leak the list does not name, and on a listed field it no
+// longer sees leak, so the list only shrinks.
+var sightKnownLeaks = map[string][]string{}
+
+// sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
+// viewer, with the reason: rows refused to a restricted member that read no project's row at all,
+// so no project's row, HIDDEN's or another's, can be in their answer.
+var sightBlindExempt = map[string]string{
+	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
+	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
+}
+
+// seedEmptyProject builds EMPTY, a public project with one issue and one project document written
+// as seedProject writes them, and nothing else, so an answer at its values is the answer a row
+// gives a project that holds none of what the row reads. Its other rows are ids nobody holds.
+func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
+	t.Helper()
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
+		t.Fatalf("create EMPTY: %d %s", created.Code, created.Body.String())
+	}
+	empty := projectFixture{key: "EMPTY", ask: uuid.NewString(), comment: uuid.NewString(), message: uuid.NewString(), result: uuid.NewString()}
+	empty.issue = createdIssue(t, "file EMPTY's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "EMPTY", "title": "Empty work", "spec": "# Spec\n\nA passage."})).Key
+	document := rig.asPerson(t, http.MethodPost, "/api/v1/projects/EMPTY/artifacts", map[string]any{
+		"name": "notes.md", "content": "# Notes\n\nA project document.",
+	})
+	empty.document = decodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, document).Artifact.ID
+	if empty.document == "" {
+		t.Fatalf("upload EMPTY's document: %d %s", document.Code, document.Body.String())
+	}
+	return empty
+}
+
+// asEmpty is body with each value of HIDDEN's fixture written as EMPTY's, so an answer that read
+// HIDDEN's rows equals the answer at EMPTY's values only when HIDDEN held nothing the row reads.
+func (f *sightFixture) asEmpty(body string) string {
+	return strings.NewReplacer(
+		f.hidden.issue, f.empty.issue, f.hidden.document, f.empty.document, f.hidden.ask, f.empty.ask,
+		f.hidden.comment, f.empty.comment, f.hidden.message, f.empty.message, f.hidden.result, f.empty.result,
+		sightHidden, f.empty.key, "Hidden", "Empty",
+	).Replace(body)
+}
+
+// leakedFields is each field of body whose value holds one of markers once each value call sent is
+// taken out: the path of object keys to it, each array index written [], and "{}" after a path whose
+// object's keys hold one; "(body)" for an answer that is not JSON.
+func leakedFields(body string, markers []string, call sightCall) []string {
+	holds := func(text string) bool { return len(heldMarkers(markers, call, text)) > 0 }
+	if !holds(body) {
+		return nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		return []string{"(body)"}
+	}
+	found := map[string]bool{}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, inner := range value {
+				if holds(key) {
+					found[path+"{}"] = true
+				}
+				walk(strings.TrimPrefix(path+"."+key, "."), inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(path+"[]", inner)
+			}
+		case string:
+			if holds(value) {
+				found[path] = true
+			}
+		}
+	}
+	walk("", decoded)
+	fields := make([]string, 0, len(found))
+	for field := range found {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	return fields
+}
+
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
-// its test hooks, at HIDDEN's values and at SEEN's, through the server whole:
+// its test hooks, through the server whole:
 //
 //   - sightRestricted and sightOutsider are sent every read, and every write the row's class refuses
-//     them, at HIDDEN's values, and every read at SEEN's: no answer holds anything of HIDDEN
-//     (hiddenMarkers) beyond the values the request sent, and where the class refuses them the
-//     answer is the gate's refusal, the prefix layer's 404 for a prefix;
+//     them, at HIDDEN's values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among
+//     them: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the values the
+//     request sent, but the fields sightKnownLeaks names, and where the class refuses them the
+//     answer is the gate's refusal;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightUntilPrivate row
 //     refuses it, a sightOwn or sightDeployment row answers nothing of HIDDEN, and every other row
-//     answers something of HIDDEN in at least one of its calls, else the row is blind and fails,
-//     since a walk that read nothing of HIDDEN could not have seen a leak of it.
+//     but those sightBlindExempt names must read HIDDEN in at least one call: its answer holds
+//     something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty), which a count
+//     does. A row that does neither is blind and fails, since a walk that read nothing of HIDDEN
+//     there could not have seen a leak of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
+	f.empty = seedEmptyProject(t, f.rig)
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
+	leaked := map[string]map[string]bool{}
 	walked, hooks, blind := 0, 0, 0
+	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
+		name := route.Method + " " + route.Pattern
+		for _, field := range leakedFields(response.Body.String(), markers, call) {
+			if leaked[name] == nil {
+				leaked[name] = map[string]bool{}
+			}
+			leaked[name][field] = true
+			if !slices.Contains(sightKnownLeaks[name], field) {
+				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
+					route.Sight, call.target, login, field, response.Code, response.Body.String())
+			}
+		}
+	}
+	waiting := f.seen
+	waiting.issue = f.seenWaiting
 	for _, route := range f.rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
@@ -150,12 +272,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
-				if held := heldMarkers(markers, call, response.Body.String()); len(held) > 0 {
-					t.Errorf("%s (%s) at %s as %s answered %v of HIDDEN: %d %s", name, route.Sight, call.target, login, held,
-						response.Code, response.Body.String())
-				}
+				checkLeaks(route, call, login, response)
 				if refused && !call.short && !refusedByTheGate(route, response) {
-					t.Errorf("%s (%s) at %s as %s answered %d %s, want the gate's refusal", name, route.Sight, call.target, login,
+					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate's refusal", name, route.Sight, call.target, login,
 						response.Code, response.Body.String())
 				}
 			}
@@ -164,13 +283,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			continue
 		}
 		seen := false
-		for _, call := range f.calls(route, f.hidden) {
+		emptyCalls := f.calls(route, f.empty)
+		for i, call := range f.calls(route, f.hidden) {
 			response := f.serve(route, call, sightControl)
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightUntilPrivate:
 				if !refusedByTheGate(route, response) {
-					t.Errorf("%s (%s) at %s as %s answered %d %s, want the gate's refusal while HIDDEN is private", name, route.Sight,
+					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate's refusal while HIDDEN is private", name, route.Sight,
 						call.target, sightControl, response.Code, response.Body.String())
 				}
 			case sightOwn, sightDeployment:
@@ -179,24 +299,34 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 						sightControl, held, route.Sight)
 				}
 			default:
-				seen = seen || len(held) > 0
+				if seen || len(held) > 0 {
+					seen = true
+					continue
+				}
+				if i < len(emptyCalls) {
+					empty := f.serve(route, emptyCalls[i], sightControl)
+					seen = response.Code != empty.Code || f.asEmpty(response.Body.String()) != empty.Body.String()
+				}
 			}
 		}
-		if !seen && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
+		_, exempt := sightBlindExempt[name]
+		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
 			blind++
-			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN", name, route.Sight, sightControl)
+			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
+				name, route.Sight, sightControl)
 		}
-		waiting := f.seen
-		waiting.issue = f.seenWaiting
 		for _, of := range []projectFixture{f.seen, waiting} {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
-					response := f.serve(route, call, login)
-					if held := heldMarkers(markers, call, response.Body.String()); len(held) > 0 {
-						t.Errorf("%s (%s) at SEEN's %s as %s answered %v of HIDDEN: %d %s", name, route.Sight, call.target, login, held,
-							response.Code, response.Body.String())
-					}
+					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
+			}
+		}
+	}
+	for name, fields := range sightKnownLeaks {
+		for _, field := range fields {
+			if !leaked[name][field] {
+				t.Errorf("%s: field %q no longer names HIDDEN; take it out of sightKnownLeaks", name, field)
 			}
 		}
 	}
