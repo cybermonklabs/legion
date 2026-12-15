@@ -203,8 +203,11 @@
 #            ssh reads no config file,
 #            offers only that key, never prompts, and refuses any host key but
 #            the pinned ones; GitHub publishes them at `gh api meta --jq
-#            .ssh_keys`, which release-push.test.sh compares with these when
-#            it can reach GitHub.
+#            .ssh_keys`. release-push-host-keys.test.sh (Bazel target
+#            //.github/scripts:release_push_host_keys_test, never served from a
+#            cache) compares them with these, and pushes to github.com with a
+#            throwaway key, which GitHub must refuse at login and not at the
+#            host key.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.

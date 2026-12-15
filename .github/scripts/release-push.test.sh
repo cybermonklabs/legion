@@ -79,8 +79,8 @@
 # more push over SSH to sshgit (tools/testservices/sshgit), a server on loopback
 # with a host key of its own: one with a copy of the script that pins that key,
 # one with a copy that pins a key the server does not hold, and one with the
-# script's own pins. One more holds the pinned keys to a captured answer of
-# `gh api meta`. None of them reaches the network.
+# script's own pins. None of them reaches the network. release-push-host-keys.test.sh
+# checks the pinned keys against GitHub itself.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
@@ -149,7 +149,7 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs its Bazel target, //.github/scripts:release_push_test, in ci.yaml's test-arm64 job.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -2196,8 +2196,9 @@ git init -q --bare "$pt/ssh/root/origin.git"
 "$sshgit" -root "$pt/ssh/root" -authorized "$work/deploy.pub" -ready "$pt/ssh/ready" -log "$pt/ssh/log" \
   > "$pt/ssh/output" 2>&1 &
 sshgit_pid=$!
-# The server is killed below once its cases end; this kills it if they stop the run first. kill of
-# a process already gone fails, which under set -e would fail the run from inside the trap.
+# The server is killed below once its cases end; this kills it if they stop the run first. Until
+# it is waited for, the server is this shell's child, so no other process can hold its pid. kill
+# of a process already gone fails, which under set -e would fail the run from inside the trap.
 trap 'kill "$sshgit_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 for _ in $(seq 100); do
   [ -e "$pt/ssh/ready" ] || ! kill -0 "$sshgit_pid" 2>/dev/null && break
@@ -2263,16 +2264,8 @@ check "the script's own pins: no login was tried, and no tag reached the server"
 check "the script's own pins: nothing is left in TMPDIR" "$(is "$left" 0)"
 kill "$sshgit_pid"
 wait "$sshgit_pid" 2>/dev/null || true
-
-echo
-echo "Case: push-tag's pinned host keys are the ones GitHub publishes"
-# testdata/release-push/meta-ssh-keys.json is gh api meta's ssh_keys, captured; its README gives
-# the command. A rotation changes the pinned keys and the capture in one change.
-pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
-published=$(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["ssh_keys"]))' \
-  "$script_dir/testdata/release-push/meta-ssh-keys.json" | sort)
-check "the pinned keys equal the captured gh api meta ssh_keys" \
-  "$([ -n "$published" ] && is "$pinned" "$published" || echo false)"
+# Waited for, its pid is free for any process to take, so the trap no longer kills it.
+trap 'rm -rf "$work"' EXIT
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"
