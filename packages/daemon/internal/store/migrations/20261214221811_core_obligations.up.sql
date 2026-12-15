@@ -9,8 +9,19 @@
 -- roll back highest version first, so 20261214221811 goes before 20261214120540 already; never
 -- drop core_subjects or reset minted while any row of these tables remains.
 --
+-- The release before knows no core_outage outbox kind: none of its lanes lists it and its decoder
+-- refuses it. So the way back deletes each queued core_outage row, and an outage issue it would
+-- have opened or closed on Dispatch stays as it stands. It knows no core-obligation-owner notice
+-- and no core-obligation-controller controller notice either, which tell the owner and the
+-- controller of an obligation left open, and it refuses both, so the way back deletes each queued
+-- one.
+--
 -- Way back, with every daemon sharing this database stopped:
+--
 -- begin;
+-- delete from outbox where kind = 'core_outage';
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'core-obligation-owner';
+-- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'core-obligation-controller';
 -- drop table if exists core_live_obligations;
 -- drop table if exists core_outage_origins;
 -- drop table if exists core_notice_payloads;
