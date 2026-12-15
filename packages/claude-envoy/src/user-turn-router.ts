@@ -680,6 +680,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  taken only once the take's record is durable, and the receipt of the Send's native write
    *  waits for that take (`UserTurnState.handleAwaitingTake`). */
   const receiptBridge = options.inbox?.receipts !== undefined
+  if (receiptBridge) state.leaveRowSyncToBridge()
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()

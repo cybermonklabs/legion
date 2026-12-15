@@ -89,7 +89,7 @@ import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import type { RowSyncFailure, RowSyncFailures } from "./claude-transcript"
+import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import type { InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
@@ -202,19 +202,6 @@ export interface LateWrite {
   readonly take: boolean
 }
 
-/** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
- *  posts its receipt (`claudeTranscriptRowSync`, `./claude-transcript`): it reads on to a row that
- *  holds one of `rows` written and fsyncs the handle that read it, answering `"synced"`, or
- *  `"failed"` where a failed fsync may have dropped that row, which is never tried again for it;
- *  a row written after the failure gets a later fsync of its own. `failures` holds the failed
- *  fsyncs, which the turn state saves before the answer and restores after a restart. A step
- *  before any fsync that fails rejects, and the next sync tries it again. A host with no such
- *  transcript, Codex's, passes none. */
-export type NativeRowSync = (
-  rows: ReadonlySet<string>,
-  failures: RowSyncFailures,
-) => Promise<"synced" | "failed">
-
 /** The receipt of attempt `key` is held: a failed fsync may have dropped its transcript row, so
  *  its write stays unknown. */
 export class NativeRowUnsyncedError extends Error {
@@ -267,6 +254,11 @@ export interface UserTurnState {
    *  receipts (`INBOX_RECEIPTS_VARIABLE`, `./legion-inbox`): the receipt of its native write waits
    *  for the bridge's durable take of its line (`takePending`). */
   handleAwaitingTake(key: string): Promise<void>
+  /** Leaves the fsync of every Send's transcript row to the Legion bridge, whose take a receipt
+   *  waits for (`handleAwaitingTake`): such a bridge reports a take only once it has synced the
+   *  row, and a second syncer could see a success where the writeback error went to the other's
+   *  handle (`NativeRowSync`). The router calls it where the bridge takes receipts. */
+  leaveRowSyncToBridge(): void
   /** Whether the receipt of the native write of the reservation `key` names waits for the Legion
    *  bridge's durable take of its line (`handleAwaitingTake`), which no answer `taken` and no
    *  `settled` line has reported yet (`confirmTake`). A refusal or withdrawal of the line leaves it
@@ -906,6 +898,7 @@ export function userTurnState(
    *  reserved, so no saved "written" outlives a row that never reached the disk. */
   const unsynced = new Set<string>()
   const syncFailed = new Set(restored.sync_failed ?? [])
+  let bridgeSyncsRows = false
   const rowSyncFailures = new Map<string, RowSyncFailure>(
     (restored.row_sync_failures ?? []).map((failure) => [failure.file, failure]),
   )
@@ -940,15 +933,15 @@ export function userTurnState(
     }
     return candidates
   }
-  /** Saves the native write of `key` recorded in memory, once its row is durable where the host
-   *  syncs rows. A row a failed fsync may have dropped holds the write unknown and saves that,
-   *  and rejects. */
+  /** Saves the native write of `key` recorded in memory, once its row is durable where this
+   *  process syncs rows. A row a failed fsync may have dropped holds the write unknown and saves
+   *  that, and rejects. */
   const saveWritten = (key: string): Promise<void> => {
-    if (syncRow === undefined) return write()
+    if (syncRow === undefined || bridgeSyncsRows) return write()
     let synced = rowSyncs.get(key)
     if (synced === undefined) {
       unsynced.add(key)
-      synced = syncRow(syncRows(key), failures).then(
+      synced = syncRow.sync(syncRows(key), failures).then(
         async (outcome) => {
           unsynced.delete(key)
           if (outcome === "synced") return
@@ -1135,6 +1128,9 @@ export function userTurnState(
     transcriptUnread,
     writeUnknown,
     rowUnsynced: (key) => syncFailed.has(key) && receipts.get(key) === "reserved",
+    leaveRowSyncToBridge() {
+      bridgeSyncsRows = true
+    },
     legacyUnknown: (key) => legacyUnknown.has(key) && receipts.get(key) === "reserved",
     acceptLegacyRow(key) {
       if (!legacyUnknown.has(key)) return false

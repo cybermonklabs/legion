@@ -1,13 +1,19 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
+import { open, stat, writeFile } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import {
+  claudeTranscriptRowSync,
+  type NativeRowSync,
+  type RowSyncFiles,
+} from "../src/claude-transcript"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES, type InboxHold } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
@@ -192,7 +198,8 @@ const failedAtDispatch = new Set<string>()
 
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
- *  Code's transcript finds, or the read itself. */
+ *  Code's transcript finds, or the read itself; `rowSync`, where given, is the server's sync of a
+ *  Send's transcript row (`nativeRowSync`). */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -201,6 +208,7 @@ async function pane(
     takeSaves,
     holdSaves,
     replyPosts,
+    rowSync,
   }: {
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
@@ -208,6 +216,7 @@ async function pane(
     /** Gates the saves of the inbox's held deliveries (`saveInboxHolds`). */
     readonly holdSaves?: SaveGate
     readonly replyPosts?: ReplyPosts
+    readonly rowSync?: () => NativeRowSync
   } = {},
 ) {
   const lifetime = new AbortController()
@@ -264,6 +273,7 @@ async function pane(
             nativeUserRows: typeof nativeRows === "function" ? nativeRows : async () => nativeRows,
           }),
       ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
+      ...(rowSync === undefined ? {} : { nativeRowSync: rowSync }),
       router: (state, _reply, taken) => {
         router = createUserTurnRouter({
           state:
@@ -398,6 +408,62 @@ test("a person's Send the bridge answers undecided stays not yet known: no refus
     expect(session.dispatchCalls.filter(([write]) => write === "written")).toEqual([
       ["written", MESSAGE, 1],
     ])
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+/** Real files, each open and fsync of which `events` records by the file's name. */
+function watchedFiles(events: string[]): RowSyncFiles {
+  return {
+    stat: (path) => stat(path),
+    async open(path) {
+      const handle = await open(path, "r")
+      events.push(`open ${basename(path)}`)
+      return {
+        stat: () => handle.stat(),
+        read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+        sync: async () => {
+          events.push(`fsync ${basename(path)}`)
+          await handle.sync()
+        },
+        close: () => handle.close(),
+      }
+    },
+  }
+}
+
+// Where the bridge takes receipts it is the transcript's one syncer: it reports a take only once
+// it has synced the Send's row. A bridge whose fsync failed reports no take and holds the Send,
+// and the plugin makes no fsync of the row itself, since a second syncer's handle could see a
+// success where the writeback error went to the bridge's (lib/errseq.c). No write receipt posts.
+test("a receipt-capable bridge that reports no take, as when its fsync failed, leaves the Send held: the plugin makes no fsync of the transcript and posts no write receipt", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const transcript = join(directory, "transcript.jsonl")
+  const events: string[] = []
+  const session = await pane(directory, undefined, {
+    rowSync: () => claudeTranscriptRowSync(async () => transcript, watchedFiles(events)),
+  })
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the receipts connection", () => inbox.receipts[0])
+    const uuid = inbox.send()?.uuid
+    if (uuid === undefined) throw new Error("the bridge has no line of the Send")
+    await writeFile(
+      transcript,
+      `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`,
+    )
+    session.router().observe(liveRow(uuid))
+    await until("the Send's write saved", async () =>
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).receipt_states?.some(
+        ([key, status]) => key === KEY && status === "written",
+      ),
+    )
+    expect(events).toEqual([])
+    expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
+    expect(session.nats.repliesOn("_INBOX.send")).toEqual(["received"])
     expect(session.replies).toEqual([])
   } finally {
     await session.close()

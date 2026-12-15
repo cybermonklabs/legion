@@ -37,7 +37,8 @@
 
 - A prompt moves the phase reminder's record and the update-answered marker only once the transcript row whose `promptId` is the hook's `prompt_id` confirms Claude Code saved it (`src/legion-phase-hook.ts`, `createClaudePromptFrames` in `src/claude-transcript.ts`): no rule tells prompts apart by their text.
 
-- A Claude Code Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`claudeTranscriptRowSync` in `src/claude-transcript.ts`, `NativeRowSync` in `src/user-turn-state.ts`): the sync reads the transcript on to the row and fsyncs the file, and its directory the first time it sees the file.
+- A Claude Code Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`claudeTranscriptRowSync` and `NativeRowSync` in `src/claude-transcript.ts`): the sync reads the transcript on to the row and fsyncs the file, and its directory the first time it sees the file.
+  Each transcript has one syncer: where the bridge takes receipts it is the bridge, whose take the receipt waits for, and the plugin makes no fsync (`UserTurnState.leaveRowSyncToBridge`); elsewhere the plugin keeps one handle to the file open from its first sync until the session ends, and the session closes it then. This rests on Claude Code never fsyncing its transcript.
   A failed fsync of the file holds unknown for good each Send whose row starts below the file's size after the failure (`sync_failed`), and a Send whose row starts at or past it gets a later fsync of its own; a failed fsync of the directory holds every Send of the file.
   The turn state saves each failure (`row_sync_failures`, by the file's device and inode) before the Send's answer and hands it to every sync (`RowSyncFailures`), so a restarted plugin holds the same Sends.
 
