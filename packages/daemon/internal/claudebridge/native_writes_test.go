@@ -678,10 +678,12 @@ func TestDispatchSendReconciledBeforeItsStopsTurnEndsLeavesALaterDeliveryToRun(t
 	}
 }
 
-// A Stop whose turn ended keeps its three-second bound while the transcript's read decides what
-// it withdraws. The bound passing first answers it not_taken, as for a Stop no result answered in
-// time, and it withdraws nothing: the Send it captured runs once the transcript shows it unwritten.
-func TestDispatchSendReconciledPastItsStopsBoundIsNotTheStops(t *testing.T) {
+// A Stop never waits on the transcript's read: its turn ended interrupted, so its bound passing
+// while that read decides what it withdraws answers it stopped, naming nothing
+// (answerWhileReading). The Send it captured stays its own: once the read shows it unwritten, it is
+// withdrawn, late and unnamed, and never reaches Claude Code. The head answered such a Stop
+// not_taken and ran the Send after the stopped turn.
+func TestDispatchSendReconciledPastItsStopsBoundIsStillTheStops(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
 	transcript := r.holdTranscript()
@@ -694,13 +696,12 @@ func TestDispatchSendReconciledPastItsStopsBoundIsNotTheStops(t *testing.T) {
 	r.release("stop-result")
 	r.endPrompt("prompt", true)
 	clock.raise(stopBound)
-	c.stopAnswer("stop", "not_taken")
+	c.stopAnswer("stop", "stopped")
 	finishTranscript(t, reading, nativeRow("another-native-turn"))
-	r.expect("agent_start", nil)
-	inbox.deliveryAnswer("native", "", "")
-	r.expect("agent_end", nil)
-	if !strings.Contains(r.recorded(), `"text":"say kept past the bound"`) {
-		t.Fatalf("Claude Code never read the Send a Stop past its bound left queued:\n%s", r.recorded())
+	inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
+	r.quiet()
+	if strings.Contains(r.recorded(), `"text":"say kept past the bound"`) {
+		t.Fatalf("Claude Code read the Send a Stop that stopped its turn took out:\n%s", r.recorded())
 	}
 }
 
@@ -1502,9 +1503,10 @@ func TestAReadThatSucceedsAfterAFailedFirstReadDecidesTheQueuedDelivery(t *testi
 // does not settle at its result: an earlier process may have written that Send, so the Stop
 // withdraws it and names it only once a read succeeds without its row (settleStop), and neither
 // withdraws nor names it where that read finds its row, which answers it taken. A read that fails
-// decides neither, and the Stop's three-second bound passing first answers it not_taken,
-// withdrawing nothing (abandonStop): the Send keeps its place, and the read that then succeeds
-// without its row has Claude Code write it once.
+// decides neither. A Stop never waits on a read: its turn ended interrupted, so its bound passing
+// first answers it stopped, naming nothing (answerWhileReading), and the Send stays held, the
+// Stop's, until the read that then succeeds without its row withdraws it, late and unnamed; it
+// never reaches Claude Code. The head answered such a Stop not_taken and wrote the Send.
 //
 // The Stop's result starts the second read at once. In the last row the clock runs the third
 // read's timer, which the first read's failure set, at rereadDelay, the Stop's bound at
@@ -1531,7 +1533,6 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 			r.endPrompt("prompt", true)
 			inbox.noAnswer()
 			c.noAnswer()
-			want := 0
 			switch row.then {
 			case "row":
 				r.readSucceeds(held, nativeRow(dispatchUUID), 1)
@@ -1549,17 +1550,15 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 				r.readFails(held, 3)
 				c.noAnswer()
 				clock.raise(rereadDelay + stopBound)
-				c.stopAnswer("stop", "not_taken")
+				c.stopAnswer("stop", "stopped")
 				inbox.noAnswer()
 				clock.raise(2*rereadDelay + stopBound)
 				r.readSucceeds(held, nativeRow("another-native-turn"), 1)
-				r.stepEnds()
-				inbox.deliveryAnswer("native", "", "")
-				want = 1
+				inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
 			}
 			r.quiet()
-			if n := r.writes(dispatchUUID); n != want {
-				t.Fatalf("the bridge wrote the captured Send to Claude Code %d times, want %d:\n%s", n, want, r.recorded())
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the bridge wrote the captured Send to Claude Code %d times, want never:\n%s", n, r.recorded())
 			}
 		})
 	}
@@ -1852,11 +1851,12 @@ func TestARedeliveryDuringAStopsReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *te
 	}
 }
 
-// A Stop whose three-second bound passes while the read of the transcript after the step it
-// stopped is still under way is answered not_taken and withdraws nothing. The delivery that step
-// ended without its echo is then no longer the Stop's but what any step that ended without its
-// echo leaves (abandonStop): Claude Code wrote it, so it is answered taken once a read finds its
-// row, never not taken, and it is never written to Claude Code again.
+// A Stop whose bound passes while the read of the transcript after the step it stopped is still
+// under way is answered stopped at its bound, naming nothing: its turn ended interrupted, and a
+// Stop never waits on a read (answerWhileReading). The delivery that step ended without its echo
+// stays the Stop's until a read decides it: Claude Code wrote it, so it is answered taken once a
+// read finds its row, never withdrawn nor not taken, and it is never written to Claude Code
+// again. The head answered such a Stop not_taken.
 func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -1869,15 +1869,10 @@ func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	inbox.noAnswer()
 	reading := r.transcriptRead(held)
 	clock.raise(stopBound)
-	c.stopAnswer("stop", "not_taken")
+	c.stopAnswer("stop", "stopped")
 	inbox.noAnswer()
+	// The read under way started after the step's end, so it decides the delivery the Stop holds.
 	finishTranscript(t, reading, "")
-	// The delivery waits for a read that starts after the Stop gave it up: the next one, once the
-	// bridge has closed the pipe the read under way had open.
-	r.waitFor("the second read of the transcript to end", func() bool {
-		return strings.Count(r.log.String(), "bytes of the native transcript in") >= 2
-	})
-	finishTranscript(t, r.transcriptRead(held), "")
 	inbox.deliveryAnswer("pasted", "", "")
 	r.quiet()
 	if n := r.writes(dispatchUUID); n != 1 {
@@ -2033,40 +2028,62 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 	}
 }
 
-// A Stop whose bound passes while the read its step waits for never ends hands the deliveries its
-// step ended unechoed on to unechoed with the bound that step's end started, and a redelivery that
-// joined the Stop's wait takes that same bound: each is refused at it, which the clock passes
-// counted from the step's end, not from the Stop's bound. The clock runs the initialize bound, the
-// delivery's bound for the first read and the bound its hand-over started, which its step's end
-// ended, first, so that step's bound passes at stopBound + initializeTimeout +
-// 3*unreadBound. Claude Code is written the delivery once.
+// A Stop whose bound passes while the read its step waits for never ends is answered stopped: its
+// turn ended interrupted, and a Stop never waits on a read (answerWhileReading). The delivery its
+// step ended unechoed, and a redelivery that joined the Stop's wait, are still answered at the
+// bound that step's end started, refused transcript_unread, which the clock passes counted from
+// the step's end, not from the Stop's bound (expireHeldStep). The Stop keeps the delivery, owed,
+// and the read that then succeeds decides it: taken where it finds the row Claude Code wrote,
+// which sends its settled line, and otherwise withdrawn, late, with its refused line. Claude Code
+// is written the delivery once. The clock runs the initialize bound, the delivery's bound for the
+// first read and the bound its hand-over started, which its step's end ended, first, so that
+// step's bound passes at stopBound + initializeTimeout + 3*unreadBound. The head handed the
+// delivery on to unechoed at the Stop's bound, answered not_taken.
 func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
-	clock := &stopClock{}
-	r := newRigOn(t, clock, "--resume", sessionID)
-	held := r.holdTranscriptIn("held")
-	w, inbox := r.idleWatch(), r.dialInbox()
-	delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
-		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"}
-	inbox.writeLine(delivery)
-	r.readSucceeds(held, "", 1)
-	_, c := r.stoppedStep(w)
-	r.transcriptRead(held)
-	inbox.writeLine(delivery)
-	r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
-	clock.raise(stopBound)
-	c.stopAnswer("stop", "not_taken")
-	inbox.noAnswer()
-	clock.raise(stopBound + initializeTimeout + 3*unreadBound)
-	for _, which := range []string{"the delivery", "its redelivery"} {
-		var got stopWireAnswer
-		inbox.readLine(&got)
-		if got.ID != "pasted" || got.OK || got.Code != codeTranscriptUnread || got.Error == "" {
-			t.Fatalf("%s was answered %+v, want it refused %s", which, got, codeTranscriptUnread)
-		}
-	}
-	r.quiet()
-	if n := r.writes(dispatchUUID); n != 1 {
-		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	for _, row := range []struct {
+		name, words string
+		written     bool
+	}{
+		{name: "the read finds its row", words: " <bash-stdout>the person pasted this output</bash-stdout>", written: true},
+		{name: "the read finds no row", words: " dropped"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			receipts := r.receiptClient("receipts")
+			w, inbox := r.idleWatch(), r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: toolStop + row.words, TakeReceipts: true}
+			inbox.writeLine(delivery)
+			r.readSucceeds(held, "", 1)
+			turn, c := r.stoppedStep(w)
+			reading := r.transcriptRead(held)
+			inbox.writeLine(delivery)
+			r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
+			clock.raise(stopBound)
+			c.stopAnswer("stop", "stopped")
+			inbox.noAnswer()
+			clock.raise(stopBound + initializeTimeout + 3*unreadBound)
+			for _, which := range []string{"the delivery", "its redelivery"} {
+				var got stopWireAnswer
+				inbox.readLine(&got)
+				if got.ID != "pasted" || got.OK || got.Code != codeTranscriptUnread || got.Error == "" {
+					t.Fatalf("%s was answered %+v, want it refused %s", which, got, codeTranscriptUnread)
+				}
+			}
+			receipts.noAnswer()
+			finishTranscript(t, reading, "")
+			if row.written {
+				receipts.receipt(JournalAckSettled, "pasted", dispatchUUID, 0)
+			} else if got := receipts.receipt(JournalAckRefused, "pasted", dispatchUUID, 1); got.Error != "withdrawn by a stop of turn "+turn {
+				t.Fatalf("the refused line says %q, want the stop's words", got.Error)
+			}
+			receipts.noAnswer()
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
 	}
 }
 

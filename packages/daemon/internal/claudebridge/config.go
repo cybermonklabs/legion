@@ -105,11 +105,14 @@
 //     A stale or idle request returns nothing. If the stop does not settle within its bound,
 //     the bridge returns not_taken. A stop whose turn ends while a delivery it may
 //     withdraw still waits for the transcript's first read settles once a read that succeeds
-//     ends, as does one whose step ended a delivery with a uuid unechoed; it returns
-//     not_taken if its bound passes first, and the step's deliveries then
-//     wait for a read with the 30 s bound their step's end started. Where a failed read had it
-//     withdraw what it captured, it returns stopped, naming those deliveries, when its
-//     bound passes or Claude Code exits first too. A refusal returns ok:false and error.
+//     ends, as does one whose step ended a delivery with a uuid unechoed. If its bound passes
+//     first, a stop whose turn ended interrupted returns stopped, naming what it has withdrawn,
+//     whether reads fail or one never ends, and each delivery a read has yet to decide waits
+//     for one: taken where it finds its row, and otherwise withdrawn with its own reply. Any other
+//     such stop returns not_taken, and the step's deliveries then wait for a read with the 30 s
+//     bound their step's end started. Where a failed read had it withdraw what it captured, it
+//     returns stopped, naming those deliveries, when Claude Code exits first too. A refusal
+//     returns ok:false and error.
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
 //   - Where no result ends the turn within the stop's bound, whether or not Claude Code

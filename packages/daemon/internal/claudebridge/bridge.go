@@ -753,6 +753,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireRecordWait()
 		case <-b.unechoedBound():
 			b.expireUnechoed()
+		case <-b.heldStepBound():
+			b.expireHeldStep()
 		case <-b.retryRead:
 			b.readAgain()
 		case <-b.queueBound():

@@ -175,11 +175,14 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.settling = append(b.settling, p)
 			continue
 		}
-		select {
-		case <-p.bound:
-			b.abandonStop(p, "not_taken", nil)
-			continue
-		default:
+		if p.answer == nil {
+			select {
+			case <-p.bound:
+				if !b.answerWhileReading(p) {
+					continue
+				}
+			default:
+			}
 		}
 		if p.readFrom != 0 {
 			b.takeWritten(p)

@@ -1078,35 +1078,123 @@ func (b *bridge) abandonStop(p *turnStop, outcome string, err error) {
 	b.answerStop(p, outcome, p.withdrawn, err)
 }
 
-// settleBound is the bound of the oldest stop in settling. They wait in the order they were
-// pressed, so it is the first to pass.
+// settleBound is the bound of the oldest stop in settling that has not answered. They wait in the
+// order they were pressed, so it is the first to pass.
 func (b *bridge) settleBound() <-chan time.Time {
-	if len(b.settling) > 0 && !b.claudeExited {
-		return b.settling[0].bound
+	if i := b.unansweredSettling(); i >= 0 && !b.claudeExited {
+		return b.settling[i].bound
 	}
 	return nil
 }
 
-// expireSettling answers the oldest stop in settling once its bound has passed. One that waited for
-// the transcript's read is answered not_taken: like a stop no result answered in time, it withdraws
-// nothing, and the deliveries it held back go on (sendable) once no stop holds them. One that
-// waited only on what it targeted settles as its result decides, answered at once (settleAtBound),
-// naming none of the frames that Claude Code has not dropped yet; one it drops later is withdrawn
-// all the same (withdrawCancelled).
+// unansweredSettling is the index of the oldest stop in settling that has not answered, or -1. A
+// stop answered at its bound while a read decides what it withdraws stays in settling until that
+// read (answerWhileReading).
+func (b *bridge) unansweredSettling() int {
+	return slices.IndexFunc(b.settling, func(p *turnStop) bool { return p.answer == nil })
+}
+
+// expireSettling answers the oldest unanswered stop in settling once its bound has passed. One
+// that waits for the transcript's read is answered as answerWhileReading says. One that waited
+// only on what it targeted settles as its result decides, answered at once (settleAtBound), naming
+// none of the frames that Claude Code has not dropped yet; one it drops later is withdrawn all the
+// same (withdrawCancelled).
 func (b *bridge) expireSettling() {
-	p := b.settling[0]
-	b.settling = slices.Delete(b.settling, 0, 1)
-	if b.awaitsTranscript(p) {
-		b.abandonStop(p, "not_taken", nil)
-	} else {
+	i := b.unansweredSettling()
+	p := b.settling[i]
+	b.settling = slices.Delete(b.settling, i, i+1)
+	switch {
+	case !b.awaitsTranscript(p):
 		b.settleAtBound(p)
+	case b.answerWhileReading(p):
+		b.settling = slices.Insert(b.settling, i, p)
 	}
 	b.startQueued()
 }
 
-// answerStop sends the same answer to every request that p holds. A stopped answer always carries
-// a withdrawn list, empty where the stop withdrew nothing.
+// answerWhileReading answers p, whose bound has passed while what it withdraws waits for a read of
+// the native transcript (awaitsTranscript), and answers whether p still waits for that read. A
+// stop never waits on a read: where p's turn ended interrupted, p stopped it, so it is answered
+// stopped at once, naming what it has withdrawn, and each delivery that read has yet to decide
+// stays p's, held where it is, until a read decides it (settleStop): taken where the read finds its
+// row, and otherwise withdrawn, late and unnamed. Reads that fail, or one that never ends, decide
+// none of them, so none runs after the stopped turn; a delivery its step ended unechoed is still
+// answered at the bound its step's end started (expireHeldStep). Any other such stop is answered
+// not_taken, withdrawing nothing, like a stop no result answered in time (abandonStop), and the
+// deliveries it held back go on (sendable) once no stop holds them.
+func (b *bridge) answerWhileReading(p *turnStop) bool {
+	if !p.aborted {
+		b.abandonStop(p, "not_taken", nil)
+		return false
+	}
+	b.log.Printf("stop %s answers at its bound: its turn ended interrupted, and what it withdraws waits for a read of the native transcript", p.requests[0].id)
+	b.answerStop(p, "stopped", p.withdrawn, nil)
+	return true
+}
+
+// heldStepBound is the oldest bound of a delivery that a stop answered at its bound holds while a
+// read decides it (answerWhileReading): one its step ended unechoed, whose bound that step's end
+// started (boundReads). It is nil where none has a bound or Claude Code has exited.
+func (b *bridge) heldStepBound() <-chan time.Time {
+	if b.claudeExited {
+		return nil
+	}
+	for _, p := range b.settling {
+		if p.answer == nil {
+			continue
+		}
+		for _, d := range p.taking {
+			if d.readBound != nil {
+				return d.readBound
+			}
+		}
+	}
+	return nil
+}
+
+// expireHeldStep answers each delivery whose bound heldStepBound gave has passed with no read that
+// decided it, as expireUnechoed answers one in unechoed: transcript_unread, with an owed mark for a
+// marked line (refuseUnread, markUnread), and so each line that waits on it, a redelivery that
+// joined it among them, so no line of its client waits without a bound. Its stop keeps the
+// attempt once, its client answered (owned), so a later read that succeeds still decides it: taken
+// where it finds its row, which sends a marked line its settled line, and otherwise withdrawn,
+// late, with the one refused line or withdrawal reply that a stop's late withdrawal sends.
+func (b *bridge) expireHeldStep() {
+	bound := b.heldStepBound()
+	for _, p := range b.settling {
+		if p.answer == nil {
+			continue
+		}
+		kept := p.taking[:0]
+		answered := make(map[string]bool)
+		for _, d := range p.taking {
+			if d.readBound != bound {
+				kept = append(kept, d)
+				continue
+			}
+			b.log.Printf("Envoy delivery %s is refused: no read of the native transcript has decided it within %v; stop %s keeps it until one does", d.id, unreadBound, p.requests[0].id)
+			b.refuseUnread(d)
+			if answered[d.uuid] {
+				continue
+			}
+			answered[d.uuid] = true
+			b.markUnread(d)
+			b.settleWaiting(d.uuid, b.refuseUnread)
+			d.answer, d.readBound, d.owned = nil, nil, true
+			kept = append(kept, d)
+		}
+		clear(p.taking[len(kept):])
+		p.taking = kept
+	}
+}
+
+// answerStop sends the same answer to every request that p holds, once: p keeps it, and a later
+// settling of p, as answerWhileReading leaves, answers nothing. A stopped answer always carries a
+// withdrawn list, empty where the stop withdrew nothing.
 func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err error) {
+	if p.answer != nil {
+		return
+	}
 	answer := InboxAnswer{OK: err == nil, Outcome: outcome}
 	label := outcome
 	if err != nil {
@@ -1155,7 +1243,10 @@ func (b *bridge) captured(p *turnStop) []delivery {
 // stop withdraws it as one it holds queued. A step of the bridge's that ended by itself, with no
 // captured person delivery queued or withdrawn, withdraws nothing: the next delivery starts its
 // own turn. A line whose withdrawal must be durable first (recordsFirst) is taken out of its list
-// and withdrawn only once its record is (recordFirst).
+// and withdrawn only once its record is (recordFirst). Where p has answered already, at its bound
+// while a read decided these (answerWhileReading), each withdrawal is late, unnamed: one of a line
+// whose client keeps no withdrawal record of its own, claude-envoy 7.3.0's, waits for its record
+// too, so the bridge then posts it to Dispatch (withdrawRecorded).
 func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 	captured := b.captured(p)
 	refused := b.refusedBefore(p)
@@ -1169,7 +1260,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 	if !p.aborted && len(p.withdrawn) == 0 && !b.awaitsWithdrawal(p) && !slices.ContainsFunc(captured, person) && len(refused) == 0 {
 		return
 	}
-	pending := &pendingWithdrawal{p: p, reason: stopReason(p)}
+	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
 	// A frame the bridge handed over may be claude-envoy 7.3.0's card (handedSendOf); a queued
 	// card of a Send the bridge holds an attempt of is answered from that attempt instead.
 	withdrawWith := func(sendOf func(delivery) (delivery, bool)) func(delivery) bool {
@@ -1178,7 +1269,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 			switch {
 			case !ok:
 				return false
-			case b.recordsFirst(d):
+			case b.recordsFirst(d), p.answer != nil && !d.receipts:
 				pending.lines = append(pending.lines, withheldLine{d: d, send: send})
 			default:
 				b.recordWithdrawal(send, pending.reason)

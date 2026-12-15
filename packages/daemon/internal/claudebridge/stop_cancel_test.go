@@ -1771,3 +1771,92 @@ func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 		t.Fatalf("the bridge posted a withdrawal of a card a stop that did not take gave back: %+v", held.taken())
 	}
 }
+
+// Stop-reads: a stop never waits on a read of the transcript. Its turn ends interrupted at once,
+// while G, a person's Send it captured from the queue, waits for a read that decides it: before the
+// first snapshot, the session's first read having failed, or after a step that ended a delivery
+// with no echo; and every read fails, or one never ends. At its bound the stop is answered
+// stopped, and G never reaches Claude Code: it stays held until a read decides it, or, where a
+// failed read leaves the step's own delivery undecided, is withdrawn at that read, since it was
+// never written (withdrawCaptured). The head answered such a stop not_taken, and G ran after the
+// stopped turn.
+func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
+	for _, row := range []struct {
+		name                 string
+		afterStep, readsFail bool
+		withdrawn            []string
+	}{
+		{name: "before the first snapshot, every read fails", readsFail: true},
+		{name: "before the first snapshot, a read never ends"},
+		{name: "after a step with no echo, every read fails", afterStep: true, readsFail: true, withdrawn: []string{"dispatch-g"}},
+		{name: "after a step with no echo, a read never ends", afterStep: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			g := r.dialInbox()
+			gLine := InboxDelivery{ID: "g", UUID: cancelG, Message: "dispatch-g", Content: "say G must not run"}
+			var turn string
+			var c *inboxClient
+			failed := 0
+			if row.afterStep {
+				w, inbox := r.idleWatch(), r.dialInbox()
+				inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: toolStop + " dropped"})
+				finishTranscript(t, r.transcriptRead(held), "")
+				turn = w.turnState("watch", true)
+				r.expect("agent_start", nil)
+				// The model frame proves that the bridge has read the step's init.
+				if got := r.nextRaw()["type"]; got != "legion_set_model" {
+					t.Fatalf("want the step's init before the stop, got %s", got)
+				}
+				g.writeLine(gLine)
+				r.logged("Envoy delivery g waits for the next step")
+				c = r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+				r.release("stop-result")
+				r.expect("message_end", nil)
+				r.expect("agent_end", nil)
+			} else {
+				turn = r.beginStopPrompt(toolStop)
+				g.writeLine(gLine)
+				failed++
+				r.readFails(held, failed)
+				c = r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+				r.release("stop-result")
+				r.endPrompt("prompt", true)
+			}
+			// The step's end starts a read of the transcript at once.
+			reading := r.transcriptRead(held)
+			if row.readsFail {
+				failed++
+				r.failRead(held, reading, failed)
+			}
+			c.noAnswer()
+			clock.raise(stopBound)
+			c.stopAnswer("stop", "stopped", row.withdrawn...)
+			withdrawn := "withdrawn by a stop of turn " + turn
+			if len(row.withdrawn) > 0 {
+				g.deliveryAnswer("g", withdrawn, "withdrawn")
+			}
+			g.noAnswer()
+			if n := r.writes(cancelG); n != 0 {
+				t.Fatalf("Claude Code read G, which the stop took out, %d times after the stopped turn:\n%s", n, claudeRead(r.recorded()))
+			}
+			// A read that then succeeds without G's row decides it: withdrawn, late. Where reads
+			// failed, the clock's raise started the next read.
+			if row.readsFail {
+				reading = r.transcriptRead(held)
+			}
+			finishTranscript(t, reading, "")
+			if len(row.withdrawn) == 0 {
+				g.deliveryAnswer("g", withdrawn, "withdrawn")
+			}
+			r.quiet()
+			if n := r.writes(cancelG); n != 0 {
+				t.Fatalf("Claude Code read G, which the stop took out, %d times:\n%s", n, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
