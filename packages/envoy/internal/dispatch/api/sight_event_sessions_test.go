@@ -216,22 +216,29 @@ func TestAnEventNamesNoRoleItsReaderMayNotSee(t *testing.T) {
 }
 
 // TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee: dana, a full member, comments on SEEN's
-// issue while every project is public, and once HIDDEN is private becomes a restricted member on
-// HIDDEN's list alone, so she sees no project sightRestricted sees (access.PersonClause).
-// sightRestricted's reads of SEEN's issue feed and of the event log, at both versions, hold the
-// comment's event and name dana nowhere, and in its issue feed the comment's event and its author
-// are a person with no id; sightOutsider, an open viewer, whom every person passes, reads her login
-// in each.
+// issue and approves its spec while every project is public, and once HIDDEN is private becomes a
+// restricted member on HIDDEN's list alone, so she sees no project sightRestricted sees
+// (access.PersonClause). sightRestricted's reads of SEEN's issue feed and of the event log, at both
+// versions, hold the comment's event and name dana nowhere. In its issue feed the comment's event
+// and its author are a person with no id, and so are the approval's event and its payload's actor,
+// which is the one name of a person the artifact.approved payload holds; sightOutsider, an open
+// viewer, whom every person passes, reads her login in each read.
 func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 	const dana = "dana@example.com"
-	var comment string
+	var comment, spec string
 	f := sightFixtureOn(t, rig, func(f *sightFixture) {
 		seedMember(t, rig.database, rig.deps, dana, "full", "")
 		comment = seededRowID(t, dana+"'s comment on SEEN's issue", http.StatusCreated,
 			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/comments",
 				map[string]any{"body": "A remark from a person on her way to HIDDEN."}, dana))
+		spec = f.lookup(`select id::text from artifacts where issue_key = $1 and is_primary`, f.seen.issue)
+		awaitSettled(t, rig.database, spec)
+		if reviewed := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews",
+			map[string]any{"state": "approved"}, dana); reviewed.Code != http.StatusCreated {
+			t.Fatalf("%s's approval of SEEN's spec: %d %s", dana, reviewed.Code, reviewed.Body.String())
+		}
 		awaitBackgroundWrites(t, rig.served)
 	})
 	seedMember(t, rig.database, rig.deps, dana, "restricted", sightHidden)
@@ -256,19 +263,26 @@ func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 		t.Fatalf("read the events of %s as %s: %v: %s", feed, sightRestricted, err, answer.Body.String())
 	}
 	nobody := map[string]any{"kind": "user", "id": ""}
-	commented := false
+	commented, reviewed := false, false
 	for _, event := range events {
-		if event.Type != "comment.created" || event.Payload["id"] != comment {
-			continue
-		}
-		commented = true
-		if author, _ := event.Payload["author"].(map[string]any); !maps.Equal(event.Actor, nobody) || !maps.Equal(author, nobody) {
-			t.Errorf("%s as %s: the comment's event has actor %v and author %v, want a person with no id for both",
-				feed, sightRestricted, event.Actor, event.Payload["author"])
+		switch {
+		case event.Type == "comment.created" && event.Payload["id"] == comment:
+			commented = true
+			if author, _ := event.Payload["author"].(map[string]any); !maps.Equal(event.Actor, nobody) || !maps.Equal(author, nobody) {
+				t.Errorf("%s as %s: the comment's event has actor %v and author %v, want a person with no id for both",
+					feed, sightRestricted, event.Actor, event.Payload["author"])
+			}
+		case event.Type == "artifact.approved" && event.Payload["artifact_id"] == spec:
+			reviewed = true
+			if actor, _ := event.Payload["actor"].(map[string]any); !maps.Equal(event.Actor, nobody) || !maps.Equal(actor, nobody) {
+				t.Errorf("%s as %s: the approval's event has actor %v and its payload's actor %v, want a person with no id for both",
+					feed, sightRestricted, event.Actor, event.Payload["actor"])
+			}
 		}
 	}
-	if !commented {
-		t.Errorf("%s as %s: no event of the comment %s: %s", feed, sightRestricted, comment, answer.Body.String())
+	if !commented || !reviewed {
+		t.Errorf("%s as %s: the comment's event found %t, the approval's %t, want both: %s",
+			feed, sightRestricted, commented, reviewed, answer.Body.String())
 	}
 }
 

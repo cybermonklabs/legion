@@ -1285,16 +1285,18 @@ var eventNamingKeys = func() [][]byte {
 
 // eventAgentMarks are the words every name of a session or a role leaveOutWho reads holds, in its
 // field's name or in its value (an actor's kind, a route's session: or role:, role.undelivered's
-// role), and eventPersonMarks those every person's login holds: an actor's kind (user) or the name
-// of its field, in quotes. A payload that holds no key of eventNamingKeys and none of these names
-// no row a read could leave out, and is not decoded (payloadMayNameRows).
+// role), and eventPersonMarks those every person's login holds: a person actor's kind, which is all
+// a payload like artifact.approved's holds of its reviewer, or the name of its field, each in
+// quotes. A payload that holds no key of eventNamingKeys and none of these names no row a read
+// could leave out, and is not decoded (payloadMayNameRows).
 var (
 	eventAgentMarks  = [][]byte{[]byte("session"), []byte("role")}
 	eventPersonMarks = func() [][]byte {
-		fields := slices.Concat(eventPersonFields, eventPersonListFields)
-		marks := make([][]byte, len(fields))
-		for index, field := range fields {
-			marks[index] = []byte(`"` + field + `"`)
+		marks := [][]byte{[]byte(`"user"`)}
+		for _, field := range slices.Concat(eventPersonFields, eventPersonListFields) {
+			if mark := []byte(`"` + field + `"`); !slices.ContainsFunc(marks, func(held []byte) bool { return bytes.Equal(held, mark) }) {
+				marks = append(marks, mark)
+			}
 		}
 		return marks
 	}()
