@@ -40,7 +40,7 @@ func grantHolder(t *testing.T, m *Machine, grantID string) string {
 }
 
 // TestAnApprovalWhileTheEnrollmentIsDormantGrantsOntoTheDormantRow is the window the carry is
-// for: a session files a request, its box is replaced or its role suspended before anyone
+// for: a session files a request, its box is replaced before anyone
 // answers, and the person approves while the session is between enrolments. The enrollment that
 // asked is ended and dormant — revoked_at set with dormant_since not null, what endEnrollment
 // writes for an end that may carry — and it still holds the pending request, so the approval

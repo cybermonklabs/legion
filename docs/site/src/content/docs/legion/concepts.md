@@ -410,7 +410,7 @@ phase after an acceptance that held no slot.
 A slot stops
 nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
 questions until the issue closes, and giving a slot back for a wait stops nothing either — no
-claim is suspended, no session ends, no phase moves, and no Dispatch status is written.
+session ends, no phase moves, and no Dispatch status is written.
 The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
 a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
@@ -942,7 +942,7 @@ for.
 ## The close
 
 After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.
-It holds no admission slot, no worker starts for the phase, and the move suspends no role.
+It holds no admission slot, and no worker starts for the phase.
 It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
@@ -1104,8 +1104,8 @@ A project that sets `off` opens no check, and its close waits for none.
 In such a project no role runs a check after the merge: at the merge, the owning architect is told
 each such check, and that it must have an eligible agent run it.
 In such a project the close of a child retires every claim of the child and releases its pod, and
-the close of a root suspends every claim of its tree for the linger, whose end retires them, but for
-the agent of a [retro after the close](#the-retro-after-a-close).
+the close of a root ends the session of every claim of its tree for the linger, whose end retires
+them, but for the agent of a [retro after the close](#the-retro-after-a-close).
 The loader refuses any other value, naming the key and the value it read. The check's record
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
