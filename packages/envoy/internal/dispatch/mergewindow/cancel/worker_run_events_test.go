@@ -541,6 +541,27 @@ var runEventRows = []traceCase{
 		}
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
 	}},
+	{"an-earlier-completed-run-of-the-hinted-branch-and-head-stays-the-asking-run", func(t *testing.T, r *rig) {
+		// The second-event row's world, where GitHub also created run f on d's branch and head at
+		// 2 s, before e, and f has completed; no delivery named f. A listing of d's branch and head,
+		// as the base makes for d's event, names f, the group's earliest run: f is the asking run,
+		// and e, created after it, is kept. The unfinished runs leave f out, so a decision on them and
+		// d's hint alone takes d as the asking run and cancels e.
+		world := r.twoPullRequests(3900)
+		f := groupRun(3914, 8, 3, 3913, t0.Add(2*time.Second))
+		f.ListedFrom, f.Status = f.CreatedAt, "completed"
+		r.gh.add(f)
+		w := r.worker("a", r.db.Pool)
+		r.decideB(w, world)
+		r.clock.Set(t0.Add(10 * time.Second))
+		id := r.record(startedOf("guid-d", world.d))
+		r.drain(w)
+		if verdicts := r.verdicts("guid-d"); verdicts[world.e.ID] == "cancel" {
+			t.Fatalf("d's verdicts are %v, want e kept: f, the earliest run of d's branch and head, was created before e", verdicts)
+		}
+		r.requirePosts(world.a.ID, world.c.ID)
+		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
+	}},
 }
 
 // requireNoHintRead fails the row unless guid's event made no read of a hinted run.
