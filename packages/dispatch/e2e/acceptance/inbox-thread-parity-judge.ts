@@ -201,7 +201,8 @@ export type VerdictStep = (typeof VERDICT_STEPS)[number]["step"];
  *  that counts toward the exact-lag share (`exact`), or toward the record-only count beside it. */
 export type Cell =
   | { outcome: "later" | "not later"; cap: boolean; lag?: "exact" | "two or more" }
-  | { outcome: "excluded" | "fail"; cap: boolean }
+  | { outcome: "excluded"; cap: boolean }
+  | { outcome: "fail"; cap: boolean }
   | { outcome: "no pass"; cap: boolean; step: "harness" | "instrument" };
 
 const LATER: Cell = { outcome: "later", cap: false };
@@ -854,7 +855,7 @@ export function judgeLaunch(
         kind: pair.kind,
         state,
         count: 0,
-        indices: [],
+        indices: [] as number[],
       };
       entry.count += 1;
       if (pair.index !== null) entry.indices.push(pair.index);

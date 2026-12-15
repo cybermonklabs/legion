@@ -712,7 +712,7 @@ describe("the scoring table", () => {
           reason.startsWith(`${COLUMN_NAMES[column]} ${place.kind}: 1 pair ${STATE_PHRASES[state]}`)
         );
         if (expected.outcome === "fail" || expected.outcome === "no pass")
-          expect(decided.map(({ step }) => step)).toEqual([
+          expect(decided.map(({ step }): string => step)).toEqual([
             expected.outcome === "fail" ? "content" : (expected.step ?? ""),
           ]);
         else expect(decided).toEqual([]);
@@ -1252,9 +1252,8 @@ describe("the two-build judge", () => {
   });
 
   test("reports no pass when the hook delayed more or fewer pairs than its seed chose, by its own count", () => {
-    const unchosen = Array.from({ length: 450 }, (_, index) => index).find(
-      (index) => !isChosen(index)
-    );
+    const unchosen =
+      Array.from({ length: 450 }, (_, index) => index).find((index) => !isChosen(index)) ?? -1;
     for (const [hookDelaysAt, column, index] of [
       [
         (index: number) => (index === chosen[0] ? 0 : isChosen(index) ? 1 : 0),
