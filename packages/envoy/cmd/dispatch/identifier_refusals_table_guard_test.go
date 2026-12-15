@@ -480,17 +480,21 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		}
 		return identifierCursorViolations(table, old, next, horizonBefore, horizonAfter, identifierFillHolder(before.At, holds(after), holds(before)), window), true
 	default:
-		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, identifierPresentedBetween(old, next), window), true
+		presented := identifierPresentedBetween(old, next)
+		lines := identifierAwaitAccessLines(func() []identifierAccessLine { return identifierAccessLinesFor(next.Database) }, presented, old.Rows, identifierAccessLineBound)
+		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, presented, lines, window), true
 	}
 }
 
 // identifierPresentation is what one request presented to a Dispatch process: the claims of the
-// DPoP proof it carried, and the SHA-256 of the token its Authorization carried, never the token.
+// DPoP proof it carried, and the SHA-256 of the token its Authorization carried, never the token,
+// with the User-Agent it carried, which its access line repeats (identifierAccessOf).
 type identifierPresentation struct {
 	JTI         string `json:"jti,omitempty"`
 	HTU         string `json:"htu,omitempty"`
 	IAT         int64  `json:"iat,omitempty"`
 	TokenSHA256 string `json:"token_sha256,omitempty"`
+	UserAgent   string `json:"user_agent,omitempty"`
 }
 
 // The ledger of what the harness presented to each database's processes, the highest
@@ -542,6 +546,7 @@ func identifierRecordPresentation(target string, header http.Header) {
 		}
 	}
 	if presented != (identifierPresentation{}) {
+		presented.UserAgent = header.Get("User-Agent")
 		identifierPresentedTo[database] = append(identifierPresentedTo[database], presented)
 	}
 }
@@ -615,9 +620,12 @@ const (
 // process's clock plus identifierProofRetention, so it falls between the proof's iat plus the
 // retention and the window's end plus the acceptance and the retention. An agent_tokens or
 // agent_read_tokens row may only move last_used_at, forward, into the window, and only on the row
-// of a presented token (its token_hash), where that row's own earlier last use decides whether it
-// must, may or must not move (identifierTokenUseOwed). Any other insert, delete or column fails.
-func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, presented []identifierPresentation, window identifierTimeWindow) []string {
+// of a presented token (its token_hash). Where a request that presented the token wrote an access
+// line naming its owner (identifierTokenAuthenticated, against lines), that row's own earlier last
+// use decides whether it must, may or must not move (identifierTokenUseOwed); where none did, the
+// build never authenticated the token and it must not move. Any other insert, delete or column
+// fails.
+func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
 	var violations []string
 	refuse := func(key, format string, args ...any) {
 		violations = append(violations, fmt.Sprintf("%s row %s ", table, key)+fmt.Sprintf(format, args...))
@@ -638,10 +646,21 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 				}
 			}
 			if table != "dpop_proofs" && presentedToken(old) {
-				mustMove, mayMove := identifierTokenUseOwed(old["last_used_at"], window)
+				authenticated, err := identifierTokenAuthenticated(old, presented, lines)
+				if err != nil {
+					refuse(key, "%v", err)
+					continue
+				}
+				mustMove, mayMove := false, false
+				if authenticated {
+					mustMove, mayMove = identifierTokenUseOwed(old["last_used_at"], window)
+				}
 				switch {
 				case len(moved) == 0 && mustMove:
 					refuse(key, "last_used_at=%v did not move, though it was null or more than a minute before the window opened", old["last_used_at"])
+					continue
+				case len(moved) > 0 && !authenticated:
+					refuse(key, "moved %s, though no access line of a request that presented the token names its owner %v", strings.Join(moved, ", "), old["owner"])
 					continue
 				case len(moved) > 0 && !mayMove:
 					refuse(key, "moved %s, though last_used_at=%v was less than a minute before the window closed", strings.Join(moved, ", "), old["last_used_at"])
@@ -718,6 +737,148 @@ func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, 
 		return false, false
 	}
 	return false, true
+}
+
+// identifierAccessLine is the caller part of one request's access line (accesslog's "dispatch:
+// request"): the User-Agent it repeats, which ties it to the request that carried it, and whom
+// the build took the sender for. The fields are the same at W 6cece6d2, B d4ead431 and H:
+// caller_kind and caller (internal/dispatch/accesslog/accesslog.go:788-789 at W, :816-817 at B,
+// :828-829 at H) and credential (:803 at W, :831 at B, :843 at H). caller_kind is anonymous where
+// no credential was resolved (KindAnonymous, :78 at W and B, :79 at H). A personal token, of either
+// table, is noted as caller_kind token with its owner as caller (api/server.go:1646 at W, :1699 at
+// B and H); a session it then names takes the caller, and the token stays as credential
+// token:<owner> (accesslog.go Note, :399 at W, :417 at B, :418 at H). A session cookie is noted as
+// user, the shared agent token as shared-token with no caller, and a broker token as broker-token
+// with the person it acts for, none of which names a personal token's owner.
+type identifierAccessLine struct {
+	UserAgent, CallerKind, Caller, Credential string
+}
+
+// identifierAccessLinesOf is every access line of a process's output.
+func identifierAccessLinesOf(output string) []identifierAccessLine {
+	var lines []identifierAccessLine
+	for line := range strings.Lines(output) {
+		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if parts == nil || parts[2] != "dispatch: request" {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, attr := range identifierProcessLogAttr.FindAllStringSubmatch(parts[3], -1) {
+			attrs[attr[1]] = strings.Trim(attr[2], `"`)
+		}
+		lines = append(lines, identifierAccessLine{UserAgent: attrs["user_agent"], CallerKind: attrs["caller_kind"], Caller: attrs["caller"], Credential: attrs["credential"]})
+	}
+	return lines
+}
+
+// identifierAccessLinesFor is every access line the processes the stack launched on the database
+// named database (identifierDatabaseKey) have written.
+func identifierAccessLinesFor(database string) []identifierAccessLine {
+	identifierPresentedMu.Lock()
+	outputs := slices.Clone(identifierLaunches[database])
+	identifierPresentedMu.Unlock()
+	var lines []identifierAccessLine
+	for _, output := range outputs {
+		lines = append(lines, identifierAccessLinesOf(output())...)
+	}
+	return lines
+}
+
+// identifierAccessLineBound is how long a request's access line may take to reach its process's
+// output once its answer has been read: the access log writes the line once the handler returns
+// (accesslog serveLogged), which can be after the client has read the whole answer.
+const identifierAccessLineBound = 5 * time.Second
+
+// identifierAwait calls arrived until it reports true or bound has passed, and reports whether it
+// did.
+func identifierAwait(bound time.Duration, arrived func() bool) bool {
+	deadline := time.Now().Add(bound)
+	for !arrived() {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return true
+}
+
+// identifierAwaitAccessLines reads the access lines (read) until each request of presented that
+// carried a User-Agent and presented the token of a row of rows (its token_hash) has a line
+// carrying that User-Agent, or bound has passed, and answers the last reading; where no request
+// is such, it reads nothing. These are the only lines identifierTokenAuthenticated reads for rows;
+// a line still missing at the bound fails there, naming the request's User-Agent.
+func identifierAwaitAccessLines(read func() []identifierAccessLine, presented []identifierPresentation, rows map[string]map[string]any, bound time.Duration) []identifierAccessLine {
+	hashes := map[string]bool{}
+	for _, row := range rows {
+		hashes[fmt.Sprint(row["token_hash"])] = true
+	}
+	var owed []string
+	for _, p := range presented {
+		if p.TokenSHA256 != "" && p.UserAgent != "" && hashes[`\x`+p.TokenSHA256] {
+			owed = append(owed, p.UserAgent)
+		}
+	}
+	if len(owed) == 0 {
+		return nil
+	}
+	var lines []identifierAccessLine
+	identifierAwait(bound, func() bool {
+		lines = read()
+		for _, userAgent := range owed {
+			if !slices.ContainsFunc(lines, func(line identifierAccessLine) bool { return line.UserAgent == userAgent }) {
+				return false
+			}
+		}
+		return true
+	})
+	return lines
+}
+
+// identifierAccessOf is the one access line of lines tied to presented, by the User-Agent the
+// request carried; a request that carried none, no line, or more than one is no tie.
+func identifierAccessOf(presented identifierPresentation, lines []identifierAccessLine) (identifierAccessLine, error) {
+	if presented.UserAgent == "" {
+		return identifierAccessLine{}, fmt.Errorf("the request that presented the token carried no User-Agent to tie its access line to")
+	}
+	var tied []identifierAccessLine
+	for _, line := range lines {
+		if line.UserAgent == presented.UserAgent {
+			tied = append(tied, line)
+		}
+	}
+	if len(tied) != 1 {
+		return identifierAccessLine{}, fmt.Errorf("the request with User-Agent %q that presented the token has %d access lines, not exactly one", presented.UserAgent, len(tied))
+	}
+	return tied[0], nil
+}
+
+// identifierAccessNamesOwner reports whether line names owner as the personal token's owner: as
+// the caller of a token that named no session, or as the credential a named session kept.
+func identifierAccessNamesOwner(line identifierAccessLine, owner string) bool {
+	return owner != "" && ((line.CallerKind == "token" && line.Caller == owner) || line.Credential == "token:"+owner)
+}
+
+// identifierTokenAuthenticated reports whether a request that presented the personal token of row
+// (its token_hash and owner) wrote an access line naming the owner, each such request tied to
+// exactly one line (identifierAccessOf). A request the build answered without resolving the token
+// (a route it does not mount, a refusal before authentication) writes an anonymous line, and
+// only an authenticated use stamps the token's last use (api/agent_tokens.go agentTokenUse,
+// :444-446 at W, :442-444 at B and H).
+func identifierTokenAuthenticated(row map[string]any, presented []identifierPresentation, lines []identifierAccessLine) (bool, error) {
+	authenticated := false
+	for _, p := range presented {
+		if p.TokenSHA256 == "" || `\x`+p.TokenSHA256 != fmt.Sprint(row["token_hash"]) {
+			continue
+		}
+		line, err := identifierAccessOf(p, lines)
+		if err != nil {
+			return false, err
+		}
+		if identifierAccessNamesOwner(line, fmt.Sprint(row["owner"])) {
+			authenticated = true
+		}
+	}
+	return authenticated, nil
 }
 
 // identifierProofHTU is the htu a proof names as dpop_proofs stores it: without its query and
@@ -1044,8 +1205,11 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolder, window))
 		}
 	}
+	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(databaseURL)) }
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
-		violations = append(violations, identifierOwnRequestRowChanges(table, identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table), presented, window)...)
+		beforeRows := identifierSnapshotRowsOf(before, table)
+		lines := identifierAwaitAccessLines(read, presented, beforeRows, identifierAccessLineBound)
+		violations = append(violations, identifierOwnRequestRowChanges(table, beforeRows, identifierSnapshotRowsOf(after, table), presented, lines, window)...)
 	}
 	return violations, drop, changes
 }
@@ -2500,51 +2664,109 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation holds identifierOwnRequestRowChanges
 // to what the window's requests presented: the proof they sent stored with its own jti and htu,
 // and a presented token's last use moving as its own earlier value decides
-// (identifierTokenUseOwed), pass. A jti from another request, a proof's expires_at outside its
-// bounds, a last use outside the window, a move the earlier value owed that is missing, a move it
-// forbade and another token's row moving fail.
+// (identifierTokenUseOwed) where the request's own access line names the token's owner, as the
+// token's caller or as the credential a named session kept, pass; so does a token that stayed
+// where the request's line is anonymous, a route the build does not mount. A jti from another
+// request, a proof's expires_at outside its bounds, a last use outside the window, a move the
+// earlier value owed that is missing, a move it forbade, another token's row moving, a token that
+// moved under an anonymous line or one naming another caller, and a request tied to no access line
+// or to two fail. An access line that reaches the log within the bound is waited for and passes;
+// one that never does fails by the request's User-Agent (identifierAwaitAccessLines).
 func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
 	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	const owner = "ada@example.com"
 	presented := []identifierPresentation{
 		{JTI: "jti-own", HTU: "https://dispatch.example/api/v1/issues?q=1", IAT: start.Unix()},
-		{TokenSHA256: "aa"},
+		{TokenSHA256: "aa", UserAgent: "idref-case"},
 	}
+	authenticated := []identifierAccessLine{{UserAgent: "idref-case", CallerKind: "token", Caller: owner}}
+	anonymous := []identifierAccessLine{{UserAgent: "idref-case", CallerKind: "anonymous"}}
 	proof := func(jti string, expires time.Duration) map[string]map[string]any {
 		return map[string]map[string]any{"k": {"jti": jti, "htu": "https://dispatch.example/api/v1/issues", "expires_at": at(expires)}}
 	}
 	token := func(hash string, lastUsed any) map[string]map[string]any {
-		return map[string]map[string]any{"t": {"id": "t", "name": "n", "token_hash": `\x` + hash, "last_used_at": lastUsed}}
+		return map[string]map[string]any{"t": {"id": "t", "owner": owner, "name": "n", "token_hash": `\x` + hash, "last_used_at": lastUsed}}
 	}
 	for _, c := range []struct {
 		name          string
 		table         string
 		before, after map[string]map[string]any
+		lines         []identifierAccessLine
 		fails         bool
 	}{
-		{"the window's own proof", "dpop_proofs", map[string]map[string]any{}, proof("jti-own", 2*time.Minute), false},
-		{"a jti from another request", "dpop_proofs", map[string]map[string]any{}, proof("jti-other", 2*time.Minute), true},
-		{"a proof's expires_at outside its bounds", "dpop_proofs", map[string]map[string]any{}, proof("jti-own", 10*time.Minute), true},
-		{"an owed move of a stale last use", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)), false},
-		{"an owed move of a null last use", "agent_tokens", token("aa", nil), token("aa", at(time.Second)), false},
-		{"a move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(time.Second)), false},
-		{"no move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(-59*time.Second)), false},
-		{"no move of a fresh last use", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(-10*time.Second)), false},
-		{"a last use outside the window", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(10*time.Second)), true},
-		{"an owed move that is missing", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), true},
-		{"an owed move of a null last use that is missing", "agent_read_tokens", token("aa", nil), token("aa", nil), true},
-		{"a move the fresh last use forbids", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(time.Second)), true},
-		{"another token's row moving", "agent_tokens", token("bb", at(-5*time.Minute)), token("bb", at(time.Second)), true},
+		{"the window's own proof", "dpop_proofs", map[string]map[string]any{}, proof("jti-own", 2*time.Minute), authenticated, false},
+		{"a jti from another request", "dpop_proofs", map[string]map[string]any{}, proof("jti-other", 2*time.Minute), authenticated, true},
+		{"a proof's expires_at outside its bounds", "dpop_proofs", map[string]map[string]any{}, proof("jti-own", 10*time.Minute), authenticated, true},
+		{"an owed move of a stale last use", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)), authenticated, false},
+		{"an owed move of a null last use", "agent_tokens", token("aa", nil), token("aa", at(time.Second)), authenticated, false},
+		{"an owed move under a session that kept the token as its credential", "agent_read_tokens", token("aa", nil), token("aa", at(time.Second)),
+			[]identifierAccessLine{{UserAgent: "idref-case", CallerKind: "session", Caller: "ses-1", Credential: "token:" + owner}}, false},
+		{"a move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(time.Second)), authenticated, false},
+		{"no move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(-59*time.Second)), authenticated, false},
+		{"no move of a fresh last use", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(-10*time.Second)), authenticated, false},
+		{"an unauthenticated 404 whose presented token stayed", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), anonymous, false},
+		{"a last use outside the window", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(10*time.Second)), authenticated, true},
+		{"an authenticated request whose stale presented token did not move", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), authenticated, true},
+		{"an owed move of a null last use that is missing", "agent_read_tokens", token("aa", nil), token("aa", nil), authenticated, true},
+		{"a move the fresh last use forbids", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(time.Second)), authenticated, true},
+		{"another token's row moving", "agent_tokens", token("bb", at(-5*time.Minute)), token("bb", at(time.Second)), authenticated, true},
+		{"an unauthenticated 404 whose presented token moved", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)), anonymous, true},
+		{"a line that names another caller while the presented token moved", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)),
+			[]identifierAccessLine{{UserAgent: "idref-case", CallerKind: "user", Caller: "grace@example.com"}}, true},
+		{"no access line tied to the request", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)),
+			[]identifierAccessLine{{UserAgent: "idref-other-case", CallerKind: "token", Caller: owner}}, true},
+		{"two lines tied to the request", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)), append(slices.Clone(authenticated), authenticated...), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := identifierOwnRequestRowChanges(c.table, c.before, c.after, presented, window)
+			got := identifierOwnRequestRowChanges(c.table, c.before, c.after, presented, c.lines, window)
 			if c.fails != (len(got) > 0) {
 				t.Errorf("violations=%q, want fails=%t", got, c.fails)
 			}
 		})
 	}
+	t.Run("a late access line is waited for up to the bound", func(t *testing.T) {
+		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
+		reads := 0
+		late := func() []identifierAccessLine {
+			reads++
+			if reads < 3 {
+				return nil
+			}
+			return authenticated
+		}
+		lines := identifierAwaitAccessLines(late, presented, before, 2*time.Second)
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window); len(got) > 0 || reads != 3 {
+			t.Errorf("a line arriving on the third reading: violations=%q reads=%d, want none after 3 readings", got, reads)
+		}
+		never := func() []identifierAccessLine { return nil }
+		lines = identifierAwaitAccessLines(never, presented, before, 100*time.Millisecond)
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window); len(got) != 1 || !strings.Contains(got[0], `"idref-case"`) {
+			t.Errorf("a line that never arrives: violations=%q, want one naming the request's User-Agent", got)
+		}
+		reads = 0
+		if lines := identifierAwaitAccessLines(late, presented, token("bb", nil), 2*time.Second); lines != nil || reads != 0 {
+			t.Errorf("a request that presented no row's token was waited for: %d readings, want none", reads)
+		}
+	})
+	t.Run("the failure of an untied request names it", func(t *testing.T) {
+		got := identifierOwnRequestRowChanges("agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), presented, nil, window)
+		if len(got) != 1 || !strings.Contains(got[0], `"idref-case"`) {
+			t.Errorf("violations=%q, want one naming the request's User-Agent", got)
+		}
+	})
+	t.Run("access lines are read from the process's own log", func(t *testing.T) {
+		output := `time=2026-12-15T01:00:00.500Z level=INFO msg="dispatch: request" method=HEAD route=unmatched path=/api/v2/me/asks/waiting-count caller_kind=anonymous caller="" user_agent=idref-case status=404` + "\n" +
+			`time=2026-12-15T01:00:00.600Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=ses-1 user_agent=idref-next status=200 credential=token:` + owner + "\n" +
+			`time=2026-12-15T01:00:00.700Z level=INFO msg="dispatch: listening" addr=127.0.0.1:1` + "\n"
+		lines := identifierAccessLinesOf(output)
+		want := []identifierAccessLine{{UserAgent: "idref-case", CallerKind: "anonymous"}, {UserAgent: "idref-next", CallerKind: "session", Caller: "ses-1", Credential: "token:" + owner}}
+		if !slices.Equal(lines, want) {
+			t.Errorf("lines=%+v, want %+v", lines, want)
+		}
+	})
 }
 
 // TestIdentifierSuggestionPassSettleWaitsOutADuePass holds identifierSuggestionPassOwed: a pass

@@ -347,6 +347,8 @@ func startR4APIHostProcessLabelled(t *testing.T, role, label, bin, commit string
 		t.Fatalf("%s: startup log did not confirm %s and envoy_configured=false:\n%s", label, wantCommitField, tailLines(out, 20))
 	}
 	host.binarySHA = verifyRunningProcessExecutable(t, "apihost-harness-"+role, proc.Cmd.Process.Pid, bin)
+	identifierServesDatabase(host.url(""), dbURL)
+	identifierRecordLaunch(dbURL, proc.Output.String)
 
 	// Confirm the unchanged production router serves real HTTP without adding any host-owned endpoint.
 	probe := doHTTPRequest(t, direct, http.MethodGet, host.url("/api/v2/openapi"), idRefCanonicalHost, http.Header{"User-Agent": {"apihost-ready-" + role}}, "")
@@ -390,6 +392,8 @@ func startR4PreStageSeederProcess(t *testing.T, seed identifierSeedBuildInput, r
 		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), dbURL)
+	identifierRecordLaunch(dbURL, proc.Output.String)
 	binarySHA := verifyRunningProcessExecutable(t, "prestage-seeder", proc.Cmd.Process.Pid, seed.Bin)
 	verifyDispatchProcessHealth(t, "PRESTAGE-SEEDER", proc, seed.Commit)
 
@@ -471,14 +475,10 @@ func (p *r4APIHostProcess) sendAgentRequest(t *testing.T, method, path, body str
 	ans := doHTTPRequest(t, p.directHTTP, method, p.url(path), idRefCanonicalHost, h, body)
 	winEnd := time.Now().UTC().Add(identifierWindowMargin)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	identifierAwait(identifierAccessLineBound, func() bool {
 		out := p.proc.Output.String()
-		if beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], userAgent) {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		return beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], userAgent)
+	})
 	out := p.proc.Output.String()
 	var slice string
 	if beforeLogLen <= len(out) {

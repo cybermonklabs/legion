@@ -151,7 +151,7 @@ func actRowEnsurePersonalApproveToken(t *testing.T, stack *identifierRoleStack) 
 	if time.Since(st.personalApproveWarmedAt) > 30*time.Second {
 		h := http.Header{
 			"Authorization": {"Bearer " + st.personalApproveToken},
-			"User-Agent":    {"actrow-warm-approve-" + stack.Role},
+			"User-Agent":    {stack.nextUserAgent("actrow-warm-approve-" + stack.Role)},
 		}
 		ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Process.url("/api/v1/whoami"), idRefCanonicalHost, h, "")
 		if ans.status != http.StatusOK {
@@ -355,7 +355,7 @@ func actRowMustJSON(t *testing.T, v any) string {
 func actRowSendAs(t *testing.T, stack *identifierRoleStack, cred identifierCredentialKind, method, path, body string) httpAnswer {
 	t.Helper()
 	h := stack.credentialHeaders(t, cred, method, path)
-	h.Set("User-Agent", "actrow-seed-"+stack.Role)
+	h.Set("User-Agent", stack.nextUserAgent("actrow-seed-"+stack.Role))
 	return doHTTPRequest(t, stack.DirectHTTP, method, stack.Process.url(path), idRefCanonicalHost, h, body)
 }
 

@@ -214,7 +214,7 @@ func fieldRowDirectSend(t *testing.T, stack *identifierRoleStack, cred identifie
 	for k, vals := range extraHeaders {
 		h[k] = slices.Clone(vals)
 	}
-	h.Set("User-Agent", "l3242-field-setup-"+stack.Role)
+	h.Set("User-Agent", stack.nextUserAgent("field-setup-"+stack.Role))
 	return doHTTPRequest(t, stack.DirectHTTP, method, stack.Process.url(path), idRefCanonicalHost, h, body)
 }
 
