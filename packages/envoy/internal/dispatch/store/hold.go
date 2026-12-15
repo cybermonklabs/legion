@@ -120,9 +120,9 @@ func (s HoldStep) AwaitingRows(wait, take string, args ...any) HoldStep {
 // AwaitingEachRow is AwaitingRows with one wait statement a row: wait runs once for each element of
 // rows, with that element as its arguments, each in tries of its own. A statement that locks
 // several rows keeps those it has locked while it waits for the next, so a writer that locks the
-// same rows in another order can deadlock with it; a wait for one row holds nothing while it
-// waits. take locks them all NOWAIT, with takeArgs, in the transaction's first round trip, and
-// is skipped where it is empty.
+// same rows in another order can deadlock with it; a wait for one row holds no other row while it
+// waits. take locks them all NOWAIT, with takeArgs, in the transaction's first round trip, and is
+// skipped where it is empty.
 func (s HoldStep) AwaitingEachRow(wait string, rows [][]any, take string, takeArgs ...any) HoldStep {
 	waits := make([]rowWait, 0, len(s.rows)+len(rows)+1)
 	waits = append(waits, s.rows...)
@@ -803,8 +803,11 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) erro
 }
 
 // deadlockDetected reports whether err is a deadlock Postgres broke (SQLSTATE 40P01). A row wait's
-// try and an insert's probe hold only what their one statement locks, and the deadlock that ends
-// one gives that back with the rest, so each goes on as after a try that ended at its bound.
+// try and an insert's probe are each a transaction of its own that locks only what its one
+// statement locks, so the deadlock that ends one ends that transaction's part of the cycle and
+// gives those locks back, and the wait goes on as after a try that ended at its bound. It ends no
+// other part: the session-level keys RunHolding keeps across its tries stay held, and nothing here
+// rules out a cycle through them.
 func deadlockDetected(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "40P01"

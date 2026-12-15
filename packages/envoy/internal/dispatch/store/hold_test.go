@@ -1537,24 +1537,47 @@ func TestAHoldTakesDistinctKeysWhoseArgumentsPrintAlike(t *testing.T) {
 // A statement that waits for several rows keeps those it has locked while it waits for the next,
 // so a writer that locks the same rows in the other order can deadlock with it, and Postgres breaks
 // the deadlock by ending one of the two. Here a held run's row wait locks two rows in order and
-// waits for the second, which a transaction holds; the transaction then locks the first. The wait's
-// try began waiting first, so its deadlock check runs first and it is the one ended (SQLSTATE
-// 40P01). RunHolding waits again, as after a try that ended at its bound, and runs its attempt once
-// the transaction ends.
+// waits for the second, which a transaction holds; the transaction then locks the first. The run's
+// sessions look for a deadlock 500 ms into a wait, well inside the try's 2 s bound, and the
+// holder's only after a minute, so the run's try is the one Postgres ends (SQLSTATE 40P01), and the
+// test requires the database's count of deadlocks to show it: a try that only ended at its bound
+// would pass the rest. RunHolding waits again, as after a try that ended at its bound, and runs its
+// attempt once the transaction ends. Where the test's role may not set deadlock_timeout, both sides
+// keep the server's, and the run, which began waiting first, still looks first.
 func TestAHeldRunsRowWaitThatADeadlockEndsWaitsAgain(t *testing.T) {
-	// Not parallel: a backend checks for a deadlock once, deadlock_timeout after it begins to wait,
-	// so the holder's second lock must come within that time of the run's wait for the run's check
-	// to find the cycle.
-	s := openTestStore(t)
+	// Not parallel: a backend looks for a deadlock once, deadlock_timeout after it begins to wait,
+	// so the holder's second lock must come within that time of the run's wait.
+	const lookSooner = `select set_config('deadlock_timeout', $1, $2) where has_parameter_privilege('deadlock_timeout', 'SET')`
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		connected := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if err := connected(ctx, conn); err != nil {
+				return err
+			}
+			_, err := conn.Exec(ctx, lookSooner, "500ms", false)
+			return err
+		}
+	})
 	ctx := context.Background()
 	if _, err := s.Pool.Exec(ctx, `create table held_pair (id int primary key); insert into held_pair values (1), (2)`); err != nil {
 		t.Fatalf("make the two rows: %v", err)
 	}
+	deadlocks := func() int64 {
+		var count int64
+		if err := s.Pool.QueryRow(ctx, `select deadlocks from pg_stat_database where datname = current_database()`).Scan(&count); err != nil {
+			t.Fatalf("read the database's count of deadlocks: %v", err)
+		}
+		return count
+	}
+	before := deadlocks()
 	holder, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder: %v", err)
 	}
 	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, lookSooner, "60s", true); err != nil {
+		t.Fatalf("put off the holder's look for a deadlock: %v", err)
+	}
 	lock := func(id int) error {
 		_, err := holder.Exec(ctx, `select 1 from held_pair where id = $1 for update`, id)
 		return err
@@ -1586,4 +1609,8 @@ func TestAHeldRunsRowWaitThatADeadlockEndsWaitsAgain(t *testing.T) {
 	default:
 		t.Fatal("the held run answered without running its attempt")
 	}
+	testwait.Until(t, "the database's count of deadlocks to show the one Postgres broke (the count last read)", func() (int64, bool) {
+		count := deadlocks()
+		return count, count > before
+	})
 }

@@ -385,11 +385,12 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersInsertOfTheirListsWaterma
 // A mention sender that holds no owner lock writes the claims of several attempts in one bulk
 // update, which locks their rows in whatever order its plan reads them. Here a transaction locks the
 // later of two attempt rows of one list and then, once a refresh of both claims waits for it, the
-// earlier one: the reverse of the order the attempts sort in. The refresh holds no row while it
-// waits, so the holder takes the earlier row at once, and once the holder ends the refresh writes
-// both claims. The holder's second lock waits less than deadlock_timeout, so a refresh that kept
-// the earlier row while it waited fails it with a lock timeout before Postgres could break the
-// deadlock by ending either side.
+// earlier one: the reverse of the order the attempts sort in. While the refresh waits, its backend
+// holds no lock on the earlier row: no transaction id of its own in pg_locks, which locking any row
+// gives a backend, and no tuple lock on that row. So the holder takes the earlier row at once, and
+// once the holder ends the refresh writes both claims. The holder's second lock waits less than
+// deadlock_timeout, so a refresh that kept the earlier row would fail it with a lock timeout before
+// Postgres could break the deadlock by ending either side.
 func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
 	t.Parallel()
 	rig := newCommentAttemptRig(t, "ORDER", true)
@@ -425,6 +426,24 @@ func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
 	}()
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
 		t.Fatalf("the refresh answered %d claims (%v) before it waited for the held row", len(early.claims), early.err)
+	}
+	var page, tuple int
+	if err := holder.QueryRow(ctx, `
+		select (ctid::text::point)[0]::int, (ctid::text::point)[1]::int from comment_deliveries
+		where comment_id = $1 and target = 'session:s1' and attempt = 1
+	`, earlier).Scan(&page, &tuple); err != nil {
+		t.Fatalf("find the earlier attempt row: %v", err)
+	}
+	var holds []string
+	if err := holder.QueryRow(ctx, `
+		select coalesce(array_agg(locktype || ' ' || mode || case when granted then ' granted' else ' waiting' end), '{}') from pg_locks
+		where pid = $1 and ((locktype = 'transactionid' and granted)
+			or (locktype = 'tuple' and relation = 'comment_deliveries'::regclass and page = $2 and tuple = $3))
+	`, pid, page, tuple).Scan(&holds); err != nil {
+		t.Fatalf("read the waiting refresh's locks: %v", err)
+	}
+	if len(holds) > 0 {
+		t.Fatalf("backend %d holds %v while it waits for the later row: it keeps the earlier one", pid, holds)
 	}
 	if _, err := holder.Exec(ctx, `select set_config('lock_timeout', '500ms', true)`); err != nil {
 		t.Fatalf("bound the holder's second lock: %v", err)

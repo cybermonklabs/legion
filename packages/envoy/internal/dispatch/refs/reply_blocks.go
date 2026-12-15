@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -286,14 +287,16 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	return blocks, nil
 }
 
-// ReplyBlocksWithin is ReplyBlocks in statements that each read at most slice replies or slice
-// blocks: ReplyBlocks' one statement where replyIDs number slice or fewer, and otherwise the
-// replies' own columns - the block each names, its owner and what it quotes - slice replies a
-// statement, the documents those owners are once each, and the blocks the replies name slice
-// blocks a statement, each block once. A block's text, its removal and its post's marks change in
-// writes of their own - an ask's edit, the block index's repair - so two statements that each
-// read a block could show two of its states in one answer; read once, every reply of a block
-// shows the one. A reply's own columns are its own row's, whatever statement reads them.
+// ReplyBlocksWithin is ReplyBlocks in statements of at most slice replies, or of whole items whose
+// named blocks number at most slice: ReplyBlocks' one statement where replyIDs number slice or
+// fewer, and otherwise the replies' own columns - the block each names, its owner and what it
+// quotes - slice replies a statement, the documents those owners are once each, and the blocks the
+// replies name, each once, cut into statements along items (itemSlices). An item's blocks change
+// together - an ask's edit rewrites its parts, and a comment's edit or the block index's repair its
+// blocks, each in one transaction - so all the blocks of one item are one read, and no answer
+// shows half of an edit. The blocks of different items may be read up to as many statements apart
+// as itemSlices cuts them into, each as its own statement found it; the next read shows each one's
+// current state. A reply's own columns are its own row's, whatever statement reads them.
 func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, slice int) (map[string]*model.ReplyBlock, error) {
 	if len(replyIDs) <= slice {
 		return ReplyBlocks(ctx, q, who, kind, replyIDs)
@@ -368,7 +371,7 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 		itemID string
 	}
 	byNode := make(map[string]blockRead, len(nodes))
-	for chunk := range slices.Chunk(nodes, slice) {
+	for _, chunk := range itemSlices(nodes, slice) {
 		rows, err := q.Query(ctx, `
 			select b.node_id, b.block_id, b.excerpt, b.position is null, b.`+tables.item+`::text, `+kind.postMarkColumns("post")+`
 			from `+tables.blocks+` b
@@ -414,4 +417,48 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 		blocks[reply.id] = &block
 	}
 	return blocks, nil
+}
+
+// itemSlices cuts nodes, block node ids each named once, into the node lists of the statements
+// that read them: every block of one item in one statement, a statement ending at the item
+// boundary at or before slice blocks, and an item with more than slice blocks named alone in a
+// statement of its own. A node that names no item (ParseItemBlockNode) is an item of its own. It
+// orders nodes in place, by the item each first appears under.
+//
+// That statement has no bound but the item's: among 400,000 other comments and blocks, analyzed,
+// and with every buffer emptied first, the 32,768 named blocks of one comment - the most one body
+// holds (contracts.DispatchItemBlocks) - touched 90,533 pages, about 2.8 a block. At the 0.687 ms
+// per page read Cloud SQL took in production, an item of more than about 1,300 named blocks passes
+// the 2.5 s a transaction may stay open.
+func itemSlices(nodes []string, slice int) [][]string {
+	items := make(map[string]int, len(nodes))
+	rank := make(map[string]int, len(nodes))
+	for _, node := range nodes {
+		item := node
+		if _, itemID, _, ok := ParseItemBlockNode(node); ok {
+			item = itemID
+		}
+		if _, seen := items[item]; !seen {
+			items[item] = len(items)
+		}
+		rank[node] = items[item]
+	}
+	slices.SortStableFunc(nodes, func(a, b string) int { return cmp.Compare(rank[a], rank[b]) })
+	var cut [][]string
+	start := 0
+	for at := 0; at < len(nodes); {
+		end := at + 1
+		for end < len(nodes) && rank[nodes[end]] == rank[nodes[at]] {
+			end++
+		}
+		if at > start && end-start > slice {
+			cut = append(cut, nodes[start:at])
+			start = at
+		}
+		at = end
+	}
+	if start < len(nodes) {
+		cut = append(cut, nodes[start:])
+	}
+	return cut
 }

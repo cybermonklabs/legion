@@ -123,12 +123,12 @@ func listStatementLines(sent []listStatement) string {
 // A kept list's update whose reads pass its bounds reads in one repeatable-read transaction the
 // stamp, the marks and the rows of at most commentListUpdateBounds.fresh marked comments. The rest
 // it reads after that transaction commits: the other marked rows a slice a statement, what the
-// replies name at most .replies replies a statement, and the blocks named at most .replies blocks a
-// statement, each block in one statement only; then it reads the list's stamp again, and its answer
-// is still the whole build's, built from the kept list. Here the bounds are 2 and 1, and the update
-// reads what six replies name - four kept rows and the two marked ones that answer a block, one of
-// them a kept reply a mention was written on - the three blocks of the parent they answer, and
-// three marked comments.
+// replies name at most .replies replies a statement, and the blocks named with every block of one
+// item in one statement, each block in one statement only; then it reads the list's stamp again,
+// and its answer is still the whole build's, built from the kept list. Here the bounds are 2 and 1,
+// and the update reads what six replies name - four kept rows and the two marked ones that answer a
+// block, one of them a kept reply a mention was written on - the three blocks of the parent they
+// answer, in one statement of their own though they pass the bound, and three marked comments.
 func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *testing.T) {
 	t.Parallel()
 	statements := &listStatements{}
@@ -178,9 +178,9 @@ func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *t
 	}
 	nodes := map[string]int{}
 	for _, statement := range after {
-		if statement.replies > 2 || statement.blocks > 2 || statement.among > 1 {
-			t.Fatalf("a statement after the snapshot read what %d replies name, %d blocks and %d marked comments, want at most 2, 2 and 1:\n%s",
-				statement.replies, statement.blocks, statement.among, listStatementLines(sent))
+		if statement.replies > 2 || statement.among > 1 {
+			t.Fatalf("a statement after the snapshot read what %d replies name and %d marked comments, want at most 2 and 1:\n%s",
+				statement.replies, statement.among, listStatementLines(sent))
 		}
 		replyReads += statement.replies
 		blockReads += min(statement.blocks, 1)
@@ -189,8 +189,8 @@ func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *t
 			nodes[node]++
 		}
 	}
-	if replyReads != 6 || among != 3 || len(nodes) != 3 || blockReads != 2 {
-		t.Fatalf("the update read what %d replies name, %d blocks in %d statements and %d marked comments, want 6, 3 in 2 and 3:\n%s",
+	if replyReads != 6 || among != 3 || len(nodes) != 3 || blockReads != 1 {
+		t.Fatalf("the update read what %d replies name, %d blocks in %d statements and %d marked comments, want 6, 3 in 1 and 3:\n%s",
 			replyReads, len(nodes), blockReads, among, listStatementLines(sent))
 	}
 	for node, reads := range nodes {

@@ -407,15 +407,15 @@ func (s *server) updateBounds() commentListUpdateBounds {
 // stamp, the marks, the marked rows and the blocks their replies name. A larger read keeps that
 // transaction to the stamp, the marks and one slice of marked rows, and reads the rest after it
 // commits, each statement its own transaction: the other marked rows a slice a statement, and the
-// blocks every reply names (hydrateCommentReplyBlocksWithin), each block in one statement, then
+// blocks every reply names (hydrateCommentReplyBlocksWithin), each item's in one statement, then
 // the stamp again. The same stamp says no write of the list landed between the snapshot and that
 // read - every write of a row the list reads raises the watermark in its own transaction, and the
 // watermark only rises - so every later statement read the rows the snapshot read, and the answer
 // is the snapshot's. What else a block shows - its own text, an ask's part, its removal - no stamp
-// covers; every build reads it again whenever it reads, so the answer holds each block as one
-// read found it. Another stamp means a write overtook the read, which then starts again from kept
-// (readCommentListUpdate), commentListUpdateAttempts times at most before the list is built whole
-// at the last stamp read, whose rows are no older than it.
+// covers; every build reads it again whenever it reads, so the answer holds each item's blocks as
+// one read found them. Another stamp means a write overtook the read, which then starts again from
+// kept (readCommentListUpdate), commentListUpdateAttempts times at most before the list is built
+// whole at the last stamp read, whose rows are no older than it.
 func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
