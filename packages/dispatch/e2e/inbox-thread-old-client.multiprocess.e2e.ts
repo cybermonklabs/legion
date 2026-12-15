@@ -14,6 +14,7 @@ import {
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   type Json,
+  otherReaderBuildDifferences,
   type PairSeats,
   REPLY_PAIR_KINDS,
   REPLY_PAIR_UPDATES,
@@ -38,9 +39,11 @@ import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
 import {
   apiPinCookie,
   binaryB,
+  entryChunkOf,
   pagePinCookie,
   processPinHeader,
   responseAttributionHeader,
+  webDistOf,
 } from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
@@ -1359,6 +1362,17 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       const other = await bob.newPage();
       await other.goto(`/?assignee=everyone&item=${encodeURIComponent(view.thread.row)}`);
       await watchConversation(other, view.thread, seed.aliases);
+      // The served markup names its entry chunk before any app code runs, so one read settles it.
+      const loaded = await other
+        .locator('head > script[type="module"][src^="/assets/"]')
+        .getAttribute("src");
+      row.checks.push(
+        ...otherReaderBuildDifferences(
+          seats.selected,
+          entryChunkOf(webDistOf(seats.selected)),
+          loaded
+        )
+      );
       const otherStage = await recordConversationStage(
         "other-reader",
         other,

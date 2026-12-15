@@ -12,6 +12,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { seededDelay } from "../../web/src/lib/seeded-delay";
 import {
+  OTHER_READER_BUILD_CHECK,
   type PaintedPair,
   type PairSeats,
   type ParitySnapshot,
@@ -799,7 +800,7 @@ export function judgeLaunch(
   launch: LaunchRecord,
   blocks: readonly BlockPairs[],
   builds: readonly JobBuilds[],
-  started: readonly StartedBlock[] = []
+  started: readonly StartedBlock[]
 ): JudgeReport {
   const config = JSON.parse(launch.configText) as ParityLaunchConfig;
   validateConfig(config);
@@ -971,6 +972,16 @@ export function judgeLaunch(
       blockFindings.push({
         step: "instrument",
         reason: `${name} exited ${block.exit} with no failure recorded in its pairs`,
+      });
+    const wrongBuild = new Set(
+      pairs.flatMap((pair) =>
+        pair.checks.filter((check) => check.startsWith(OTHER_READER_BUILD_CHECK))
+      )
+    );
+    for (const check of wrongBuild)
+      blockFindings.push({
+        step: "harness",
+        reason: `${name}: ${check.slice("row: ".length)}, so the pairing did not read its own builds`,
       });
   }
   const stored = new Set(blocks.map(({ block }) => blockName(block)));

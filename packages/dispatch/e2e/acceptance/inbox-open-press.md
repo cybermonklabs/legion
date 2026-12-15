@@ -297,7 +297,7 @@ The states:
 
 - **unpainted, content differs:** a page never painted the change, and the drawn states read after it differ, the expected change being absent.
 
-- **oracle unread:** the drawn state was read, but the frozen oracle's read, at the pair's stage or at a stage of the pair's row, holds no answer to compare the page with: for the selecting reader it was refused, not admitted, failed, missed its root, or was answered for another reader or conversation; for the other reader it was answered for the selecting reader or another conversation, was a refusal that exposes messages, or was admitted and missed its root.
+- **oracle unread:** the drawn state was read, but the frozen oracle's read, at the pair's stage or at a stage of the pair's row, holds no answer to compare the page with, by its reader's column of the oracle table below.
 
 - **crash after read:** a step after the drawn state was read failed, such as the control page's stage read after the selected page's, and the drawn states read are equal.
 
@@ -306,6 +306,18 @@ The states:
 - **check failed:** both pages painted the same content, but a delivery, setup or paint-evidence check, or a check of the pair's row after its pairs, failed, so the frames are no answer.
 
 - **later by one frame**, **later by two or more frames** and **not later:** both pages painted the same content with every check passing, and the selected page painted that many frames after its partner, or in the same or an earlier frame.
+
+The frozen oracle's read holds an answer to compare the page with only where every row of its reader's column holds (`oracleHoldsAnswer` in `e2e/acceptance/inbox-thread-parity-compare.ts`).
+The selecting reader's stages are selected, read, edit-refused, refresh, withdrawn and registry-updated; the other reader's is other-reader.
+Bob, the other reader, is not admitted, so his answered, unadmitted read is the answer his page is compared with, and his page must draw nothing.
+
+| The read | The selecting reader's stages | The other reader's stage |
+| --- | --- | --- |
+| Conversation | for this conversation | for this conversation |
+| Reader | for the selecting reader | for a reader other than the selecting reader |
+| Admission | admitted | admitted or not admitted |
+| Answer | answered (200) | answered (200), or refused or failed with no messages |
+| Root | its first message is the root | its first message is the root, where admitted and answered |
 
 "Seeded chosen" is a pair of the positive control's kind whose index its seed chose, and "seeded unchosen" every other positive-control pair.
 The cells follow these rules:
@@ -342,7 +354,7 @@ The cells follow these rules:
 
 The verdict is that of the first of these steps that finds anything, and the report lists every finding of every step (`VERDICT_STEPS`):
 
-1. **Harness, no pass:** a base/base pair whose content differs, a hook count wrong in the candidate's pairings, or a build record that is missing, of another ref, shows the hook in the candidate's bundle, lacks a control's own markers, or differs between Jobs.
+1. **Harness, no pass:** a base/base pair whose content differs, a hook count wrong in the candidate's pairings, a block whose other reader's page served another build than its selected seat's, or a build record that is missing, of another ref, shows the hook in the candidate's bundle, lacks a control's own markers, or differs between Jobs.
 
 2. **Content, fail:** a candidate/base or candidate/candidate pair whose content differs.
 
@@ -367,6 +379,7 @@ A row's own checks after its pairs are recorded on each of its records as `row`,
 Each failure of a stage the row read (the proof's own stages, the other reader's stage) goes by that stage's frozen oracle read: where it holds no answer to compare the page with, the failure is the pair's oracle failure, as **oracle unread** defines it; where it holds one, a drawn state that differs is content, and any other failure is a check.
 The selected page's draft, caret and fold, where they changed, are content; a reload, a scoped read, the oracle's source, a read mark that left a page and a failed cleanup are checks.
 The other reader opens the conversation the selected page shows, on the selected page's build, so base/base reads it on a base page and each pairing judges its own builds.
+The row reads the entry chunk the other reader's page loaded; where it is not the selected build's own, that is a check of every pair of the row, and the judge makes its block a harness no pass that names both entry chunks.
 A block whose records the summary cannot read or summarize writes them as refused, so the judge tells it apart from a block that never ran.
 A Job stores each block's `started.json` before the block runs, so a block whose `pairs.json` was lost is told apart from one that never ran too.
 

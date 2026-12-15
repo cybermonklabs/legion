@@ -28,6 +28,7 @@ import {
   liveUpdateDiagnostics,
   negativeControl,
   oracleHoldsAnswer,
+  otherReaderBuildDifferences,
   type PaintedPair,
   type PaintImage,
   type PairRumState,
@@ -59,10 +60,11 @@ import {
 import {
   type BlockRecord,
   type ParityLaunchConfig,
+  pairState,
   summarizeBlock,
 } from "../acceptance/inbox-thread-parity-judge";
 import type { PairBrowserObservation } from "../inbox-thread-pair-observations";
-import { CANDIDATE_BASE } from "../inbox-thread-pair-seats";
+import { BASE_BASE, CANDIDATE_BASE } from "../inbox-thread-pair-seats";
 
 const browserObservation = (registry = false): PairBrowserObservation => ({
   inputs: [{ at: 10, kind: "pointerdown", row: "reply:root" }],
@@ -1203,6 +1205,61 @@ describe("the frozen selected-conversation proof", () => {
       crashedAfterRead: refresh.crashedAfterRead,
     });
     expect(summary("withdrawal")).toMatchObject({ content: [], oracle, crashedAfterRead: null });
+  });
+
+  test("check that the other reader's page served the selected seat's build, and give that check to every pair of the row", () => {
+    const base = "/assets/index-CdUmUIpL.js";
+    const candidate = "/assets/index-DDAZSiT1.js";
+    expect(otherReaderBuildDifferences("b", base, base)).toEqual([]);
+    const wrong = otherReaderBuildDifferences("b", base, candidate);
+    expect(wrong).toEqual([
+      `row: the other reader's page loaded ${candidate}, not build b's ${base}`,
+    ]);
+    expect(otherReaderBuildDifferences("a", candidate, null)).toEqual([
+      `row: the other reader's page loaded no entry chunk, not build a's ${candidate}`,
+    ]);
+    const [retention] = frozenProofs();
+    for (const update of retention.updates ?? []) update.seats = { ...BASE_BASE };
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const pairs = summarizeBlock(
+      fixed,
+      {
+        job: 1,
+        arm: "candidate",
+        pairing: "bb",
+        first: "selected",
+        round: 1,
+        runs: 1,
+        rows: "selected-conversation",
+        offset: 0,
+        configSha256: "",
+        exit: 1,
+      },
+      [
+        {
+          path: "run/parity.json",
+          snapshot: {
+            records: [
+              {
+                key: "agent/selected-proof/retention",
+                selectedProof: retention,
+                row: { content: [], oracle: [], checks: wrong },
+              },
+            ],
+          } as unknown as ParitySnapshot,
+        },
+      ]
+    );
+    expect(pairs).toHaveLength(3);
+    for (const pair of pairs) {
+      expect(pair.checks).toContain(wrong[0]);
+      expect(pairState(pair, "none")).toBe("check failed");
+    }
   });
 
   test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {

@@ -1426,6 +1426,24 @@ export function splitRowFailures(
   };
 }
 
+/** The start of the row check `otherReaderBuildDifferences` writes, which the judge reads. */
+export const OTHER_READER_BUILD_CHECK = "row: the other reader's page loaded";
+
+/** Where the other reader's page loaded another build than the selected seat's `build`: the
+ *  entry chunk its markup names (`loaded`) against that build's own (`expected`). Each pairing
+ *  reads the other reader on its own selected build, so another build's page is a row check. */
+export function otherReaderBuildDifferences(
+  build: PairBuild,
+  expected: string,
+  loaded: string | null
+): string[] {
+  return loaded === expected
+    ? []
+    : [
+        `${OTHER_READER_BUILD_CHECK} ${loaded ?? "no entry chunk"}, not build ${build}'s ${expected}`,
+      ];
+}
+
 function selectedProofChecks(proofs: SelectedConversationProof[], complete: boolean): string[] {
   const out: string[] = [];
   if (complete)
