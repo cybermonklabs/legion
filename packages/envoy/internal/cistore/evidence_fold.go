@@ -312,9 +312,14 @@ func foldStatus(o contracts.StatusObservation) func(*evidenceValue, uint64) bool
 }
 
 // foldSuite is the fold of one check-suite observation, or of a workflow run's event of a suite,
-// into its head's evidence record.
+// into its head's evidence record. A workflow run's event alone starts no series (value.Seq zero):
+// a new series asks a whole read, and the head's first check run or status starts one whose read
+// answer carries the event, so a head GitHub sends nothing else of costs no read.
 func foldSuite(o contracts.CIObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, _ uint64) bool {
+		if o.Status == "" && value.Seq == 0 {
+			return false
+		}
 		current, exists := value.Suites[o.SuiteID]
 		next := current
 		if o.Status != "" {

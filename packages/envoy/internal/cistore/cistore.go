@@ -1815,8 +1815,9 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 //
 // With an evidence bucket the observation goes into the head's evidence record, and the record of
 // the pull request it names is derived from it (writeHead); a workflow run's event of a suite,
-// which names no pull request, writes no pull request's record.
-// Without one, a workflow run's event alone is no suite state the record keeps, and writes nothing.
+// which names no pull request, writes no pull request's record, and on a head with no series writes
+// nothing at all (foldSuite). Without one, a workflow run's event alone is no suite state the record
+// keeps, and writes nothing.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
 	if s.evidence.Opened() {
 		_, changed, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, source), foldSuite(observation))

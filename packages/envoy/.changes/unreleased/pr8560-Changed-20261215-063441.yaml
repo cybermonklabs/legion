@@ -17,7 +17,9 @@ body: |-
   measures from the oldest wait still standing. Each change of a head's unreadable mark logs `ci
   legacy guard unreadable` with `state` `set` or `clear`, and `ci revision expiry outcome missing`
   now carries `expired_at` and, like `ci revision expired`, ends the head's series
-  (`packages/envoy/deploy/README.md` lists each line).
+  (`packages/envoy/deploy/README.md` lists each line). A workflow run's event alone, for a commit
+  with no evidence record, makes no record and asks Dispatch for no read; the commit's first check
+  run or status does both, and the read brings the event.
 time: 2026-12-15T06:34:41Z
 custom:
     Issue: pr8560
