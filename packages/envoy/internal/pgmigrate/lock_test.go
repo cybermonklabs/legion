@@ -2114,8 +2114,8 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	var signIns atomic.Int32
 	diagnosisBegan := make(chan struct{}, 1)
 	stateRead := make(chan struct{})
-	var markStateRead sync.Once
-	t.Cleanup(func() { markStateRead.Do(func() { close(stateRead) }) })
+	markStateRead := sync.OnceFunc(func() { close(stateRead) })
+	t.Cleanup(markStateRead)
 	tracer := &watchQueryTracer{onStart: func(sql string) {
 		if !strings.HasPrefix(sql, "begin") {
 			return
@@ -2206,7 +2206,7 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	if err := observer.QueryRow(ctx, "select state from pg_stat_activity where pid = $1", runnerPID).Scan(&diagState); err != nil {
 		t.Fatalf("read runner state during diagnosis: %v", err)
 	}
-	markStateRead.Do(func() { close(stateRead) })
+	markStateRead()
 	readRes := testwait.Receive(t, "reader of a to answer", readDone)
 	if readRes.err != nil {
 		t.Fatalf("read a while the attempt timed out: %v", readRes.err)
