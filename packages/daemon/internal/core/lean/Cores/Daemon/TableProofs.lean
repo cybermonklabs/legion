@@ -711,26 +711,69 @@ theorem invalid_close_refused : InvalidCloseRefused stepTable := by
   rw [hs]
   exact ⟨rfl, rfl, rfl⟩
 
+/-- A restart changes nothing at all. -/
+theorem restart_keeps (l : Limits) (t : Table) (e : TableEvent) (h : e.kind = "restart") :
+    stepTable l t e = (t, []) := by
+  simp [stepTable, h]
+
+/-- A work outcome of R7's table names a kind a core opens. -/
+theorem r7Outcome_opened {k : String} {o : Outcome} (h : R7Outcome k o) : OpenedKind k := by
+  unfold R7Outcome at h
+  unfold OpenedKind
+  rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> simp
+
+theorem r7Outcome_valid {k : String} {o : Outcome} (h : R7Outcome k o) : validOutcome k o = true :=
+  (validOutcome_iff_r7 k o (r7Outcome_opened h)).mpr h
+
+theorem ruleEnd_permitted {x : Entry} {e : TableEvent} (h : RuleEnd x e) : PermittedEnd x e := by
+  rcases h with ⟨hk, hc, ho⟩ | ⟨hk, hm, hw⟩ | hc
+  · exact Or.inl ⟨hk, hc, r7Outcome_valid ho⟩
+  · exact Or.inr (Or.inl ⟨hk, hm, (withdrawing_iff_leaf _).mpr hw⟩)
+  · exact Or.inr (Or.inr hc)
+
+/-- The copy's permitted end is R7's, or a Close of a kind no core opens. -/
+theorem permitted_ruleEnd {x : Entry} {e : TableEvent} (h : PermittedEnd x e) :
+    RuleEnd x e ∨ (¬ OpenedKind x.id.kind ∧ e.kind = "close" ∧ closeID e.close = x.id) := by
+  rcases h with ⟨hk, hc, hv⟩ | ⟨hk, hm, hw⟩ | hc
+  · by_cases ho : OpenedKind x.id.kind
+    · exact Or.inl (Or.inl ⟨hk, hc, (validOutcome_iff_r7 _ _ ho).mp hv⟩)
+    · exact Or.inr ⟨ho, hk, hc⟩
+  · exact Or.inl (Or.inr (Or.inl ⟨hk, hm, (withdrawing_iff_leaf _).mp hw⟩))
+  · exact Or.inl (Or.inr (Or.inr hc))
+
 theorem obligation_kept : Kept stepTable := by
-  refine ⟨?_, step_highestKept, refuse_moot_step, invalid_close_refused, ?_,
-    fun l evs => (inv_run l evs Table.empty inv_empty).2⟩
+  refine ⟨?_, step_highestKept, ?_, ?_, ?_, fun l evs => (inv_run l evs Table.empty inv_empty).2,
+    fun l t e h => by rw [restart_keeps l t e h]⟩
   · intro l t e id x hx
-    refine ⟨?_, permitted_prunes l t e id x hx⟩
-    rcases kept_step l t e id x hx with ⟨x', hx', hfix, -, -⟩ | h
+    refine ⟨?_, fun h => permitted_prunes l t e id x hx (ruleEnd_permitted h)⟩
+    rcases kept_step l t e id x hx with ⟨x', hx', hfix, -, -⟩ | ⟨hn, hp⟩
     · exact Or.inl ⟨x', hx', hfix⟩
-    · exact Or.inr h
+    · exact Or.inr ⟨hn, permitted_ruleEnd hp⟩
+  · intro l t e hk hw
+    have hw' : withdrawing e.moot.by_ = false := by
+      cases h : withdrawing e.moot.by_
+      · rfl
+      · exact absurd ((withdrawing_iff_leaf _).mp h) hw
+    exact refuse_moot_step l t e hk hw'
+  · intro l t e hk ho hn
+    have hn' : validOutcome e.close.kind e.close.outcome = false := by
+      cases h : validOutcome e.close.kind e.close.outcome
+      · rfl
+      · exact absurd ((validOutcome_iff_r7 _ _ ho).mp h) hn
+    exact invalid_close_refused l t e hk hn'
   · intro l t e id he hnone
-    rw [unheld_end l t e id he hnone]
+    have he' : (e.kind = "close" ∧ closeID e.close = id ∧
+        validOutcome id.kind e.close.outcome = true) ∨
+        (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true) := by
+      rcases he with ⟨hk, hc, ho⟩ | ⟨hk, hm, hw⟩
+      · exact Or.inl ⟨hk, hc, r7Outcome_valid ho⟩
+      · exact Or.inr ⟨hk, hm, (withdrawing_iff_leaf _).mpr hw⟩
+    rw [unheld_end l t e id he' hnone]
     constructor
     · intro hna
       simp [stepUnheld, hna]
     · intro ha
       simp [stepUnheld, ha, emit]
-
-/-- A restart changes nothing at all. -/
-theorem restart_keeps (l : Limits) (t : Table) (e : TableEvent) (h : e.kind = "restart") :
-    stepTable l t e = (t, []) := by
-  simp [stepTable, h]
 
 /-! ## obligation_created -/
 
@@ -936,11 +979,338 @@ theorem joins_at_outage_point (l : Limits) (t : Table) (e : TableEvent) (x : Ent
   · rw [stepPoint_joined t e.at_ e.ref x hx h0]
     exact ⟨x, hx, h0, hinv x (find?_mem hx) h0⟩
 
-theorem outage_item_holds : OutageHolds stepTable := by
-  have h0 : OutageInv Table.empty := by simp [OutageInv, Table.empty]
-  refine ⟨fun l evs => outage_inv_run l evs Table.empty h0, ?_, item_ends_when_none_left⟩
-  intro l evs e x hk hp hx hat
-  exact joins_at_outage_point l _ e x (outage_inv_run l evs Table.empty h0) hk hp hx hat
+/-- At its outage point event, at or after it, an entry in no item joins the open item, or opens
+one where none is open. -/
+theorem outage_joins_step (l : Limits) (t : Table) (e : TableEvent) (x : Entry)
+    (hk : e.kind = "point") (hp : e.point = pointOutage) (hx : find? e.ref t.entries = some x)
+    (hat : x.outagePoint ≤ e.at_) (h0 : x.outage = 0) :
+    ∃ x', find? e.ref (stepTable l t e).1.entries = some x' ∧ x'.outage ≠ 0 ∧
+      x'.outage = (stepTable l t e).1.outage ∧ (t.outage ≠ 0 → x'.outage = t.outage) := by
+  rw [stepTable_point l t e hk, hp, stepPoint_join t e.at_ e.ref x hx hat h0]
+  simp only [emit_entries, emit_outage, nextOutage_entries]
+  exact ⟨_, find?_put_same (by simp [find?_id hx]) hx, nextOutage_ne_zero t, rfl,
+    fun h => by simp [nextOutage_of_ne h]⟩
+
+/-- An entry in an item that stays keeps that item. -/
+theorem outage_kept_step (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x x' : Entry)
+    (hx : find? id t.entries = some x) (h0 : x.outage ≠ 0)
+    (hx' : find? id (stepTable l t e).1.entries = some x') : x'.outage = x.outage := by
+  rcases kept_step l t e id x hx with ⟨y, hy, -, hout, -⟩ | ⟨hn, -⟩
+  · rw [hx'] at hy
+    cases hy
+    exact hout h0
+  · rw [hn] at hx'
+    cases hx'
+
+theorem stepPoint_no_end (t : Table) (at_ : Time) (id : ID) (p : String) :
+    ∀ a ∈ (stepPoint t at_ id p).2, a.kind ≠ "outage_end" := by
+  unfold stepPoint
+  split
+  · split
+    · simp [emit]
+    · split
+      · simp [emit]
+      · split
+        · simp [emit]
+        · simp
+  · simp
+
+/-- Only a prune answers `outage_end`. -/
+theorem outage_end_from_prune (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect)
+    (ha : a ∈ (stepTable l t e).2) (hk : a.kind = "outage_end") :
+    ∃ id, stepTable l t e = prune t id := by
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ | ⟨_, _, h⟩
+  · rw [h] at ha; simp at ha
+  · rw [h] at ha
+    rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, _, heff⟩
+    · rw [h'] at ha; simp at ha
+    · rw [h'] at ha
+      simp only [emit, List.nil_append, List.mem_singleton] at ha
+      rw [ha] at hk; simp at hk
+    · rw [heff] at ha
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+      rcases ha with ha | ha | ha <;> (rw [ha] at hk; simp at hk)
+  · exact ⟨id, h⟩
+  · rw [h] at ha
+    rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] at ha
+    · simp at ha
+    · simp only [emit, List.nil_append, List.mem_singleton] at ha
+      rw [ha] at hk; simp at hk
+  · rw [h] at ha
+    exact absurd hk (stepPoint_no_end t e.at_ e.ref e.point a ha)
+  · rw [h] at ha
+    rcases stepOwnerCheck_shape t e.ref with h' | ⟨x, _, _, h'⟩ <;> rw [h'] at ha
+    · simp at ha
+    · simp only [emit, List.nil_append, List.mem_singleton] at ha
+      rw [ha] at hk; simp at hk
+  · rw [h] at ha
+    simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
+  · rw [h] at ha
+    simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
+
+/-- A prune's `outage_end` names the item open before it, which it closes with none of it left. -/
+theorem prune_end (t : Table) (id : ID) :
+    ∀ a ∈ (prune t id).2, a.item = t.outage ∧ t.outage ≠ 0 ∧ (prune t id).1.outage = 0 ∧
+      anyIn t.outage (removeAll id t.entries) = false := by
+  unfold prune
+  dsimp only
+  split
+  · simp
+  · rename_i h
+    simp only [not_or, Bool.not_eq_true] at h
+    intro a ha
+    simp only [emit, List.nil_append, List.mem_singleton] at ha
+    subst ha
+    exact ⟨rfl, h.1, rfl, h.2⟩
+
+/-- A prune that leaves no entry in the open item ends it and answers `outage_end` of it. -/
+theorem prune_ends_item (t : Table) (id : ID) (h0 : t.outage ≠ 0)
+    (hany : anyIn t.outage (removeAll id t.entries) = false) :
+    (prune t id).1.outage = 0 ∧ ∃ a ∈ (prune t id).2, a.kind = "outage_end" ∧ a.item = t.outage := by
+  simp [prune, h0, hany, emit]
+
+theorem outage_end_answered (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect)
+    (ha : a ∈ (stepTable l t e).2) (hk : a.kind = "outage_end") :
+    a.item = t.outage ∧ a.item ≠ 0 ∧ (stepTable l t e).1.outage ≠ a.item ∧
+      ∀ y ∈ (stepTable l t e).1.entries, y.outage ≠ a.item := by
+  obtain ⟨id, h⟩ := outage_end_from_prune l t e a ha hk
+  rw [h] at ha ⊢
+  obtain ⟨hi, h0, ho, hany⟩ := prune_end t id a ha
+  refine ⟨hi, by rw [hi]; exact h0, by rw [ho, hi]; exact fun h' => h0 h'.symm, ?_⟩
+  rw [prune_entries, hi]
+  exact anyIn_false hany
+
+/-- The open item stops being open only at a step that answers `outage_end` of it. -/
+theorem item_end_answered (l : Limits) (t : Table) (e : TableEvent) (h0 : t.outage ≠ 0)
+    (hne : (stepTable l t e).1.outage ≠ t.outage) :
+    ∃ a ∈ (stepTable l t e).2, a.kind = "outage_end" ∧ a.item = t.outage := by
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
+    rw [h] at hne ⊢
+  · exact absurd rfl hne
+  · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, h', _⟩
+    · rw [h'] at hne; exact absurd rfl hne
+    · rw [h'] at hne; exact absurd rfl hne
+    · exact absurd h' hne
+  · rcases prune_outage t id with h' | ⟨_, h'⟩
+    · exact absurd h' hne
+    · exact (prune_ends_item t id h0 h').2
+  · exact absurd (stepUnheld_fst t id).2.2 hne
+  · exact absurd (stepPoint_outage_of_ne t e.at_ e.ref e.point h0) hne
+  · exact absurd (stepOwnerCheck_fst t e.ref).2 hne
+  · exact absurd rfl hne
+  · exact absurd rfl hne
+
+theorem mem_put_cases {id : ID} {x' y : Entry} :
+    ∀ {es : List Entry}, y ∈ es → y ∈ put id x' es ∨ find? id es = some y
+  | [], h => by simp at h
+  | e :: es, h => by
+    unfold put find?
+    by_cases he : e.id = id
+    · rw [ite_eq_left he, ite_eq_left he]
+      rcases List.mem_cons.mp h with rfl | h
+      · exact Or.inr rfl
+      · exact Or.inl (List.mem_cons_of_mem _ h)
+    · rw [ite_eq_right he, ite_eq_right he]
+      rcases List.mem_cons.mp h with rfl | h
+      · exact Or.inl List.mem_cons_self
+      · rcases mem_put_cases h with h' | h'
+        · exact Or.inl (List.mem_cons_of_mem _ h')
+        · exact Or.inr h'
+
+theorem mem_put_self {id : ID} {x x' : Entry} :
+    ∀ {es : List Entry}, find? id es = some x → x' ∈ put id x' es
+  | [], h => by simp [find?] at h
+  | e :: es, h => by
+    unfold find? at h
+    unfold put
+    by_cases he : e.id = id
+    · rw [ite_eq_left he]
+      exact List.mem_cons_self
+    · rw [ite_eq_right he] at h ⊢
+      exact List.mem_cons_of_mem _ (mem_put_self h)
+
+theorem anyIn_false_of {k : Int64} :
+    ∀ {es : List Entry}, (∀ y ∈ es, y.outage ≠ k) → anyIn k es = false
+  | [], _ => rfl
+  | e :: es, h => by
+    simp only [anyIn, Bool.or_eq_false_iff, decide_eq_false_iff_not]
+    exact ⟨h e List.mem_cons_self, anyIn_false_of fun y hy => h y (List.mem_cons_of_mem _ hy)⟩
+
+/-- An entry of item `k` is still there after the first entry of `id` is replaced by one that keeps
+a nonzero item. -/
+theorem put_keeps_item {k : Int64} {id : ID} {x x' y : Entry} {es : List Entry} (hk : k ≠ 0)
+    (hx : find? id es = some x) (hx' : x.outage ≠ 0 → x'.outage = x.outage)
+    (hy : y ∈ es) (hyo : y.outage = k) : ∃ z ∈ put id x' es, z.outage = k := by
+  rcases mem_put_cases (x' := x') hy with h | h
+  · exact ⟨y, h, hyo⟩
+  · rw [hx] at h
+    cases h
+    exact ⟨x', mem_put_self hx, by rw [hx' (by rw [hyo]; exact hk), hyo]⟩
+
+/-- A step after which no entry is in the open item, where one was before, ends it and answers
+`outage_end` of it. -/
+theorem item_left_ends (l : Limits) (t : Table) (e : TableEvent) (h0 : t.outage ≠ 0)
+    (hy : ∃ y ∈ t.entries, y.outage = t.outage)
+    (hnone : ∀ y ∈ (stepTable l t e).1.entries, y.outage ≠ t.outage) :
+    (stepTable l t e).1.outage = 0 ∧
+      ∃ a ∈ (stepTable l t e).2, a.kind = "outage_end" ∧ a.item = t.outage := by
+  obtain ⟨y, hy, hyo⟩ := hy
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
+    rw [h] at hnone ⊢
+  · exact absurd hyo (hnone y hy)
+  · exfalso
+    rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _⟩
+    · rw [h'] at hnone; exact hnone y hy hyo
+    · rw [h'] at hnone; exact hnone y hy hyo
+    · rw [hent] at hnone; exact hnone y (List.mem_append_left _ hy) hyo
+  · rw [prune_entries] at hnone
+    exact prune_ends_item t id h0 (anyIn_false_of hnone)
+  · exfalso
+    rw [(stepUnheld_fst t id).1] at hnone
+    exact hnone y hy hyo
+  · exfalso
+    rcases stepPoint_shape t e.at_ e.ref e.point with h' | ⟨x, hx, ⟨_, _, h'⟩ | h' | ⟨hx0, k, _, h'⟩⟩ <;>
+      rw [h'] at hnone
+    · exact hnone y hy hyo
+    · obtain ⟨z, hz, hzo⟩ :=
+        put_keeps_item (x' := { x with workDue := true }) h0 hx (fun _ => rfl) hy hyo
+      exact hnone z hz hzo
+    · obtain ⟨z, hz, hzo⟩ :=
+        put_keeps_item (x' := { x with controllerTold := true }) h0 hx (fun _ => rfl) hy hyo
+      exact hnone z hz hzo
+    · obtain ⟨z, hz, hzo⟩ :=
+        put_keeps_item (x' := { x with outage := k }) h0 hx (fun h1 => absurd hx0 h1) hy hyo
+      exact hnone z hz hzo
+  · exfalso
+    rcases stepOwnerCheck_shape t e.ref with h' | ⟨x, hx, _, h'⟩ <;> rw [h'] at hnone
+    · exact hnone y hy hyo
+    · obtain ⟨z, hz, hzo⟩ :=
+        put_keeps_item (x' := { x with ownerTold := true }) h0 hx (fun _ => rfl) hy hyo
+      exact hnone z hz hzo
+  · exact absurd hyo (hnone y hy)
+  · exact absurd hyo (hnone y hy)
+
+/-- Which entries a point event changes, and how: none, one marked at its work or controller point,
+or one that joins the open item, opening the next where none is open. -/
+theorem stepPoint_cases (t : Table) (at_ : Time) (r : ID) (p : String) :
+    stepPoint t at_ r p = (t, []) ∨
+    (∃ z, find? r t.entries = some z ∧
+      (stepPoint t at_ r p).1.entries = put r { z with workDue := true } t.entries) ∨
+    (∃ z, find? r t.entries = some z ∧
+      (stepPoint t at_ r p).1.entries = put r { z with controllerTold := true } t.entries) ∨
+    (∃ z, find? r t.entries = some z ∧ z.outage = 0 ∧
+      (stepPoint t at_ r p).1.entries = put r { z with outage := (nextOutage t).outage } t.entries ∧
+      (stepPoint t at_ r p).1.lastOutage = (nextOutage t).lastOutage) := by
+  unfold stepPoint
+  split
+  · rename_i z hz
+    split
+    · exact Or.inr (Or.inl ⟨z, hz, rfl⟩)
+    · split
+      · exact Or.inr (Or.inr (Or.inl ⟨z, hz, rfl⟩))
+      · split
+        · rename_i h
+          exact Or.inr (Or.inr (Or.inr ⟨z, hz, h.2.2, by simp, rfl⟩))
+        · exact Or.inl rfl
+  · exact Or.inl rfl
+
+/-- An entry's item changes only at its outage point event, from none to the item `nextOutage`
+gives, which that step makes the last item opened. -/
+theorem outage_changes_only_at_join (l : Limits) (t : Table) (e : TableEvent) (id : ID)
+    (x x' : Entry) (hx : find? id t.entries = some x)
+    (hx' : find? id (stepTable l t e).1.entries = some x') (hne : x'.outage ≠ x.outage) :
+    x.outage = 0 ∧ x'.outage = (nextOutage t).outage ∧
+      (stepTable l t e).1.lastOutage = (nextOutage t).lastOutage := by
+  have same : ∀ es : List Entry, find? id es = find? id t.entries → find? id es = some x' →
+      False := by
+    intro es hes h
+    rw [hes, hx] at h
+    cases h
+    exact hne rfl
+  have put_same : ∀ (r : ID) (z z' : Entry), find? r t.entries = some z → z'.id = r →
+      z'.outage = z.outage → find? id (put r z' t.entries) = some x' → False := by
+    intro r z z' hz hid hout h
+    by_cases hr : r = id
+    · subst hr
+      rw [find?_put_same hid hz] at h
+      cases h
+      rw [hz] at hx
+      cases hx
+      exact hne hout
+    · rw [find?_put_other hid hr] at h
+      exact same _ rfl h
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id0, _, _, _, h⟩ | ⟨id0, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
+    rw [h] at hx' ⊢
+  · exact (same _ rfl hx').elim
+  · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _⟩
+    · rw [h'] at hx'; exact (same _ rfl hx').elim
+    · rw [h'] at hx'; exact (same _ rfl hx').elim
+    · rw [hent] at hx'
+      exact (same _ ((find?_append_some _ hx).trans hx.symm) hx').elim
+  · rw [prune_entries] at hx'
+    by_cases hid : id0 = id
+    · subst hid
+      rw [find?_removeAll_same] at hx'
+      cases hx'
+    · exact (same _ (find?_removeAll_other hid _) hx').elim
+  · rw [(stepUnheld_fst t id0).1] at hx'
+    exact (same _ rfl hx').elim
+  · rcases stepPoint_cases t e.at_ e.ref e.point with h' | ⟨z, hz, h'⟩ | ⟨z, hz, h'⟩ |
+        ⟨z, hz, hz0, h', hlast⟩
+    · rw [h'] at hx'; exact (same _ rfl hx').elim
+    · have hzid : z.id = e.ref := find?_id hz
+      rw [h'] at hx'
+      exact (put_same _ z { z with workDue := true } hz hzid rfl hx').elim
+    · have hzid : z.id = e.ref := find?_id hz
+      rw [h'] at hx'
+      exact (put_same _ z { z with controllerTold := true } hz hzid rfl hx').elim
+    · have hzid : z.id = e.ref := find?_id hz
+      rw [h'] at hx'
+      by_cases hr : e.ref = id
+      · rw [hr] at hz hx' hzid
+        rw [find?_put_same (x' := { z with outage := (nextOutage t).outage }) hzid hz] at hx'
+        cases hx'
+        rw [hz] at hx
+        cases hx
+        exact ⟨hz0, rfl, hlast⟩
+      · rw [find?_put_other (x' := { z with outage := (nextOutage t).outage }) hzid hr] at hx'
+        exact (same _ rfl hx').elim
+  · rcases stepOwnerCheck_shape t e.ref with h' | ⟨z, hz, _, h'⟩ <;> rw [h'] at hx'
+    · exact (same _ rfl hx').elim
+    · have hzid : z.id = e.ref := find?_id hz
+      simp only [emit_entries] at hx'
+      exact (put_same _ z { z with ownerTold := true } hz hzid rfl hx').elim
+  · exact (same _ rfl hx').elim
+  · exact (same _ rfl hx').elim
+
+/-- With no item open, the item `nextOutage` opens is not the last one opened, and becomes it. -/
+theorem nextOutage_new (t : Table) (h : t.outage = 0) :
+    (nextOutage t).outage ≠ t.lastOutage ∧ (nextOutage t).lastOutage = (nextOutage t).outage := by
+  unfold nextOutage
+  simp only [h, ↓reduceIte]
+  split
+  · rename_i h1
+    refine ⟨fun h2 => ?_, trivial⟩
+    rw [← h2] at h1
+    exact absurd h1 (by decide)
+  · exact ⟨fun h2 => absurd (Int64.add_eq_left.mp h2) (by decide), trivial⟩
+
+/-- An entry that joins an item when none is open opens one that is not the last item opened, and
+makes it the last. -/
+theorem outage_opens_new (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x x' : Entry)
+    (ht0 : t.outage = 0) (hx : find? id t.entries = some x) (hx0 : x.outage = 0)
+    (hx' : find? id (stepTable l t e).1.entries = some x') (hx'0 : x'.outage ≠ 0) :
+    x'.outage ≠ t.lastOutage ∧ (stepTable l t e).1.lastOutage = x'.outage := by
+  obtain ⟨-, h1, h2⟩ :=
+    outage_changes_only_at_join l t e id x x' hx hx' (by rw [hx0]; exact hx'0)
+  obtain ⟨hn, hl⟩ := nextOutage_new t ht0
+  exact ⟨by rw [h1]; exact hn, by rw [h2, hl, h1]⟩
 
 /-! ## An entry that left stays gone -/
 
@@ -1094,6 +1464,59 @@ theorem deadline_met : DeadlineMet stepTable := by
       · exact Or.inl hn
       · exact Or.inr ⟨y, hy, hfix, hout⟩
   · simp at ha
+
+/-- Over the integers, the allowance window of an ask whose outage point plus r does not pass the
+largest `Int64` is the `Int64` window `DeadlineMet` reads. -/
+theorem allowance_int64 (p r t : Time) (hb : p.toInt + r.toInt ≤ Int64.maxValue.toInt)
+    (hlo : p.toInt ≤ t.toInt) (hhi : t.toInt ≤ p.toInt + r.toInt) : p ≤ t ∧ t ≤ p + r := by
+  have hsum : (p + r).toInt = p.toInt + r.toInt := by
+    rw [Int64.toInt_add]
+    have hp := Int64.le_toInt p
+    rw [Int64.toInt_maxValue] at hb
+    apply Int.bmod_eq_of_le <;> omega
+  exact ⟨Int64.le_iff_toInt_le.mpr hlo, Int64.le_iff_toInt_le.mpr (by rw [hsum]; exact hhi)⟩
+
+theorem deadline_met_int64 : DeadlineMetInt64 stepTable := by
+  intro l evs i j a ev ha hk hp hij hj hevk hevref hevp hb hlo hhi
+  obtain ⟨h1, h2⟩ := allowance_int64 a.at_ l.runner ev.at_ hb hlo hhi
+  exact deadline_met l evs i j a ev ha hk hp hij hj hevk hevref hevp h1 h2
+
+/-! ## outage_item_holds -/
+
+/-- Once an entry's outage point event was applied at or after its point, the entry is in the item
+open at every later state that holds it. -/
+theorem outage_stays_run (l : Limits) (evs : List TableEvent) (i : Nat) (ev : TableEvent)
+    (x : Entry) (hev : evs[i]? = some ev) (hk : ev.kind = "point") (hp : ev.point = pointOutage)
+    (hx : find? ev.ref (stateAt stepTable l evs i).entries = some x)
+    (hat : x.outagePoint ≤ ev.at_) :
+    ∀ k y, i < k → find? ev.ref (stateAt stepTable l evs k).entries = some y →
+      y.outage ≠ 0 ∧ y.outage = (stateAt stepTable l evs k).outage := by
+  intro k y hik hy
+  have h1 : Gone (stateAt stepTable l evs (i + 1)) ev.ref ∨
+      ∃ y, find? ev.ref (stateAt stepTable l evs (i + 1)).entries = some y ∧ y.fixed = x.fixed ∧
+        y.outage ≠ 0 := by
+    rw [stateAt_succ _ _ _ _ ev hev]
+    obtain ⟨x', hx', hfix, hout⟩ := outage_point_lands l _ ev x hk hp hx hat
+    exact Or.inr ⟨x', hx', hfix, hout⟩
+  have htk := track l evs ev.ref x (i + 1) (fun y => y.outage ≠ 0)
+    (fun y y' _ hout hy => by show y'.outage ≠ 0; rw [hout hy]; exact hy) h1 (k - (i + 1))
+  rw [show i + 1 + (k - (i + 1)) = k by omega] at htk
+  rcases htk with ⟨hn, -⟩ | ⟨y', hy', -, hout⟩
+  · rw [hn] at hy
+    cases hy
+  · rw [hy] at hy'
+    cases hy'
+    have h0 : OutageInv Table.empty := by simp [OutageInv, Table.empty]
+    exact ⟨hout, outage_inv_run l (evs.take k) Table.empty h0 y (find?_mem hy) hout⟩
+
+theorem outage_item_holds : OutageHolds stepTable := by
+  have h0 : OutageInv Table.empty := by simp [OutageInv, Table.empty]
+  refine ⟨fun l evs => outage_inv_run l evs Table.empty h0, outage_joins_step,
+    outage_stays_run, outage_kept_step, outage_end_answered,
+    fun l t e h0 hne => ⟨item_ends_when_none_left l t e h0 hne, item_end_answered l t e h0 hne⟩,
+    item_left_ends, ?_⟩
+  intro l t e id x x' ht0 hx hx0 hx' hx'0
+  exact outage_opens_new l t e id x x' ht0 hx hx0 hx' hx'0
 
 /-! ## owner_told_at_check -/
 
@@ -1271,6 +1694,10 @@ theorem notice_carried_ends (l : Limits) (t : Table) (id : ID) (x : Entry) (at_ 
 #guard_msgs in #print axioms outage_item_holds
 /-- info: 'Daemon.deadline_met' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms deadline_met
+/--
+info: 'Daemon.deadline_met_int64' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms deadline_met_int64
 /-- info: 'Daemon.owner_told_at_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms owner_told_at_check
 

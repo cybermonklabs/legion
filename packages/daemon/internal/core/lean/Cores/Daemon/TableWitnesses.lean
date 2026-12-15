@@ -5,7 +5,11 @@ Reachable sequences of the obligation table under `defaultLimits`, each evaluate
 reaches every point and the owner check, one is a wait its core ends at its work point, one ends
 entries by withdrawal and by a carried notice beside a replayed Open, a refused Open, a restart, a
 refused Close of an episode never opened and a late Close, and one runs past the runner allowance,
-where `deadline_met`'s conclusion fails. The planted faults reuse these events.
+where `deadline_met`'s conclusion fails. For `outage_item_holds`: an item whose last entry leaves
+ends with `outage_end`, and the next join opens a new item; a restart keeps an entry in its item.
+For `obligation_kept`: a Close by each work outcome of each kind a core opens ends its entry. For
+`deadline_met_int64`: an ask past its bound has an empty allowance window. The planted faults reuse
+these events.
 -/
 
 namespace Daemon.Witness
@@ -100,6 +104,95 @@ theorem outageWrap_reached :
     (9223372036854775807 + 1 : Int64) ≠ 0 ∧ (9223372036854775807 + 1 : Int64) < 0 := by
   decide
 
+/-- Item 1 opens at `task`'s outage point; `task`'s Close then leaves no entry in it, which ends
+item 1 with `outage_end`; `other`'s outage point after that opens item 2. -/
+def itemThenNew : List TableEvent :=
+  [openEvent 1000 (deliver task), openEvent 2000 (deliver other),
+   pointEvent 3881000 task pointOutage, closeEvent 3881001 ⟨"step", "LEG-7", 3, "delivered"⟩,
+   pointEvent 3882000 other pointOutage]
+
+theorem itemThenNew_reached :
+    (List.range itemThenNew.length).map
+        (fun i => (effectsAt stepTable defaultLimits itemThenNew i).map (fun f => (f.kind, f.item))) =
+      [[("ask_point", 0), ("ask_point", 0), ("ask_point", 0)],
+       [("ask_point", 0), ("ask_point", 0), ("ask_point", 0)],
+       [("outage_join", 1)], [("outage_end", 1)], [("outage_join", 2)]] ∧
+    (stateAt stepTable defaultLimits itemThenNew 4).outage = 0 ∧
+    (stateAt stepTable defaultLimits itemThenNew 5).outage = 2 ∧
+    (stateAt stepTable defaultLimits itemThenNew 5).lastOutage = 2 ∧
+    (find? other (stateAt stepTable defaultLimits itemThenNew 5).entries).map (·.outage) =
+      some 2 := by
+  decide
+
+/-- An entry joins item 1 at its outage point, then the runner restarts. -/
+def restartInItem : List TableEvent :=
+  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartEvent 3881500]
+
+theorem restartInItem_kept :
+    effectsAt stepTable defaultLimits restartInItem 2 = [] ∧
+    stateAt stepTable defaultLimits restartInItem 3 = stateAt stepTable defaultLimits restartInItem 2 ∧
+    (find? task (stateAt stepTable defaultLimits restartInItem 3).entries).map (·.outage) =
+      some 1 ∧
+    (stateAt stepTable defaultLimits restartInItem 3).outage = 1 := by
+  decide
+
+/-- One obligation of each kind a core opens, a notice among them, each opened at 1000; a wait
+names its wake at 50000. -/
+def eachKindOpens : List TableEvent :=
+  [openEvent 1000 ⟨"step", "s1", 1, architect, DeliverBound, 0⟩,
+   openEvent 1000 ⟨"step", "s2", 1, architect, DeliverBound, 0⟩,
+   openEvent 1000 ⟨"start", "a1", 1, architect, StartBound, 0⟩,
+   openEvent 1000 ⟨"wait", "w1", 1, architect, "", 50000⟩,
+   openEvent 1000 ⟨"wait", "w2", 1, architect, "", 50000⟩,
+   openEvent 1000 ⟨"wait", "w3", 1, architect, "", 50000⟩,
+   openEvent 1000 ⟨"wait", "w4", 1, architect, "", 50000⟩,
+   openEvent 1000 ⟨"deliver", "d1", 1, architect, DeliverBound, 0⟩,
+   openEvent 1000 ⟨"notice", "n1", 1, architect, NoticeBound, 0⟩]
+
+/-- A Close by each of R7's work outcomes of each opened kind (`R7Outcome`). -/
+def eachKindCloses : List Core.Close :=
+  [⟨"step", "s1", 1, "delivered"⟩, ⟨"step", "s2", 1, "advanced"⟩, ⟨"start", "a1", 1, "started"⟩,
+   ⟨"wait", "w1", 1, "woken"⟩, ⟨"wait", "w2", 1, "task"⟩, ⟨"wait", "w3", 1, "news"⟩,
+   ⟨"wait", "w4", 1, "new_wait"⟩, ⟨"deliver", "d1", 1, "started"⟩]
+
+/-- The opens, each Close at 2000, then a Close of the notice, which has no work outcome, and its
+carry. -/
+def eachKindEnds : List TableEvent :=
+  eachKindOpens ++ eachKindCloses.map (closeEvent 2000) ++
+    [closeEvent 2000 ⟨"notice", "n1", 1, "carried"⟩, noticeCarriedEvent 2000 ⟨"notice", "n1", 1⟩]
+
+theorem eachKind_closed :
+    (∀ c ∈ eachKindCloses, OpenedKind c.kind ∧ R7Outcome c.kind c.outcome) ∧
+    (stateAt stepTable defaultLimits eachKindEnds 9).entries.length = 9 ∧
+    (List.range eachKindCloses.length).all (fun i =>
+      (find? (closeID (eachKindCloses.getD i default))
+          (stateAt stepTable defaultLimits eachKindEnds (9 + i)).entries).isSome &&
+        (find? (closeID (eachKindCloses.getD i default))
+          (stateAt stepTable defaultLimits eachKindEnds (10 + i)).entries).isNone &&
+        effectsAt stepTable defaultLimits eachKindEnds (9 + i) == []) = true ∧
+    (effectsAt stepTable defaultLimits eachKindEnds 17).map (·.kind) = ["refuse_close"] ∧
+    (stateAt stepTable defaultLimits eachKindEnds 18).entries.map (·.id) = [⟨"notice", "n1", 1⟩] ∧
+    (stateAt stepTable defaultLimits eachKindEnds 19).entries = [] := by
+  decide
+
+/-- A deliver obligation whose worker-named `until` puts its points within r of the largest
+`Int64` (the acceptance's `PriorItemsPort.nearMax`). -/
+def nearMax : List TableEvent :=
+  [openEvent 1000 ⟨task.kind, task.subject, task.episode, architect, DeliverBound,
+    9223372036851010807⟩]
+
+def wrappedAsk : TableEffect :=
+  { id := 3, kind := "ask_point", ref := task, point := pointOutage, at_ := 9223372036854770807 }
+
+/-- The bound `deadline_met_int64` names is needed: this ask's outage point plus r passes the
+largest `Int64`, and its `Int64` allowance window holds no time, so `DeadlineMet` says nothing of
+its entry. -/
+theorem wrapped_ask_outside_bound :
+    wrappedAsk ∈ effectsAt stepTable defaultLimits nearMax 0 ∧
+    Int64.maxValue.toInt < wrappedAsk.at_.toInt + defaultLimits.runner.toInt ∧
+    wrappedAsk.at_ + defaultLimits.runner < wrappedAsk.at_ := by
+  decide
+
 /-- info: 'Daemon.Witness.everyPoint_reached' depends on axioms: [propext] -/
 #guard_msgs in #print axioms everyPoint_reached
 /-- info: 'Daemon.Witness.wakeAtWorkPoint_tells_no_one' depends on axioms: [propext] -/
@@ -111,5 +204,13 @@ theorem outageWrap_reached :
 
 /-- info: 'Daemon.Witness.outageWrap_reached' depends on axioms: [propext] -/
 #guard_msgs in #print axioms outageWrap_reached
+/-- info: 'Daemon.Witness.itemThenNew_reached' depends on axioms: [propext] -/
+#guard_msgs in #print axioms itemThenNew_reached
+/-- info: 'Daemon.Witness.restartInItem_kept' depends on axioms: [propext] -/
+#guard_msgs in #print axioms restartInItem_kept
+/-- info: 'Daemon.Witness.eachKind_closed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms eachKind_closed
+/-- info: 'Daemon.Witness.wrapped_ask_outside_bound' depends on axioms: [propext] -/
+#guard_msgs in #print axioms wrapped_ask_outside_bound
 
 end Daemon.Witness

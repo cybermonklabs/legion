@@ -18,8 +18,7 @@ theorem keep_ended_breaks_obligation_kept : ¬ Kept stepKeepEnded := by
   have hx : find? task (stateAt stepKeepEnded defaultLimits toldRun 3).entries =
       some { newEntry defaultLimits 1000 121000 (deliver task) with
         workDue := true, ownerTold := true } := by decide
-  have hgone := (hkept defaultLimits _ (noticeCarriedEvent 130000 task) task _ hx).2
-    (by simp only [PermittedEnd]; decide)
+  have hgone := (hkept defaultLimits _ (noticeCarriedEvent 130000 task) task _ hx).2 (by decide)
   revert hgone
   decide
 

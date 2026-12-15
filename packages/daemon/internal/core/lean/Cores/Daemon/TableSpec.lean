@@ -1,4 +1,4 @@
-import Cores.Daemon.Table
+import Cores.Daemon.TableRules
 
 /-!
 The statements of the obligation table's theorems of R9: the table's part of `obligation_created`,
@@ -34,8 +34,9 @@ deadline. -/
 def Entry.fixed (x : Entry) : ID × String × Time × Time × Time × Time × Time :=
   (x.id, x.owner, x.created, x.workPoint, x.controllerPoint, x.outagePoint, x.deadline)
 
-/-- A Close with a valid kind-specific outcome, a withdrawing Moot, or a carry of a notice (or of
-an escalated non-notice) can end an entry. -/
+/-- The copy's own reading of a permitted end: a Close with the copy's `validOutcome`, a Moot with
+the copy's `withdrawing`, or a carry of a notice (or of an escalated non-notice). A proof device for
+the routed proofs (`WorkflowProofs.run_persist`); `Kept` states the rule as `RuleEnd`. -/
 def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
   (e.kind = "close" ∧ closeID e.close = x.id ∧ validOutcome x.id.kind e.close.outcome = true) ∨
     (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true) ∨
@@ -48,6 +49,30 @@ def NoticeDischarge (step : StepFn) : Prop :=
     (e.kind = "notice_carried" ∧ e.ref = id) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)
 
+/-- R7's permitted ends of entry `x` at event `e`, from the rules, not from the copy (INFRA-6532
+R7, "Discharge": "The obligation closes at one of its work outcomes, or when a turn of its owner's or
+the controller's session carries its notice ... An obligation is also closed as moot when the event
+that created it is undone by a named withdrawing event of its producer"):
+
+- a Close naming it with one of its kind's work outcomes, `R7Outcome` (`TableRules.lean`), which
+  names none for a notice ("only telling closes it") and none for a kind no core opens;
+- a Moot naming it by one of the shared leaf's withdrawals, `LeafWithdrawal` (`core.go:98-119`: "The
+  composed step ends a Moot's entry by it, so each core maps its own reasons onto these words and on
+  no other");
+- a `notice_carried` naming it (a turn of the owner's or the controller's session carried its
+  notice, `table.go:168-169`) of a notice obligation, whose carry is its telling, or of an entry
+  whose owner or controller the table told, the only notices the table sends of it
+  (`table.go:20-25`, `table.go:27-29`; test `TestStepTable` "a carried notice ends its entry only
+  once a notice went", `table_test.go:222`, and "notice close is refused and its carry ends it
+  without escalation", `table_test.go:152`). -/
+def RuleEnd (x : Entry) (e : TableEvent) : Prop :=
+  (e.kind = "close" ∧ closeID e.close = x.id ∧ R7Outcome x.id.kind e.close.outcome) ∨
+  (e.kind = "moot" ∧ mootID e.moot = x.id ∧ LeafWithdrawal e.moot.by_) ∨
+  (e.kind = "notice_carried" ∧ e.ref = x.id ∧
+    (x.id.kind = noticeKind ∨ x.ownerTold = true ∨ x.controllerTold = true))
+
+instance (x : Entry) (e : TableEvent) : Decidable (RuleEnd x e) := by
+  unfold RuleEnd; infer_instance
 
 /-- An Open names a work limit: a nonzero `until`, or a Bound a core names. -/
 def OpenValid (l : Limits) (o : Core.Open) : Prop :=
@@ -67,27 +92,56 @@ def InvalidCloseRefused (step : StepFn) : Prop :=
     (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_close", ref := closeID e.close }]
 
-/-- `obligation_kept`. An entry stays with its fixed fields unless a permitted end names it,
-and a permitted end removes it. Highest never decreases. An invalid Close is refused; a valid Close
-or withdrawing Moot with no entry is late or refused according to its Highest. A restart removes no entry. -/
+/-- `obligation_kept` (R9: "each obligation keeps its identity, deadline and points until a
+permitted outcome that names it"), with R7's permitted ends stated by `RuleEnd`. It takes no
+hypothesis (R9: "These theorems need no assumption"); each clause's premises are the cases of its
+rule. Per the ruling on kinds, the work outcomes are stated only for the kinds a core opens
+(`OpenedKind`): a Close of a kind no core opens, such as `save`, may end its entry, and nothing is
+said of its outcome.
+
+1. An entry stays with its fixed fields (identity, owner, creation time, points, deadline; R7
+   "Time": "No event moves a deadline or a point"), or leaves at an event that is a `RuleEnd` of it
+   or a Close of it of a kind no core opens (R7: "No other event removes an obligation"); and a
+   `RuleEnd` of it removes it.
+2. No event lowers or drops a Highest (`table.go:34-35`: "no event lowers a Highest, so an episode
+   that ended is never opened again").
+3. A Moot whose By is none of the leaf's withdrawals changes no entry and no Highest, and is answered
+   `refuse_moot` (R7: "no other event closes an obligation as moot"; `table.go:31`; test
+   `TestStepTable` "a moot ends its entry only when a withdrawing event made it",
+   `table_test.go:173`).
+4. A Close of a kind a core opens whose outcome is none of that kind's work outcomes changes no
+   entry and no Highest, and is answered `refuse_close` (`table.go:27-28`; test
+   `TestCloseRequiresKindSpecificOutcome`, `table_test.go:327`).
+5. A Close with a work outcome, or a Moot by a withdrawal, of an identity with no entry is late and
+   changes nothing at or below its Highest, and is answered `refuse_end` above it (`table.go:30-31`;
+   test `TestStepTable` "a close or moot of an episode never opened is refused, and one at or below
+   its Highest with no entry is late", `table_test.go:140`).
+6. From the empty table, each entry's episode is at or below its Highest.
+7. A restart removes no entry and changes none (R7: "No other event removes an obligation, a restart
+   included"; `table.go:32`: "A restart changes nothing: no field lives only in memory"; test
+   `TestStepTable` "a restart keeps every entry", `table_test.go:235`). -/
 def Kept (step : StepFn) : Prop :=
   (∀ l t e id x, find? id t.entries = some x →
     ((∃ x', find? id (step l t e).1.entries = some x' ∧ x'.fixed = x.fixed) ∨
-      (find? id (step l t e).1.entries = none ∧ PermittedEnd x e)) ∧
-    (PermittedEnd x e → find? id (step l t e).1.entries = none)) ∧
+      (find? id (step l t e).1.entries = none ∧
+        (RuleEnd x e ∨ (¬ OpenedKind x.id.kind ∧ e.kind = "close" ∧ closeID e.close = x.id)))) ∧
+    (RuleEnd x e → find? id (step l t e).1.entries = none)) ∧
   (∀ l t e, HighestKept t (step l t e).1) ∧
-  (∀ l t e, e.kind = "moot" → withdrawing e.moot.by_ = false →
+  (∀ l t e, e.kind = "moot" → ¬ LeafWithdrawal e.moot.by_ →
     (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_moot", ref := mootID e.moot }]) ∧
-  InvalidCloseRefused step ∧
-  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id ∧ validOutcome id.kind e.close.outcome = true) ∨
-      (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) →
+  (∀ l t e, e.kind = "close" → OpenedKind e.close.kind → ¬ R7Outcome e.close.kind e.close.outcome →
+    (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
+    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_close", ref := closeID e.close }]) ∧
+  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id ∧ R7Outcome id.kind e.close.outcome) ∨
+      (e.kind = "moot" ∧ mootID e.moot = id ∧ LeafWithdrawal e.moot.by_)) →
     find? id t.entries = none →
     (above t.highest id = false → step l t e = (t, [])) ∧
     (above t.highest id = true → (step l t e).1.entries = t.entries ∧
       (step l t e).1.highest = t.highest ∧
       (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_end", ref := id }])) ∧
-  (∀ l evs, EpisodesBelow (runOf step l Table.empty evs))
+  (∀ l evs, EpisodesBelow (runOf step l Table.empty evs)) ∧
+  (∀ l t e, e.kind = "restart" → (step l t e).1.entries = t.entries)
 
 /-- An entry of `id` is made at event `i`: before it the table holds none, after it one. -/
 def MadeAt (step : StepFn) (l : Limits) (evs : List TableEvent) (i : Nat) (id : ID) : Prop :=
@@ -131,17 +185,58 @@ def Created (step : StepFn) : Prop :=
 def OutageInv (t : Table) : Prop :=
   ∀ x ∈ t.entries, x.outage ≠ 0 → x.outage = t.outage
 
-/-- `outage_item_holds`. From the empty table, every entry in an outage item is in the item open now;
-an entry at its outage point is then in the open item; and an item ends only when no entry of it is
-left. -/
+/-- `outage_item_holds` (R9: "each obligation that is open at its outage point is in its project's
+outage item, and an outage ends only when no obligation of it is open"; R14: "At the outage point,
+an obligation that is still open joins the project's outage item ... The outage ends when no
+obligation of it is open. The next outage point after that opens a new item"). It takes no
+hypothesis: R9 lists it among the theorems that need no assumption. The table's open item is
+`Table.outage`, 0 none, and `Table.lastOutage` the last item opened; an entry's item is
+`Entry.outage`, 0 none (`table.go:112-113`, `table.go:135-137`). The item's executor writes the
+Dispatch item from `outage_join` and `outage_end` (README, "What this copy does not cover").
+
+- (a) From the empty table, every entry in an item is in the item open now.
+- (b) At its outage point event, at or after the point, an entry in no item joins the open item, or
+  opens one where none is open (`table.go:20-22`; test `TestStepTable` "each entry open at its
+  outage point joins the open outage item, which ends when none of it is open",
+  `table_test.go:282`). Its premise that the entry is in no item yet is the rule's case: an entry
+  already in an item keeps it by (c) and (d).
+- (c) From the empty table, once an entry's outage point event was applied at or after its point, at
+  every later state where the entry is still open it is in the item open then, whatever events came
+  between, a restart included (R7: "The outage item does not close it"; `table.go:32`).
+- (d) At every event, an entry in an item that stays keeps that item.
+- (e) A step answers `outage_end` of item k only when k was the open item before it, no entry is in
+  k after it, and k is no longer open; and the open item stops being open only when no entry is in
+  it after the step, which then answers `outage_end` of it (`table.go:29-30`: "When the last entry of
+  an outage ends, the item ends").
+- (f) A step after which no entry is in the open item k, where one was before, answers
+  `outage_end` of k and leaves no item open.
+- (g) An entry that joins an item when none is open opens an item that is not 0 (0 names none) and
+  not the last item opened, and that item is then the last item opened (R14: "opens a new item";
+  test `TestStepTable` "the outage item count skips zero when it wraps", `table_test.go:248`). -/
 def OutageHolds (step : StepFn) : Prop :=
   (∀ l evs, OutageInv (runOf step l Table.empty evs)) ∧
-  (∀ l evs e x, e.kind = "point" → e.point = pointOutage →
-    find? e.ref (runOf step l Table.empty evs).entries = some x → x.outagePoint ≤ e.at_ →
-    ∃ x', find? e.ref (step l (runOf step l Table.empty evs) e).1.entries = some x' ∧
-      x'.outage ≠ 0 ∧ x'.outage = (step l (runOf step l Table.empty evs) e).1.outage) ∧
+  (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
+    x.outagePoint ≤ e.at_ → x.outage = 0 →
+    ∃ x', find? e.ref (step l t e).1.entries = some x' ∧ x'.outage ≠ 0 ∧
+      x'.outage = (step l t e).1.outage ∧ (t.outage ≠ 0 → x'.outage = t.outage)) ∧
+  (∀ l evs i ev x, evs[i]? = some ev → ev.kind = "point" → ev.point = pointOutage →
+    find? ev.ref (stateAt step l evs i).entries = some x → x.outagePoint ≤ ev.at_ →
+    ∀ k y, i < k → find? ev.ref (stateAt step l evs k).entries = some y →
+      y.outage ≠ 0 ∧ y.outage = (stateAt step l evs k).outage) ∧
+  (∀ l t e id x x', find? id t.entries = some x → x.outage ≠ 0 →
+    find? id (step l t e).1.entries = some x' → x'.outage = x.outage) ∧
+  (∀ l t e a, a ∈ (step l t e).2 → a.kind = "outage_end" →
+    a.item = t.outage ∧ a.item ≠ 0 ∧ (step l t e).1.outage ≠ a.item ∧
+    ∀ y ∈ (step l t e).1.entries, y.outage ≠ a.item) ∧
   (∀ l t e, t.outage ≠ 0 → (step l t e).1.outage ≠ t.outage →
-    ∀ y ∈ (step l t e).1.entries, y.outage ≠ t.outage)
+    (∀ y ∈ (step l t e).1.entries, y.outage ≠ t.outage) ∧
+    ∃ a ∈ (step l t e).2, a.kind = "outage_end" ∧ a.item = t.outage) ∧
+  (∀ l t e, t.outage ≠ 0 → (∃ y ∈ t.entries, y.outage = t.outage) →
+    (∀ y ∈ (step l t e).1.entries, y.outage ≠ t.outage) →
+    (step l t e).1.outage = 0 ∧ ∃ a ∈ (step l t e).2, a.kind = "outage_end" ∧ a.item = t.outage) ∧
+  (∀ l t e id x x', t.outage = 0 → find? id t.entries = some x → x.outage = 0 →
+    find? id (step l t e).1.entries = some x' → x'.outage ≠ 0 →
+    x'.outage ≠ t.lastOutage ∧ (step l t e).1.lastOutage = x'.outage)
 
 /-- `deadline_met`, under the runner allowance. Event `i` made an entry and asked the runner for its
 outage point event at `a.at_`, and the runner kept its allowance r for it: event `j`, after `i`, is
@@ -152,6 +247,27 @@ def DeadlineMet (step : StepFn) : Prop :=
   ∀ l evs i j a ev, a ∈ effectsAt step l evs i → a.kind = "ask_point" → a.point = pointOutage →
     i < j → evs[j]? = some ev → ev.kind = "point" → ev.ref = a.ref → ev.point = pointOutage →
     a.at_ ≤ ev.at_ → ev.at_ ≤ a.at_ + l.runner →
+    ∃ x, find? a.ref (stateAt step l evs (i + 1)).entries = some x ∧ ev.at_ ≤ x.deadline ∧
+      ∀ k, j < k → find? a.ref (stateAt step l evs k).entries = none ∨
+        ∃ x', find? a.ref (stateAt step l evs k).entries = some x' ∧ x'.fixed = x.fixed ∧
+          x'.outage ≠ 0
+
+/-- `deadline_met`'s cover, the bound it names. `DeadlineMet` reads the runner allowance in `Int64`,
+as the table's times are (`core.Time`, an `int64`; `Table.lean:3-7`: "the same `Int64`
+arithmetic"), as `a.at_ ≤ ev.at_ ≤ a.at_ + r`. For an ask whose outage point plus r passes the
+largest `Int64` that window wraps and holds no time, and `DeadlineMet` says nothing of that entry
+(witness `wrapped_ask_outside_bound`; the comparison draws limits near the largest `int64`,
+`generate_test.go:43-57`). This is `DeadlineMet` with the allowance read over the integers
+(`Int64.toInt`) for every ask whose outage point plus r does not pass the largest `Int64`: each
+outage point event of that entry from the asked point to that point plus r. Its hypotheses are
+`DeadlineMet`'s, the runner allowance (R9: "It assumes only that the runner keeps the runner
+allowance r for each event and its effects"; witness `pastAllowance_breaks_deadline`), and that
+bound, `a.at_.toInt + l.runner.toInt ≤ Int64.maxValue.toInt`. -/
+def DeadlineMetInt64 (step : StepFn) : Prop :=
+  ∀ l evs i j a ev, a ∈ effectsAt step l evs i → a.kind = "ask_point" → a.point = pointOutage →
+    i < j → evs[j]? = some ev → ev.kind = "point" → ev.ref = a.ref → ev.point = pointOutage →
+    a.at_.toInt + l.runner.toInt ≤ Int64.maxValue.toInt →
+    a.at_.toInt ≤ ev.at_.toInt → ev.at_.toInt ≤ a.at_.toInt + l.runner.toInt →
     ∃ x, find? a.ref (stateAt step l evs (i + 1)).entries = some x ∧ ev.at_ ≤ x.deadline ∧
       ∀ k, j < k → find? a.ref (stateAt step l evs k).entries = none ∨
         ∃ x', find? a.ref (stateAt step l evs k).entries = some x' ∧ x'.fixed = x.fixed ∧
