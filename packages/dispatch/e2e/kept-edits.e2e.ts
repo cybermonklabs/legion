@@ -275,10 +275,6 @@ test("a row that names the signed-in login shows to that login when the read of 
     const ownRows = await ownTab.type(own);
     const olderRows = await olderTab.type(older);
     await ownTab.page.close();
-    expect(
-      ownRows.map((row) => row.login),
-      "the login each row the page saved names"
-    ).toEqual(ownRows.map(() => "alice"));
     // The older tab's rows as a build before the kept rows writes them: under the document's id,
     // with no login.
     const noLogin = olderBuildCopies(document.id, olderRows, 4_000_000_003);
@@ -329,6 +325,12 @@ test("a row that names the signed-in login shows to that login when the read of 
       await missingRows(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the three reads"
     ).toEqual([]);
+    // The page recorded the signed-in login on each row it saved: what the first two reads
+    // showed the row by.
+    expect(
+      ownRows.map((row) => row.login),
+      "the login each row the page saved names"
+    ).toEqual(ownRows.map(() => "alice"));
   } finally {
     await alice.close();
   }
