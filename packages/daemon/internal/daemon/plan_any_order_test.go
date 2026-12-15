@@ -324,7 +324,7 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
-	st, dsn := storeBefore(t, planStepAgentMigrationSuffix)
+	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
