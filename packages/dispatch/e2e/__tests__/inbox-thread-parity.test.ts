@@ -1461,9 +1461,9 @@ describe("the executable frozen proof bundle", () => {
     "selected-cross-reader",
   ] as const) {
     test(`rejects the executable ${control} control`, () => {
-      expect(
-        compareFrozenParity(selectedBase(), negativeControl(bundle(), control)).length
-      ).toBeGreaterThan(0);
+      const failures = compareFrozenParity(selectedBase(), negativeControl(bundle(), control));
+      console.log(`CONTROL ${control} ${JSON.stringify(failures)}`);
+      expect(failures.length).toBeGreaterThan(0);
     });
   }
 });
