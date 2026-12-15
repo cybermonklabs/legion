@@ -13,19 +13,22 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import { REQUEST_LABEL, SUMMARY_LIMIT } from "../src/controller-open-records";
 import {
+  createRecordsFixture,
+  fileRequest,
+  forwardToStack,
+  RELAY_FAILURES_BEFORE_NOTICE,
+  recordProof,
+  rereadIn,
+} from "../test/controller-start-omp-records-support";
+import {
   answerTurnsUntil,
   answerUntilWordsReachTheModel,
   COLD_PANE_GUARD_MS,
   CONTROLLER_ARGS,
   conversation,
   createControllerFixture,
-  fileRequest,
-  forwardToStack,
   newHold,
   PROJECT,
-  RELAY_FAILURES_BEFORE_NOTICE,
-  recordProof,
-  rereadIn,
   SLACK_CHANNEL,
   START_MESSAGE,
   START_MESSAGE_JSON,
@@ -35,13 +38,13 @@ import {
 } from "../test/controller-start-omp-support";
 
 const { skip, setup } = ompNatsGuard();
-const {
+const { cleanup, controllerInbound, startController, startDaemonController } =
+  createControllerFixture();
+const { startRecordsController } = createRecordsFixture({
   cleanup,
-  controllerInbound,
-  startController,
-  startDaemonController,
-  startRecordsController,
-} = createControllerFixture({ person: "alice", server: () => dispatchServer() });
+  person: "alice",
+  server: () => dispatchServer(),
+});
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);

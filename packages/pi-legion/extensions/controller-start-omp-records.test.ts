@@ -16,14 +16,11 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import {
   type ClosedRequest,
-  COLD_PANE_GUARD_MS,
   closeRequest,
-  conversation,
-  createControllerFixture,
+  createRecordsFixture,
   DISPATCH_PROJECT,
   expectTheRecords,
   fileRequest,
-  newHold,
   PEER_SESSION,
   type PersonRequest,
   placesOutsideTheReread,
@@ -31,14 +28,24 @@ import {
   recordProof,
   rereadArm,
   rereadIn,
+} from "../test/controller-start-omp-records-support";
+import {
+  COLD_PANE_GUARD_MS,
+  conversation,
+  createControllerFixture,
+  newHold,
   START_MESSAGE,
   START_MESSAGE_JSON,
 } from "../test/controller-start-omp-support";
 
 const REQUEST_PERSON = "alice";
 const { skip, setup } = ompNatsGuard();
-const { cleanup, dispatchListener, startCaseDispatch, startDaemonController } =
-  createControllerFixture({ person: REQUEST_PERSON, server: () => dispatchServer() });
+const { cleanup, startDaemonController } = createControllerFixture();
+const { dispatchListener, startCaseDispatch } = createRecordsFixture({
+  cleanup,
+  person: REQUEST_PERSON,
+  server: () => dispatchServer(),
+});
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
