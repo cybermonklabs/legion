@@ -13,6 +13,8 @@ go_srcs(
     deps = [":service_pipeline_test"],
 )
 
+# Two shell service owners of one harness: the sandbox exits of the first keep it external, and
+# the second, with none, is cacheable (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
     src = "service.test.sh",
@@ -24,6 +26,15 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+harness_test(
+    name = "no_exit_service_test",
+    src = "service.test.sh",
+    args = ["forwarded"],
+    deadline = 65,
+    env = {"SERVICE_TEST_USER_ENV": "kept"},
+    services = ["postgres"],
 )
 
 shell_service_contract()

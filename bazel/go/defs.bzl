@@ -151,12 +151,16 @@ def part_services(services, tags, of_services):
 _JOB_SERVICE_TAG = "job-service="
 
 def service_test_tags(tags, job_services):
-    """The tags of an owner's service_test: tags less the sandbox exits, which the owner runs without.
+    """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
+    which the owner runs without.
 
-    An owner that reads no job's server runs under block-network, so its tests reach nothing but
-    the servers it starts. One that also reads a job's server (job_services) needs the runner's
-    network to reach it, and that server's state is an input of no key, so it stays external:
-    cacheable does not lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
+    A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
+    host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
+    not stop such a read: the external test_tags gave the target for it stays. An owner that reads
+    no job's server runs under block-network, so its tests reach nothing but the servers it
+    starts. One that also reads a job's server (job_services) needs the runner's network to reach
+    it, and that server's state is an input of no key, so it stays external: cacheable does not
+    lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
     kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
     if job_services:
         return kept + ([] if "external" in kept else ["external"]) + [_JOB_SERVICE_TAG + service for service in job_services]
@@ -181,8 +185,6 @@ _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 def _label(name):
     return "//%s:%s" % (native.package_name(), name)
-
-_without = without
 
 def _services_of(test):
     """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
@@ -233,17 +235,6 @@ def go_library(**kwargs):
 def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
-
-def _wrapped(name):
-    """The name of the go_test that the target name runs through a wrapper."""
-    return name + "_inner"
-
-# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
-# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
-# tools, go_test_part reads a base from it, and readers of the args of go_test rules
-# (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
-# executable only, so the wrapped binary runs with the wrapper's args, given once.
-_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
 # go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
 # that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
@@ -382,7 +373,9 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         visibility = ["//visibility:private"],
         target_compatible_with = attrs.get("target_compatible_with"),
     )
-    public_tags = service_test_tags(tags, job_services)
+    # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable
+    # (requires-network: even then), and service_test_tags then drops only the exits.
+    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), job_services)
     service_name = name + "_service" if deadline != None else name
     service_data_files = merge_data(data, run_data)
     run_attrs = {attr: public[attr] for attr in _SERVICE_RUN_ATTRS + ["visibility"] if attr in public}
@@ -463,7 +456,9 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     Read build attributes, data and the user's env from the inner of a wrapper, and run
     attributes from its public test. A deadline is inherited unless this part gives its own.
     Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
-    never an explicitly supplied one. Explicit data replaces of's data plus all_files and pins."""
+    never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
+    sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
+    of's data plus all_files and pins."""
     public, build = _of(name, of)
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]

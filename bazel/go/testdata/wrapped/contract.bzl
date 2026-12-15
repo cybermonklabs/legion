@@ -5,17 +5,31 @@ consume; each public test also executes the declared pipeline. No fixture replac
 """
 
 load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS")
 
 def _require(value, message):
     if not value:
         fail("wrapper contract: " + message)
 
+def _owner_external(name, external, why):
+    """The service owner `name` runs in the sandbox under its tags less the sandbox exits, and is
+    external exactly when `external` is: a sandbox exit says its tests read what no key holds."""
+    tags = native.existing_rule(name)["tags"]
+    _require(("external" in tags) == external, "%s is %s, want %s: %s, got %r" % (name, "external" if "external" in tags else "cacheable", "external" if external else "cacheable", why, tags))
+    _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
+
 def shell_service_contract():
-    public = native.existing_rule("service_deadline_test")
-    _require("external" not in public["tags"], "isolated shell service kept external for removed sandbox exits")
-    _require("block-network" in public["tags"], "isolated shell service lost network isolation")
-    _require("ci-service-inner" in native.existing_rule("service_deadline_test_service")["tags"], "shell service owner enters CI selection")
-    _require("ci-service-inner" in native.existing_rule("service_deadline_test_inner")["tags"], "shell service runner enters CI selection")
+    for name, external, why in [
+        ("service_deadline_test", True, "its no-sandbox and requires-network say it reads what no key holds"),
+        ("no_exit_service_test", False, "it has no sandbox exit"),
+    ]:
+        public = native.existing_rule(name)
+        _require(public["kind"] == "timed_service_test", name + " lost its outer deadline")
+        _require(native.existing_rule(name + "_service")["kind"] == "service_test", name + " lost its service owner")
+        _owner_external(name, external, why)
+        _require("block-network" in public["tags"], name + " lost network isolation")
+        _require("ci-service-inner" in native.existing_rule(name + "_service")["tags"], name + " service owner enters CI selection")
+        _require("ci-service-inner" in native.existing_rule(name + "_inner")["tags"], name + " service runner enters CI selection")
 
 def wrapper_contract_tests():
     go_test(
@@ -116,7 +130,7 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         deadline = 65,
-        tags = ["no-sandbox", "requires-network"],
+        tags = ["no-sandbox"],
     )
     go_test_part(
         name = "service_part_test",
@@ -126,18 +140,37 @@ def wrapper_contract_tests():
         check = ":check",
     )
     go_test_part(
+        name = "network_service_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        tags = ["requires-network"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "cacheable_service_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        tags = ["no-sandbox"],
+        cacheable = True,
+    )
+    go_test_part(
         name = "external_service_test",
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
-        tags = ["external", "no-sandbox"],
+        tags = ["external"],
+        cacheable = True,
     )
+
+    # Its own empty tags keep service_pipeline_test's external off it, so only its job's server
+    # makes it external.
     go_test_part(
         name = "job_service_test",
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
         job_services = ["postgres_pg_stat"],
+        tags = [],
     )
     go_test_part(
         name = "no_service_part_test",
@@ -155,13 +188,12 @@ def wrapper_contract_tests():
         tagged = "service_fixture",
         deadline = 65,
     )
-    for name in ["service_pipeline_test", "service_part_test", "tagged_service_test"]:
+    for name in ["service_pipeline_test", "service_part_test", "network_service_test", "cacheable_service_test", "tagged_service_test"]:
         public = native.existing_rule(name)
         inner = native.existing_rule(name + "_inner")
         service = native.existing_rule(name + "_service")
         _require(public["kind"] == "timed_service_test", name + " lost its outer deadline")
         _require("deadline:65" in public["tags"], name + " lost the deadline tag")
-        _require("external" not in public["tags"], name + " kept an external tag for a removed sandbox exit")
         _require("block-network" in public["tags"], name + " lost the isolated network")
         _require(sorted(inner["tags"]) == ["ci-inner", "manual"], name + " inner is selectable")
         _require(service["kind"] == "service_test", name + " lost its service owner")
@@ -170,8 +202,16 @@ def wrapper_contract_tests():
         _require("ci-service-inner" not in public["tags"], name + " public test is excluded from CI selection")
         _require("manual" in service["tags"], name + " service owner is selectable")
         _require(any([str(dep).endswith(":" + name + "_inner") for dep in public["data"]]), name + " lost its direct Go dependency")
-    _require("external" in native.existing_rule("external_service_test")["tags"], "explicit external tag was lost")
-    _require("external" in native.existing_rule("job_service_test")["tags"], "job service lost its external tag")
+    for name, external, why in [
+        ("service_pipeline_test", True, "its no-sandbox says it reads what no key holds"),
+        ("service_part_test", True, "a part takes its owner's external"),
+        ("network_service_test", True, "cacheable does not lift requires-network's external"),
+        ("cacheable_service_test", False, "cacheable lifts no-sandbox's external"),
+        ("tagged_service_test", False, "it has no sandbox exit"),
+        ("external_service_test", True, "cacheable does not lift an explicit external"),
+        ("job_service_test", True, "it reads a job's server, whose state no key holds"),
+    ]:
+        _owner_external(name, external, why)
 
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
