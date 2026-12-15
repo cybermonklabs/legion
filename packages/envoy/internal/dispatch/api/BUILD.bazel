@@ -1786,6 +1786,7 @@ go_test(
         "served_origins_proof_test.go",
         "served_origins_readers_test.go",
         "server_background_test.go",
+        "server_log_warnings_test.go",
         "server_test.go",
         "session_answers_latency_test.go",
         "session_answers_test.go",
