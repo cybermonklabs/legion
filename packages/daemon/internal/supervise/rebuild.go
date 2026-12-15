@@ -285,14 +285,12 @@ func (m *Machine) rereadWait() error {
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
-// the outcome moot, and the refusal of a send that wrote no prompt because an answer reached it
-// first (errSendAnswered). An outcome whose send pointer differs from the machine's current send
-// is also stale (fence=send), because the rebuild forgot the old send and started another of the
-// same id. Any other outcome of that delivery at its generation with no result recorded is taken,
-// and it settles the confirmation the rebuild leaves in doubt as before a rebuild
-// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a
-// refusal takes the confirmation back.
+// stale, as are one of that delivery after its result was recorded (Delivery.Ran) and a refusal
+// of a send that wrote no prompt because an answer reached it first (errSendAnswered). An outcome
+// whose send pointer differs from the machine's latest send is stale too (fence=send), even after
+// that send's outcome. Any other outcome of that delivery at its generation with no result
+// recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
+// an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
 //
 // The start parked at the issue pod's gate and the record of a logged join stay in their fields:
 // unlock gives them back against the claim the decision leaves, as it does at the end of every
@@ -325,6 +323,7 @@ func (m *Machine) giveBackHeld() {
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
+//   - lastSend: a later send still fences an older attempt after its own acknowledgement.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
 //   - turnOutcomeDecided: a test's hook.

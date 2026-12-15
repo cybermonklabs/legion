@@ -2220,6 +2220,120 @@ func TestAForgottenSendOutcomeDoesNotEndANewerSendOfTheSameTask(t *testing.T) {
 	}
 }
 
+// A refused claim write forgets send A while its mark read is held. Once the rebuilt
+// confirmation's bound expires, send B takes the same delivery id. A's refusal after B's
+// acknowledgement must not charge B's still-owed task, even across a second rebuild. Without B,
+// A's own refusal must still settle the doubt the rebuild left.
+func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
+	run := func(t *testing.T, rebuild bool) {
+		h, firstMark, id := readingInDoubt(t)
+		wantWindowAnswer(t, "the first turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		wantStillInDoubt(h, id, "the first turn's end")
+
+		// A remains at its mark read. The bound takes back the doubtful confirmation and
+		// sends B through a separate gate, leaving A's original connection captured by A.
+		second := gateConn(h)
+		h.clock.Advance(pastTheWindowsBound)
+		if got := waitFor(t, "the replacement send", second.entered); got != id {
+			t.Fatalf("replacement send = %s, want the original delivery %s", got, id)
+		}
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+			t.Fatalf("the replacement send's turn start: %v", err)
+		}
+		second.release <- struct{}{}
+
+		// Wait for B's actual outcome handler to finish, not merely for Prompt to return.
+		// A is still blocked at its mark read, so B is the only send that can finish.
+		done := make(chan struct{})
+		go func() {
+			h.m.mu.Lock()
+			for h.m.goroutines > 1 {
+				h.m.idle.Wait()
+			}
+			h.m.mu.Unlock()
+			close(done)
+		}()
+		testwait.ReceiveWithin(t, helperWait(t), "the replacement send's outcome", "the replacement send did not finish", done)
+		if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {
+			t.Fatalf("replacement prompt = %+v, want delivery %s", prompts[0], id)
+		}
+		if got := h.outstanding(); !slices.Equal(got, []string{id}) {
+			t.Fatalf("before the old send answers, outstanding = %v, want acknowledged replacement %s", got, id)
+		}
+		if rebuild {
+			// The replacement has answered, but its turn is still running. Refuse another
+			// ready write, and prove that a second read rebuilt the machine from the store.
+			store := h.deps.Store.(*refusingStore)
+			store.refuseCalls("PutClaim")
+			err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+			store.refuseWhere(nil)
+			if !errors.Is(err, store.err) {
+				t.Fatalf("second ready answered %v, want the store's refusal", err)
+			}
+			if lines := h.records.of(RereadLine); len(lines) != 2 {
+				t.Fatalf("refused-write rereads = %d, want two", len(lines))
+			}
+			wantStoredConfirmed(h, id)
+			if got := h.outstanding(); len(got) != 0 {
+				t.Fatalf("after the second rebuild, outstanding = %v, want the rebuilt machine to forget it", got)
+			}
+		}
+		wantWindowAnswer(t, "the replacement send's turn end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		h.wantState(StateIdle)
+		before := h.pending()
+		if before.ID != id || before.ConfirmedAt.IsZero() || before.SendFailures != 0 {
+			t.Fatalf("before the old refusal, pending = %+v, want %s confirmed with no send failures", before, id)
+		}
+		budgets := h.budgets()
+		if budgets.PromptFailures != 0 {
+			t.Fatalf("before the old refusal, prompt budget = %+v, want no prompt failures", budgets)
+		}
+
+		h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
+		firstMark.answer <- nil
+		h.settle(h.m)
+		if prompts := h.wantPrompts(2); prompts[1].DeliveryID != id {
+			t.Fatalf("forgotten prompt = %+v, want delivery %s", prompts[1], id)
+		}
+		after := h.pending()
+		if after.ID != id || !after.ConfirmedAt.Equal(before.ConfirmedAt) {
+			t.Errorf("after the old refusal, pending = %+v, want %s with confirmation %v", after, id, before.ConfirmedAt)
+		}
+		if after.SendFailures != before.SendFailures {
+			t.Errorf("after the old refusal, SendFailures = %d, want %d", after.SendFailures, before.SendFailures)
+		}
+		if got := h.budgets(); got != budgets {
+			t.Errorf("after the old refusal, budgets = %+v, want %+v", got, budgets)
+		}
+		if !rebuild {
+			if got := h.outstanding(); !slices.Equal(got, []string{id}) {
+				t.Errorf("after the old refusal, outstanding = %v, want replacement %s", got, id)
+			}
+		}
+	}
+	t.Run("newer send acknowledged", func(t *testing.T) { run(t, false) })
+	t.Run("rebuild after newer send acknowledged", func(t *testing.T) { run(t, true) })
+
+	t.Run("no replacement", func(t *testing.T) {
+		h, firstMark, id := readingInDoubt(t)
+		wantWindowAnswer(t, "the first turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		wantStillInDoubt(h, id, "the first turn's end")
+		h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
+		firstMark.answer <- nil
+		h.settle(h.m)
+
+		if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {
+			t.Fatalf("forgotten prompt = %+v, want delivery %s", prompts[0], id)
+		}
+		if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
+			t.Fatalf("after the only send's refusal, pending = %+v, want %s unconfirmed with one send failure", p, id)
+		}
+		if got := h.budgets(); got.PromptFailures != 1 {
+			t.Fatalf("after the only send's refusal, budgets = %+v, want one prompt failure", got)
+		}
+	})
+}
+
 // A provider error whose take-back write failed still leaves the task owed. The retry keeps the
 // task's id; the shim has removed the failed prompt's record and can admit that id again.
 func TestARetryWhoseTakeBackWriteFailedKeepsItsID(t *testing.T) {
