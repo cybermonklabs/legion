@@ -28,7 +28,10 @@ const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 
 // playScript plays a turn of the fake's as spec orders it, a comma-separated list of steps about
 // msg, the frame it read: queued, started, completed and cancelled are its command_lifecycle
-// states; init a system init; echo its re-emission; row its user row in the transcript; fold a
+// states; init a system init; echo its re-emission, after its user row in the transcript where no
+// step wrote that row yet, as Claude Code writes the row of each input it takes, and echo:lost the
+// re-emission alone, as where Claude Code's append of that row failed; row its user row in the
+// transcript, written once a turn; fold a
 // queued_command attachment whose source_uuid is its UUID, and foldid one whose delivery_id alone
 // is; removed:<reason>[:other] the transcript's queue-operation that removes it, or with :other
 // another input, from Claude Code's queue with reason, or with none where reason is empty;
@@ -46,6 +49,7 @@ const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 // recorded.
 func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	self := msg.UUID
+	wroteRow := false
 	for _, step := range strings.Split(spec, ",") {
 		name, arg, _ := strings.Cut(step, ":")
 		switch name {
@@ -65,8 +69,18 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 		case "init":
 			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
 		case "echo":
+			if !wroteRow && arg != "lost" {
+				// A transcript a test made unwritable fails this append, which Claude Code does
+				// not report either.
+				_ = appendTranscriptRow(self, msg.Message)
+				wroteRow = true
+			}
 			emit(map[string]any{"type": "user", "message": msg.Message, "uuid": self, "isReplay": true})
 		case "row":
+			if wroteRow {
+				continue
+			}
+			wroteRow = true
 			if appendTranscriptRow(self, msg.Message) != nil {
 				return false
 			}

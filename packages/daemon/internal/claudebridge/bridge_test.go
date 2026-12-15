@@ -177,8 +177,9 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 }
 
 // fakeClaude answers Claude Code's stream-json the way the probes recorded it: each user message
-// gets a system/init, then the message re-emitted as --replay-user-messages does (the same message,
-// marked isReplay, once the step takes it), then its script's lines, then a result. A user
+// gets a system/init, then, once the step takes it, its user row in the transcript and the message
+// re-emitted as --replay-user-messages does (the same message, marked isReplay), then its script's
+// lines, then a result. A user
 // message's text picks its script:
 //   - "/rename <title>": no init and no re-emission, an assistant line naming the title, a success
 //     result;
@@ -616,6 +617,11 @@ func fakeClaude() int {
 		case strings.HasPrefix(body, "dropped "):
 			// Neither written nor echoed.
 		default:
+			if msg.UUID != "" {
+				// Claude Code writes the row of each input it takes; a transcript a test made
+				// unwritable fails this append, which Claude Code does not report either.
+				_ = appendTranscriptRow(uuid, msg.Message)
+			}
 			emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
 				"uuid": uuid, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
 		}

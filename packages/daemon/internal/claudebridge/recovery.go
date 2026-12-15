@@ -708,7 +708,7 @@ func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, recor
 			b.unhold(d)
 			for _, waiting := range b.takeEach(d.uuid) {
 				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
-				waiting.respond(nil)
+				b.answerSynced(waiting)
 			}
 		},
 		unwritable: keepTrying})
@@ -738,7 +738,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 		b.retireHeld(*d)
 		d.respond(errGivenUp)
 	case s.outcome == recoveredTaken && s.decided:
-		d.respond(nil)
+		b.answerSynced(*d)
 	case s.outcome == recoveredTaken:
 		b.pending = append(b.pending, *d)
 	case s.outcome == recoveredOwed:
@@ -746,7 +746,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 	case s.outcome == recoveredUndecided:
 		b.holdUndecided(*d)
 	case s.outcome == recoveredReplayed && s.taken:
-		d.respond(nil)
+		b.answerSynced(*d)
 	case s.outcome == recoveredReplayed:
 		return b.answeredReplayed(d)
 	case s.outcome == recoveredWithdrawn:

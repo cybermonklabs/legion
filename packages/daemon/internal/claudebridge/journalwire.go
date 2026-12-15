@@ -105,8 +105,8 @@ func claudeConfigDir(env []string) (string, error) {
 // each failure is recorded in the journal (JournalSyncFailed) before any row of its file counts,
 // and the failures the journal holds when it opens (opened) bar the rows of their files as this
 // bridge's own do; no row counts before it opens. Where the record cannot be made durable, this
-// bridge still bars those rows and a later one may not. Each row that counts wakes counted, where
-// set; lost keeps each row no sync can cover any more. log, where set, takes each failed fsync and
+// bridge still bars those rows and a later one may not. Each row that counts or is lost wakes
+// changed, where set; lost keeps each row no sync can cover any more. log, where set, takes each failed fsync and
 // each failure the journal could not record; fsync, where set, syncs a file in place of
 // File.Sync; recording, where set, runs before each failure's record is appended.
 type transcriptRows struct {
@@ -121,7 +121,7 @@ type transcriptRows struct {
 	from      map[string]nativeFile
 	journal   *Journal
 	barred    map[transcriptInode]syncFailure
-	counted   chan struct{}
+	changed   chan struct{}
 	log       *log.Logger
 	fsync     func(*os.File) error
 	recording func()
@@ -261,11 +261,8 @@ func (t *transcriptRows) settle() {
 			counted = true
 		}
 	}
-	if counted && t.counted != nil {
-		select {
-		case t.counted <- struct{}{}:
-		default:
-		}
+	if counted {
+		t.notify()
 	}
 }
 
@@ -275,6 +272,16 @@ func (t *transcriptRows) lose(uuid string) {
 		t.lost = make(map[string]struct{})
 	}
 	t.lost[uuid] = struct{}{}
+	t.notify()
+}
+
+func (t *transcriptRows) notify() {
+	if t.changed != nil {
+		select {
+		case t.changed <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // startSyncs starts syncAll where the journal is open, and a row or a failure's record waits.

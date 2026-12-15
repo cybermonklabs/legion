@@ -420,6 +420,8 @@ type bridge struct {
 	owedReads    int
 	// receiptConns is each open receipts connection (receipts.go).
 	receiptConns map[*receiptsWatch]struct{}
+	// syncWaits is each person's Send taken whose answer waits for a sync of its row (answerSynced).
+	syncWaits []syncWait
 	// claudePID and claudeStart are the Claude Code process the handover records name
 	// (processStart), and captureID the capture whose start the journal holds, "" where none
 	// runs.
@@ -473,7 +475,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.rows.log, b.rows.fsync, b.rows.recording = b.log, cfg.syncTranscript, cfg.recordingSyncFailure
-	b.rows.counted = make(chan struct{}, 1)
+	b.rows.changed = make(chan struct{}, 1)
 	defer b.rows.close()
 	b.reports = startTurnReports(cfg, b.log)
 	defer b.endHeld()
@@ -631,6 +633,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			answerAll(b.queue, errClaudeExited)
 			answerAll(b.pending, errClaudeExited)
 			answerAll(b.undecided, errClaudeExited)
+			for _, w := range b.syncWaits {
+				b.refuseUnsynced(w.d, "Claude Code exited before a sync of the transcript covered its row")
+			}
+			b.syncWaits = nil
 			for _, c := range b.cardReads {
 				answerAll(c.cards, errClaudeExited)
 			}
@@ -715,8 +721,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireFrame(e)
 		case o := <-b.journalOpening:
 			b.journalOpenEnded(o)
-		case <-b.rows.counted:
+		case <-b.rows.changed:
+			b.answerSyncWaits()
 			b.publishReceipts()
+		case <-b.syncBound():
+			b.expireSyncWait()
 		case err := <-b.journalDone:
 			b.journaled(err)
 		case <-b.journalRetry:
