@@ -11,7 +11,8 @@ limits what a start's work point may close, and `start_point` was a theorem of `
 CLOSED: `StartPointRule` (`C5Points.lean`) states `start_point` over a step function and refuses `silentPoint`
 (`refutes`): in `C5Witness.freed` task `a`'s held start (episode 1) is ready and named by its work point, so the
 starting pass must close it, and `silentPoint` emits nothing. `case_facts` is the worker's control: the copy closes the
-start, owes `a`'s implementer and opens its wait.
+start, owes `a`'s implementer and opens its wait. `fires` is the mutation's control: at that work point `silentPoint`
+answers otherwise than the copy.
 -/
 
 namespace AccWf.AwaitSilentStartPointClosed
@@ -34,6 +35,14 @@ theorem case_facts :
     C5Witness.freed.agentWaiters.length = 1 ∧ StartReady C5Witness.freed 0 ∧
     (step C5Witness.freed C5Witness.startPoint).2.map (·.kind) = [EffectClose, EffectOweTask, EffectOpen] := by
   decide +kernel
+
+/-- The mutation fires where `refutes` reads it: at `startPoint` in `freed`, `silentPoint` keeps the state and emits
+nothing, while the copy emits the start's `close`, `owe_task` and `Open`. -/
+theorem fires :
+    silentPoint C5Witness.freed C5Witness.startPoint = (C5Witness.freed, []) ∧
+    silentPoint C5Witness.freed C5Witness.startPoint ≠ step C5Witness.freed C5Witness.startPoint := by
+  rw [at_point ⟨rfl, rfl⟩]
+  exact ⟨rfl, fun h => absurd (congrArg (·.2.length) h) (by decide +kernel)⟩
 
 /-- CLOSED: the starting pass must start the ready start the point names, and so emit its `close`; `silentPoint`
 emits nothing. -/
@@ -63,6 +72,8 @@ theorem refutes : ¬ StartPointRule silentPoint := by
 
 /-- info: 'AccWf.AwaitSilentStartPointClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_facts
+/-- info: 'AccWf.AwaitSilentStartPointClosed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fires
 /-- info: 'AccWf.AwaitSilentStartPointClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 
