@@ -418,7 +418,7 @@ func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) 
 			records := b.journal.Records()
 			tail := records[max(len(records)-2, 0):]
 			wantTail := []JournalRecord{
-				{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason},
+				{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Reason: reason},
 				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
 			}
 			for i := range tail {
@@ -508,7 +508,7 @@ func TestAStopsCancelDropOfASendAnsweredTranscriptUnreadWaitsForTheStopsOutcome(
 	b.releaseStop(p)
 	settleJournal(t, b)
 	records = b.journal.Records()
-	if last := records[len(records)-1]; last.Kind != JournalReleased || last.Message != "dispatch-send" || refused() {
+	if last := records[len(records)-1]; last.Kind != JournalReleased || last.DispatchMessageID != "dispatch-send" || refused() {
 		t.Fatalf("after a stop that did not take the journal ends with %+v, want the Send's release and no refusal", records)
 	}
 	line := b.attempts[a].handover.Line
@@ -720,7 +720,7 @@ func TestALineWhoseClientSawItsRowIsNeverHandedOver(t *testing.T) {
 			}
 			r.waitFor("the line's owed mark", func() bool {
 				return slices.ContainsFunc(r.journalAll(JournalOwed, dispatchUUID), func(mark JournalRecord) bool {
-					return mark.Message == "dispatch-send" && mark.ReceiptRequired
+					return mark.DispatchMessageID == "dispatch-send" && mark.ReceiptRequired
 				})
 			})
 			receipts := r.receiptClient("receipts")
@@ -767,7 +767,7 @@ func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 	inbox.undecidedAnswer("send")
 	r.waitFor("the line's owed mark", func() bool {
 		return slices.ContainsFunc(r.journalAll(JournalOwed, dispatchUUID), func(mark JournalRecord) bool {
-			return mark.Message == "dispatch-send" && mark.ReceiptRequired
+			return mark.DispatchMessageID == "dispatch-send" && mark.ReceiptRequired
 		})
 	})
 	receipts := r.receiptClient("receipts")
@@ -898,7 +898,7 @@ func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *test
 func TestARestartClearsTheHoldOfATakenRowSeenSendWithNoHandover(t *testing.T) {
 	reports := &fakeHeld{}
 	seed := []JournalRecord{
-		{Kind: JournalOwed, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", ReceiptRequired: true},
+		{Kind: JournalOwed, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", ReceiptRequired: true},
 		{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceRow, RowFound: true},
 	}
 	r := heldRig(t, reports, &journalFiles{}, nil, seed, func(config string) {

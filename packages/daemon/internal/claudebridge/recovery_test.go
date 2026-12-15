@@ -33,7 +33,7 @@ func earlierHandover(t *testing.T, before, after []JournalRecord, change func(*J
 	if err != nil {
 		t.Fatal(err)
 	}
-	handover := JournalRecord{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, Message: "dispatch-send",
+	handover := JournalRecord{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send",
 		Line: line, ReceiptRequired: true, CaptureID: "capture"}
 	if change != nil {
 		change(&handover)
@@ -82,7 +82,7 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 			id := "send"
 			seed, line := earlierHandover(t, row.before, row.after, func(h *JournalRecord) {
 				if row.legacy {
-					id, h.ID, h.Message, h.ReceiptRequired = dispatchUUID, dispatchUUID, dispatchUUID, false
+					id, h.ID, h.DispatchMessageID, h.ReceiptRequired = dispatchUUID, dispatchUUID, dispatchUUID, false
 				}
 			})
 			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
@@ -433,7 +433,7 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 			}
 			first := journalRig(t, &journalFiles{}, nil, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), []JournalRecord{
 				{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion},
-				{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Line: line, ReceiptRequired: true, CaptureID: "capture"},
+				{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Line: line, ReceiptRequired: true, CaptureID: "capture"},
 				{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho},
 			}, "-p", "--resume", sessionID)
 			inbox := first.dialInbox()
@@ -501,7 +501,7 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
-	target := JournalRecord{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason}
+	target := JournalRecord{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Reason: reason}
 	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
 	response := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: 2, Data: []byte("{}")}
 	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}
@@ -514,7 +514,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	// Order-queued: the Send waits in Claude Code's queue behind a running turn whose last line
 	// the bridge read and recorded before it handed the Send over.
 	running := []JournalRecord{start,
-		{Kind: JournalHandover, ID: "running", UUID: otherUUID, Message: "dispatch-running", Line: runningLine, ReceiptRequired: true, CaptureID: "capture"},
+		{Kind: JournalHandover, ID: "running", UUID: otherUUID, DispatchMessageID: "dispatch-running", Line: runningLine, ReceiptRequired: true, CaptureID: "capture"},
 		{Kind: JournalTake, ID: "running", UUID: otherUUID, Evidence: JournalEvidenceEcho}, response,
 		{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "running", UUID: otherUUID}}, MessageID: "assistant-running"}}
 	later := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 2, Bytes: 2, Data: []byte("{}")}
@@ -576,7 +576,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			seed, line := earlierHandover(t, row.before, row.after, func(h *JournalRecord) {
 				if row.agent {
-					h.Message = ""
+					h.DispatchMessageID = ""
 				}
 				if row.captureOff {
 					h.CaptureID = ""
@@ -594,7 +594,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 				if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != "withdrawn" || got.Error != reason {
 					t.Fatalf("answer = %+v, want send withdrawn with the bridge reason %q; the bridge logged:\n%s", got, reason, r.log)
 				}
-				if record := r.journalHolds(JournalWithdrawn, dispatchUUID); record == nil || record.Message != "dispatch-send" || record.Reason != reason {
+				if record := r.journalHolds(JournalWithdrawn, dispatchUUID); record == nil || record.DispatchMessageID != "dispatch-send" || record.Reason != reason {
 					t.Fatalf("the restart recorded no withdrawal of the Send with the stop's words: %+v", record)
 				}
 				if !slices.ContainsFunc(row.after, func(r JournalRecord) bool { return r.Kind == JournalUndecided }) {
@@ -663,10 +663,10 @@ func TestARestartWithdrawsAnOlderClientsStoppedLineAndRepliesForIt(t *testing.T)
 	handover, _ := legacyHandover(t, releasedCardMessage, sendScript)
 	held := &fakeHeld{}
 	r := heldRig(t, held, &journalFiles{}, nil, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, handover,
-		{Kind: JournalStopTarget, ID: handover.ID, UUID: handover.UUID, Message: releasedCardMessage, Reason: reason}}, nil)
+		{Kind: JournalStopTarget, ID: handover.ID, UUID: handover.UUID, DispatchMessageID: releasedCardMessage, Reason: reason}}, nil)
 	reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: reason}
 	r.reported(held, reply)
-	if record := r.journalHolds(JournalWithdrawn, handover.UUID); record == nil || record.Message != releasedCardMessage || record.Reason != reason {
+	if record := r.journalHolds(JournalWithdrawn, handover.UUID); record == nil || record.DispatchMessageID != releasedCardMessage || record.Reason != reason {
 		t.Fatalf("the restart recorded no withdrawal of the Send with the stop's words: %+v", record)
 	}
 	r.quiet()
@@ -717,7 +717,7 @@ func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 				t.Fatal(err)
 			}
 			seed, _ := earlierHandover(t, nil, []JournalRecord{{Kind: JournalHeld, ID: later.id, UUID: later.uuid, LegacyUUID: later.legacy,
-				Message: later.message, Line: frame, ReceiptRequired: later.receipts}}, nil)
+				DispatchMessageID: later.message, Line: frame, ReceiptRequired: later.receipts}}, nil)
 			held := &fakeHeld{}
 			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
 			target, _ := heldTarget(later)
@@ -778,7 +778,7 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 	}{
 		{name: "its row", found: true},
 		{name: "C1 holds", replay: true},
-		{name: "a stop's intent names it", after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason}}},
+		{name: "a stop's intent names it", after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Reason: reason}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, row.after, nil)
@@ -1689,9 +1689,9 @@ func TestACardIsAnsweredFromTheAttemptOfItsMessageThatHoldsTheMost(t *testing.T)
 	b := &bridge{log: log.New(io.Discard, "", 0)}
 	withTestJournal(t, b)
 	b.indexJournal([]JournalRecord{
-		{Kind: JournalHandover, ID: "first", UUID: exactUUID, Message: releasedCardMessage},
+		{Kind: JournalHandover, ID: "first", UUID: exactUUID, DispatchMessageID: releasedCardMessage},
 		{Kind: JournalTake, ID: "first", UUID: exactUUID},
-		{Kind: JournalHandover, ID: "second", UUID: exactRetryUUID, Message: releasedCardMessage},
+		{Kind: JournalHandover, ID: "second", UUID: exactRetryUUID, DispatchMessageID: releasedCardMessage},
 	})
 	b.attempts[JournalAttempt{ID: "second", UUID: exactRetryUUID}].outcome = recoveredUndecided
 	content := releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody)
@@ -1851,7 +1851,7 @@ func legacyHandover(t *testing.T, message, body string) (JournalRecord, []byte) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return JournalRecord{Kind: JournalHandover, ID: message, UUID: heldTag(message), Message: message, Line: line, CaptureID: "capture"}, line
+	return JournalRecord{Kind: JournalHandover, ID: message, UUID: heldTag(message), DispatchMessageID: message, Line: line, CaptureID: "capture"}, line
 }
 
 // A relay's notice names the frame it gave up in its fixed header alone: its notice, then the
@@ -2042,7 +2042,7 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if record := r.journalHolds(JournalHeld, send.message); record == nil || !bytes.Equal(record.Line, frame) || record.Message != send.message {
+		if record := r.journalHolds(JournalHeld, send.message); record == nil || !bytes.Equal(record.Line, frame) || record.DispatchMessageID != send.message {
 			t.Fatalf("the journal holds %+v of Send %s, want its exact frame saved before its line was refused", record, send.message)
 		}
 	}
@@ -2518,7 +2518,7 @@ func TestAStopWithdrawsACardHeldWhileDispatchCannotBeRead(t *testing.T) {
 	r.waitInterrupts(1)
 	stop.stopAnswer("stop", "stopped", releasedCardMessage)
 	if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
-		return record.Kind == JournalWithdrawn && record.Message == releasedCardMessage
+		return record.Kind == JournalWithdrawn && record.DispatchMessageID == releasedCardMessage
 	}) {
 		t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
 	}
@@ -2574,7 +2574,7 @@ func TestAStopWhileAHandoverIsRecordedWithdrawsAHeldCard(t *testing.T) {
 	freeHeldSyncs(files)
 	withdrawn := func(message string) bool {
 		return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
-			return record.Kind == JournalWithdrawn && record.Message == message
+			return record.Kind == JournalWithdrawn && record.DispatchMessageID == message
 		})
 	}
 	r.waitFor("the journal to hold the card's withdrawal", func() bool { return withdrawn(releasedCardMessage) })
@@ -2626,7 +2626,7 @@ func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T
 		t.Fatalf("the stop was answered %+v, want stopped naming the card's Send %s", got, releasedCardMessage)
 	}
 	if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
-		return record.Kind == JournalWithdrawn && record.Message == releasedCardMessage
+		return record.Kind == JournalWithdrawn && record.DispatchMessageID == releasedCardMessage
 	}) {
 		t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
 	}
@@ -2698,7 +2698,7 @@ func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
 				stop.stopAnswer("stop", "stopped", releasedCardMessage)
 			}
 			r.expect("agent_end", nil)
-			if withdrawal := r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)); withdrawal == nil || withdrawal.Message != releasedCardMessage {
+			if withdrawal := r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)); withdrawal == nil || withdrawal.DispatchMessageID != releasedCardMessage {
 				t.Fatalf("the card's withdrawn record is %+v, want one naming its Send %s:\n%+v", withdrawal, releasedCardMessage, r.journal())
 			}
 			cards.withdrawnAnswer(releasedCardEvent)
@@ -2797,7 +2797,7 @@ func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *tes
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			stop.stopAnswer("stop", "stopped")
-			if intent := r.journalHolds(JournalStopTarget, heldTag(releasedCardEvent)); intent == nil || intent.Message != releasedCardMessage {
+			if intent := r.journalHolds(JournalStopTarget, heldTag(releasedCardEvent)); intent == nil || intent.DispatchMessageID != releasedCardMessage {
 				t.Fatalf("the stop's intent for the card is %+v, want one naming its Send %s:\n%+v", intent, releasedCardMessage, r.journal())
 			}
 			cards.noAnswer()
@@ -2831,7 +2831,7 @@ func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return JournalRecord{Kind: JournalHandover, ID: id, UUID: uuid, Message: "dispatch-" + id, Line: line, ReceiptRequired: true, CaptureID: capture}
+		return JournalRecord{Kind: JournalHandover, ID: id, UUID: uuid, DispatchMessageID: "dispatch-" + id, Line: line, ReceiptRequired: true, CaptureID: capture}
 	}
 	response := func(capture string, request uint64) JournalRecord {
 		return JournalRecord{Kind: JournalResponse, CaptureID: capture, Request: request, Bytes: 2, Data: []byte("{}")}

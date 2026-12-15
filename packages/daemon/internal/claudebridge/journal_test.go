@@ -170,13 +170,13 @@ func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	t.Parallel()
 	held := func(id string) JournalRecord {
-		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, Message: "message-" + id, Line: []byte("stdin " + id + "\n")}
+		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, DispatchMessageID: "message-" + id, Line: []byte("stdin " + id + "\n")}
 	}
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"),
-		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", Message: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
-	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", Message: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
+		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", DispatchMessageID: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
+	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", DispatchMessageID: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
 		if err := j.Append(bad); err == nil {
 			t.Fatalf("a held record was taken without its frame or message: %+v", bad)
 		}
@@ -492,7 +492,7 @@ func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T
 	j := journalOpen(t, opts)
 	frame := journalFrame("result-only")
 	frame.Line = []byte("{\"uuid\":\"attempt-result-only\",\"content\":[{\"type\":\"image\",\"data\":\"AAH/\"}]}\n\x00\xff")
-	frame.LegacyUUID, frame.Message = "original-uuid", "dispatch-message"
+	frame.LegacyUUID, frame.DispatchMessageID = "original-uuid", "dispatch-message"
 	take := journalRow(JournalTake, "result-only")
 	take.Evidence = JournalEvidenceResult
 	second := journalFrame("unanswered")
@@ -510,7 +510,7 @@ func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T
 		t.Fatalf("the rewrite did not keep the undecided frames and their records whole: %+v", got)
 	}
 	got := j.Records()[0]
-	if !bytes.Equal(got.Line, frame.Line) || got.LegacyUUID != "original-uuid" || got.Message != "dispatch-message" || got.UUID != "attempt-result-only" {
+	if !bytes.Equal(got.Line, frame.Line) || got.LegacyUUID != "original-uuid" || got.DispatchMessageID != "dispatch-message" || got.UUID != "attempt-result-only" {
 		t.Fatalf("the persisted frame changed: %+v", got)
 	}
 }

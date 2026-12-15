@@ -263,7 +263,7 @@ func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handover := JournalRecord{Kind: JournalHandover, ID: "send", UUID: uuid, LegacyUUID: legacy, Message: "dispatch-send", Line: frame, ReceiptRequired: true}
+	handover := JournalRecord{Kind: JournalHandover, ID: "send", UUID: uuid, LegacyUUID: legacy, DispatchMessageID: "dispatch-send", Line: frame, ReceiptRequired: true}
 	for _, row := range []struct {
 		name     string
 		seed     []JournalRecord

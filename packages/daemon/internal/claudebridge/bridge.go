@@ -1348,7 +1348,7 @@ func (b *bridge) saveBehind(d *delivery) {
 		return
 	}
 	id, uuid, seq, marked := d.id, d.uuid, d.seq, d.receipts
-	records := []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line, ReceiptRequired: marked}}
+	records := []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, DispatchMessageID: d.message, Line: line, ReceiptRequired: marked}}
 	if marked {
 		records = append(records, markRecord(JournalUndecided, *d))
 	}

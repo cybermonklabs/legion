@@ -249,7 +249,7 @@ func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			cancelledBeforeInterrupt(t, r, row.fUUID)
-			if intent := r.journalHolds(JournalStopTarget, row.fUUID); intent == nil || intent.Message != row.fMsg {
+			if intent := r.journalHolds(JournalStopTarget, row.fUUID); intent == nil || intent.DispatchMessageID != row.fMsg {
 				t.Fatalf("the stop's intent for F is %+v, want one naming F's Send %s:\n%+v", intent, row.fMsg, r.journal())
 			}
 			stop.stopAnswerNaming("stop", "stopped", row.fMsg, row.gMsg)
@@ -697,7 +697,7 @@ func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
 			restartDecides(t, again, row.fUUID)
 			within(t, again, "the late withdrawal under F's Send", func() bool {
 				withdrawal := again.journalHolds(JournalWithdrawn, row.fUUID)
-				return withdrawal != nil && withdrawal.Message == row.fMsg
+				return withdrawal != nil && withdrawal.DispatchMessageID == row.fMsg
 			})
 		})
 	}
@@ -1248,7 +1248,7 @@ func TestAStopSettledByItsTurnsOwnResultWithdrawsACardOnlyWhereItStoppedTheTurn(
 			stop.stopAnswer("stop", "stopped", releasedCardMessage)
 			cards.withdrawnAnswer(releasedCardEvent)
 			if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
-				return record.Kind == JournalWithdrawn && record.Message == releasedCardMessage
+				return record.Kind == JournalWithdrawn && record.DispatchMessageID == releasedCardMessage
 			}) {
 				t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
 			}
@@ -1620,9 +1620,9 @@ func TestAReleasedRecordUndoesOnlyItsOwnStopsRecords(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			b := &bridge{}
 			b.indexJournal([]JournalRecord{
-				{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, Message: "dispatch-send", Reason: took},
-				{Kind: JournalWithdrawn, ID: a.ID, UUID: a.UUID, Message: "dispatch-send", Reason: took, Provisional: true},
-				{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, Message: "dispatch-send", Reason: row.released},
+				{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Reason: took},
+				{Kind: JournalWithdrawn, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Reason: took, Provisional: true},
+				{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Reason: row.released},
 			})
 			_, withdrawn := b.withdrawnSends["dispatch-send"]
 			if s := b.attempts[a]; (s.stopTarget != nil) != row.stands || s.withdrawn != row.stands || withdrawn != row.stands {
@@ -2082,7 +2082,7 @@ func TestARestartBeforeTheTakeOfAFrameHandedOverAgainTakesItByItsRow(t *testing.
 func TestAStartedRowOfAFrameHandedOverAgainOpensNoCommandBlock(t *testing.T) {
 	const row = "5c5c5c5c-5c5c-4c5c-8c5c-5c5c5c5c5c5c"
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{cancelF: {}}, claimed: map[string]struct{}{}}
-	b.indexJournal([]JournalRecord{{Kind: JournalHandover, ID: "f", UUID: cancelF, Message: "dispatch-f", Line: []byte("{}"), RowUUID: row}})
+	b.indexJournal([]JournalRecord{{Kind: JournalHandover, ID: "f", UUID: cancelF, DispatchMessageID: "dispatch-f", Line: []byte("{}"), RowUUID: row}})
 	b.handed = map[string]*handedFrame{cancelF: {state: "queued", stepEnded: true, waiting: true, row: row}}
 	b.fromClaude([]byte(`{"type":"command_lifecycle","command_uuid":"` + row + `","state":"started"}`))
 	if b.command != "" || b.commandInit || b.commandResult {

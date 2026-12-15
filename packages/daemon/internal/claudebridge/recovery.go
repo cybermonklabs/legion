@@ -84,7 +84,7 @@ type attemptState struct {
 // JournalStopTarget names the Send's message. An agent's message, of which a stop withdraws none,
 // has one that names none.
 func (s *attemptState) stopIntent() bool {
-	return s.stopTarget != nil && s.stopTarget.Message != ""
+	return s.stopTarget != nil && s.stopTarget.DispatchMessageID != ""
 }
 
 // intentWaits is whether the stop whose intent targets the attempt has not answered yet: answered
@@ -160,20 +160,20 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			if b.withdrawnSends == nil {
 				b.withdrawnSends = make(map[string]string)
 			}
-			b.withdrawnSends[r.Message] = r.Reason
+			b.withdrawnSends[r.DispatchMessageID] = r.Reason
 			if r.UUID != "" {
 				b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).withdrawn = true
 			}
 			if _, kept := b.refused[r.ID]; !kept {
-				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.Message}, false)
+				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.DispatchMessageID}, false)
 			}
 		case JournalReleased:
 			// A stop that did not take gave the line back (giveBack): the withdrawal and the intent
 			// it recorded no longer stand. Its words name it, so another stop's stand.
 			s := b.attempts[JournalAttempt{ID: r.ID, UUID: r.UUID}]
-			if reason, withdrawn := b.withdrawnSends[r.Message]; withdrawn && reason == r.Reason {
-				delete(b.withdrawnSends, r.Message)
-				if f, kept := b.refused[r.ID]; kept && f.message == r.Message && !f.unrecorded {
+			if reason, withdrawn := b.withdrawnSends[r.DispatchMessageID]; withdrawn && reason == r.Reason {
+				delete(b.withdrawnSends, r.DispatchMessageID)
+				if f, kept := b.refused[r.ID]; kept && f.message == r.DispatchMessageID && !f.unrecorded {
 					delete(b.refused, r.ID)
 				}
 				if s != nil {
@@ -508,15 +508,15 @@ func (b *bridge) standingWithdrawals(records []JournalRecord) []JournalRecord {
 	confirmed := make(map[string]bool)
 	for i := range records {
 		if r := &records[i]; r.Kind == JournalWithdrawn && !r.Provisional {
-			confirmed[r.Message] = true
+			confirmed[r.DispatchMessageID] = true
 		}
 	}
 	var standing []JournalRecord
 	for i := range records {
 		r := &records[i]
-		if reason, withdrawn := b.withdrawnSends[r.Message]; r.Kind == JournalWithdrawn && r.Provisional && withdrawn && reason == r.Reason && !confirmed[r.Message] {
-			confirmed[r.Message] = true
-			standing = append(standing, JournalRecord{Kind: JournalWithdrawn, ID: r.ID, UUID: r.UUID, Message: r.Message, Reason: r.Reason})
+		if reason, withdrawn := b.withdrawnSends[r.DispatchMessageID]; r.Kind == JournalWithdrawn && r.Provisional && withdrawn && reason == r.Reason && !confirmed[r.DispatchMessageID] {
+			confirmed[r.DispatchMessageID] = true
+			standing = append(standing, JournalRecord{Kind: JournalWithdrawn, ID: r.ID, UUID: r.UUID, DispatchMessageID: r.DispatchMessageID, Reason: r.Reason})
 		}
 	}
 	return standing
@@ -552,7 +552,7 @@ func (b *bridge) restoreHeld() []delivery {
 		if h == nil || s.handover != nil {
 			continue
 		}
-		reason, withdrawn := b.withdrawnSends[h.Message]
+		reason, withdrawn := b.withdrawnSends[h.DispatchMessageID]
 		switch {
 		case !withdrawn:
 			saved = append(saved, h)
@@ -568,7 +568,7 @@ func (b *bridge) restoreHeld() []delivery {
 	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
 	restored := make([]delivery, 0, len(saved))
 	for _, h := range saved {
-		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.Message, line: h.Line, receipts: h.ReceiptRequired, owned: true}
+		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.DispatchMessageID, line: h.Line, receipts: h.ReceiptRequired, owned: true}
 		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
 		restored = append(restored, d)
 	}
@@ -586,11 +586,11 @@ func (b *bridge) restoreHeld() []delivery {
 func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
 	s := b.attempts[a]
 	h := s.handover
-	d := delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: h.Message, receipts: h.ReceiptRequired}
+	d := delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: h.DispatchMessageID, receipts: h.ReceiptRequired}
 	forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq)
-	_, withdrawn := b.withdrawnSends[h.Message]
+	_, withdrawn := b.withdrawnSends[h.DispatchMessageID]
 	switch {
-	case (withdrawn && h.Message != "" || s.withdrawn) && !s.taken:
+	case (withdrawn && h.DispatchMessageID != "" || s.withdrawn) && !s.taken:
 		b.log.Printf("the restart hands attempt %s over no more: the journal holds that a stop withdrew its Send", a.UUID)
 		s.outcome = recoveredWithdrawn
 	case readErr != nil:
@@ -682,14 +682,14 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 	reason := s.stopTarget.Reason
 	// claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names none;
 	// the stop's intent names the Send whichever frame it targeted.
-	d.message = s.stopTarget.Message
+	d.message = s.stopTarget.DispatchMessageID
 	b.log.Printf("the restart withdraws attempt %s, which a stop targeted: the journal holds no take of it and the capture's witness that its turn reached no model, and the restored transcript no row of it", d.uuid)
 	s.outcome = recoveredWithdrawn
 	if b.withdrawnSends == nil {
 		b.withdrawnSends = make(map[string]string)
 	}
 	b.withdrawnSends[d.message] = reason
-	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: d.message, Reason: reason}
+	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, DispatchMessageID: d.message, Reason: reason}
 	records := []JournalRecord{withdrawal}
 	if d.receipts && s.marked {
 		s.refused++
@@ -727,7 +727,7 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 // had a byte of it.
 func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, lasting bool) {
 	h := s.handover
-	_, withdrawn := b.withdrawnSends[h.Message]
+	_, withdrawn := b.withdrawnSends[h.DispatchMessageID]
 	switch {
 	case s.stopIntent():
 		return "a stop targeted it meaning to withdraw it, and no instruction a stop interrupted runs twice", true
@@ -740,7 +740,7 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, last
 	switch {
 	case s.decidedTaken:
 		return "a restart decided it taken", true
-	case withdrawn && h.Message != "":
+	case withdrawn && h.DispatchMessageID != "":
 		return "a stop withdrew its Send", true
 	}
 	if why := b.cfg.foreignPromptHook(); why != "" {
@@ -797,7 +797,7 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	d.line, d.row = h.Line, h.RowUUID
 	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
 	// what comes again is the card, which names no attempt to hand over.
-	d.owned = !h.ReceiptRequired && h.Message != "" && h.ID == h.Message && h.UUID == heldTag(h.Message)
+	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
 	b.queue = slices.Insert(b.queue, 0, d)
 	// A frame with a native UUID is written only once a snapshot of the transcript is
 	// loaded (sendable). No inbox line need arrive to start that read, as one does for a
@@ -1068,7 +1068,7 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 		}
 	}
 	for a, s := range b.attempts {
-		if h := s.handover; h != nil && h.Message == message {
+		if h := s.handover; h != nil && h.DispatchMessageID == message {
 			consider(delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: message}, s)
 		}
 	}
@@ -1180,7 +1180,7 @@ func (b *bridge) answeredTargetedCard(d delivery, message string, s *attemptStat
 	}
 	reason := s.stopTarget.Reason
 	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which a stop meant to withdraw and of which the native transcript holds no row: it is withdrawn once that withdrawal is durable", d.id, message)
-	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: message, Reason: reason}
+	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, DispatchMessageID: message, Reason: reason}
 	b.record(&journalOp{records: []JournalRecord{withdrawal},
 		durable: func() {
 			if b.withdrawnSends == nil {
@@ -1397,15 +1397,15 @@ func (b *bridge) replyWithdrawals(records []JournalRecord) {
 		return
 	}
 	for _, r := range records {
-		_, replying := b.replies[r.Message]
-		if _, withdrawn := b.withdrawnSends[r.Message]; r.Kind != JournalWithdrawn || replying || !withdrawn {
+		_, replying := b.replies[r.DispatchMessageID]
+		if _, withdrawn := b.withdrawnSends[r.DispatchMessageID]; r.Kind != JournalWithdrawn || replying || !withdrawn {
 			continue
 		}
 		if b.replies == nil {
 			b.replies = make(map[string]int)
 		}
-		b.replies[r.Message] = 0
-		b.startReply(r.Message)
+		b.replies[r.DispatchMessageID] = 0
+		b.startReply(r.DispatchMessageID)
 	}
 }
 

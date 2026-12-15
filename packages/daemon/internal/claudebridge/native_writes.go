@@ -1343,7 +1343,7 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 		// A hook's drop names the input by commandUuid (cg/fold-withheld-310, transcript line
 		// 46). Every other removal's reason, absorbed_mid_turn among them, says nothing of a
 		// refusal: an absorbed input was taken into the running turn.
-		if row.Type == "queue-operation" && row.Operation == "remove" && row.Reason == "dropped_by_hook" && row.CommandUUID != "" {
+		if row.Type == "queue-operation" && row.Operation == "remove" && row.RemovalCode == "dropped_by_hook" && row.CommandUUID != "" {
 			rows.dropped[row.CommandUUID] = struct{}{}
 		}
 		read += int64(len(line))
@@ -1361,8 +1361,10 @@ type transcriptRow struct {
 		Type       string `json:"type"`
 		SourceUUID string `json:"source_uuid"`
 	} `json:"attachment"`
-	Operation   string `json:"operation"`
-	Reason      string `json:"reason"`
+	Operation string `json:"operation"`
+	// RemovalCode is a remove operation's reason: Claude Code's code for why the input left its
+	// queue, such as dropped_by_hook or absorbed_mid_turn.
+	RemovalCode string `json:"reason"`
 	CommandUUID string `json:"commandUuid"`
 	// MergedSendUUIDs lists the earlier frames a fold's user row holds: the row's own uuid is
 	// its last frame's (Claude Code 2.1.310 and 2.1.311, the promptId probe's fold rows).

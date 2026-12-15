@@ -289,13 +289,13 @@ func (b *bridge) heldDelivery(a JournalAttempt) delivery {
 	d := delivery{id: a.ID, uuid: a.UUID}
 	if s := b.attempts[a]; s != nil {
 		if r := cmp.Or(s.handover, s.held); r != nil {
-			d.legacy, d.message = r.LegacyUUID, r.Message
+			d.legacy, d.message = r.LegacyUUID, r.DispatchMessageID
 			return d
 		}
 	}
 	for _, r := range b.journal.Records() {
-		if r.Kind == JournalOwed && r.ID == a.ID && r.UUID == a.UUID && r.Message != "" {
-			d.message = r.Message
+		if r.Kind == JournalOwed && r.ID == a.ID && r.UUID == a.UUID && r.DispatchMessageID != "" {
+			d.message = r.DispatchMessageID
 			break
 		}
 	}
@@ -405,7 +405,7 @@ func (b *bridge) holdUnsynced(d delivery, found bool) {
 	// The take may have no handover record in this journal (a Send taken by its row, or one whose
 	// handover a rewrite dropped), so the mark carries what makes the settled line owed itself.
 	mark := markRecord(JournalOwed, d)
-	mark.Message, mark.ReceiptRequired = d.message, true
+	mark.DispatchMessageID, mark.ReceiptRequired = d.message, true
 	b.rows.pin(d.uuid)
 	b.record(&journalOp{records: []JournalRecord{mark},
 		durable: func() {
@@ -720,8 +720,8 @@ func (j *Journal) owedSends() []owedSend {
 		}
 		switch r.Kind {
 		case JournalHandover, JournalHeld, JournalOwed:
-			if r.ReceiptRequired && r.Message != "" {
-				s.message = r.Message
+			if r.ReceiptRequired && r.DispatchMessageID != "" {
+				s.message = r.DispatchMessageID
 			}
 		case JournalTake, JournalRefused:
 			s.answered = true
@@ -1006,7 +1006,7 @@ func (b *bridge) underRow(d delivery) delivery {
 // under a row id no client is told of (announceRehand), so its answer and receipts lines name its
 // own uuid alone.
 func (b *bridge) namedRow(a JournalAttempt) string {
-	if s := b.attempts[a]; s == nil || s.handover == nil || s.handover.Message == "" {
+	if s := b.attempts[a]; s == nil || s.handover == nil || s.handover.DispatchMessageID == "" {
 		return ""
 	}
 	return b.rowUUIDs[a]

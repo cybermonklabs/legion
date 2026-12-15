@@ -90,7 +90,7 @@ func TestOutputSessionHoldsDeduplicateAndRestoreDeliveryHolds(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				seed = append(seed, JournalRecord{Kind: JournalHandover, ID: message, UUID: uuid, Message: message, Line: line, ReceiptRequired: true})
+				seed = append(seed, JournalRecord{Kind: JournalHandover, ID: message, UUID: uuid, DispatchMessageID: message, Line: line, ReceiptRequired: true})
 			}
 			held, clock := &fakeHeld{}, &stopClock{}
 			sink := &heldOutputStore{entered: make(chan struct{}), release: make(chan struct{})}

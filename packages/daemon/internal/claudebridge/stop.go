@@ -297,7 +297,7 @@ func (b *bridge) cardIntents(p *turnStop) []JournalRecord {
 	}
 	var records []JournalRecord
 	intend := func(send delivery) {
-		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: send.id, UUID: send.uuid, Message: send.message, Reason: stopReason(p)})
+		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: send.id, UUID: send.uuid, DispatchMessageID: send.message, Reason: stopReason(p)})
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
 		c := b.cardReads[id]
@@ -441,7 +441,7 @@ func (b *bridge) expirePress() {
 func (b *bridge) owedSends() []JournalAttempt {
 	var owed []JournalAttempt
 	for a, s := range b.attempts {
-		if s.outcome == recoveredOwed && s.handover != nil && s.handover.Message != "" && !s.taken {
+		if s.outcome == recoveredOwed && s.handover != nil && s.handover.DispatchMessageID != "" && !s.taken {
 			owed = append(owed, a)
 		}
 	}
@@ -516,7 +516,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 		}
 		record := JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, Reason: stopReason(p)}
 		if send, person := b.handedSendOf(d); person {
-			record.Message = send.message
+			record.DispatchMessageID = send.message
 			switch {
 			case !b.unstarted(h) || h.stop != nil:
 			case unstarted == 1:
@@ -538,7 +538,7 @@ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 	var records []JournalRecord
 	for _, a := range b.owedSends() {
 		if s := b.attempts[a]; s.stopTarget == nil {
-			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, Message: s.handover.Message, Reason: stopReason(p)})
+			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: s.handover.DispatchMessageID, Reason: stopReason(p)})
 		}
 	}
 	return records
@@ -904,7 +904,7 @@ func (b *bridge) releaseStop(p *turnStop) {
 func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) *journalOp {
 	var records []JournalRecord
 	release := func(a JournalAttempt, message string) {
-		records = append(records, JournalRecord{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, Message: message, Reason: stopReason(p)})
+		records = append(records, JournalRecord{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, DispatchMessageID: message, Reason: stopReason(p)})
 		if s := b.attempts[a]; s != nil && s.intentOf == p {
 			s.stopTarget, s.intentOf = nil, nil
 		}
@@ -1469,7 +1469,7 @@ func (b *bridge) withdrawalRecords(w *pendingWithdrawal) []JournalRecord {
 	w.provisional = !w.p.resulted && !w.expired
 	records := make([]JournalRecord, 0, len(w.lines))
 	for _, l := range w.lines {
-		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, Message: l.send.message, Reason: w.reason, Provisional: w.provisional})
+		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, DispatchMessageID: l.send.message, Reason: w.reason, Provisional: w.provisional})
 		b.log.Printf("stop %s withdraws Envoy delivery %s once the journal holds that withdrawal durable", w.p.requests[0].id, l.d.wireID())
 	}
 	if w.provisional {
@@ -1514,7 +1514,7 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	if w.provisional {
 		records := make([]JournalRecord, 0, len(w.lines))
 		for _, l := range w.lines {
-			records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, Message: l.send.message, Reason: w.reason})
+			records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, DispatchMessageID: l.send.message, Reason: w.reason})
 		}
 		b.record(&journalOp{records: append(records, b.refusalRecords(w)...), durable: func() {}, unwritable: keepTrying})
 	}
@@ -1533,7 +1533,7 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 		var unmarked []JournalRecord
 		for _, l := range w.lines {
 			if !l.d.receipts {
-				unmarked = append(unmarked, JournalRecord{Kind: JournalWithdrawn, Message: l.send.message})
+				unmarked = append(unmarked, JournalRecord{Kind: JournalWithdrawn, DispatchMessageID: l.send.message})
 			}
 		}
 		b.replyWithdrawals(unmarked)
@@ -1648,7 +1648,7 @@ func (b *bridge) recordWithdrawal(d delivery, reason string) {
 		b.withdrawnSends = make(map[string]string)
 	}
 	b.withdrawnSends[d.message] = reason
-	records := []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: d.message, Reason: reason}}
+	records := []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, DispatchMessageID: d.message, Reason: reason}}
 	if d.receipts && d.owned {
 		s := b.attemptOf(d)
 		s.refused++

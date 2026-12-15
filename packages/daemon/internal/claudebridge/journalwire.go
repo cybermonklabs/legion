@@ -998,7 +998,7 @@ func (b *bridge) journalWritable() bool {
 // handoverRecord is the record of d's frame, line, which the bridge writes to Claude Code once it
 // is durable, with the row id of the bridge's own line carries, where it carries one (delivery.row).
 func (b *bridge) handoverRecord(d delivery, line []byte) JournalRecord {
-	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line, RowUUID: d.row,
+	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, DispatchMessageID: d.message, Line: line, RowUUID: d.row,
 		ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, ClaudeVersion: b.claudeVersion, CaptureID: b.captureID}
 }
 
@@ -1007,7 +1007,7 @@ func (b *bridge) handoverRecord(d delivery, line []byte) JournalRecord {
 func markRecord(kind JournalKind, d delivery) JournalRecord {
 	r := JournalRecord{Kind: kind, ID: d.id, UUID: d.uuid}
 	if d.rowSeen {
-		r.Message, r.ReceiptRequired = d.message, true
+		r.DispatchMessageID, r.ReceiptRequired = d.message, true
 	}
 	return r
 }

@@ -210,7 +210,7 @@ func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	handover := JournalRecord{Kind: JournalHandover, ID: releasedCardMessage, UUID: releasedCardMessage,
-		Message: releasedCardMessage, Line: line}
+		DispatchMessageID: releasedCardMessage, Line: line}
 	undecided := JournalRecord{Kind: JournalUndecided, ID: releasedCardMessage, UUID: releasedCardMessage}
 	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody))
 	restored := func(config string) {

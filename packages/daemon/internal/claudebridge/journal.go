@@ -93,8 +93,8 @@ type JournalSink interface {
 type JournalKind string
 
 const (
-	// JournalHandover is a frame the bridge hands to Claude Code: ID, UUID, LegacyUUID, Message,
-	// Line and ReceiptRequired, appended before the stdin write, and RowUUID where Line carries a
+	// JournalHandover is a frame the bridge hands to Claude Code: ID, UUID, LegacyUUID,
+	// DispatchMessageID, Line and ReceiptRequired, appended before the stdin write, and RowUUID where Line carries a
 	// row id of the bridge's own in place of UUID: Claude Code skips a line whose uuid it has read,
 	// so a frame it dropped at a stop's cancel goes to it again under a new id, whose rows, echo,
 	// lifecycle rows and results stand for the attempt (rehand). It may name ClaudePID, ClaudeStart
@@ -125,7 +125,7 @@ const (
 	// records a frame it answered frame_unrecorded, when it answers a marked person's Send
 	// transcript_unread (markUnread), and before it answers one take_unrecorded whose row no sync
 	// covers yet (holdUnsynced). The mark of a line marked row_seen, which no handover of
-	// this bridge's may hold, carries the line's Message and ReceiptRequired itself (oweSeen), and
+	// this bridge's may hold, carries the line's DispatchMessageID and ReceiptRequired itself (oweSeen), and
 	// so does the mark of a Send held for its row's sync, whose take may have no handover here.
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
@@ -151,7 +151,7 @@ const (
 	// such a handover were recorded: without it, no response record after a handover proves
 	// nothing; with an unlisted version or a setting, it proves nothing either (captureCoverageBar).
 	JournalCaptureStart JournalKind = "capture_start"
-	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, Message and
+	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, DispatchMessageID and
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
 	// with them and never handed over. No record settles it, so every rewrite keeps it. Provisional
 	// marks one a stop recorded before its outcome was known: a released record of that stop may
@@ -161,7 +161,7 @@ const (
 	// before the stop's outcome leaves it.
 	JournalWithdrawn JournalKind = "withdrawn"
 	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
-	// before it: with Message, the withdrawal of that Send, whose line goes back to the queue, and
+	// before it: with DispatchMessageID, the withdrawal of that Send, whose line goes back to the queue, and
 	// in every case the stop's intent for the attempt (JournalStopTarget). Reason is the stop's
 	// words, which name its turn: it undoes only a withdrawal or an intent whose record carries the
 	// same words, so the intent of a stop that took stands. A bridge that knows no such record
@@ -169,15 +169,15 @@ const (
 	// settles it, so every rewrite keeps it.
 	JournalReleased JournalKind = "released"
 	// JournalStopTarget is a frame a stop targeted: one the bridge had handed over that Claude Code
-	// held no final state of at the stop's interrupt, started or not. ID, UUID, Message (empty for
+	// held no final state of at the stop's interrupt, started or not. ID, UUID, DispatchMessageID (empty for
 	// an agent's message) and Reason, the stop's words. The interrupt may abort the frame's turn
 	// before any model response reaches the capture, and Claude Code may drop a queued frame unrun
 	// at the stop's cancel, so no restart hands it over again.
 	JournalStopTarget JournalKind = "stop_target"
 	// JournalHeld is a line the bridge holds behind an input Claude Code has not decided, whose
-	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID, Message,
+	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID, DispatchMessageID,
 	// Line, its exact frame, and ReceiptRequired, its take_receipts mark. A marked line, an agent's
-	// with no Message among them, is saved with its undecided mark before it is answered undecided;
+	// with no DispatchMessageID among them, is saved with its undecided mark before it is answered undecided;
 	// claude-envoy 7.3.0's line of a person's Send, which has no undecided handling of its own, is
 	// saved before it is refused. The next bridge hands Line over once, in record order, where no
 	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
@@ -224,41 +224,41 @@ type JournalAttempt struct {
 // JournalRecord is one line of the journal. Every field but seq, kind and at is left out of the
 // line when false, zero or empty.
 type JournalRecord struct {
-	Seq             uint64           `json:"seq"`
-	Kind            JournalKind      `json:"kind"`
-	At              time.Time        `json:"at"`
-	ID              string           `json:"id,omitempty"`
-	UUID            string           `json:"uuid,omitempty"`
-	LegacyUUID      string           `json:"legacy_uuid,omitempty"`
-	Message         string           `json:"message,omitempty"`
-	Line            []byte           `json:"line,omitempty"`
-	ReceiptRequired bool             `json:"receipt_required,omitempty"`
-	ClaudePID       int              `json:"claude_pid,omitempty"`
-	ClaudeStart     string           `json:"claude_start,omitempty"`
-	ClaudeVersion   string           `json:"claude_version,omitempty"`
-	Evidence        string           `json:"evidence,omitempty"`
-	RowFound        bool             `json:"row_found,omitempty"`
-	Row             string           `json:"row,omitempty"`
-	RowUUID         string           `json:"row_uuid,omitempty"`
-	Handovers       []JournalAttempt `json:"handovers,omitempty"`
-	MessageID       string           `json:"message_id,omitempty"`
-	ToolUseIDs      []string         `json:"tool_use_ids,omitempty"`
-	Outcome         string           `json:"outcome,omitempty"`
-	Count           int              `json:"count,omitempty"`
-	Of              string           `json:"of,omitempty"`
-	Request         uint64           `json:"request,omitempty"`
-	Bytes           int              `json:"bytes,omitempty"`
-	ToolUse         bool             `json:"tool_use,omitempty"`
-	Final           bool             `json:"final,omitempty"`
-	Data            []byte           `json:"data,omitempty"`
-	CaptureID       string           `json:"capture_id,omitempty"`
-	Reason          string           `json:"reason,omitempty"`
-	Drop            string           `json:"drop,omitempty"`
-	Dev             uint64           `json:"dev,omitempty"`
-	Ino             uint64           `json:"ino,omitempty"`
-	Size            int64            `json:"size,omitempty"`
-	DirectoryFailed bool             `json:"directory_failed,omitempty"`
-	Provisional     bool             `json:"provisional,omitempty"`
+	Seq               uint64           `json:"seq"`
+	Kind              JournalKind      `json:"kind"`
+	At                time.Time        `json:"at"`
+	ID                string           `json:"id,omitempty"`
+	UUID              string           `json:"uuid,omitempty"`
+	LegacyUUID        string           `json:"legacy_uuid,omitempty"`
+	DispatchMessageID string           `json:"message,omitempty"`
+	Line              []byte           `json:"line,omitempty"`
+	ReceiptRequired   bool             `json:"receipt_required,omitempty"`
+	ClaudePID         int              `json:"claude_pid,omitempty"`
+	ClaudeStart       string           `json:"claude_start,omitempty"`
+	ClaudeVersion     string           `json:"claude_version,omitempty"`
+	Evidence          string           `json:"evidence,omitempty"`
+	RowFound          bool             `json:"row_found,omitempty"`
+	Row               string           `json:"row,omitempty"`
+	RowUUID           string           `json:"row_uuid,omitempty"`
+	Handovers         []JournalAttempt `json:"handovers,omitempty"`
+	MessageID         string           `json:"message_id,omitempty"`
+	ToolUseIDs        []string         `json:"tool_use_ids,omitempty"`
+	Outcome           string           `json:"outcome,omitempty"`
+	Count             int              `json:"count,omitempty"`
+	Of                string           `json:"of,omitempty"`
+	Request           uint64           `json:"request,omitempty"`
+	Bytes             int              `json:"bytes,omitempty"`
+	ToolUse           bool             `json:"tool_use,omitempty"`
+	Final             bool             `json:"final,omitempty"`
+	Data              []byte           `json:"data,omitempty"`
+	CaptureID         string           `json:"capture_id,omitempty"`
+	Reason            string           `json:"reason,omitempty"`
+	Drop              string           `json:"drop,omitempty"`
+	Dev               uint64           `json:"dev,omitempty"`
+	Ino               uint64           `json:"ino,omitempty"`
+	Size              int64            `json:"size,omitempty"`
+	DirectoryFailed   bool             `json:"directory_failed,omitempty"`
+	Provisional       bool             `json:"provisional,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -302,7 +302,7 @@ func checkJournalRecord(r JournalRecord) error {
 		}
 		return nil
 	case JournalWithdrawn:
-		if r.ID == "" || r.Message == "" {
+		if r.ID == "" || r.DispatchMessageID == "" {
 			return errors.New("a withdrawn record needs its delivery id and Dispatch message")
 		}
 		return nil
@@ -318,7 +318,7 @@ func checkJournalRecord(r JournalRecord) error {
 		switch {
 		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && len(r.Line) == 0:
 			return fmt.Errorf("a %s record needs its stdin line", r.Kind)
-		case r.Kind == JournalHeld && r.Message == "" && !r.ReceiptRequired:
+		case r.Kind == JournalHeld && r.DispatchMessageID == "" && !r.ReceiptRequired:
 			return errors.New("a held record of an unmarked line needs its Dispatch message")
 		case r.Kind == JournalRefused && r.Count < 1:
 			return errors.New("a refused record needs its refusal number")
@@ -700,12 +700,12 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				decided[a] = true
 			}
 		case JournalHandover, JournalHeld:
-			if r.Message != "" {
-				message[a] = r.Message
+			if r.DispatchMessageID != "" {
+				message[a] = r.DispatchMessageID
 			}
 		case JournalWithdrawn:
 			if !r.Provisional {
-				withdrawn[r.Message] = true
+				withdrawn[r.DispatchMessageID] = true
 			}
 		}
 	}
@@ -752,7 +752,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalHeld:
-			if !withdrawn[r.Message] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+			if !withdrawn[r.DispatchMessageID] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
 		case JournalWithdrawn, JournalReleased:
