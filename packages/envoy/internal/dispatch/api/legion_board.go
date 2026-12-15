@@ -476,9 +476,10 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 // project. A card whose resolved priority comes from an issue of a project the caller does not see
 // answers none, its source with it (priorityFromSeen), as the issue read answers that issue; and
 // the issues that hold a card (blocked_by, needs, and waiting's two lists, which placeCards made
-// from the same blocker links) name no issue of such a project, as the issue read names none of
-// its blockers, so a card waits on those it names alone. A caller who sees every row reads the
-// cards as they are, and pays no read.
+// from the same blocker links) name no issue of such a project, and no key no issue holds whose
+// project prefix names such a project (issueKeysHiddenFrom), as the issue read names none of its
+// blockers, so a card waits on those it names alone. A caller who sees every row reads the cards
+// as they are, and pays no read.
 func (s *server) legionBoardCardsSeen(r *http.Request, p *legionBoardPopulation) error {
 	viewer, err := s.callerViewer(r)
 	if err != nil || viewerSeesEveryRow(viewer) {
@@ -506,9 +507,10 @@ func (s *server) legionBoardCardsSeen(r *http.Request, p *legionBoardPopulation)
 	for _, key := range named {
 		seen[key] = !hidden[key]
 	}
-	// seenKeys is keys without each that names an issue hidden from the caller, a new slice so a
-	// list two fields share is not written through, and nil where keys is. A key no issue holds,
-	// which the daemon may list, stays, as it stays for every caller.
+	// seenKeys is keys without each hidden from the caller (issueKeysHiddenFrom), a new slice so a
+	// list two fields share is not written through, and nil where keys is. A key no issue holds
+	// whose prefix names no project hidden from the caller, which the daemon may list, stays, as it
+	// stays for every caller.
 	seenKeys := func(keys []string) []string {
 		if keys == nil {
 			return nil
