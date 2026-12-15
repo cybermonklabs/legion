@@ -5,32 +5,57 @@ out=${1:?out}
 mkdir -p "$out"
 mode=$(tr -d '[:space:]' < .github/rbe-probe.mode)
 echo "rbe-probe: mode $mode at $(git rev-parse HEAD), $(date -u +%FT%TZ), $(nproc) CPUs, $(uname -m)"
+echo "rbe-probe: runner tools: node $(node --version 2>&1), go $(go version 2>&1), jq $(jq --version 2>&1), psql $(psql --version 2>&1 | head -1)"
+grep -v -i -e key ~/.bazelrc | sed 's/^/rbe-probe: ~\/.bazelrc: /'
+
+tags_of_tests() {
+  bazel query --output=streamed_jsonproto 'tests(//...)' 2> "$out/query.stderr" |
+    jq -c '{label: .rule.name, class: .rule.ruleClass,
+            tags: [.rule.attribute[]? | select(.name == "tags") | .stringListValue[]?]}' > "$out/tests.jsonl"
+  echo "rbe-probe: $(wc -l < "$out/tests.jsonl") tests"
+  # A target that is external but may run remotely: a tag no macro gave.
+  jq -r 'select((.tags | index("external")) and ((.tags | index("no-remote-exec")) | not)) | .label' "$out/tests.jsonl" > "$out/external-remote.txt"
+  echo "rbe-probe: $(wc -l < "$out/external-remote.txt") external tests not tagged no-remote-exec"
+  head -50 "$out/external-remote.txt"
+}
+
+summarize() { # <bep>
+  jq -c 'select(.id.testResult) | {label: .id.testResult.label, run: .id.testResult.run, shard: .id.testResult.shard, attempt: .id.testResult.attempt,
+    status: .testResult.status, strategy: .testResult.executionInfo.strategy, remote_cache: (.testResult.executionInfo.cachedRemotely // false),
+    local_cache: (.testResult.cachedLocally // false), seconds: ((.testResult.testAttemptDurationMillis // "0") | tonumber / 1000),
+    log: ([.testResult.testActionOutput[]? | select(.name == "test.log") | .uri][0])}' "$1" > "$out/results.jsonl"
+  jq -s -r 'group_by(.status + " " + (.strategy // "-") + " cached=" + (.remote_cache | tostring)) | map("\(length) \(.[0].status) \(.[0].strategy // "-") remote_cache=\(.[0].remote_cache)") | .[]' "$out/results.jsonl"
+  jq -c 'select(.buildMetrics) | .buildMetrics | {actionSummary: {actionsCreated: .actionSummary.actionsCreated, actionsExecuted: .actionSummary.actionsExecuted, runnerCount: .actionSummary.runnerCount, actionCacheStatistics: (.actionSummary.actionCacheStatistics | {hits, misses})}, network: .networkMetrics, timing: .timingMetrics}' "$1"
+  mkdir -p "$out/failed"
+  jq -r 'select(.status != "PASSED") | [.label, .log] | @tsv' "$out/results.jsonl" | while IFS=$'\t' read -r label log; do
+    f=${log#file://}
+    [ -f "$f" ] && cp "$f" "$out/failed/$(echo "$label" | tr '/:' '__').log"
+  done
+  echo "rbe-probe: failing: $(jq -r 'select(.status != "PASSED") | .label' "$out/results.jsonl" | sort -u | tr '\n' ' ')"
+}
 
 case "$mode" in
-  query)
-    # Every test target with its rule class and tags, one JSON object a line.
-    bazel query --output=streamed_jsonproto 'tests(//...)' > "$out/tests.raw.jsonl" 2> "$out/query.stderr"
-    echo "query exit $?"
-    jq -c '{label: .rule.name, class: .rule.ruleClass,
-            tags: [.rule.attribute[]? | select(.name == "tags") | .stringListValue[]?],
-            size: ([.rule.attribute[]? | select(.name == "size") | .stringValue][0])}' \
-      "$out/tests.raw.jsonl" > "$out/tests.jsonl"
-    rm -f "$out/tests.raw.jsonl"
-    wc -l "$out/tests.jsonl"
-    # Each configured unit's test targets, from its pattern sets (positive patterns added, negative
-    # ones taken away, in order).
-    jq -c '.configurations[] | {name, architecture, command, flags, patterns: [.pattern_sets[].patterns[]]}' \
-      .github/ci/configurations.json > "$out/configurations.jsonl"
-    : > "$out/units.jsonl"
-    while IFS= read -r line; do
-      name=$(jq -r .name <<< "$line")
-      expr=$(jq -r '.patterns | reduce .[] as $p (""; if ($p | startswith("-")) then . + " - " + ($p | ltrimstr("-")) else (if . == "" then $p else . + " + " + $p end) end)' <<< "$line")
-      labels=$(bazel query --output=label "tests($expr)" 2> "$out/unit-$name.stderr")
-      status=$?
-      jq -cn --arg name "$name" --argjson status "$status" --arg labels "$labels" \
-        '{name: $name, status: $status, labels: ($labels | split("\n") | map(select(. != "")))}' >> "$out/units.jsonl"
-    done < "$out/configurations.jsonl"
-    jq -r '"\(.name) \(.status) \(.labels | length)"' "$out/units.jsonl"
+  rbe | rbe-warm)
+    tags_of_tests
+    filter=-no-remote-exec,-local,-exclusive,-no-remote,-manual,-external
+    started=$(date +%s)
+    bazel test --config=ci --keep_going --build_tests_only --test_tag_filters="$filter" \
+      --build_event_json_file="$out/bep.json" //... > "$out/bazel.log" 2>&1
+    status=$?
+    echo "rbe-probe: bazel test exited $status in $(( $(date +%s) - started )) s"
+    tail -40 "$out/bazel.log"
+    summarize "$out/bep.json"
+    if [ "$mode" = rbe-warm ]; then
+      # The same tree again from an empty output base: every passing result must come from the cache.
+      bazel clean
+      started=$(date +%s)
+      bazel test --config=ci --keep_going --build_tests_only --test_tag_filters="$filter" \
+        --build_event_json_file="$out/bep-warm.json" //... > "$out/bazel-warm.log" 2>&1
+      echo "rbe-probe: warm bazel test exited $? in $(( $(date +%s) - started )) s"
+      tail -20 "$out/bazel-warm.log"
+      mv "$out/results.jsonl" "$out/results-cold.jsonl"
+      summarize "$out/bep-warm.json"
+    fi
     ;;
   *)
     echo "rbe-probe: unknown mode $mode"

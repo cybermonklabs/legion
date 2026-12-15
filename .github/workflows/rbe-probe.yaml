@@ -1,8 +1,8 @@
 name: RBE probe
 
-# Scratch only (INFRA-6469, BuildBuddy remote execution): never merged. A push of this branch runs
-# .github/rbe-probe.sh on a runner, with the BuildBuddy key when the repository holds it, and keeps
-# its output as an artifact.
+# Scratch only (INFRA-6469, BuildBuddy remote execution): never merged. A push of this branch builds
+# the executor image into ttl.sh (by digest), points bazel/rbe's platforms at it, sets up Bazel with
+# remote execution, runs .github/rbe-probe.sh and keeps its output as an artifact.
 on:
   push:
     branches: ['scratch/INFRA-6469-rbe-probe']
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -33,11 +33,24 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Build the executor image into ttl.sh and pin bazel/rbe's platforms to it
+        run: |
+          set -euo pipefail
+          ref="ttl.sh/legion-rbe-probe-${GITHUB_RUN_ID}-$(uname -m):24h"
+          docker buildx build --push --provenance=false --metadata-file "$RUNNER_TEMP/image.json" \
+            -t "$ref" -f .github/rbe-executor/rbe-executor.Dockerfile .github/rbe-executor
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          echo "image ${ref%%:*}@$digest"
+          sed -i "s|docker://ghcr.io/cybermonklabs/legion/ci@sha256:0\{64\}|docker://${ref%%:*}@$digest|" bazel/rbe/BUILD.bazel
+          grep -n container-image -A0 bazel/rbe/BUILD.bazel
+          grep -n '_IMAGE =' bazel/rbe/BUILD.bazel
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
+        with:
+          remote-execution: 'true'
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          export-go-env: 'true'
       - name: Probe
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
         run: bash .github/rbe-probe.sh "$RUNNER_TEMP/probe"
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
