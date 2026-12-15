@@ -26,6 +26,9 @@ import Cores.Workflow.Faults.WorkPointCloses
 import Cores.Workflow.Faults.StartPointClosesOther
 import Cores.Workflow.Faults.StartMootUnwithdrawn
 import Cores.Workflow.Faults.MootUnentered
+import Cores.Workflow.Faults.SettleStartOpens
+import Cores.Workflow.Faults.AwaitAgentAgain
+import Cores.Workflow.Faults.RunEndLeavesOwed
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure

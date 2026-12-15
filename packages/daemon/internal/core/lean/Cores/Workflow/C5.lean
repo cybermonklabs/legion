@@ -30,23 +30,34 @@ and every event:
   subject, a start open in the input state or held earlier in the step (`NamesStart`), only at an
   agent-available fact of the state's generation or at that start's work point.
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
-  event, an agent-available fact, a withdrawal of held starts, a held start's work point). A `Moot` of
-  kind `step` names a task owed before the step or by an owe effect in it, by `Core.TaskStopped` where
-  the step stops that task, or by `Core.EntrySuperseded` where the step owes the task's place and role
-  again or holds its start (`await_agent`), asks it to rejoin, takes its merge, or enters a merge place
-  after the pull request merged into the issue base; a merge cause holds only where the event entered
-  that task at that place (`MergeEntered`). A `Moot` of kind `start` names an open start
+  event, an agent-available fact, a withdrawal of held starts, a held start's work point, an `AwaitAgent`,
+  a `Settle` or a `SettleStart`). A `Moot` of kind `step` names a task owed before the step or by an owe
+  effect in it, by `Core.TaskStopped` where the step stops that task; by `Core.EntrySuperseded` where the
+  step owes the task's place and role again or holds its start (`await_agent`, where the event entered
+  that task at that place), asks it to rejoin, takes its merge, or enters a merge place after the pull
+  request merged into the issue base, a merge cause too only where the event entered that task at that
+  place (`MergeEntered`); or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
+  `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
+  `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
   its word, an agent-available fact of the state's generation that finds the start stale by that word
   (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a stop or new entry of its task,
   by `RunEnd` where the start is of a prior generation.
 - (d) `work_point_closes_nothing`: the work point of a step's delivery or of a notice changes nothing
   and emits nothing; the work point of a held start closes only that start, `started`.
+- At a run's end: the run-end pass of a `Settle` and of a `SettleStart` (`endOverRuns_pass`) appends only
+  step moots by run end and `stopped` `end_step`s, owes nothing, and leaves no task owed for a run it
+  ended. A `SettleStart` is that pass alone (`settle_start_only_ends`: it owes, opens and closes nothing;
+  `settle_start_leaves_nothing_owed`).
+- At an `AwaitAgent`: it opens at most one obligation, a start for the issue's architect with the start
+  bound (`await_agent_opens_one_start`); where a valid held start of that task, place and generation
+  stands, it changes nothing (`await_agent_held_changes_nothing`).
 
 Each statement is a `def` over a step function, so a planted fault refutes it: `Faults/OpenTwice.lean`,
 `Faults/CloseEarly.lean`, `Faults/MootAnyBy.lean`, `Faults/WorkPointCloses.lean`, `Faults/OweAgain.lean`,
-`Faults/OpenOnResend.lean`, `Faults/RestartMoots.lean`, `Faults/StartPointClosesOther.lean` and
-`Faults/StartMootUnwithdrawn.lean`.
+`Faults/OpenOnResend.lean`, `Faults/RestartMoots.lean`, `Faults/StartPointClosesOther.lean`,
+`Faults/StartMootUnwithdrawn.lean`, `Faults/MootUnentered.lean`, `Faults/SettleStartOpens.lean`,
+`Faults/RunEndLeavesOwed.lean` and `Faults/AwaitAgentAgain.lean`.
 
 The proof shows that every stepping the step passes through is `Ok`: the issue, its owner, the applied
 keys and the generation kept, every owed task owed before the step or by an owe effect of it, every held
@@ -151,7 +162,7 @@ def MergeEntered (s : State) (e : Event) (task : String) (place : Int64) : Prop 
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
 a `SettleStart`, where `o`'s entry is above 0 (`doc.go`, "A Settle at time t": "each task Owed still holds for it
 (its Task, Role and Entry, where Entry is above 0) is mooted as run end, then end_step names the run ... with
-Result stopped"). -/
+Result stopped"). Under the input rule `C5Frames.RunEntryNamesRun` that task, role and entry name one run. -/
 def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
   (e.kind = EventSettle ∨ e.kind = EventSettleStart) ∧ 0 < o.entry ∧
     ∃ g ∈ effs, g.kind = EffectEndStep ∧ g.step.result = ResultStopped ∧ g.step.task = o.task ∧
@@ -3325,6 +3336,91 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
     intro _
     exact Or.inr (Or.inr (Or.inr (Or.inl ⟨he, hid, hat, _, hmem, rfl, rfl, hrun⟩)))
 
+/-- A loop with an early return of `v`, whose every pass from a state of nothing hands on nothing or returns `v`,
+returns `v` where one of its elements `a0` always returns it. -/
+theorem forIn_some {α β γ : Type} (v : γ) (f : α → Option γ × β → Id (ForInStep (Option γ × β))) (a0 : α)
+    (hf : ∀ a b, (∃ b', f a (none, b) = ForInStep.yield (none, b')) ∨ (∃ b', f a (none, b) = ForInStep.done (some v, b')))
+    (hfire : ∀ b, ∃ b', f a0 (none, b) = ForInStep.done (some v, b')) :
+    ∀ (l : List α) (b0 : β), a0 ∈ l → (Id.run (forIn l ((none : Option γ), b0) f)).1 = some v
+  | [], _, ha => absurd ha List.not_mem_nil
+  | a :: l, b0, ha => by
+    rw [List.forIn_cons]
+    rcases List.mem_cons.mp ha with rfl | ha
+    · obtain ⟨b', hb'⟩ := hfire b0
+      rw [hb']
+      rfl
+    · rcases hf a b0 with ⟨b', hb'⟩ | ⟨b', hb'⟩
+      · rw [hb']
+        exact forIn_some v f a0 hf hfire l b' ha
+      · rw [hb']
+        rfl
+
+/-- The effects a busy agent's wait appends: the task's earlier held starts' moots, its `await_agent` and one `Open`,
+of a start, for the issue's architect, with the start bound. -/
+theorem waitAgent_opens (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    ∃ l, (waitAgent q t step start since).effects = q.effects ++ l ∧
+      (l.filter (·.kind == EffectOpen)).length = 1 ∧
+      ∀ f ∈ l, f.kind = EffectOpen →
+        f.open.kind = "start" ∧ f.open.owner = q.s.owner ∧ f.open.workLimit = Core.StartBound := by
+  have hsm := startMoots_mootAgentTask q t.id Core.EntrySuperseded
+  generalize hmid : mootAgentTask q t.id Core.EntrySuperseded = mid at hsm
+  obtain ⟨l, hl, hlk⟩ := hsm.effects
+  have hl0 : l.filter (·.kind == EffectOpen) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf
+    rw [(hlk f hf).1]
+    decide
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
+  refine ⟨?l, ?eff, ?one, ?op⟩
+  case eff =>
+    rw [hl, List.append_assoc, List.append_assoc]
+  case one =>
+    simp [List.filter_append, EffectAwaitAgent, EffectOpen]
+    intro a ha
+    rw [(hlk a ha).1]
+    decide
+  case op =>
+    intro f hf hk
+    rcases List.mem_append.mp hf with hf | hf
+    · exact absurd ((hlk f hf).1.symm.trans hk) (by decide)
+    · simp only [List.mem_append, List.mem_singleton] at hf
+      rcases hf with rfl | rfl
+      · exact absurd hk (by simp [EffectAwaitAgent, EffectOpen])
+      · exact ⟨rfl, hsm.owner, rfl⟩
+
+/-- The `Open`s of an `AwaitAgent`'s hand-off of a start: one, a start's, for the issue's architect, with the start
+bound. -/
+theorem awaitAgent_main_opens (s : State) (at_ : Core.Time) (t : Task) (step : LineStep) (start : Owe)
+    (since : Core.Time) (m : Owed → Bool) :
+    ((waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ } m Core.EntrySuperseded) t.id) t step
+        start since).effects.filter (·.kind == EffectOpen)).length ≤ 1 ∧
+      ∀ f ∈ (waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ } m Core.EntrySuperseded) t.id) t
+        step start since).effects, f.kind = EffectOpen →
+        f.open.kind = "start" ∧ f.open.owner = s.owner ∧ f.open.workLimit = Core.StartBound := by
+  obtain ⟨l, hl, hone, hopen⟩ := waitAgent_opens
+    (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ } m Core.EntrySuperseded) t.id) t step start since
+  have hq := keeps_forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ } m Core.EntrySuperseded) t.id
+  rw [hq.owner, mootOwed_eq] at hopen
+  dsimp only at hopen
+  rw [hl, hq.effects, mootOwed_eq]
+  dsimp only
+  have hmoots : ∀ f ∈ emitted (mootOf s.issue Core.EntrySuperseded) s.lastEffect (s.owed.filter m),
+      f.kind = EffectMoot := fun f hf => (mem_emitted_moot hf).1
+  have h0 : (emitted (mootOf s.issue Core.EntrySuperseded) s.lastEffect (s.owed.filter m)).filter
+      (·.kind == EffectOpen) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf
+    rw [hmoots f hf]
+    decide
+  refine ⟨?_, fun f hf hk => ?_⟩
+  · rw [List.nil_append, List.filter_append, List.length_append, hone, h0]
+    simp
+  · rw [List.nil_append] at hf
+    rcases List.mem_append.mp hf with hf | hf
+    · exact absurd ((hmoots f hf).symm.trans hk) (by decide)
+    · exact hopen f hf hk
+
 /-- A `Settle`'s release of the tasks held for their children: each is held again by a hold that still holds it, or
 runs again and is entered where it stands, an entry of the event (`C5Frames.ReleaseEntry`). -/
 theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle)
@@ -3432,6 +3528,114 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
   exact (Ok.joinCarried h3).good
+
+/-! ### A run's end, on the pass -/
+
+/-- An effect of the run-end pass: a step moot by run end, or a `stopped` `end_step`. -/
+def RunEndEffect (f : Effect) : Prop :=
+  f.kind = EffectMoot ∧ f.moot.kind = ObligationStep ∧ f.moot.by_ = Core.RunEnd ∨
+    f.kind = EffectEndStep ∧ f.step.result = ResultStopped
+
+/-- `o` is owed for the run the `end_step` `g` names: its task, role and entry. -/
+def OwedForRun (o : Owed) (g : Effect) : Prop :=
+  o.task = g.step.task ∧ o.role = g.step.role ∧ o.entry = g.step.entry
+
+/-- What the run-end pass has done so far from `st0`: appended only run-end effects `m`, owed nothing new, and left
+no owed task of a run whose `end_step` (entry above 0) it emitted. -/
+def RunEndSoFar (st0 b : Stepping) : Prop :=
+  ∃ m, b.effects = st0.effects ++ m ∧ (∀ f ∈ m, RunEndEffect f) ∧ (∀ o ∈ b.s.owed, o ∈ st0.s.owed) ∧
+    ∀ g ∈ m, g.kind = EffectEndStep → 0 < g.step.entry → ∀ o ∈ b.s.owed, ¬ OwedForRun o g
+
+theorem RunEndSoFar.refl (st0 : Stepping) : RunEndSoFar st0 st0 :=
+  ⟨[], by simp, by simp, fun _ h => h, by simp⟩
+
+theorem RunEndSoFar.endRun {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0 b) (hr : r.entry > 0) :
+    RunEndSoFar st0 (emit (mootOwed b (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry)
+      Core.RunEnd) (runEnd r)).2 := by
+  obtain ⟨m, he, hm, ho, hc⟩ := h
+  refine ⟨m ++ (emitted (mootOf b.s.issue Core.RunEnd) b.s.lastEffect
+      (b.s.owed.filter fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) ++
+      [{ runEnd r with id := (mootOwed b (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry)
+        Core.RunEnd).s.lastEffect + 1 }]), ?_, ?_, ?_, ?_⟩
+  · rw [emit_eq]
+    dsimp only
+    rw [mootOwed_eq]
+    dsimp only
+    rw [he, List.append_assoc, List.append_assoc]
+  · intro f hf
+    rcases List.mem_append.mp hf with hf | hf
+    · exact hm f hf
+    rcases List.mem_append.mp hf with hf | hf
+    · obtain ⟨hk, hby⟩ := mem_emitted_moot hf
+      obtain ⟨o, -, hfo⟩ := mem_emitted hf
+      exact Or.inl ⟨hk, by rw [hfo]; rfl, hby⟩
+    · simp only [List.mem_singleton] at hf
+      subst hf
+      exact Or.inr ⟨rfl, rfl⟩
+  · intro o hoo
+    simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
+    exact ho o hoo.1
+  · intro g hg hk hpos o hoo
+    simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
+    rcases List.mem_append.mp hg with hg | hg
+    · exact hc g hg hk hpos o hoo.1
+    rcases List.mem_append.mp hg with hg | hg
+    · exact absurd ((mem_emitted_moot hg).1.symm.trans hk) (by decide)
+    · simp only [List.mem_singleton] at hg
+      subst hg
+      rintro ⟨h1, h2, h3⟩
+      simp [runEnd, h1, h2, h3] at hoo
+
+theorem RunEndSoFar.endRunNoEntry {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0 b) (hr : ¬ r.entry > 0) :
+    RunEndSoFar st0 (emit b (runEnd r)).2 := by
+  obtain ⟨m, he, hm, ho, hc⟩ := h
+  refine ⟨m ++ [{ runEnd r with id := b.s.lastEffect + 1 }], ?_, ?_, ho, ?_⟩
+  · rw [emit_eq]
+    dsimp only
+    rw [he, List.append_assoc]
+  · intro f hf
+    rcases List.mem_append.mp hf with hf | hf
+    · exact hm f hf
+    · simp only [List.mem_singleton] at hf
+      subst hf
+      exact Or.inr ⟨rfl, rfl⟩
+  · intro g hg hk hpos o hoo
+    rcases List.mem_append.mp hg with hg | hg
+    · exact hc g hg hk hpos o hoo
+    · simp only [List.mem_singleton] at hg
+      subst hg
+      exact absurd hpos hr
+
+/-- C5 at a run's end, on the pass (`doc.go`, "A Settle at time t", its second pass, and "A SettleStart at time
+t"): the run-end pass appends only step moots by run end and `stopped` `end_step`s, owes nothing new, and after it no
+owed task is owed for a run it ended (its task, role and an entry above 0). By the input rule, that task, role and
+entry name the run alone (`C5Frames.RunEntryNamesRun`). -/
+theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar st (endOverRuns st p) := by
+  have hloop : ∀ (l : List OpenRun) (b0 : Stepping × List OpenRun) f, RunEndSoFar st b0.1 →
+      (∀ r ∈ l, ∀ b : Stepping × List OpenRun, RunEndSoFar st b.1 → RunEndSoFar st (Id.run (f r b)).value.1) →
+      RunEndSoFar st (Id.run (forIn l b0 f)).1 :=
+    fun l b0 f h0 hf => forIn_inv (fun b : Stepping × List OpenRun => RunEndSoFar st b.1) h0 hf
+  unfold Workflow.endOverRuns
+  dsimp only [Id.run, pure, bind]
+  split
+  · refine hloop _ _ _ (RunEndSoFar.refl st) fun r _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    split
+    · exact hb
+    split
+    · exact hb.endRun (r := r) (by assumption)
+    · exact hb.endRunNoEntry (r := r) (by assumption)
+  · refine hloop _ _ _ (RunEndSoFar.refl st) fun r _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    split
+    · exact hb
+    split
+    · exact hb.endRun (r := r) (by assumption)
+    · exact hb.endRunNoEntry (r := r) (by assumption)
 
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
@@ -3618,7 +3822,151 @@ def RefusedAgainOpensNothing (stepFn : State → Event → State × List Effect)
   ∀ (s : State) (e : Event), e.kind = EventReport → (stepFn s e).1.applied = s.applied →
     ∀ f ∈ (stepFn (stepFn s e).1 e).2, f.kind ≠ EffectOpen
 
+/-- C5 for a settle before a start (`doc.go`, "A SettleStart at time t"): it emits only the run-end pass's effects,
+step moots by run end and `stopped` `end_step`s; it owes, opens and closes nothing. -/
+def SettleStartOnlyEnds (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventSettleStart → ∀ f ∈ (stepFn s e).2, RunEndEffect f
+
+/-- C5 at a run's end for a settle before a start: no task stays owed for a run it ended (`end_step`, entry above
+0), by its task, role and entry. -/
+def SettleStartLeavesNothingOwed (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventSettleStart →
+    ∀ g ∈ (stepFn s e).2, g.kind = EffectEndStep → 0 < g.step.entry → ∀ o ∈ (stepFn s e).1.owed, ¬ OwedForRun o g
+
+/-- C5 at an `AwaitAgent` (`doc.go`, "await_agent": "the core opens a bounded start obligation"): it opens at most
+one obligation, a start, for the issue's architect, with the start bound. -/
+def AwaitAgentOpensOneStart (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
+    ((stepFn s e).2.filter (·.kind == EffectOpen)).length ≤ 1 ∧
+    ∀ f ∈ (stepFn s e).2, f.kind = EffectOpen →
+      f.open.kind = "start" ∧ f.open.owner = s.owner ∧ f.open.workLimit = Core.StartBound
+
+/-- C5 for a start found busy again (`doc.go`, "AwaitAgent at time t": "Where AgentWaiters holds a core-owned wait
+(Episode above 0) of that task, place and Generation that is still valid, nothing changes: a start found busy again
+opens no second wait, and its one start obligation stays open"): where such a held start stands, an `AwaitAgent`
+changes nothing and emits nothing. -/
+def AwaitAgentHeldChangesNothing (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
+    (∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ w.generation = s.generation ∧ w.task = e.agentStart.task ∧
+      w.place = e.agentStart.place ∧ staleWait s w = "") → stepFn s e = (s, [])
+
 /-! ## The proofs -/
+
+theorem step_settleStart_eq {s : State} {e : Event} (he : e.kind = EventSettleStart) :
+    step s e = settleStart s e.«at» e.starting := by
+  simp [step, he, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
+    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+
+theorem step_awaitAgent_eq {s : State} {e : Event} (he : e.kind = EventAwaitAgent) :
+    step s e = awaitAgent s e.«at» e.agentStart := by
+  simp [step, he, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAgentWaitsWithdrawn,
+    EventAwaitAgent]
+
+/-- C5 at an `AwaitAgent`: at most one `Open`, a start's. -/
+theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
+  intro s e he
+  rw [step_awaitAgent_eq he]
+  unfold awaitAgent
+  dsimp only [Id.run, pure, bind]
+  generalize hti : taskIndex s.tasks e.agentStart.task = p
+  obtain ⟨ti, ok⟩ := p
+  dsimp only
+  split
+  · exact ⟨by simp, by simp⟩
+  generalize stepAt (s.tasks.getD ti default) e.agentStart.place = q
+  obtain ⟨step, ok2⟩ := q
+  dsimp only
+  split
+  · exact ⟨by simp, by simp⟩
+  have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
+        Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
+      (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
+      (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), e.«at») f)).1 = some r → r = (s, []) := by
+    intro f r hf hr
+    rcases forIn_none_or s.agentWaiters e.«at» (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
+  split
+  · rename_i r hr
+    have hrs := key _ r (fun w b => by
+      dsimp only [Id.run, pure, bind]
+      repeat' split
+      all_goals dsimp only [ForInStep.value]
+      all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
+    subst hrs
+    exact ⟨by simp, by simp⟩
+  · exact awaitAgent_main_opens s e.«at» _ step e.agentStart _ _
+
+/-- C5 for a start found busy again: nothing changes. -/
+theorem await_agent_held_changes_nothing : AwaitAgentHeldChangesNothing step := by
+  intro s e he ⟨w, hw, hep, hgen, htask, hplace, hst⟩
+  rw [step_awaitAgent_eq he]
+  unfold awaitAgent
+  dsimp only [Id.run, pure, bind]
+  generalize hti : taskIndex s.tasks e.agentStart.task = p
+  obtain ⟨ti, ok⟩ := p
+  dsimp only
+  split
+  · rfl
+  rename_i hok
+  have hok' : ok = true := by simpa using hok
+  rw [hok'] at hti
+  obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found (show (taskIndex s.tasks e.agentStart.task).2 = true by rw [hti])
+  rw [hti] at hid
+  dsimp only at hid
+  generalize stepAt (s.tasks.getD ti default) e.agentStart.place = q
+  obtain ⟨step, ok2⟩ := q
+  dsimp only
+  split
+  · rfl
+  rename_i hg
+  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
+  obtain ⟨⟨⟨⟨⟨-, hat⟩, -⟩, -⟩, -⟩, -⟩ := hg
+  have hinv : invalidAgentWait s w = "" := by rw [← staleWait_eq]; exact hst
+  have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
+        Id (ForInStep (Option (State × List Effect) × Core.Time))),
+      (∀ a b, (∃ b', f a (none, b) = ForInStep.yield (none, b')) ∨
+        (∃ b', f a (none, b) = ForInStep.done (some (s, []), b'))) →
+      (∀ b, ∃ b', f w (none, b) = ForInStep.done (some (s, []), b')) →
+      (forIn (m := Id) s.agentWaiters ((none : Option (State × List Effect)), e.«at») f).1 = some (s, []) :=
+    fun f hf hfire => forIn_some (s, []) f w hf hfire s.agentWaiters e.«at» hw
+  rw [key _ ?hf ?hfire]
+  case hf =>
+    intro a b
+    dsimp only
+    split
+    · exact Or.inl ⟨_, rfl⟩
+    split
+    · exact Or.inr ⟨_, rfl⟩
+    split
+    · exact Or.inl ⟨_, rfl⟩
+    · exact Or.inl ⟨_, rfl⟩
+  case hfire =>
+    intro b
+    refine ⟨b, ?_⟩
+    have h1 : (w.generation != s.generation || w.task != (s.tasks.getD ti default).id ||
+        w.place != (s.tasks.getD ti default).«at») = false := by
+      rw [hgen, htask, hplace, ← hid, ← hat]
+      simp
+    have h2 : (w.episode != 0 && invalidAgentWait s w == "") = true := by
+      simp [hep, hinv]
+    simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
+
+/-- C5 for a settle before a start: only run-end effects. -/
+theorem settle_start_only_ends : SettleStartOnlyEnds step := by
+  intro s e he f hf
+  rw [step_settleStart_eq he] at hf
+  obtain ⟨m, hm, hmr, -, -⟩ := endOverRuns_pass { s, effects := [], «at» := e.«at» } (some e.starting)
+  simp only [settleStart] at hf
+  rw [hm, List.nil_append] at hf
+  exact hmr f hf
+
+/-- C5 at a run's end for a settle before a start: nothing stays owed for a run it ended. -/
+theorem settle_start_leaves_nothing_owed : SettleStartLeavesNothingOwed step := by
+  intro s e he g hg hk hpos o ho
+  rw [step_settleStart_eq he] at hg ho
+  obtain ⟨m, hm, -, -, hc⟩ := endOverRuns_pass { s, effects := [], «at» := e.«at» } (some e.starting)
+  simp only [settleStart] at hg ho
+  rw [hm, List.nil_append] at hg
+  exact hc g hg hk hpos o ho
 
 theorem step_report_eq {s : State} {e : Event} (he : e.kind = EventReport) : step s e = report s e.«at» e.report := by
   simp only [step, he, beq_self_eq_true, ↓reduceIte]
@@ -4182,10 +4530,78 @@ theorem start_point_refutes_old_work_point_contract : ¬ OldWorkPointClosesNothi
   have hr := congrArg (fun r => r.2.length) (h freed startPoint rfl)
   exact absurd hr (by decide)
 
+namespace C5Witness
+
+/-- Task `a`'s implementer start at place 2, as the engine hands it over at an `AwaitAgent`. -/
+def implStart : Owe :=
+  { (default : Owe) with claim := "i", role := Implementer, task := "a", place := 2, phase := Implementing }
+
+/-- The start task `a` holds in `waiting` (episode 1), handed over again. -/
+def heldAgain : Event := NewAwaitAgent 300 (waiting.agentWaiters.getD 0 default).start
+
+/-- Task `a` at place 2, owed its implementer step (entry 1), with an open run of that step of generation 2, which
+generation 3 finds over. -/
+def overRun : State :=
+  { owing (at_ 2) (owedAt 2 Implementer "i") with
+    openRuns := [{ generation := 2, task := "a", place := 2, role := Implementer, claim := "i", entry := 1,
+                   retroOpen := false }] }
+
+/-- A start of task `b` at place 9 about to begin: the settle before it ends `overRun`'s run. -/
+def startingElsewhere : Event := NewSettleStart 300 "b" 9
+
+end C5Witness
+
+/-- An `AwaitAgent` holds the start it is handed: one `await_agent` and exactly one `Open`, a start. -/
+theorem await_agent_coverage :
+    (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2) = [EffectAwaitAgent, EffectOpen] ∧
+    ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.filter (·.kind == EffectOpen)).length = 1 := by
+  decide
+
+/-- The same start handed over again while task `a` holds it: nothing changes. -/
+theorem await_agent_again_coverage : step waiting heldAgain = (waiting, []) := by
+  decide
+
+/-- A settle before a start ends a run of another generation, withdrawing as run end the task still owed for it,
+and leaves nothing owed for it. -/
+theorem run_end_coverage :
+    (step overRun startingElsewhere).2.any (fun f => f.kind == EffectMoot && f.moot.by_ == Core.RunEnd) ∧
+    (step overRun startingElsewhere).2.any (fun f => f.kind == EffectEndStep && f.step.result == ResultStopped &&
+      f.step.entry == 1) ∧
+    (step overRun startingElsewhere).1.owed = [] := by
+  decide
+
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
 /-- info: 'Workflow.step_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_good
+/-- info: 'Workflow.endOverRuns_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endOverRuns_pass
+/-- info: 'Workflow.settle_start_only_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_start_only_ends
+/-- info: 'Workflow.settle_start_leaves_nothing_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_start_leaves_nothing_owed
+/-- info: 'Workflow.await_agent_opens_one_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_opens_one_start
+/-- info: 'Workflow.await_agent_held_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_held_changes_nothing
+/-- info: 'Workflow.good_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_awaitAgent
+/-- info: 'Workflow.good_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_settle
+/-- info: 'Workflow.good_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_settleStart
+/-- info: 'Workflow.Ok.endOverRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.endOverRuns
+/-- info: 'Workflow.Ok.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.releaseHeldRetro
+/-- info: 'Workflow.Ok.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.joinCarried
+/-- info: 'Workflow.await_agent_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_coverage
+/-- info: 'Workflow.await_agent_again_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_again_coverage
+/-- info: 'Workflow.run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms run_end_coverage
 /-- info: 'Workflow.Ok.enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.enter
 /-- info: 'Workflow.Ok.returnWork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
