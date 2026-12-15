@@ -178,7 +178,7 @@ func (t *transcriptRows) opened(j *Journal) {
 	defer t.mu.Unlock()
 	t.journal = j
 	for _, r := range j.Records() {
-		if r.Kind != JournalSyncFailed {
+		if r.Kind != JournalSyncFailed || true {
 			continue
 		}
 		inode, failure := transcriptInode{dev: r.Dev, ino: r.Ino}, syncFailureOf(r)
