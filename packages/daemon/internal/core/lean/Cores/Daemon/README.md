@@ -20,6 +20,10 @@ It returns when the runner gives the route three inputs it lacks today:
 State at this branch's head: the copy, its link and the Go comparison follow the turn-end route. The stop-route proofs were proved against the earlier route, where `notice_shown` carried, and do not build against it: `WorkflowDeliveryInvariant.lean` fails at 155 and 764 (type mismatch), 1160 and 1185 (`split`), 1337 (unsolved goals) and its axiom guards, and `WorkflowDeliveryReach`, `WorkflowDeliveryStopRoute`, `WorkflowDeliveryStop`, `Faults/WorkflowDeliveryBinding` and `Cores/Acceptance/Daemon/ComposedNoReady` rest on it.
 Returning the route means re-proving `BindInv`, `BindingsHeld`, `StopOnly` and the carry contract with the turn end as the carry, keeping each refuted route (`skipBinding`, `acceptOutsideReady`, `noReady`, `noFirstStop`, `dropStoplessStep` and the carry faults), and registering them again in `entries/step-daemon.json`.
 
+The Go route now admits more of the recipient's stream than its copy does, so that an earlier turn's end cannot carry a notice a later turn showed (`TestWorkflowStopNoticeIsNotCarriedByAnEarlierTurnsEnd`): the `turn_started` and `connected` of a launch one of its notices was sent to, which move delivery's `Seen` past every earlier frame of that launch, and the `turn_ended` of a turn whose start it admitted (`allowsDelivery`, `sentTo` and `inTurn` in `route_workflow_delivery.go`; `TestWorkflowDeliveryRejectsUnrelatedEvents`, `TestWorkflowStopRouteEndsTheTurnsItLetStart`).
+Before the route returns, its copy and its proofs must follow this change: `allowsWorkflowDelivery` in `WorkflowDelivery.lean`, and `Cores/Daemon/WorkflowDelivery*.lean`, whose invariant and `StopOnly` assume the old admitted set, with their cites of `route_workflow_delivery.go` lines.
+The Go comparison (`workflow_delivery_lean_test.go`) sends none of these three events, so it agrees with the copy today without checking them; its sequence must add them when the copy follows.
+
 ## Files
 
 - `Table.lean`: the copy of `table.go`, field for field and rule for rule: `Limits`, `Entry`, `Highest`, `Table`, `TableEvent`, `TableEffect`, `stepTable`.

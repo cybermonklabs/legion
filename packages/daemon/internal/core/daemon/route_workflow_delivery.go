@@ -107,20 +107,25 @@ type workflowDeliveryRouting struct {
 }
 
 // allowsDelivery admits lifecycle and retry facts, and results or receipts only for this route's
-// own notices and publishes: a turn_ended only of the launch whose turn showed one of its notices,
-// since that turn's end carries the notice. Task and general delivery inputs belong to the agents
-// wiring.
+// own notices and publishes. Of a recipient's stream it admits what the carriage of a sent notice
+// reads: the turn_started and connected of a launch one of its notices was sent to, which move
+// delivery's Seen past every earlier frame of that launch, so that an earlier turn's end cannot
+// carry a notice a later turn showed (delivery/stream.go); a turn_ended of a launch whose turn
+// showed one of its notices, since that turn's end carries the notice; and the turn_ended of a turn
+// whose start it admitted, else delivery would hold that launch in a turn that ended. Task and
+// general delivery inputs belong to the agents wiring.
 func (r *workflowDeliveryRouting) allowsDelivery(e delivery.Event) bool {
 	switch e.Kind {
 	case delivery.EventFacts, delivery.EventUp, delivery.EventDown, delivery.EventTick, delivery.EventRestart:
 		return true
 	case delivery.EventNoticeShown:
 		return slices.ContainsFunc(r.state.Notices, func(n WorkflowDeliveryNotice) bool { return n.Notice == e.NoticeShown.Notice })
+	case delivery.EventTurnStarted:
+		return r.sentTo(e.Turn.Agent, e.Turn.Launch, false)
+	case delivery.EventConnected:
+		return r.sentTo(e.Connected.Agent, e.Connected.Launch, false)
 	case delivery.EventTurnEnded:
-		return slices.ContainsFunc(r.state.Delivery.Notices, func(n delivery.Notice) bool {
-			return n.Attempt.Shown && n.Attempt.Recipient == e.Turn.Agent && n.Attempt.Launch == e.Turn.Launch &&
-				slices.ContainsFunc(r.state.Notices, func(b WorkflowDeliveryNotice) bool { return b.Notice == n.ID })
-		})
+		return r.sentTo(e.Turn.Agent, e.Turn.Launch, true) || r.inTurn(e.Turn.Agent, e.Turn.Launch)
 	case delivery.EventBegin:
 		return slices.ContainsFunc(r.state.Publishes, func(p WorkflowDeliveryPublish) bool { return p.Effect == e.Effect })
 	case delivery.EventPublished:
@@ -129,6 +134,22 @@ func (r *workflowDeliveryRouting) allowsDelivery(e delivery.Event) bool {
 		})
 	}
 	return false
+}
+
+// sentTo says whether one of the route's notices has an attempt sent to agent's launch; with shown,
+// an attempt that a turn of that launch showed.
+func (r *workflowDeliveryRouting) sentTo(agent string, launch int64, shown bool) bool {
+	return slices.ContainsFunc(r.state.Delivery.Notices, func(n delivery.Notice) bool {
+		return n.Attempt.N != 0 && (n.Attempt.Shown || !shown) && n.Attempt.Recipient == agent && n.Attempt.Launch == launch &&
+			slices.ContainsFunc(r.state.Notices, func(b WorkflowDeliveryNotice) bool { return b.Notice == n.ID })
+	})
+}
+
+// inTurn says whether delivery holds agent's launch in a turn. Of the events that set a turn, this
+// route admits only turn_started.
+func (r *workflowDeliveryRouting) inTurn(agent string, launch int64) bool {
+	i := slices.IndexFunc(r.state.Delivery.Sessions, func(s delivery.Session) bool { return s.Agent == agent })
+	return i >= 0 && r.state.Delivery.Sessions[i].Launch == launch && r.state.Delivery.Sessions[i].Activity == delivery.ActivityTurn
 }
 
 func (r *workflowDeliveryRouting) workflow(e WorkflowEvent) {
