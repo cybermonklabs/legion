@@ -52,9 +52,8 @@ def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : S
   if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner || step.phase == Merging then st
   else
     let a := agentOfStep step claim
-    { st with s.runningAgents := put st.s.runningAgents
-      { task := t.id, agent := a.planned, claimAgent := a.claim, childrenHeld := false }
-      fun a b => compare a.task b.task }
+    let occupant : AgentOccupant := { task := t.id, agent := a.planned, claimAgent := a.claim, childrenHeld := false }
+    { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
 
 def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
   if !st.s.runningAgentsKnown then return st
@@ -93,8 +92,8 @@ def removeAgentWait (st : Stepping) (i : Nat) : Stepping :=
 
 def mootAgentWait (st : Stepping) (i : Nat) (by_ : Core.Withdrawal) : Stepping :=
   let w := st.s.agentWaiters.getD i default
-  let st := (emit st { (default : Effect) with kind := EffectMoot,
-    moot := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode, by_ } }).2
+  let moot : Core.Moot := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode, by_ }
+  let st := (emit st { (default : Effect) with kind := EffectMoot, moot }).2
   removeAgentWait st i
 
 def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Stepping := Id.run do
@@ -110,22 +109,23 @@ def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Step
 def waitAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) : Stepping := Id.run do
   let mut st := mootAgentTask st t.id Core.EntrySuperseded
-  let o : Owe := { (default : Owe) with claim, role := step.role, task := t.id, place := t.«at»,
-    phase := step.phase, movedBack, report := carried, reason }
+  let o : Owe := { (default : Owe) with
+    claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack, report := carried, reason }
   let a := agentOfStep step claim
-  let identity : AgentWaitIdentity := { generation := st.s.generation, since := st.«at», agent := a.planned, claimAgent := a.claim }
+  let identity : AgentWaitIdentity :=
+    { generation := st.s.generation, since := st.«at», agent := a.planned, claimAgent := a.claim }
   let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
   st := next
   let w : AgentWaiter := { generation := identity.generation, task := t.id, place := t.«at», role := step.role,
-    claim, agent := identity.agent, claimAgent := identity.claimAgent, since := identity.since, episode := id,
-    childrenHeld := false, start := o }
+                           claim, agent := identity.agent, claimAgent := identity.claimAgent,
+                           since := identity.since, episode := id, childrenHeld := false, start := o }
   st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
     (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
   let (ti, _) := taskIndex st.s.tasks t.id
   st := { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAgent } }
-  return (emit st { (default : Effect) with kind := EffectOpen,
-    «open» := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id, owner := st.s.owner,
-      workLimit := Core.StartBound, «until» := 0 } }).2
+  let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
+                              owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+  return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
 
 def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) : Stepping := Id.run do
   let mut i := 0
@@ -692,9 +692,9 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     let (ti, _) := taskIndex st.s.tasks w.task
     let t := st.s.tasks.getD ti default
     let step := (stepAt t t.«at»).1
-    st := (emit st { (default : Effect) with kind := EffectClose,
-      close := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode,
-        outcome := Core.Started } }).2
+    let close : Core.Close := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode,
+                                outcome := Core.Started }
+    st := (emit st { (default : Effect) with kind := EffectClose, close }).2
     st := removeAgentWait st i
     let t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }

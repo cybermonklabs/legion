@@ -326,8 +326,16 @@ func seedShape(seed uint64) string {
 func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 	g := newStepGen(seed)
 	start := g.start()
+	// agents draws the agent lifecycle and the close hold on a stream of its own, so the other events
+	// keep their draws.
+	agents := rand.New(rand.NewPCG(seed, 6533))
+	if agents.IntN(3) == 0 {
+		start = withRunningAgents(start)
+	}
+	start.CloseHeld = agents.IntN(6) == 0
+	g.s = start
 	var events []workflow.Event
-	for most, idle := 24+g.r.IntN(41), 0; len(events) < most && idle < 8; {
+	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
 		e := g.event()
 		events = append(events, e)
 		g.s, _ = workflow.Step(g.s, e)
@@ -335,23 +343,62 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 		if slices.ContainsFunc(g.s.Tasks, g.moves) {
 			idle = 0
 		}
-		if seed%8 == 0 && len(events)%6 == 0 {
-			extra := workflow.NewAgentAvailable(g.at, g.s.Generation)
-			switch len(events) % 18 {
-			case 0:
-				extra = workflow.NewAgentWaitsWithdrawn(g.at, g.s.Generation, core.ProjectPause)
-			case 6:
-				if len(g.s.AgentWaiters) > 0 {
-					w := g.s.AgentWaiters[0]
-					extra = workflow.NewWorkPoint(g.at, "start", fmt.Sprintf("%s/%s/%d/%s/agent-wait",
-						g.s.Issue, w.Task, w.Place, w.Role), int64(w.Episode))
-				}
-			}
+		if extra, ok := g.agentEvent(agents); ok {
 			events = append(events, extra)
 			g.s, _ = workflow.Step(g.s, extra)
 		}
 	}
 	return start, events
+}
+
+// withRunningAgents gives s the runner's snapshot of the agents its running tasks hold.
+func withRunningAgents(s workflow.State) workflow.State {
+	s.RunningAgentsKnown = true
+	s.RunningAgents = nil
+	for _, t := range s.Tasks {
+		if t.State != workflow.TaskRunning || t.Wait != "" || t.At < 1 || t.At > int64(len(t.Line)) {
+			continue
+		}
+		step := t.Line[t.At-1]
+		if step.Owner || step.Phase == workflow.Merging || step.Claim == "" {
+			continue
+		}
+		claim := step.ClaimAgent
+		if claim == "" {
+			claim = step.Claim
+		}
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: t.ID, Agent: step.Agent, ClaimAgent: claim})
+	}
+	slices.SortFunc(s.RunningAgents, func(a, b workflow.AgentOccupant) int { return strings.Compare(a.Task, b.Task) })
+	return s
+}
+
+// agentEvent draws, after an event, the runner's word on an agent: one a waiter waits for comes free,
+// a waiter's start reaches its work point, or a generation's waits are withdrawn; some at a stale
+// generation or by a withdrawal the core refuses.
+func (g *stepGen) agentEvent(r *rand.Rand) (workflow.Event, bool) {
+	waiting := len(g.s.AgentWaiters) > 0
+	if waiting && r.IntN(3) == 0 || !waiting && r.IntN(12) != 0 {
+		return workflow.Event{}, false
+	}
+	generation := g.s.Generation
+	if r.IntN(10) == 0 {
+		generation--
+	}
+	switch k := r.IntN(10); {
+	case k < 5 && waiting:
+		w := g.s.AgentWaiters[r.IntN(len(g.s.AgentWaiters))]
+		subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", g.s.Issue, w.Task, w.Place, w.Role)
+		episode := int64(w.Episode)
+		if r.IntN(8) == 0 {
+			episode++
+		}
+		return workflow.NewWorkPoint(g.at, "start", subject, episode), true
+	case k < 9:
+		return workflow.NewAgentAvailable(g.at, generation), true
+	}
+	by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause, core.TaskStopped}[r.IntN(4)]
+	return workflow.NewAgentWaitsWithdrawn(g.at, generation, by), true
 }
 
 func (g *stepGen) pick(words ...string) string { return words[g.r.IntN(len(words))] }
@@ -1750,10 +1797,12 @@ var stepRules = []string{
 	"effect owe_task", "effect owe_entry", "effect stop", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect post", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
-	"effect join", "effect await_children",
+	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"notice phase-finished", "notice task-stopped", "notice pull-request-missing",
 	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
 	"open step", "open notice", "close delivered", "close advanced", "moot task_stopped", "moot entry_superseded",
+	"open start", "close started", "moot project_pause", "agent available of a ready waiter",
+	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
@@ -1778,6 +1827,10 @@ var stepRules = []string{
 	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
 	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
 	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
+}
+
+func isStartedClose(f workflow.Effect) bool {
+	return f.Kind == workflow.EffectClose && f.Close.Kind == "start" && f.Close.Outcome == core.Started
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
@@ -1819,7 +1872,19 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				if f.Owe.Phase == workflow.Retro && f.Owe.Claim == before.OwnArchitect {
 					seen["owner's retro owed to its own architect"] = true
 				}
+				if f.Owe.FromAgentWait {
+					seen["start owed from its agent wait"] = true
+				}
 			}
+		}
+		switch {
+		case e.Kind == workflow.EventAgentAvailable && slices.ContainsFunc(effects, isStartedClose):
+			seen["agent available of a ready waiter"] = true
+		case e.Kind == workflow.EventWorkPoint && e.Point.Kind == "start" && slices.ContainsFunc(effects, isStartedClose):
+			seen["start work point of a ready waiter"] = true
+		case e.Kind == workflow.EventWorkPoint && e.Point.Kind == "start" && len(effects) == 0 &&
+			slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool { return int64(w.Episode) == e.Point.Episode }):
+			seen["start work point of a busy waiter"] = true
 		}
 		for i, t := range before.Tasks {
 			u := after.Tasks[i]
@@ -2586,25 +2651,29 @@ func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State,
 	return states, effects
 }
 
+// agentWaitStart is task a waiting at its reviewing step, place 4, for its agent: the start the
+// runner keeps for it, episode 10, carries the failure its input returned with.
+func agentWaitStart() workflow.State {
+	s := caseAt(4, false)
+	s.Generation = 3
+	s.Tasks[0].Wait = workflow.WaitAgent
+	s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 4, Role: workflow.Reviewer,
+		Claim: genClaim(workflow.Reviewer), ClaimAgent: genClaim(workflow.Reviewer), Since: 200, Episode: 10,
+		Start: workflow.Owe{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+			Phase: workflow.Reviewing, Failed: workflow.FailedInput{Input: "input", Head: "head"}}}}
+	s.LastEffect = 10
+	return s
+}
+
 func TestAgentWaitAgreesWithLean(t *testing.T) {
 	requireLean(t)
-	start := func() workflow.State {
-		s := caseAt(4, false)
-		s.Generation = 3
-		s.Tasks[0].Wait = workflow.WaitAgent
-		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 4, Role: workflow.Reviewer,
-			Claim: genClaim(workflow.Reviewer), ClaimAgent: genClaim(workflow.Reviewer), Since: 200, Episode: 10,
-			Start: workflow.Owe{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
-				Phase: workflow.Reviewing, Failed: workflow.FailedInput{Input: "input", Head: "head"}}}}
-		s.LastEffect = 10
-		return s
-	}
+	start := agentWaitStart
 	point := workflow.NewWorkPoint(300, "start", "LEG-7/a/4/reviewer/agent-wait", 10)
 	tests := []struct {
-		name string
-		change func(*workflow.State)
-		event workflow.Event
-		want []workflow.EffectKind
+		name       string
+		change     func(*workflow.State)
+		event      workflow.Event
+		want       []workflow.EffectKind
 		withdrawal core.Withdrawal
 	}{
 		{"free", nil, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
@@ -2620,10 +2689,18 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 		{"changed_start", func(s *workflow.State) { s.AgentWaiters[0].Start.Phase = workflow.Testing }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.NoLongerWanted},
 		{"done_task", func(s *workflow.State) { s.Tasks[0].State = workflow.TaskDone }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.EntrySuperseded},
 		{"old_generation", func(s *workflow.State) { s.AgentWaiters[0].Generation = 2 }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.RunEnd},
-		{"busy_snapshot", func(s *workflow.State) { s.RunningAgentsKnown = true; s.RunningAgents = []workflow.AgentOccupant{{Task: "other", ClaimAgent: genClaim(workflow.Reviewer)}} }, point, nil, ""},
+		{"busy_snapshot", func(s *workflow.State) {
+			s.RunningAgentsKnown = true
+			s.RunningAgents = []workflow.AgentOccupant{{Task: "other", ClaimAgent: genClaim(workflow.Reviewer)}}
+		}, point, nil, ""},
 		{"children_held", func(s *workflow.State) { s.Tasks[0].AgentHeldByChildren = true }, point, nil, ""},
-		{"busy_fallback", func(s *workflow.State) { s.Tasks = append(s.Tasks, workflow.Task{ID: "other", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Reviewer)}}}) }, point, nil, ""},
-		{"children_occupant", func(s *workflow.State) { s.RunningAgentsKnown = true; s.RunningAgents = []workflow.AgentOccupant{{Task: "other", ClaimAgent: genClaim(workflow.Reviewer), ChildrenHeld: true}} }, point, []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
+		{"busy_fallback", func(s *workflow.State) {
+			s.Tasks = append(s.Tasks, workflow.Task{ID: "other", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Reviewer)}}})
+		}, point, nil, ""},
+		{"children_occupant", func(s *workflow.State) {
+			s.RunningAgentsKnown = true
+			s.RunningAgents = []workflow.AgentOccupant{{Task: "other", ClaimAgent: genClaim(workflow.Reviewer), ChildrenHeld: true}}
+		}, point, []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
 		{"earlier_legacy", func(s *workflow.State) {
 			s.Tasks = append(s.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAgent,
 				Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
@@ -2646,7 +2723,9 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
 			s := start()
-			if c.change != nil { c.change(&s) }
+			if c.change != nil {
+				c.change(&s)
+			}
 			events := []workflow.Event{c.event, c.event}
 			states, effects := goAnswers(s, events)
 			wantKinds(t, c.name, effects[0], c.want...)
@@ -2663,8 +2742,12 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 				t.Fatalf("repeated event changed state: %+v", effects[1])
 			}
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
-			if err != nil { t.Fatal(err) }
-			if d != nil { t.Fatal(d) }
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
 		})
 	}
 }
@@ -2852,6 +2935,36 @@ func resentFlagDropped(s workflow.State, e workflow.Event) (workflow.State, []wo
 	return next, effects
 }
 
+func agentWaitSinceDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectAwaitAgent {
+			effects[i].AgentWait.Since = 0
+		}
+	}
+	return next, effects
+}
+
+func fromAgentWaitDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectOweTask {
+			effects[i].Owe.FromAgentWait = false
+		}
+	}
+	return next, effects
+}
+
+func startedWaiterKept(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if e.Kind == workflow.EventAgentAvailable && slices.ContainsFunc(effects, isStartedClose) {
+		next.AgentWaiters = s.AgentWaiters
+	}
+	return next, effects
+}
+
 func mergeKeyDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 	next, effects := workflow.Step(s, e)
 	effects = slices.Clone(effects)
@@ -2878,7 +2991,7 @@ func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow
 	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
 	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
 		nonNil(next.Resting)
-	next.Entries = nonNil(next.Entries)
+	next.Entries, next.AgentWaiters, next.RunningAgents = nonNil(next.Entries), nonNil(next.AgentWaiters), nonNil(next.RunningAgents)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i := range next.Tasks {
 		t := &next.Tasks[i]
@@ -2905,6 +3018,8 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	cases := stepCases()
 	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
+	busyCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "busy_agent_holds_start" })]
+	available := []workflow.Event{workflow.NewAgentAvailable(300, 3)}
 	for _, c := range []struct {
 		name   string
 		lean   leanlink.Module
@@ -2924,6 +3039,12 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_effect_id", leancopy.Copy, goCore{effectIDShifted, workflow.Recorded}, start, events, 1, "effects[0].ID"},
 		{"go_resent_flag", leancopy.Copy, goCore{resentFlagDropped, workflow.Recorded}, resentCase.start, resentCase.events, 0, "effects[0].Owe.Resent"},
 		{"go_merge_key", leancopy.Copy, goCore{mergeKeyDropped, workflow.Recorded}, mergeCase.start, mergeCase.events, 0, "effects[1].Merge.Repo"},
+		{"go_agent_wait_since", leancopy.Copy, goCore{agentWaitSinceDropped, workflow.Recorded}, busyCase.start, busyCase.events, 0,
+			"effects[0].AgentWait.Since"},
+		{"go_from_agent_wait", leancopy.Copy, goCore{fromAgentWaitDropped, workflow.Recorded}, agentWaitStart(), available, 0,
+			"effects[1].Owe.FromAgentWait"},
+		{"go_started_waiter_kept", leancopy.Copy, goCore{startedWaiterKept, workflow.Recorded}, agentWaitStart(), available, 0,
+			"State.AgentWaiters[0]"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

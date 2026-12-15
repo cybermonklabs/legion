@@ -443,6 +443,24 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "go-agent-wait-since",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_agent_wait_since",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-from-agent-wait",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_from_agent_wait",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-started-waiter-kept",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_started_waiter_kept",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "codec-swapped-fields",
       "kind": "go",
       "test": "TestCodecAgreesWithLean_PlantedFault",

@@ -114,10 +114,10 @@ func wfStartDropOwe(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEv
 func TestWorkflowStartWorkPointFaultControls(t *testing.T) {
 	l, start, events := wfStartPointRun(false)
 	for _, tc := range []struct {
-		name string
-		step func(daemon.Limits, daemon.WorkflowState, daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect)
+		name       string
+		step       func(daemon.Limits, daemon.WorkflowState, daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect)
 		wantNotice bool
-		wantOwe bool
+		wantOwe    bool
 	}{
 		{"unchanged route", daemon.StepWorkflow, false, true},
 		{"owner before core", wfStartOwnerFirst, true, true},
