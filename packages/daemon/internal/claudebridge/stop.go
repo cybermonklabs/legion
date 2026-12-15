@@ -89,9 +89,9 @@ type turnStop struct {
 	readFrom         uint64
 	withdrawn        []string
 	targetRecords    int
-	// intents is p's record of each Send it targets (holdIntents), which a not_taken answer drops
-	// (releaseStop). resulted is whether p's result, or what stands for one, has come
-	// (stopResulted), and released whether its bound passed with none, so that it gave back what
+	// intents is p's record of each Send it targets (holdIntents, recordIntents), which every
+	// answer but stopped drops (releaseStop). resulted is whether p's result, or what stands for
+	// one, has come (stopResulted), and released whether p did not take, so that it gave back what
 	// it took out (releaseStop).
 	intents            []JournalRecord
 	resulted, released bool
@@ -200,8 +200,8 @@ func (b *bridge) sendFirstInterrupt() {
 // at once, as indexJournal does once the record is durable: a store that stalls past the press's
 // wait must not let a read that decides an owed Send first (decideOwed) hand that Send over again,
 // or a late decision miss the stop's meaning to withdraw it (recoverAttempt, recoverTake,
-// replayBar). The intent decides nothing until p's outcome is known (intentWaits): p may yet pass
-// its bound with no result and drop it (releaseStop).
+// replayBar). The intent decides nothing until p answers stopped (intentWaits): any other answer
+// drops it (releaseStop).
 func (b *bridge) holdIntents(p *turnStop, records []JournalRecord) {
 	for _, r := range records {
 		if r.Kind != JournalStopTarget {
@@ -809,13 +809,14 @@ func (b *bridge) stopRecording(p *turnStop) {
 }
 
 // recordUnpressed records, for p, a stop that settles without sending its interrupt (it came while
-// its step's frame was being recorded, or the turn's own result came before its deferred
-// interrupt), what its press would have recorded of Sends no step of it holds: its intent for each
-// Send a restart left owed, held from now (recordIntents), and the withdrawal of each claude-envoy
-// 7.3.0 card of a Send the bridge holds no attempt of that came before it (withdrawCards), made
-// once its record is durable. Without them a read that decides an owed Send hands it over again
-// after the stop, and a card runs after it.
+// its step's frame was being recorded, or it stopped its turn, whose own result came before its
+// deferred interrupt), what its press would have recorded of Sends no step of it holds: its intent
+// for each Send a restart left owed, held from now (recordIntents), and the withdrawal of each
+// claude-envoy 7.3.0 card of a Send the bridge holds no attempt of that came before it
+// (withdrawCards), made once its record is durable. Without them a read that decides an owed Send
+// hands it over again after the stop, and a card runs after it. p then counts as pressed.
 func (b *bridge) recordUnpressed(p *turnStop) {
+	p.deferred = false
 	b.recordIntents(p, append(b.owedRecords(p), b.cardIntents(p)...))
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
 	b.withdrawCards(w)
@@ -828,6 +829,7 @@ func (b *bridge) recordUnpressed(p *turnStop) {
 // (holdIntents).
 func (b *bridge) recordIntents(p *turnStop, intents []JournalRecord) {
 	if len(intents) > 0 {
+		p.intents = append(p.intents, intents...)
 		b.holdIntents(p, intents)
 		b.record(&journalOp{records: intents, durable: func() {}, unwritable: keepTrying})
 	}
@@ -848,13 +850,13 @@ func (b *bridge) stopResulted(p *turnStop) {
 	}
 }
 
-// releaseStop gives back what p, a stop whose bound passed with no result, took out of the queue
-// or targeted: p did not take, and the bridge leaves its queue and the Sends p targeted as they
-// were. Each line of a withdrawal of p, its record durable or not, goes back to where it waited,
-// and no intent of p's decides any Send from now (giveBack): a card it meant to withdraw at the
-// transcript's first good read, and a Send a restart left owed, are decided by the next good read
-// as if no stop had come, and a frame Claude Code still holds by its own evidence. Nothing of p is
-// withdrawn late.
+// releaseStop gives back what p, a stop that did not take, took out of the queue or targeted: its
+// bound passed with no result, or it answered nothing or not_taken after its result. The bridge
+// leaves its queue and the Sends p targeted as they were. Each line of a withdrawal of p, its
+// record durable or not, goes back to where it waited, and no intent of p's decides any Send from
+// now (giveBack): a card it meant to withdraw at the transcript's first good read, and a Send a
+// restart left owed, are decided by the next good read as if no stop had come, and a frame Claude
+// Code still holds by its own evidence. Nothing of p is withdrawn late.
 func (b *bridge) releaseStop(p *turnStop) {
 	p.released = true
 	var lines []withheldLine
@@ -935,29 +937,39 @@ func (b *bridge) settleOrWait(p *turnStop) {
 // that ends the step before the interrupt takes it stops the turn only where the turn would have
 // gone on: in a turn the bridge stepped, a delivery queued by then would have been the next step,
 // and the turn ends there instead. A turn Claude Code started by itself ends there with or without
-// the stop, and its queue starts the next turn, so the stop is nothing and the queue stays as it
-// is. A stop that has withdrawn a delivery already stopped its turn (stopsTurn). The taking
-// deliveries the stop does not withdraw were never taken: the read p waited for took out those the
-// loaded snapshot records (takeWritten). Where a withdrawal of p waits for its record
+// the stop, and its queue starts the next turn, so the stop is nothing: it did not take, so it
+// gives back what it took out and drops its intents (releaseStop), and the queue stays as it is. A
+// stop that has withdrawn a delivery already stopped its turn (stopsTurn), and so did one answered
+// stopped at its bound while a read decided what it withdraws (answerWhileReading). A stop whose
+// interrupt was never sent records what its press records only once it stopped the turn
+// (recordUnpressed), so that nothing it would take decides that it took. The taking deliveries the
+// stop does not withdraw were never taken: the read p waited for took out those the loaded
+// snapshot records (takeWritten). Where a withdrawal of p waits for its record
 // (pendingWithdrawal), p answers once that record is durable, or at its bound without it
 // (recordBound; settleAtBound where the bound has passed already).
 func (b *bridge) settleStop(p *turnStop) {
 	b.stopResulted(p)
-	outcome := "nothing"
-	if b.stopsTurn(p) {
-		outcome = "stopped"
+	stopped := p.answer != nil && p.answer.Outcome == "stopped" || b.stopsTurn(p)
+	if stopped {
+		if p.deferred {
+			b.recordUnpressed(p)
+		}
 		b.withdrawForStop(p, false)
 	}
 	for _, d := range p.taking {
 		b.unstopped(d)
 	}
 	p.taking = nil
-	if b.awaitsWithdrawal(p) {
-		p.outcome = outcome
+	switch {
+	case !stopped:
+		b.releaseStop(p)
+		b.answerStop(p, "nothing", nil, nil)
+	case b.awaitsWithdrawal(p):
+		p.outcome = "stopped"
 		b.log.Printf("stop %s answers once the journal holds what it withdraws durable", p.requests[0].id)
-		return
+	default:
+		b.answerStop(p, "stopped", p.withdrawn, nil)
 	}
-	b.answerStop(p, outcome, p.withdrawn, nil)
 }
 
 // settleAtBound settles p, whose bound has passed, as its result decides (settleStop), and answers
