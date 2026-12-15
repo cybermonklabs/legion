@@ -284,10 +284,12 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 // answer of a key that does not exist, in the order that the reads under the locks ask: the
 // parent first (parentNotFound), then the targets in key order (issueWaitsInput.notFound). So such a
 // caller gets one answer, at one step, for a key that no issue holds and for a private key. A
-// caller that names no project is refused nothing here: the write's own read refuses a key that
-// no issue holds, inside the transaction. The lock step, a create's check before its near-copy
-// gate and a PATCH's check before a close's settlement all run it, so each refuses the same key
-// in the same words.
+// viewer that does not see every row (viewerHidesRows, the viewer the sight gate carried on ctx)
+// is refused the same way a key that no issue holds or whose project it does not see. A caller
+// that names no project and sees every row is refused nothing here: the write's own read refuses a
+// key that no issue holds, inside the transaction. The lock step, a create's check before its
+// near-copy gate and a PATCH's check before a close's settlement all run it, so each refuses the
+// same key in the same words.
 func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
 	keys := waits.targets
 	if parent != "" {
@@ -297,19 +299,24 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	if err != nil {
 		return nil, err
 	}
+	viewer, _ := viewerFrom(ctx)
+	unseen := func(dependency dependencyKey) bool {
+		if caller != "" && (dependency.project == "" ||
+			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, dependency.project, dependency.private)) {
+			return true
+		}
+		return viewerHidesRows(ctx) && (dependency.project == "" || !slices.Contains(viewer.Sees, dependency.project))
+	}
 	namedTargets := named
 	if parent != "" {
-		namedParent := named[0]
 		namedTargets = named[1:]
-		if caller != "" && (namedParent.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, namedParent.project, namedParent.private)) {
+		if unseen(named[0]) {
 			return nil, parentNotFound(parent)
 		}
 	}
-	if caller != "" {
-		for _, target := range namedTargets {
-			if target.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, target.project, target.private) {
-				return nil, waits.notFound(target.key)
-			}
+	for _, target := range namedTargets {
+		if unseen(target) {
+			return nil, waits.notFound(target.key)
 		}
 	}
 	foreign := make([]dependencyKey, 0, len(named))

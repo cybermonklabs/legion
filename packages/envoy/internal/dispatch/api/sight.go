@@ -98,6 +98,13 @@ func viewerSeesEveryRow(viewer model.Viewer) bool {
 	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
+// viewerHidesRows reports whether ctx carries the viewer of a caller that does not see every row,
+// whose writes hold each row their body names to what it sees (foreignDependencyTargets).
+func viewerHidesRows(ctx context.Context) bool {
+	viewer, held := viewerFrom(ctx)
+	return held && !viewerSeesEveryRow(viewer)
+}
+
 // requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
 // else access.Resolve over the caller optionalActor resolves, carried beside that caller
 // (resolvedCallerKey) so no layer behind resolves either again. resolved is false, with r carrying
