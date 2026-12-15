@@ -80,6 +80,13 @@
  *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
  *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
  *   an input it refuses, stays under `short`.
+ * - `sweepStack`, against 17.3 s: the slowest of seven runs of the target that waits for
+ *   `restricted-sweep-stack.ts`, `//packages/dispatch:e2e_restricted_sweep`, whole, on GitHub's
+ *   ubuntu-24.04 runner on 2026-12-15, 9.2 s to 17.3 s: a stack started, seeded and swept five
+ *   times. On that tree every sweep ends at an UNKNOWN before its rows, because no route serves
+ *   a project's access list, so no run has yet read the rows' requests or a runner's 45 s live
+ *   window. The bound is 30 minutes, more than three times that reading, and the stack is to be
+ *   read again once a sweep reaches its rows.
  * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
  *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
@@ -87,7 +94,7 @@
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a listing after 6 minutes, the generation after
- * 6.5 minutes, and a run of the edge check after 9 minutes.
+ * 6.5 minutes, a run of the edge check after 9 minutes, and the sweeps' stack after 30 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -121,6 +128,8 @@ export const bounds = Object.freeze({
   generation: 390_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
+  /** `e2e/__tests__/restricted-sweep-stack.ts`: one stack, its seed, five sweeps and a census. */
+  sweepStack: 1_800_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
 });

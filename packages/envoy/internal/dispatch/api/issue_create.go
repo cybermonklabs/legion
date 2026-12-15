@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,13 +182,27 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	// What the caller sees holds the body's project too, whatever its credential names: a project
+	// it does not see, while a project is private or for a restricted member, gets the same 404 as
+	// a project no row holds, before anything is read or written of it (sight.go).
+	if projectKeyPattern.MatchString(input.Project) {
+		viewer, err := s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+			s.writeHandlerError(w, r, pgx.ErrNoRows)
+			return
+		}
+	}
 	// A scoped caller is asked here too about a parent or a blocked_by target
 	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
 	// write before the transaction, so a create it may not make records no near-copy check. A
 	// parent or a target that no issue holds, or of a private project that the credential does
 	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
 	// the reads under the locks ask again, the final check.
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
+	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -204,17 +219,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			if existingProject != input.Project {
-				writeError(
-					w,
-					r, apicode.ExternalProjectMismatch,
-					fmt.Sprintf(
-						"%s is already linked to %s of project %s, so it cannot be imported into project %s",
-						input.External,
-						existingKey,
-						existingProject,
-						input.Project,
-					),
-				)
+				// The issue it is linked to is named only to a caller that sees its project.
+				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
+				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+					linked = "an issue of another project"
+				}
+				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
 				return
 			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)

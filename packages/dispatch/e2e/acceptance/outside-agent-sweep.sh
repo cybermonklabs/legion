@@ -23,13 +23,13 @@
 # the same credential, reads UNKNOWN naming that refusal, and so the sweep row reads UNKNOWN, never
 # PASS.
 #
-# The contract this file reads is #4608's at ca10a682ba, fills version 4: `routes`, the SHA-256 of
-# the routes.txt the fills were made from, `deployment`, of the member's own projects' keys and
-# creation times, and `origin_sha256`, of the origin they were made at. A runner refuses fills of
-# another version, of another routes.txt than its own checkout's, or of another deployment, and
-# refuses a SWEEP_LIVE_SECONDS below 45; each such refusal is its UNKNOWN, and the sweep row's. So
-# the workflow's checkout must hold this checkout's routes.txt, and this box sends the fills only
-# when they are version 4.
+# The contract this file reads is restricted-sweep.sh's, fills version 5: `index`, the SHA-256 of
+# the deployment's own index of its GET rows and their query parameters the fills were made from,
+# `listed`, `public` and `created`, the projects the viewer sees and their creation times, and
+# `origin_sha256`, of the origin they were made at. A runner refuses fills of another version, of
+# another index than the deployment it reads serves, or of another deployment, and refuses a
+# SWEEP_LIVE_SECONDS below 45; each such refusal is its UNKNOWN, and the sweep row's. So this box
+# sends the fills only when they are version 5.
 
 # sweep_setup: sets sweep_script and sweep_problem, from the inputs.
 sweep_setup() {
@@ -53,7 +53,7 @@ sweep_exec() {
   [ -n "$browser_problem" ] || SWEEP_FULL_COOKIE=$(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE")
   export SWEEP_FULL_TOKEN SWEEP_FULL_COOKIE
   SWEEP_MODE=$1 SWEEP_ORIGIN=$OUTSIDE_TAILNET_DISPATCH_URL SWEEP_PROJECT=$OUTSIDE_SWEEP_PROJECT \
-    SWEEP_MEMBER=$person SWEEP_CONVERSATION_FILE=$OUTSIDE_SWEEP_CONVERSATION_FILE \
+    SWEEP_VIEWER=$person SWEEP_CONVERSATION_FILE=$OUTSIDE_SWEEP_CONVERSATION_FILE \
     SWEEP_FILLS_FILE="$work/sweep-fills" \
     SWEEP_WRITE_ISSUE=$OUTSIDE_SWEEP_WRITE_ISSUE SWEEP_WRITE_SECONDS=3600 SWEEP_WRITE_EVERY=15 \
     exec bash "$sweep_script" >"$2" 2>&1 </dev/null
@@ -62,7 +62,7 @@ sweep_exec() {
 # sweep_prepare: the fills, and then the writer, which comments every 15 s on a scratch issue
 # (OUTSIDE_SWEEP_WRITE_ISSUE), about four comments a minute, until sweep_writer_stop.
 sweep_prepare() {
-  local first='' version=4
+  local first='' version=5
   [ -z "$sweep_problem" ] || return 0
   say "the sweep's fills mode"
   if ! (sweep_exec fills "$work/sweep-fills.log") || [ ! -s "$work/sweep-fills" ]; then

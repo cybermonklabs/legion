@@ -110,10 +110,10 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
   multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
   multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
-  embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
+  embedder                 112 s                3 min      3     1,035 s, 17 min 15 s        19, 105 s left
   visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
 
-The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
+The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above; the embedder step's is its rows' 94 s and the restricted sweep's stack target's 18 s, which runs alone after them ([its section](#embedder)).
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; each job's head comment writes it out.
 A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
 The alone and visual ceilings rose from 18 and 15 minutes to 22 and 17 for the cold data build, and their `.github/ci/configurations.json#deadline_minutes` with them, which the configured planner holds equal to each job's `timeout-minutes`; the job totals of the cold run were 392 to 567 s for the alone legs and 401 s for visual, and of run 49279311052, with the cache, 256 to 529 s for the alone legs, 334 s for visual, 593 s for multiprocess, 190 s for embedder and 505 to 674 s for the pull-request lane's shard legs.
@@ -148,7 +148,8 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 The shard job carries one unit for each job of ci.yaml that calls this file: its lane's six leg targets, all six reading the same data (`:e2e_data`), so ci.yaml's first job lists all six legs of a unit or none.
 Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6` splits the lane's rows.
 
-The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
+The embedder job's unit is its two targets, `//packages/dispatch:e2e_embedder` and `//packages/dispatch:e2e_restricted_sweep` ([the embedder section](#embedder) says why the second is here), a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
+The unit's run lists only the targets the change reaches, so a change to the sweep alone runs the second target alone.
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
@@ -1521,18 +1522,27 @@ null leg and is passed over by reading one, exactly as multiprocess is.
 The embedder upload uses `if: failure()`.
 Chromium retries a failed row, but a row that still fails after its retries fails the job and triggers that upload.
 
+The job also runs the restricted sweep's stack test, `//packages/dispatch:e2e_restricted_sweep` (packages/dispatch/e2e/__tests__/restricted-sweep.test.ts).
+It runs no browser, and needs what this job sets up before its browser step: the published install, the server Bazel builds for the legs, and the harness's Postgres from the image the job pulls.
+This job runs it on a pull request whose change reaches the sweep, the stack test or the server (the pull-request caller) and in merge groups (the full caller).
+No job without a browser runs on both with those inputs.
+The target is tagged `exclusive`, so Bazel runs it after the embedder's rows and not beside them on the runner's four CPUs.
+It uploads nothing: a failed row prints the sweep's verdict and the lines that failed or proved nothing.
+
 
 No budget measured on this file's own runs yet, so the embedder job's two step budgets are derived from the multiprocess job's measured steps, which are the same steps on the same machine: its install step's 4 min, and 4 min for a browser step whose two rows run in about 90 s locally.
 The job's Postgres is the harness's own, for the reason .github/ci-notes/dispatch-browser.md#multiprocess-rows gives, and the step that pulls its image counts at that job's 120 s.
 The job's sum is those two budgets, that job's measured 135 s maximum for every step without one and the pull: 4 + 4 min plus 135 s and 120 s = 12 min 15 s.
 The first runs replace these with readings of their own, as this file's head requires.
 Beside the Bazel steps the browser step's bound is 3 minutes, under the 4 counted above, and the job counts 4 + 3 min plus 135 + 120 + 32 + 32 + 296 s = 17 min 15 s, under its ceiling of 19 minutes ([the section on the Bazel steps](#bazel-budgets)).
+The stack target adds its own longest run to the browser step's: at most 18 s for the step, with the target itself at 9.2 to 17.3 s, over seven runs of it on this runner on 2026-12-15 (scratch runs 49551052931 to 49555698451). So the step's longest is 94 + 18 = 112 s, and 112 x 1.15 = 129 s is still under its 3 minutes.
+Those runs' sweeps all end at an UNKNOWN before their rows, because no route of that tree serves a project's access list (the slice that adds it is not merged). A sweep that reaches its rows takes longer: two one-process runs, the split's fills, its runner's 45 s live window and its writer. The first such run reads this budget again, and the step's 3 minutes may then cut it by name.
 
 ## Embedder contracts
 
 The e2e helpers the specs import read some of contracts' values from its built dist/,
 through Playwright's own Node resolution (the shard job's step of the same name), which
-takes the entries Dispatch imports alone. The "Browser-test the bar's two tiers against a counting embedder" step runs `bun run e2e:embedder:run`,
+takes the entries Dispatch imports alone. The embedder target of the "Browser-test the bar's two tiers against a counting embedder, and sweep a seeded stack as a reader it hides a project from" step runs `bun run e2e:embedder:run`,
 which makes neither that build nor the dashboard's; `bun run e2e:embedder`, the command a person
 runs, makes both (packages/dispatch/package.json).
 

@@ -628,9 +628,9 @@ export async function prepareStandIn(
   // (`closedPort`), so no other program can bind the number and answer.
   const brokerPort = await closedPort();
   const state = scratch("state");
-  // The fills the sweep's fills mode writes, version 4: the project, the SHA-256 of the origin they
-  // were made at, of the routes.txt and of the deployment they were made from and at, when, the
-  // repository, and a `can_fail` line for each proxy read.
+  // The fills the sweep's fills mode writes, version 5: the project, the SHA-256 of the origin they
+  // were made at and of the deployment's index they were made from, when, the repository, and a
+  // `can_fail` line for each proxy read.
   const canFail = [
     "GET /api/github/rest/repos/{owner}/{repo}/pulls/{number}",
     "GET /api/github/rest/repos/{owner}/{repo}/issues/{number}",
@@ -641,11 +641,10 @@ export async function prepareStandIn(
   writeFileSync(
     join(state, "fills"),
     [
-      "restricted-sweep-fills\t4",
+      "restricted-sweep-fills\t5",
       "project\tPRIV",
       `origin_sha256\t${"e".repeat(64)}`,
-      `routes\t${"a".repeat(64)}`,
-      `deployment\t${"b".repeat(64)}`,
+      `index\t${"a".repeat(64)}`,
       `made_at\t${Math.floor(Date.now() / 1000)}`,
       `proxy_repo\t${proxyRepository}`,
       ...canFail.map((read) => `can_fail\t${read}`),

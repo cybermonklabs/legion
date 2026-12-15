@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Upload a project document or file, which no issue holds; its events are its own. " +
 			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +
 			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +

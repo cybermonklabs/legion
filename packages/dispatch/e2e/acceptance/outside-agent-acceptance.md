@@ -141,12 +141,11 @@ The tailnet leg does these steps, in this order:
    row P6. Its token names `OUTSIDE_FOREIGN_PROJECT` alone: a token naming no project carries every
    project of the box's person, the scratch project among them, and the edge would rightly list it.
    The probe presents that token to the edge too, which must refuse it `token_not_admitted`.
-5. It runs the read sweep's full-member half: `restricted-sweep.sh` (beside this file, added by
-   #4608; until #4608 merges the file is absent, the sweep row reads UNKNOWN, and so the gate cannot
-   pass) in its fills mode with the box's full member (`OUTSIDE_SWEEP_PROJECT`,
+5. It runs the read sweep's full-member half: `restricted-sweep.sh` (beside this file) in its fills
+   mode with the box's full member (`OUTSIDE_SWEEP_PROJECT`,
    `OUTSIDE_SWEEP_FULL_TOKEN_FILE`, a personal token of the person scope given to the sweep as
    `SWEEP_FULL_TOKEN`, with which it makes its reads, its writer's comment and direct message and
-   the agent view, `OUTSIDE_SWEEP_CONVERSATION_FILE`, the test person as `SWEEP_MEMBER`, and the
+   the agent view, `OUTSIDE_SWEEP_CONVERSATION_FILE`, the test person as `SWEEP_VIEWER`, and the
    full member's cookie as `SWEEP_FULL_COOKIE`, with which it reads the GitHub proxy where it is
    given, and with the token where it is not; a build of Dispatch whose proxy reads a browser's
    person alone refuses the token, and its fills then hold no `can_fail` line, its proxy control
@@ -163,27 +162,28 @@ The tailnet leg does these steps, in this order:
    form `date -u +%Y-%m-%dT%H:%M:%SZ` prints, that began after it ended, or that is delivered with
    ids not of Dispatch's lowercase 8-4-4-4-12 form, reads UNKNOWN too. No full member's credential
    goes to the runner: the
-   fills file holds none, and is at most 40 KiB so that it fits one input. Its contract is #4608's at
-   `ca10a682ba`, fills version 4 (`restricted-sweep-fills<TAB>4`), which name the SHA-256 of the
-   origin they were made at (`origin_sha256`), of the `routes.txt` they were made from (`routes`)
-   and of the member's own projects' keys and creation times (`deployment`). Fills mode writes no
+   fills file holds none, and is at most 40 KiB so that it fits one input. Its contract is
+   `restricted-sweep.sh`'s, fills version 5 (`restricted-sweep-fills<TAB>5`), which name the SHA-256
+   of the origin they were made at (`origin_sha256`) and of the deployment's own index of its GET
+   rows and their query parameters they were made from (`index`), and the projects the viewer sees
+   with their creation times (`listed`, `public`, `created`). Fills mode writes no
    file that lacks a fill,
-   nor one where the member's project list gives a project no creation time, and the leg sends no
-   fills of another version (each, the sweep row UNKNOWN on the box). A runner refuses, before its
-   first request, fills of another `routes.txt` than its own checkout's, of another deployment, or
-   older than 55 minutes, and a `SWEEP_LIVE_SECONDS` below 45; so the workflow's checkout must hold
-   this checkout's `routes.txt`, the workflow sets no shorter window, and the leg starts the public
+   nor one where the full member's project list gives a project no creation time, and the leg sends no
+   fills of another version (each, the sweep row UNKNOWN on the box). A runner refuses fills of
+   another index than the deployment's own, of another deployment, or
+   older than 55 minutes, and a `SWEEP_LIVE_SECONDS` below 45; so the workflow sets no shorter
+   window, and the leg starts the public
    leg right after the fills.
    Each refusal is the runner's UNKNOWN, and the sweep row's. The runner's own control of the
    member's feed takes one of two forms, and the workflow gives exactly one: with
-   `SWEEP_MEMBER_SESSION`, the member's direct message to their own session in the scratch project,
+   `SWEEP_VIEWER_SESSION`, the member's direct message to their own session in the scratch project,
    which the workflow sets to the session its driver registered at the edge as the test person (the
-   agents leg); with `SWEEP_MEMBER_ISSUE`, the member's own comment and message on the scratch
+   agents leg); with `SWEEP_VIEWER_ISSUE`, the member's own comment and message on the scratch
    issue, which the workflow sets from its `sweep_member_issue` input (the browser leg, where the
    person holds no session). The member's feed must be sent each write, and the message must read
    200 by `GET /api/v1/messages/{id}`. It needs no input from this leg. Without either, or with
    both, the runner reads UNKNOWN, and so does the sweep row. A runner's
-   UNKNOWN, such as a GET route the deployment's own index lists and `routes.txt` lacks, keeps the
+   UNKNOWN, such as a query parameter of a GET row the sweep does not know, keeps the
    sweep row UNKNOWN. Then the sweep's proxy control. The fills must hold a `can_fail` line, the
    full member's answer that can fail, for each GitHub proxy read the runner makes:
    `GET /api/github/rest/repos/{owner}/{repo}/` with `pulls/{number}`, `issues/{number}`,

@@ -626,6 +626,33 @@ step_test(
     ],
 )
 
+# The embedder job's other target: the restricted sweep and the anonymous census run against one
+# stack of the harness, on its Postgres in Docker and the server _BUILT exports
+# (e2e/__tests__/restricted-sweep.test.ts). The harness lane runs the same file with none of those
+# and skips its stack rows; DISPATCH_REQUIRE_SWEEP_STACK=1 fails it here instead. It runs alone, so
+# its stack and the embedder's rows do not share the runner's CPUs. "eternal", so the rows' own
+# limit (the sweepStack bound of e2e/__tests__/bounded-subprocess.ts, 30 minutes) names a stuck
+# stack before Bazel kills it; the job's browser step bounds the run by its own timeout-minutes.
+step_test(
+    name = "e2e_restricted_sweep",
+    timeout = "eternal",
+    command = _BUILT + [
+        "bun",
+        "run",
+        "test:harness",
+        "e2e/__tests__/restricted-sweep.test.ts",
+    ],
+    data = _BUILT_DATA + [":e2e_data"],
+    directory = "packages/dispatch",
+    env = {"DISPATCH_REQUIRE_SWEEP_STACK": "1"},
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # Selects CI's ask-card unit; the job executes the suite natively.
 # It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(

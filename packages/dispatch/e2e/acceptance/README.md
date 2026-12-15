@@ -903,6 +903,77 @@ OUTSIDE_EDGE_ADDRESS=192.0.2.10 OUTSIDE_EDGE_ROUTED=routed.txt \
 inputs are, how it reads an answer, when a signal ends it, and what its three test files hold;
 `cd packages/dispatch && bun test e2e/__tests__/outside-edge-refusals` runs them.
 
+`e2e/acceptance/anonymous-census.sh <origin>` is the census of what a Dispatch deployment answers
+a caller with no credential: every `routing.Mount` row, as `envoy-dispatch mounted-paths` prints
+them (or the file `CENSUS_MOUNTED_PATHS` names), and every row the deployment's `GET /api/v1` and
+`GET /api/v2` mark public, each asked once with no cookie and no token. An answer passes as a
+refusal (a 4xx, 501 or 503), a redirect, the static shell, a public row or a process probe
+(`/healthz`, `/livez`, `/metrics`); any other 2xx is a FAIL, and no answer, or another 5xx, leaves
+the run UNKNOWN. A 2xx names its body by its SHA-256 and a redirect its target without its query,
+so two runs of one release, at a private origin and a public one, print alike. It needs bash 3.2 or
+later, curl, jq and `sha256sum` or `shasum`, and reads PASS (exit 0), FAIL (exit 1) or UNKNOWN
+(exit 2):
+
+```bash
+CENSUS_MOUNTED_PATHS=mounts.json bash anonymous-census.sh https://dispatch.example
+```
+
+`cd packages/dispatch && bun test e2e/__tests__/anonymous-census.test.ts` holds its rule for one
+answer and its runs with no target; `e2e/__tests__/restricted-sweep.test.ts` runs it against the
+e2e harness's stack.
+
+`e2e/acceptance/restricted-sweep.sh` is the restricted read sweep: as a viewer whom one project's
+access list does not name (a restricted member, or a full member where the project is private),
+it reads every GET row of the deployment's own indexes (`GET /api/v1`, `GET /api/v2`, with each
+row's query parameters from `GET /api/v2/openapi`), filled with that project's objects as a full
+member's token finds them, both sockets (`e2e/acceptance/socket-access.ts`), the GitHub proxy, and
+by id every direct message and conversation file of a session that worked in the project alone,
+and must be answered no row of the project. It reads PASS (exit 0), FAIL (exit 1) or UNKNOWN
+(exit 2), runs in one process or split into fills, a writer and a runner, and its header says its
+inputs and rules:
+
+```bash
+SWEEP_ORIGIN=https://dispatch.example SWEEP_PROJECT=PRIV SWEEP_WRITE_ISSUE=PRIV-12 \
+  SWEEP_FULL_TOKEN=... SWEEP_FULL_COOKIE=... SWEEP_VIEWER_COOKIE=... \
+  SWEEP_VIEWER_SESSION=<session id> bash e2e/acceptance/restricted-sweep.sh
+```
+
+`cd packages/dispatch && bun test e2e/__tests__/restricted-sweep-judging.test.ts e2e/__tests__/restricted-sweep-dry-run.test.ts`
+runs its judging rules alone and its refusals before any request.
+
+`e2e/__tests__/restricted-sweep.test.ts` runs the restricted sweep and the census against one stack
+of the e2e harness, seeded with the sight gate's fixture (`e2e/__tests__/restricted-sweep-stack.ts`):
+`bazel test //packages/dispatch:e2e_restricted_sweep --test_env=DISPATCH_E2E_PG_IMAGE` with the
+Postgres image named, or, from `packages/dispatch`, `bun run test:harness
+e2e/__tests__/restricted-sweep.test.ts` with `DISPATCH_E2E_PG_IMAGE` (or `DISPATCH_E2E_PG_BIN`) and
+`DISPATCH_E2E_SERVER_BIN`, a built `envoy-dispatch`, set. Without them its stack rows are skipped,
+unless `DISPATCH_REQUIRE_SWEEP_STACK=1`, which the Bazel target sets, fails the file instead.
+
+`e2e/acceptance/outside-edge.ts` is the outside driver: what works for a person from outside through an outside edge, driven where they would be, from a machine on the public internet.
+Run it from this package with Bun, after `bun install` and `bunx playwright install chromium`:
+
+```bash
+OUTSIDE_INVITE_URL='https://dispatch.example/enroll#<token>' OUTSIDE_PROJECT=OWN \
+  OUTSIDE_PEER_SESSION=<session> OUTSIDE_LISTENER_URL=https://envoy.edge.example \
+  OUTSIDE_EDGE_LIMITS=limits.txt OUTSIDE_EDGE_STATE="$(mktemp -d)" \
+  bun e2e/acceptance/outside-edge.ts
+```
+
+`run`, the default, makes four steps, each a TSV row (`row`, `want`, `got`, `PASS|FAIL|UNKNOWN`), and a step whose step before it failed is `UNKNOWN`, never run on nothing:
+
+1. `sign-in`: the owner's single-use link enrolls a passkey on Chromium's virtual authenticator (`e2e/virtual-passkey.ts`) on its `/enroll#<token>` page, which signs the person in at the link's origin; then `projects`: `GET /api/v1/projects` must list exactly `OUTSIDE_PROJECT`.
+2. `agent-token`: with the sign-in's cookie, `POST /api/v2/me/agent-tokens` mints the person's Dispatch agent token, holding the person scope and listing `OUTSIDE_PROJECT` alone, as the Settings page's form does.
+   The token is kept in `OUTSIDE_EDGE_STATE`'s `agent-token`, which the public leg reads as its `OUTSIDE_AGENT_TOKEN_FILE`.
+3. `relay`: the session opens its relay socket at `OUTSIDE_LISTENER_URL` with the agent token as its bearer, registers, sends the peer `outside-e2e ping <nonce> at <ms>`, and the peer's `outside-e2e pong <nonce> …` must come back on the socket within `OUTSIDE_EDGE_REPLY_SECONDS` (30).
+4. `limits`: every request of the run, the browser's and the process's, is judged against the rules of `OUTSIDE_EDGE_LIMITS` (`e2e/acceptance/outside-edge-limits.ts` says the file and the rule) of the two hosts the run asks: a row per threshold, which fails above half of it.
+
+With `OUTSIDE_EDGE_STEPS=sign-in`, `run` makes steps 1 and 4 alone, for an edge that serves the outside origin and no listener yet, and judges the link host's rules alone.
+`revoke` ends the agent token on the person's own list (row `revoke-agent-token`), `grants` checks that Dispatch refuses the person other sessions' credential grants (`403 RESTRICTED_MEMBER`), `t5` is the browser's half of a delisting window, and `hold` and `release` hold the session the run kept registered at the listener for another check, and end that hold.
+Each command prints `PASS` (exit 0), `FAIL: <rows>` (exit 1) or `UNKNOWN: <rows>` (exit 2), and prints no token, cookie or link.
+The driver's header holds every input, verdict and file of each command.
+
+`cd packages/dispatch && bun test e2e/__tests__/outside-edge-limits.test.ts e2e/__tests__/outside-edge-dry-run.test.ts` runs its two test files: the limits judge alone, and every command run with no target, which must read `UNKNOWN`, exit 2 and name what it lacks.
+
 `e2e/acceptance/outside-agent-tailnet.sh` and `e2e/acceptance/outside-agent-public.sh` are the two
 legs of the outside agent's acceptance: what a person from outside the sign-in domain gets when
 their agents, on their own machine and on the public internet, work with ours through the edge
