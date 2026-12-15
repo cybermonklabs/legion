@@ -1528,7 +1528,7 @@ func actRowAssertAccessLogNote(t testing.TB, stack *identifierRoleStack, userAge
 func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 	for _, d := range defs {
 		def := d
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			def.ID,
 			identifierEntryKey{
 				Method:  def.Method,

@@ -140,7 +140,7 @@ func actorRowRegister(specs []actorRowSpec) {
 	for _, spec := range specs {
 		key := identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: spec.field, Branch: spec.branch}
 		build := spec.build
-		registerIdentifierEntryBuilder(spec.id, key, actorRowFormsFor(spec.id), func(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+		registerIdentifierWritingBuilder(spec.id, key, actorRowFormsFor(spec.id), func(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
 			t.Helper()
 			return build(actorRowNewCase(t, env, entry, form))
 		})
@@ -283,10 +283,6 @@ type actorRowReq struct {
 	deriveETag func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	// bearer is a token the request is sent on in place of the harness's credentials.
 	bearer string
-	// tables are the tables the request writes that its inventory effects name no table for: rows
-	// its writes' triggers change, such as the issue_sessions row events_issue_sessions_inserted
-	// writes for a session's first event on an issue, and rows a worker the request starts writes.
-	tables []string
 }
 
 // expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
@@ -354,7 +350,7 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		Headers:              r.headers,
 		Credential:           cred,
 		SideTokens:           c.sideTokens,
-		ExtraTables:          c.extraTables(r.tables...),
+		ExtraTables:          c.extraTables(),
 		ExpectWarning:        warn,
 		ExpectedWarningRoute: wRoute,
 		ExpectedWarningField: wField,

@@ -591,15 +591,6 @@ func (c *actorRowCase) buildCommentDelete(prefix string) identifierBuiltRequest 
 		path:    prefix + "/comments/" + id,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowCommentSources,
-		// The clear re-indexes the emptied body and tombstones its blocks and windows
-		// (api.clearDeletedPostBody, refs.TombstoneItem); the comments update's triggers raise the
-		// list watermark and mark and queue the term statistics and the search index, whose worker
-		// rewrites search_items; the keyword fill records comment.deleted.
-		tables: []string{
-			"comment_block_state", "comment_block_texts", "comment_blocks", "comment_list_marks",
-			"comment_watermarks", "embedding_window_states", "issue_sessions", "search_items",
-			"search_term_queue", "search_text_versions",
-		},
 	})
 }
 
@@ -620,11 +611,6 @@ func (c *actorRowCase) buildMessageDelete(prefix string) identifierBuiltRequest 
 		path:    prefix + "/messages/" + id,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowMessageSources,
-		// As a comment's delete (buildCommentDelete), for a message's tables.
-		tables: []string{
-			"embedding_window_states", "issue_sessions", "message_block_state", "message_blocks",
-			"search_items", "search_term_queue", "search_text_versions",
-		},
 	})
 }
 
@@ -794,15 +780,11 @@ func (c *actorRowCase) buildAskFollower(prefix string, ownSession, isDelete bool
 			c.seedSQL(`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, askID, pathSession)
 		}
 	}
-	r := actorRowReq{
+	return c.built(actorRowReq{
 		path:    prefix + "/asks/" + askID + "/followers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowAskSources,
-	}
-	if ownSession {
-		r.tables = []string{"issue_sessions"}
-	}
-	return c.built(r)
+	})
 }
 
 func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifierBuiltRequest {
@@ -819,15 +801,11 @@ func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifie
 			c.seedSQL(`INSERT INTO comment_thread_follows (comment_id, session_id, follows) VALUES ($1::uuid, $2, true) ON CONFLICT DO NOTHING`, commentID, pathSession)
 		}
 	}
-	r := actorRowReq{
+	return c.built(actorRowReq{
 		path:    "/api/v1/comments/" + commentID + "/followers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowCommentSources,
-	}
-	if ownSession {
-		r.tables = []string{"issue_sessions"}
-	}
-	return c.built(r)
+	})
 }
 
 func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool) identifierBuiltRequest {
@@ -846,7 +824,6 @@ func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool
 		stored:  c.verifySubscriberEvent(),
 	}
 	if ownSession {
-		r.tables = []string{"issue_sessions"}
 		return c.ownSessionRemoval(r, issue.Key, pathSession)
 	}
 	return c.built(r)
@@ -868,9 +845,6 @@ func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession b
 		stored:  c.verifySubscriberEvent(),
 	}
 	if ownSession {
-		// The removal's events are the project document's own, whose append moves its row's
-		// last_seq (events.Broker.QueueAppendWithLogins).
-		r.tables = []string{"artifacts"}
 		return c.ownSessionRemoval(r, doc.ID, pathSession)
 	}
 	return c.built(r)
@@ -1267,23 +1241,16 @@ func actorOwnSessDrive(
 		version = "v2"
 	}
 	var target, prefix, topic string
-	var tables []string
 	if rt.artifact {
 		doc := c.seedProjectDoc(c.docName("own"))
 		target, prefix = doc.ID, "/api/"+version+"/artifacts/"+doc.ID
 		topic = "notifications.dispatch.document." + c.project + "." + doc.Slug + ".>"
-		// As buildArtifactSubscriberDelete: the project document's events move its row's last_seq
-		// (events.Broker.QueueAppendWithLogins).
-		tables = []string{"artifacts"}
 	} else {
 		issue := c.seedIssue()
 		target, prefix = issue.Key, "/api/"+version+"/issues/"+issue.Key
 		topic = "notifications.dispatch.issue." + issue.Key + ".>"
-		// As buildIssueSubscriberDelete: the session's first event on the issue writes its
-		// issue_sessions row (events_issue_sessions_inserted).
-		tables = []string{"issue_sessions"}
 	}
-	extra := append(c.extraTables(tables...), "request_keys", "request_key_steps")
+	extra := append(c.extraTables(identifierRouteWrites(entry.Method, entry.Pattern)...), "request_keys", "request_key_steps")
 	label := fmt.Sprintf("%s %s/%s", kind, rt.name, credName)
 	userAgent := func(step string) string {
 		return h.nextUserAgent(strings.ToLower(kind) + "-own-" + rt.name + "-" + credName + "-" + step)

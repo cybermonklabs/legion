@@ -2911,9 +2911,10 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 // quiesceResult waits for the stack's background writers to settle, the search coverage fold among
 // them, which a write's triggers give work (search_coverage_deltas emptied, its completion), and
 // the workers a request's writes start whose tables a case compares: the search index
-// (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy) and the term
-// statistics refresh (identifierTermStatsRefreshBusy). It also waits for a listener_ready report,
-// a document compaction (identifierCompactionOwed), a suggestion outcome pass
+// (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy), the term statistics
+// refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
+// a goroutine of its own (identifierDisplayTreeStoreBusy). It also waits for a listener_ready
+// report, a document compaction (identifierCompactionOwed), a suggestion outcome pass
 // (identifierSuggestionPassOwed) and the lapse of a hook stack's relay viewer's sign-in
 // confirmation (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none
 // of these four.
@@ -2952,10 +2953,11 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSuggestionCursor, hasSearchItemsQueue, hasKeywordFill, hasTermStats bool
+	var hasCoverageDeltas, hasSuggestionCursor, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL, to_regclass('public.suggestion_outcome_cursor') IS NOT NULL,
-		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSuggestionCursor, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats); err != nil {
+		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL,
+		to_regclass('public.text_trees') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSuggestionCursor, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -3183,6 +3185,20 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				busy = append(busy, reason)
 			}
 		}
+		if hasTextTrees {
+			var active int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND query ILIKE '%text_trees%'`).Scan(&active); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active display tree stores: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierDisplayTreeStoreBusy(active); owed {
+				busy = append(busy, reason)
+			}
+		}
 		if readyLead > 0 && hasSuggestionCursor {
 			age, err := s.suggestionPendingAge(ctx)
 			if err != nil {
@@ -3245,10 +3261,22 @@ func identifierTermStatsRefreshBusy(active int) (string, bool) {
 	return fmt.Sprintf("term statistics refresh active queries: %d", active), true
 }
 
+// identifierDisplayTreeStoreBusy is the settle's reading of the display tree store a committed
+// write hands to a goroutine of its own where api's storeTreesDetached exists, which runs after
+// the answer and which no row marks: busy while active, the database's statements naming
+// text_trees, is above zero.
+func identifierDisplayTreeStoreBusy(active int) (string, bool) {
+	if active == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("display tree store active queries: %d", active), true
+}
+
 // TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
 // tables a case compares: a queued search index row, a keyword fill cursor before the newest
-// event and a running term statistics query are each busy, and an empty queue, a cursor at or past
-// the newest event, a stack with no fill cursor and no running query are not.
+// event, a running term statistics query and a running display tree store are each busy, and an
+// empty queue, a cursor at or past the newest event, a stack with no fill cursor and no running
+// query are not.
 func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -3264,6 +3292,8 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		{"a stack with no fill cursor", func() (string, bool) { return identifierKeywordFillBusy(false, 0, 42) }, false},
 		{"a running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(1) }, true},
 		{"no running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(0) }, false},
+		{"a running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(1) }, true},
+		{"no running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(0) }, false},
 	} {
 		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
 			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
