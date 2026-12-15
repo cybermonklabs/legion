@@ -111,6 +111,7 @@ const (
 	PlaceStep  = steprecord.KindStep
 	PlaceRetro = steprecord.KindRetro
 	PlaceMerge = steprecord.KindMerge
+	PlaceOwner = "owner"
 )
 
 // PlanVersion is one version of the plan of an issue at one generation. The highest version of a
@@ -210,7 +211,7 @@ func (p StepPlace) TaskPlace() TaskPlace {
 // or its merge. A task at no act has not: it waits there for its first step, and a stop keeps it
 // there (StopTask keeps the place), so a task stopped at no act is one whose work never ran.
 func (p TaskPlace) Started() bool {
-	return p != TaskPlace{}
+	return p.Kind != "" || p.Position != 0
 }
 
 // Rank orders the places of one task's line: no act first, then each step by its place, then the
@@ -221,6 +222,8 @@ func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
 		return p.Position
+	case PlaceOwner:
+		return 1
 	case PlaceRetro:
 		return math.MaxInt - 1
 	case PlaceMerge:
@@ -252,7 +255,7 @@ func (p TaskPlace) valid() bool {
 	switch p.Kind {
 	case PlaceStep:
 		return p.Position >= 1
-	case "", PlaceRetro, PlaceMerge:
+	case "", PlaceOwner, PlaceRetro, PlaceMerge:
 		return p.Position == 0
 	}
 	return false
@@ -284,6 +287,9 @@ type PlanTask struct {
 	PlanVersion int
 	BlockText   string
 	Needs       []string
+	PartOf      string
+	Owner       string
+	Attests     []string
 	Merges      bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
@@ -716,15 +722,17 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// Block returns what this row stores of the task's block: its id, needs, merges and text. The
-// steps are rows of their own (NamedSteps), and the block's part, `parent` and owner are the plan
-// document's alone, which no row stores.
+// Block returns the task definition stored on this row. Steps are rows of their own.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:     t.Task,
-		Needs:  t.Needs,
-		Merges: t.Merges,
-		Text:   t.BlockText,
+		ID:               t.Task,
+		Needs:            t.Needs,
+		PartOf:           t.PartOf,
+		Owner:            t.Owner,
+		Attests:          t.Attests,
+		AttestsSpecified: t.Attests != nil,
+		Merges:           t.Merges,
+		Text:             t.BlockText,
 	}
 }
 
@@ -769,6 +777,8 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 		return phase.Done
 	}
 	switch place.Kind {
+	case PlaceOwner:
+		return phase.Step
 	case PlaceRetro:
 		return phase.Retro
 	case PlaceMerge:
@@ -861,6 +871,9 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		if !task.State.RunningOrHeld() {
 			continue
 		}
+		if task.Place.Kind == PlaceOwner {
+			continue
+		}
 		role := PlaceRoleAt(p.Steps[task.Task], task.Place)
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)
@@ -922,13 +935,16 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told,
+			part_of, owner_role, attests)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
+			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
+			part_of = excluded.part_of, owner_role = excluded.owner_role, attests = excluded.attests`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
+			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold,
+			task.PartOf, task.Owner, task.Attests); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1311,7 +1327,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.owner_role, plan_tasks.attests, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1352,7 +1368,7 @@ type planTaskScan struct {
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
-	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.Owner, &task.Attests,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
@@ -1541,18 +1557,23 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	if carried {
+		if _, err := tx.Exec(ctx, `select task from plan_tasks where issue = $1 and generation = $2 order by task for update`, issue, int64(from)); err != nil {
+			return fmt.Errorf("%s: lock tasks: %w", describe, err)
+		}
+	}
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, owner_role, attests, merges, steps_by_default, state)
+		select issue, $3, task, plan_version, block_text, needs, part_of, owner_role, attests, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, owner_role, attests, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs)
-			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, needs, part_of, owner_role, attests, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
@@ -1578,6 +1599,19 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	if carried {
+		_, err := tx.Exec(ctx, `with old as (
+			update plan_owner_runs set ended_at = now()
+			where issue = $1 and generation = $2 and ended_at is null
+			returning issue, task, attempt, claim, role, started_at, joined_head
+		)
+		insert into plan_owner_runs (id, issue, generation, task, attempt, claim, role, started_at, joined_head)
+		select gen_random_uuid(), issue, $3, task, attempt, claim, role, started_at, joined_head from old`,
+			issue, int64(from), int64(to))
+		if err != nil {
+			return fmt.Errorf("%s: carry owner runs: %w", describe, err)
 		}
 	}
 	noteRecordWrite(ctx)

@@ -3,6 +3,7 @@ package record
 import (
 	"strings"
 	"testing"
+	"reflect"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -92,5 +93,48 @@ func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.names) {
 			t.Errorf("BaseOf(%s) = %q, %v, want an error naming %q", tc.task, base, err, tc.names)
 		}
+	}
+}
+
+func TestNestedPartsInheritEachContainingOwnersNeeds(t *testing.T) {
+	t.Parallel()
+	p := basePlan(
+		baseTask{"a", nil, "branch-a", []string{"implementer"}},
+		baseTask{"b", nil, "branch-b", []string{"implementer"}},
+		baseTask{"c", nil, "branch-c", []string{"implementer"}},
+		baseTask{"outer", []string{"a"}, "", nil},
+		baseTask{"inner", []string{"b"}, "", nil},
+		baseTask{"part", []string{"c"}, "branch-part", []string{"implementer"}},
+		baseTask{"review", []string{"a"}, "", []string{"tester"}},
+		baseTask{"next", []string{"part"}, "", []string{"implementer"}},
+	)
+	for i := range p.Tasks {
+		switch p.Tasks[i].Task {
+		case "a", "b", "c":
+			p.Tasks[i].State = TaskPassed
+			p.Tasks[i].PassedHead = "head-" + p.Tasks[i].Task
+		case "inner":
+			p.Tasks[i].PartOf = "outer"
+		case "part", "review":
+			p.Tasks[i].PartOf = "inner"
+		}
+		if p.Tasks[i].Task == "review" {
+			p.Tasks[i].Attests = []string{"a"}
+		}
+	}
+	p.TaskAttestations = true
+	heads, ready := p.JoinInputs("part")
+	if !ready || !reflect.DeepEqual(heads, map[string]string{"a": "head-a", "b": "head-b", "c": "head-c"}) {
+		t.Fatalf("nested part's join inputs = %v, ready %v, want all three inherited and direct heads", heads, ready)
+	}
+	if base, err := p.BaseOf(Issue{Key: planIssue, DefaultBranch: "main"}, "part"); err != nil || base != "branch-part.join" {
+		t.Fatalf("nested part's base = %q, %v, want its join branch", base, err)
+	}
+	part, _ := p.TaskOf("part")
+	if !reflect.DeepEqual(part.Needs, []string{"c"}) {
+		t.Fatalf("the declared needs changed to %v, want only c", part.Needs)
+	}
+	if got := p.AttestedInputs("review", 1); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("explicit attestation = %v, want only a, not inherited join inputs", got)
 	}
 }

@@ -1,8 +1,11 @@
 package store
 
 import (
+	"context"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const lingerAndPromotionDeletedRelease = "the release that deletes the linger and the promotion"
@@ -86,4 +89,102 @@ func TestTheLingerDeletionCarriesTheQueuedClosesAndRollsBack(t *testing.T) {
 	if got := rowsAsText(t, st, lingerRows); !reflect.DeepEqual(got, carried) {
 		t.Fatalf("the rows after the roll forward = %q, want %q", got, carried)
 	}
+}
+
+// An old task remains readable when the nested-task columns are added, the migration is rolled
+// back, and the migration is applied again. The newer metadata is removed before rollback; the
+// earlier release cannot represent it.
+func TestNestedTaskMigrationUpDownUpKeepsExistingTasks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := emptyStore(t)
+	const beforeNested = 20261214111712
+	migrateThrough(t, st, beforeNested)
+	execAll(t, st,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 values ('LEGION-208', 3, 7, 'owner', 'plan', 'architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		 values ('LEGION-208', 3, 'top', 7, 'legacy text', 'waiting')`,
+	)
+	columns := func() int {
+		t.Helper()
+		var n int
+		err := st.Pool().QueryRow(ctx, `select count(*) from information_schema.columns
+			where table_schema = current_schema() and table_name = 'plan_tasks'
+			and column_name in ('part_of', 'owner_role', 'attests')`).Scan(&n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := columns(); n != 0 {
+		t.Fatalf("baseline has %d nested-task columns, want none", n)
+	}
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	for _, migration := range all {
+		if migration.Version <= beforeNested {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+		if columns() == 3 {
+			version = migration.Version
+			break
+		}
+	}
+	if version == 0 {
+		t.Fatal("no migration adds plan_tasks.part_of, owner_role, and attests")
+	}
+	checkUp := func() {
+		t.Helper()
+		got := rowsAsText(t, st, `select issue || ' ' || generation::text || ' ' || task || ' ' ||
+			plan_version::text || ' ' || block_text || ' parent=' || part_of || ' owner=' || owner_role ||
+			' attests-null=' || (attests is null)::text from plan_tasks order by task`)
+		want := []string{"LEGION-208 3 top 7 legacy text parent= owner= attests-null=true"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("upgraded task = %v, want %v", got, want)
+		}
+	}
+	checkUp()
+	back := wayBackOf(t, version, "nested-task metadata")
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ('supervise', 'LEGION-208', '{"op":"start","ownerRunId":"attempt-one"}', 0, now(), '', '')`)
+	if err := runWayBack(t, st, back); err == nil {
+		t.Fatal("rollback accepted a queued owner start whose attempt fence the older decoder cannot read")
+	}
+	if got := rowsAsText(t, st, `select payload->>'ownerRunId' from outbox where issue = 'LEGION-208'`); !reflect.DeepEqual(got, []string{"attempt-one"}) {
+		t.Fatalf("refused rollback changed the queued owner start: %v", got)
+	}
+	execAll(t, st, `delete from outbox where issue = 'LEGION-208'`,
+		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		 values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 3, '', '', 'working', 0, 0, 0, 0)`,
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, owner_run_id)
+		 values ('legion-legion-legion-208-architect', 'delivery', 'task', now(), 'attempt-two')`)
+	if err := runWayBack(t, st, back); err == nil {
+		t.Fatal("rollback accepted a persisted delivery whose attempt fence the older decoder cannot read")
+	}
+	if got := rowsAsText(t, st, `select owner_run_id from pending_task_deliveries`); !reflect.DeepEqual(got, []string{"attempt-two"}) {
+		t.Fatalf("refused rollback changed the pending delivery: %v", got)
+	}
+	execAll(t, st, `delete from pending_task_deliveries where claim_token = 'legion-legion-legion-208-architect'`)
+	if err := runWayBack(t, st, back); err != nil {
+		t.Fatalf("nested-task way back: %v", err)
+	}
+	if n := columns(); n != 0 {
+		t.Fatalf("way back leaves %d nested-task columns, want none", n)
+	}
+	if got := rowsAsText(t, st, `select issue || ' ' || generation::text || ' ' || task || ' ' ||
+		plan_version::text || ' ' || block_text from plan_tasks`); !reflect.DeepEqual(got, []string{"LEGION-208 3 top 7 legacy text"}) {
+		t.Fatalf("task after rollback = %v", got)
+	}
+	if got := migrateThrough(t, st, version); got != 1 {
+		t.Fatalf("roll forward applied %d migrations, want one", got)
+	}
+	checkUp()
 }

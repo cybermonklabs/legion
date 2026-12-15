@@ -4630,6 +4630,15 @@ type Store interface {
 	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
+	StartOwnerRun(ctx context.Context, tx pgx.Tx, task TaskID, token claim.Token, role claim.Role, at time.Time) (OwnerRun, error)
+	OwnerRunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (OwnerRun, bool, error)
+	OwnerRunOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (OwnerRun, bool, error)
+	LatestOwnerRunOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (OwnerRun, bool, error)
+	FinishOwnerRun(ctx context.Context, tx pgx.Tx, id OwnerRunID, caller claim.Token, joinedHead string) (bool, error)
+	StopOwnerRun(ctx context.Context, tx pgx.Tx, id OwnerRunID) (bool, error)
+	BeginOwnerJoin(ctx context.Context, tx pgx.Tx, id OwnerRunID, caller claim.Token, branch string) (OwnerJoin, bool, error)
+	OwnerJoinOfRun(ctx context.Context, tx pgx.Tx, id OwnerRunID) (OwnerJoin, bool, error)
+	ApplyOwnerJoin(ctx context.Context, tx pgx.Tx, result OwnerJoin) (bool, error)
 	// PutPlanRoles writes the roles version of the plan of issue at generation defines over every
 	// role that generation holds: a role the version does not define is gone, and nil leaves none.
 	PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error

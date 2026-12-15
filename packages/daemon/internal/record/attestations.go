@@ -25,6 +25,14 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
 	}
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return nil
+	}
+	return p.implementationInputs(row.Needs)
+}
+
+func (p *StoredPlan) implementationInputs(needs []string) []string {
 	seen := map[string]bool{}
 	inputs := map[string]bool{}
 	var visit func(string)
@@ -43,10 +51,8 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			}
 		}
 	}
-	if row, ok := p.TaskOf(task); ok {
-		for _, need := range row.Needs {
-			visit(need)
-		}
+	for _, need := range needs {
+		visit(need)
 	}
 	var result []string
 	for _, row := range p.Tasks {
@@ -76,6 +82,9 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 			return nil
 		}
 		return []string{task}
+	}
+	if row, ok := p.TaskOf(task); ok && row.Attests != nil {
+		return p.implementationInputs(row.Attests)
 	}
 	return p.ImplementationInputs(task)
 }
