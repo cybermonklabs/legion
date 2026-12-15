@@ -1,4 +1,5 @@
 import Cores.Workflow.C5
+import Cores.Workflow.ProofsAttest
 
 /-!
 # C5: what an `AwaitAgent` and a `Delivered` must emit
@@ -22,12 +23,54 @@ namespace Workflow
 
 set_option linter.unusedSimpArgs false
 
+/-- The start a hand-off keeps: the event's `AgentStart` with the three fields the core does not read cleared
+(`doc.go:238-241`, "its Entry, Resent and FromAgentWait are not read"). Every other field it carries — the Claim,
+Role, Task, Place and Phase, MovedBack, the Report, the Reason and the input it is Failed for — is the event's. -/
+def handedStart (start : Owe) : Owe :=
+  { start with
+    entry := (default : Owe).entry, resent := (default : Owe).resent, fromAgentWait := (default : Owe).fromAgentWait }
+
+/-- `b` is `a` but for the fields an `AwaitAgent` writes: the owed tasks it withdraws, the running agent it forgets,
+the task's wait, the held starts and the effect counter. -/
+def AwaitFrame (a b : State) : Prop :=
+  b = { a with
+    owed := b.owed, runningAgents := b.runningAgents, tasks := b.tasks, agentWaiters := b.agentWaiters,
+    lastEffect := b.lastEffect }
+
+theorem AwaitFrame.refl (a : State) : AwaitFrame a a := by cases a; rfl
+
+theorem AwaitFrame.trans {a b c : State} (h1 : AwaitFrame a b) (h2 : AwaitFrame b c) : AwaitFrame a c := by
+  unfold AwaitFrame at h1 h2 ⊢
+  rw [h2, h1]
+
+theorem AwaitFrame.mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    AwaitFrame st.s (mootOwed st m by_).s := by
+  rw [mootOwed_eq]
+  cases st.s
+  rfl
+
+theorem AwaitFrame.forgetRunningAgent (st : Stepping) (task : String) :
+    AwaitFrame st.s (Workflow.forgetRunningAgent st task).s := by
+  unfold AwaitFrame Workflow.forgetRunningAgent
+  repeat' split
+  all_goals (cases st.s; rfl)
+
+theorem AwaitFrame.mootAgentTask (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    AwaitFrame q.s (Workflow.mootAgentTask q task by_).s := by
+  unfold AwaitFrame
+  rw [mootAgentTask_spec]
+
 /-- C5 at an `AwaitAgent` (`doc.go:389-398`, and "await_agent", `doc.go:280-284,301-305`): where the start's task runs
 at the start's place, its step there is the start's role and phase on the start's claim, and no core-owned held start
 of that task, place and generation is still valid, the step holds the start: one `await_agent` of the start's task,
 place, role, claim and phase, and exactly one `Open`, the start obligation of that `await_agent` (kind `start`, its
 episode the `await_agent`'s id), for the issue's architect, with the start bound. The state's task ids are distinct
-(`C5Frames.DistinctTasks`, the State's input contract). -/
+(`C5Frames.DistinctTasks`, the State's input contract). The state it leaves: the task stands where it stood, running,
+its wait "agent"; the held start is in `AgentWaiters`, of that task, place and generation, holding the start the
+`await_agent` carries, which is the event's own `AgentStart` (`handedStart`), not a payload of the step's; no other
+held start is invented, and every other task's stays; `Owed` is the input's with
+exactly the tasks owed at that place and role withdrawn, in order ("each task Owed still holds at that place and role
+is mooted as entry superseded"); and no other field changes (`AwaitFrame`). -/
 def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
@@ -36,38 +79,101 @@ def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : P
       (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = t.id → w.place = t.«at» →
         w.episode = 0 ∨ staleWait s w ≠ "") →
       ((stepFn s e).2.filter (·.kind == EffectOpen)).length = 1 ∧
-      ∃ g ∈ (stepFn s e).2, ∃ f ∈ (stepFn s e).2, g.kind = EffectAwaitAgent ∧ g.owe.task = t.id ∧
+      AwaitFrame s (stepFn s e).1 ∧
+      (stepFn s e).1.tasks = putTask s.tasks (taskIndex s.tasks t.id).1 { t with wait := WaitAgent } ∧
+      (stepFn s e).1.owed =
+        s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)) ∧
+      (∀ x ∈ s.agentWaiters, x.task ≠ t.id → x ∈ (stepFn s e).1.agentWaiters) ∧
+      ∃ g ∈ (stepFn s e).2, ∃ f ∈ (stepFn s e).2, ∃ w ∈ (stepFn s e).1.agentWaiters,
+        g.kind = EffectAwaitAgent ∧ g.owe.task = t.id ∧
         g.owe.place = t.«at» ∧ g.owe.role = e.agentStart.role ∧ g.owe.claim = e.agentStart.claim ∧
-        g.owe.phase = e.agentStart.phase ∧ f.kind = EffectOpen ∧ f.open.kind = "start" ∧ f.open.episode = g.id ∧
-        f.open.owner = s.owner ∧ f.open.workLimit = Core.StartBound
+        g.owe.phase = e.agentStart.phase ∧ g.owe = handedStart e.agentStart ∧ f.kind = EffectOpen ∧ f.open.kind = "start" ∧ f.open.episode = g.id ∧
+        f.open.owner = s.owner ∧ f.open.workLimit = Core.StartBound ∧
+        w.task = t.id ∧ w.place = t.«at» ∧ w.generation = s.generation ∧ w.role = e.agentStart.role ∧
+        w.claim = e.agentStart.claim ∧ w.episode = g.id ∧ w.start = g.owe ∧ w.start = handedStart e.agentStart ∧
+        w.since = g.agentWait.since ∧
+        (∀ x ∈ (stepFn s e).1.agentWaiters, x = w ∨ x ∈ s.agentWaiters)
 
-/-- A busy agent's wait, after effects that open nothing, opens exactly one obligation: the start obligation of its
-`await_agent`, which holds the start. -/
-theorem waitAgent_holds (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) {R P C O}
-    (hR : step.role = R) (hC : start.claim = C) (hP : step.phase = P) (hO : q.s.owner = O)
-    (hq : ∀ x ∈ q.effects, x.kind = EffectMoot) :
+/-- The queue's order of held starts (since, task, episode) is equal only where the tasks are. -/
+theorem waiterOrder_task {x y : AgentWaiter}
+    (h : ((compare x.since y.since).then <| (compare x.task y.task).then (compare x.episode y.episode)) = .eq) :
+    x.task = y.task := by
+  simp only [Ordering.then_eq_eq] at h
+  exact Std.LawfulEqOrd.eq_of_compare h.2.1
+
+/-- A busy agent's wait, after effects that open nothing: it opens exactly one obligation, the start obligation of its
+`await_agent`, and leaves the task's held start in `AgentWaiters`, the task standing with its wait "agent", and no
+other field of the state changed. -/
+theorem waitAgent_holds (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) {R P C O G}
+    (hR : step.role = R) (hC : start.claim = C) (hP : step.phase = P) (hO : q.s.owner = O) (hG : q.s.generation = G)
+    (hT : t.id = start.task) (hA : t.«at» = start.place) (hRs : step.role = start.role)
+    (hPs : step.phase = start.phase) (hq : ∀ x ∈ q.effects, x.kind = EffectMoot) :
     ((waitAgent q t step start since).effects.filter (·.kind == EffectOpen)).length = 1 ∧
+    AwaitFrame q.s (waitAgent q t step start since).s ∧
+    (waitAgent q t step start since).s.tasks =
+      putTask q.s.tasks (taskIndex q.s.tasks t.id).1 { t with wait := WaitAgent } ∧
+    (waitAgent q t step start since).s.owed = q.s.owed ∧
+    (∀ x ∈ q.s.agentWaiters, x.task ≠ t.id → x ∈ (waitAgent q t step start since).s.agentWaiters) ∧
     ∃ g ∈ (waitAgent q t step start since).effects, ∃ f ∈ (waitAgent q t step start since).effects,
+      ∃ w ∈ (waitAgent q t step start since).s.agentWaiters,
       g.kind = EffectAwaitAgent ∧ g.owe.task = t.id ∧ g.owe.place = t.«at» ∧ g.owe.role = R ∧ g.owe.claim = C ∧
-      g.owe.phase = P ∧ f.kind = EffectOpen ∧ f.open.kind = "start" ∧ f.open.episode = g.id ∧ f.open.owner = O ∧
-      f.open.workLimit = Core.StartBound := by
+      g.owe.phase = P ∧ g.owe = handedStart start ∧ f.kind = EffectOpen ∧ f.open.kind = "start" ∧
+      f.open.episode = g.id ∧ f.open.owner = O ∧ f.open.workLimit = Core.StartBound ∧
+      w.task = t.id ∧ w.place = t.«at» ∧ w.generation = G ∧ w.role = R ∧ w.claim = C ∧ w.episode = g.id ∧
+      w.start = g.owe ∧ w.start = handedStart start ∧ w.since = g.agentWait.since ∧
+      (∀ x ∈ (waitAgent q t step start since).s.agentWaiters, x = w ∨ x ∈ q.s.agentWaiters) := by
   have hsm := startMoots_mootAgentTask q t.id Core.EntrySuperseded
-  generalize hmid : mootAgentTask q t.id Core.EntrySuperseded = mid at hsm
+  have hfr := AwaitFrame.mootAgentTask q t.id Core.EntrySuperseded
+  have hspec := mootAgentTask_spec q t.id Core.EntrySuperseded
+  generalize hmid : mootAgentTask q t.id Core.EntrySuperseded = mid at hsm hfr hspec
   obtain ⟨l, hl, hlk⟩ := hsm.effects
+  have hmt : mid.s.tasks = q.s.tasks := hsm.tasks
+  have hmo : mid.s.owed = q.s.owed := hsm.owed
+  have hmg : mid.s.generation = q.s.generation := hsm.generation
+  have hmw : mid.s.agentWaiters = q.s.agentWaiters.filter (·.task != t.id) := by rw [hspec]
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
-  rw [hl]
-  refine ⟨?_, _, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), _,
-    List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl, hR, hC, hP, rfl, rfl, rfl,
-    hsm.owner.trans hO, rfl⟩
-  have h0 : (q.effects ++ l).filter (·.kind == EffectOpen) = [] := by
-    rw [List.filter_eq_nil_iff]
+  refine ⟨?opens, ?frame, ?tasks, ?owed, ?others, _,
+    List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), _,
+    List.mem_append_right _ (List.mem_singleton_self _), _, mem_put_self _ _ _, rfl, rfl, rfl, hR, hC, hP, ?owe,
+    rfl, rfl, rfl, hsm.owner.trans hO, rfl, rfl, rfl, hmg.trans hG, hR, hC, rfl, rfl, ?owe2, rfl, ?mem⟩
+  case opens =>
+    have h0 : (q.effects ++ l).filter (·.kind == EffectOpen) = [] := by
+      rw [List.filter_eq_nil_iff]
+      intro x hx
+      rcases List.mem_append.mp hx with hx | hx
+      · rw [hq x hx]; decide
+      · rw [(hlk x hx).1]; decide
+    rw [hl, List.filter_append, List.filter_append, h0]
+    simp [EffectAwaitAgent, EffectOpen]
+  case frame =>
+    refine hfr.trans ?_
+    unfold AwaitFrame
+    cases mid.s
+    rfl
+  case tasks =>
+    rw [hmt]
+  case owed =>
+    exact hmo
+  case owe =>
+    unfold handedStart
+    rw [hT, hA, hRs, hPs]
+  case owe2 =>
+    unfold handedStart
+    rw [hT, hA, hRs, hPs]
+  case others =>
+    intro x hx hne
+    refine mem_put_of_mem (show x ∈ mid.s.agentWaiters by
+        rw [hmw]; exact List.mem_filter.mpr ⟨hx, by simpa using hne⟩) ?_
+    intro hcmp
+    exact hne (waiterOrder_task hcmp)
+  case mem =>
     intro x hx
-    rcases List.mem_append.mp hx with hx | hx
-    · rw [hq x hx]; decide
-    · rw [(hlk x hx).1]; decide
-  rw [List.filter_append, List.filter_append, h0]
-  simp [EffectAwaitAgent, EffectOpen]
+    rcases mem_put hx with hx | hx
+    · refine Or.inr ?_
+      rw [hmw] at hx
+      exact (List.mem_filter.mp hx).1
+    · exact Or.inl hx
 
 /-- A loop with an early return whose every pass from nothing hands on nothing returns nothing. -/
 theorem forIn_never_some {α β γ : Type} : ∀ (l : List α) (b0 : β) (f : α → Option γ × β → Id (ForInStep (Option γ × β))),
@@ -117,25 +223,56 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
     rw [hv]
     simp only [Bool.false_eq_true, ↓reduceIte]
     split <;> exact ⟨_, rfl⟩
-  · apply waitAgent_holds
-    · exact hrole
-    · rfl
-    · exact hphase
-    · exact (keeps_forgetRunningAgent _ _).owner.trans (by rw [mootOwed_eq])
-    · intro x hx
-      rw [(keeps_forgetRunningAgent _ _).effects, mootOwed_eq] at hx
-      simp only [List.nil_append] at hx
-      exact (mem_emitted_moot hx).1
+  · have hq := keeps_forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role) Core.EntrySuperseded) t.id
+    have hframe : AwaitFrame s (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)
+        Core.EntrySuperseded) t.id).s :=
+      (AwaitFrame.mootOwed { s, effects := [], «at» := e.«at» } _ _).trans (AwaitFrame.forgetRunningAgent _ _)
+    have htasks : (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)
+        Core.EntrySuperseded) t.id).s.tasks = s.tasks := by rw [hq.tasks, mootOwed_eq]
+    have hwaiters : (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)
+        Core.EntrySuperseded) t.id).s.agentWaiters = s.agentWaiters := by
+      unfold Workflow.forgetRunningAgent
+      repeat' split
+      all_goals rw [mootOwed_eq]
+    have howed : (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)
+        Core.EntrySuperseded) t.id).s.owed =
+        s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)) := by
+      unfold Workflow.forgetRunningAgent
+      repeat' split
+      all_goals rw [mootOwed_eq]
+    obtain ⟨hopens, hfr, htk, hod, hoth, g, hg, f, hf, w, hw, h1, h2, h3, h4, h5, h6, h6b, h7, h8, h9, h10, h11, h12,
+      h13, h14, h15, h16, h17, h18, h18b, h19, hmem⟩ :=
+      waitAgent_holds (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role) Core.EntrySuperseded) t.id)
+        t (stepAt t t.«at»).1 e.agentStart _ hrole rfl hphase
+        (by rw [hq.owner, mootOwed_eq]) (by rw [hq.generation, mootOwed_eq]) hid hat hrole hphase
+        (fun x hx => by
+          rw [hq.effects, mootOwed_eq] at hx
+          simp only [List.nil_append] at hx
+          exact (mem_emitted_moot hx).1)
+    refine ⟨hopens, hframe.trans hfr, by rw [htk, htasks, hrun], by rw [hod, howed], fun x hx hne => ?_, g, hg, f, hf,
+      w, hw, h1, h2, h3, h4, h5, h6, h6b, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h18b, h19,
+      fun x hx => ?_⟩
+    · exact hoth x (by rw [hwaiters]; exact hx) hne
+    · exact (hmem x hx).imp id fun h => by rw [← hwaiters]; exact h
 
 /-- C5 at a `Delivered` (`doc.go:372-373`, and "close", `doc.go:308-310`): where an owed task holds the delivered
-`Effect`, the step closes, as delivered, that task's step obligation (its subject, its episode the `Effect`) and drops
-it from `Owed`; where none holds it, the step changes nothing. -/
+`Effect`, the step closes, as delivered, that task's step obligation (its subject, its episode the `Effect`); where
+none holds it, the step changes nothing. `Owed` is the input's with exactly the tasks of that `Effect` dropped, in
+order, and no other field of the state changes but the effect counter, so a `Delivered` of one obligation discards
+no other. -/
 def DeliveredCloses (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventDelivered →
+    (stepFn s e).1.owed = s.owed.filter (·.effect != e.effect) ∧
+    (stepFn s e).1 = { s with owed := (stepFn s e).1.owed, lastEffect := (stepFn s e).1.lastEffect } ∧
     (∀ o ∈ s.owed, o.effect = e.effect →
-      (∃ f ∈ (stepFn s e).2, f.kind = EffectClose ∧ f.close.kind = ObligationStep ∧ f.close.episode = o.effect ∧
+      ∃ f ∈ (stepFn s e).2, f.kind = EffectClose ∧ f.close.kind = ObligationStep ∧ f.close.episode = o.effect ∧
         f.close.outcome = Core.Delivered ∧ f.close.subject = subjectOf s.issue o.task o.place o.role o.entry) ∧
-      ∀ o' ∈ (stepFn s e).1.owed, o'.effect ≠ e.effect) ∧
     ((∀ o ∈ s.owed, o.effect ≠ e.effect) → stepFn s e = (s, []))
 
 theorem step_delivered_eq {s : State} {e : Event} (he : e.kind = EventDelivered) :
@@ -147,14 +284,14 @@ theorem delivered_closes : DeliveredCloses step := by
   intro s e he
   rw [step_delivered_eq he, closeOwed_eq]
   dsimp only
-  refine ⟨fun o ho hoe => ⟨?_, fun o' ho' => ?_⟩, fun hno => ?_⟩
+  refine ⟨rfl, ?_, fun o ho hoe => ?_, fun hno => ?_⟩
+  · cases s
+    rfl
   · have hm : o ∈ s.owed.filter (fun o => o.effect == e.effect) := List.mem_filter.mpr ⟨ho, by simp [hoe]⟩
     obtain ⟨f, hf, hfe⟩ := emitted_mem (mk := closeOf s.issue Core.Delivered) (last := s.lastEffect) hm
     refine ⟨f, by simpa using hf, ?_⟩
     rw [hfe]
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · have := (List.mem_filter.mp ho').2
-    simpa using this
   · have hf : s.owed.filter (fun o => o.effect == e.effect) = [] :=
       List.filter_eq_nil_iff.mpr fun o ho => by simp [hno o ho]
     have hf' : s.owed.filter (fun o => !(o.effect == e.effect)) = s.owed :=

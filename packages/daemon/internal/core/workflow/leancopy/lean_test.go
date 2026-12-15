@@ -300,6 +300,16 @@ func TestLean_Faults_SilentAnswers_unchanged(t *testing.T) {
 	silentAnswers.Check(t, "Workflow.Faults.SilentAnswers.unchanged")
 }
 
+var awaitDropsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitDropsOwed",
+	"Workflow.Faults.AwaitDropsOwed.refutes", "Workflow.Faults.AwaitDropsOwed.unchanged")
+
+func TestLean_Faults_AwaitDropsOwed_refutes(t *testing.T) {
+	awaitDropsOwed.Check(t, "Workflow.Faults.AwaitDropsOwed.refutes")
+}
+func TestLean_Faults_AwaitDropsOwed_unchanged(t *testing.T) {
+	awaitDropsOwed.Check(t, "Workflow.Faults.AwaitDropsOwed.unchanged")
+}
+
 var workStandsGap = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.WorkStandsGap",
 	"Workflow.Witnesses.WorkStandsGap.old_guard_settles_uncompleted")
 

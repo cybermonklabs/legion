@@ -34,7 +34,7 @@ obligation_kept": a Close of a notice, which has no work outcome, ends it. -/
 theorem close_breaks_obligation_kept : ¬ Kept closeFault := by
   rintro ⟨-, -, -, hrefused, -⟩
   have := (hrefused defaultLimits (stateAt closeFault defaultLimits [noticeOpen] 1) noticeClose rfl
-    (by decide) (by decide)).1
+    (by decide)).1
   revert this
   decide
 

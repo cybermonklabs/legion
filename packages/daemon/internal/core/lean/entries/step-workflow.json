@@ -29,7 +29,9 @@
       "Cores.Acceptance.Workflow.StillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StuckForgesApproval",
       "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
-      "Cores.Acceptance.Workflow.Transport"
+      "Cores.Acceptance.Workflow.Transport",
+      "Cores.Acceptance.Workflow.AwaitStateUnheld",
+      "Cores.Acceptance.Workflow.AwaitPayloadForged"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -1515,6 +1517,16 @@
       "valid_test": "TestLean_Faults_SilentAnswers_unchanged"
     },
     {
+      "id": "c5-await-drops-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AwaitDropsOwed",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.AwaitDropsOwed.refutes",
+      "test": "TestLean_Faults_AwaitDropsOwed_refutes",
+      "valid": "Workflow.Faults.AwaitDropsOwed.unchanged",
+      "valid_test": "TestLean_Faults_AwaitDropsOwed_unchanged"
+    },
+    {
       "id": "c5-silent-delivered",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.SilentAnswers",
@@ -2115,6 +2127,26 @@
       "test": "TestLean_Acc_EntryForgetsHeldStart_refutes",
       "valid": "AccWf.EntryForgetsHeldStart.case_facts",
       "valid_test": "TestLean_Acc_EntryForgetsHeldStart_case_facts"
+    },
+    {
+      "id": "acc-await-state-unheld",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitStateUnheld",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "AccWf.AwaitStateUnheld.refutes",
+      "test": "TestLean_Acc_AwaitStateUnheld_refutes",
+      "valid": "AccWf.AwaitStateUnheld.control",
+      "valid_test": "TestLean_Acc_AwaitStateUnheld_control"
+    },
+    {
+      "id": "acc-await-payload-forged",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitPayloadForged",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "AccWf.AwaitPayloadForged.refutes",
+      "test": "TestLean_Acc_AwaitPayloadForged_refutes",
+      "valid": "AccWf.AwaitPayloadForged.control",
+      "valid_test": "TestLean_Acc_AwaitPayloadForged_control"
     },
     {
       "id": "acc-identity-and-controls-id-report",

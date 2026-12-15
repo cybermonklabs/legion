@@ -712,24 +712,21 @@ theorem untaken_keeps (l : Limits) (t : Table) (e : TableEvent) (h : ¬ TableTak
 theorem r7Outcome_opened {k : String} {o : Outcome} (h : R7Outcome k o) : OpenedKind k := by
   unfold R7Outcome at h
   unfold OpenedKind
-  rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> simp
+  rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> simp
 
 theorem r7Outcome_valid {k : String} {o : Outcome} (h : R7Outcome k o) : validOutcome k o = true :=
-  (validOutcome_iff_r7 k o (r7Outcome_opened h)).mpr h
+  (validOutcome_iff_r7 k o).mpr h
 
 theorem ruleEnd_permitted {x : Entry} {e : TableEvent} (h : RuleEnd x e) : PermittedEnd x e := by
   rcases h with ⟨hk, hc, ho⟩ | ⟨hk, hm, hw⟩
   · exact Or.inl ⟨hk, hc, r7Outcome_valid ho⟩
   · exact Or.inr ⟨hk, hm, (withdrawing_iff_leaf _).mpr hw⟩
 
-/-- The copy's permitted end is R7's, or a Close of a kind no core opens. -/
-theorem permitted_ruleEnd {x : Entry} {e : TableEvent} (h : PermittedEnd x e) :
-    RuleEnd x e ∨ (¬ OpenedKind x.id.kind ∧ e.kind = "close" ∧ closeID e.close = x.id) := by
+/-- The copy's permitted end is R7's. -/
+theorem permitted_ruleEnd {x : Entry} {e : TableEvent} (h : PermittedEnd x e) : RuleEnd x e := by
   rcases h with ⟨hk, hc, hv⟩ | ⟨hk, hm, hw⟩
-  · by_cases ho : OpenedKind x.id.kind
-    · exact Or.inl (Or.inl ⟨hk, hc, (validOutcome_iff_r7 _ _ ho).mp hv⟩)
-    · exact Or.inr ⟨ho, hk, hc⟩
-  · exact Or.inl (Or.inr ⟨hk, hm, (withdrawing_iff_leaf _).mp hw⟩)
+  · exact Or.inl ⟨hk, hc, (validOutcome_iff_r7 _ _).mp hv⟩
+  · exact Or.inr ⟨hk, hm, (withdrawing_iff_leaf _).mp hw⟩
 
 theorem obligation_kept : Kept stepTable := by
   refine ⟨?_, step_highestKept, ?_, ?_, ?_, fun l evs => (inv_run l evs Table.empty inv_empty).2,
@@ -745,11 +742,11 @@ theorem obligation_kept : Kept stepTable := by
       · rfl
       · exact absurd ((withdrawing_iff_leaf _).mp h) hw
     exact refuse_moot_step l t e hk hw'
-  · intro l t e hk ho hn
+  · intro l t e hk hn
     have hn' : validOutcome e.close.kind e.close.outcome = false := by
       cases h : validOutcome e.close.kind e.close.outcome
       · rfl
-      · exact absurd ((validOutcome_iff_r7 _ _ ho).mp h) hn
+      · exact absurd ((validOutcome_iff_r7 _ _).mp h) hn
     exact invalid_close_refused l t e hk hn'
   · intro l t e id he hnone
     have he' : (e.kind = "close" ∧ closeID e.close = id ∧
@@ -1738,7 +1735,7 @@ theorem effect_justified (l : Limits) (t : Table) (e : TableEvent) (a : TableEff
         ⟨rfl, ?_, hn, habove⟩))))))))
       rcases he with ⟨hk, hc, hv⟩ | ⟨hk, hm, hw⟩
       · have hkind : e.close.kind = id.kind := congrArg ID.kind hc
-        exact Or.inl ⟨hk, hc.symm, fun ho => (validOutcome_iff_r7 _ _ ho).mp (by rw [hkind]; exact hv)⟩
+        exact Or.inl ⟨hk, hc.symm, (validOutcome_iff_r7 _ _).mp (by rw [hkind]; exact hv)⟩
       · exact Or.inr ⟨hk, hm.symm, (withdrawing_iff_leaf _).mp hw⟩
   · obtain ⟨href, x, -, hx, -, -, hc⟩ := stepPoint_effect t e.at_ e.ref e.point a ha
     rcases hc with ⟨hak, hp, h1, h2⟩ | ⟨hak, hp, h1, h2⟩ | ⟨hak, hp, h1, h2, h3, h4⟩

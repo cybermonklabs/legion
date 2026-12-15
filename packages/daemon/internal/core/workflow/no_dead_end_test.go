@@ -217,15 +217,15 @@ func noDeadEndSequences() []sequence {
 					againAt1End(7, "coder", cCoder))}},
 		},
 		{
-			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts no round",
-			control: "every failed fix returns to itself",
+			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts a review round",
+			control: "every failed fix returns to itself; or the return to the step before the fix counts no round",
 			start:   refixing(),
 			steps: []step{{NewReport(200, fixerFails), with(refixing(), func(s *State) {
 				s.Applied = []Applied{{Key: "fixer-fail"}}
 				s.Rows = []Row{{Task: "b", Place: 1, Role: "coder", Claim: cCoder},
 					{Task: "b", Place: 2, Role: "fixer", Claim: cFixer, Commit: "h2", Verdict: VerdictFail, Summary: "fix fails", Completed: 200}}
 				s.MovedAt = 200
-				s.Tasks[0].At, s.Tasks[0].Pass = 1, 1
+				s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1, 1
 				s.Runs = []Run{{Task: "b", Place: 1, Role: "coder", Claim: cCoder, Entry: 1, Given: true},
 					{Task: "b", Place: 1, Role: "coder", Claim: cCoder, Entry: 2, MovedBack: true, Given: true},
 					{Task: "b", Place: 2, Role: "fixer", Claim: cFixer, Entry: 1, Given: true}}

@@ -32,7 +32,7 @@ theorem refutes_await : ¬ AwaitAgentHoldsStart silentAt := by
 theorem refutes_delivered : ¬ DeliveredCloses silentAt := by
   intro h
   obtain ⟨o, ho, hoe⟩ := delivered_closes_coverage
-  obtain ⟨f, hf, -⟩ := ((h (owing (at_ 2) (owedAt 2 Implementer "i")) deliveredNine rfl).1 o ho hoe).1
+  obtain ⟨f, hf, -⟩ := (h (owing (at_ 2) (owedAt 2 Implementer "i")) deliveredNine rfl).2.2.1 o ho hoe
   have hnil : (silentAt (owing (at_ 2) (owedAt 2 Implementer "i")) deliveredNine).2 = [] := by
     simp [silentAt, deliveredNine, NewDelivered]
   rw [hnil] at hf

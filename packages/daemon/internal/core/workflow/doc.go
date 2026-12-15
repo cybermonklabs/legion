@@ -575,9 +575,11 @@
 // To return: a failure of an attesting step of a task that implements nothing, where no return can
 // take its work back, records a defect instead (below). Where Attests, T implements nothing and its
 // step attests inputs, the work goes back to the inputs instead (below). Otherwise to place
-// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again, which counts a review round. A failed
-// fix, or a failed first step, with no step of the type implementation before it so runs again. T
+// ReturnTo, a return that does not count; else to the first step place before T's whose step
+// Implements, a return that counts a review round where T's own step Implements (a failed fix);
+// else, where no such step stands before it, to T's place itself: the step runs again, which
+// counts a review round. A failed fix, or a failed first step, with no step of the type
+// implementation before it so runs again. T
 // stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
 // return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
 // move on does. So every fail has a place to return to, and no task stops.

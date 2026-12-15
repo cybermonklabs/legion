@@ -57,8 +57,10 @@
       "Cores.Daemon.TableRules",
       "Cores.Daemon.TableWire",
       "Cores.Daemon.TableWitnesses",
+      "Cores.Daemon.WorkflowFrame",
       "Cores.Daemon.WorkflowProofs",
       "Cores.Daemon.WorkflowRun",
+      "Cores.Acceptance.Daemon.RouteStateForgotten",
       "Cores.Acceptance.Daemon.TableOutageForgotOnRestart",
       "Cores.Acceptance.Daemon.TableDoNothing"
     ],
@@ -267,11 +269,6 @@
       "test": "TestLean_workflowWithdrawal_leaf"
     },
     {
-      "name": "Daemon.save_has_no_opener",
-      "module": "Cores.Daemon.TableRules",
-      "test": "TestLean_save_has_no_opener"
-    },
-    {
       "name": "Daemon.deadline_met_int64",
       "module": "Cores.Daemon.TableProofs",
       "test": "TestLean_deadline_met_int64"
@@ -365,6 +362,26 @@
       "name": "AcceptDaemon.DoNothing.id_notice_discharge",
       "module": "Cores.Acceptance.Daemon.TableDoNothing",
       "test": "TestLean_Acc_TableDoNothing_id_notice_discharge"
+    },
+    {
+      "name": "Daemon.workflow_state_frame",
+      "module": "Cores.Daemon.WorkflowFrame",
+      "test": "TestLean_workflow_state_frame"
+    },
+    {
+      "name": "Daemon.issueIndex_found_iff",
+      "module": "Cores.Daemon.WorkflowFrame",
+      "test": "TestLean_issueIndex_found_iff"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.workflow_state_frame_other_issue_coverage",
+      "module": "Cores.Daemon.WorkflowFrame",
+      "test": "TestLean_workflow_state_frame_other_issue_coverage"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.workflow_state_frame_point_coverage",
+      "module": "Cores.Daemon.WorkflowFrame",
+      "test": "TestLean_workflow_state_frame_point_coverage"
     }
   ],
   "faults": [
@@ -919,6 +936,16 @@
       "test": "TestLean_Acc_TableOutageForgotOnRestart_forget_breaks_deadline_met",
       "valid": "Daemon.Faults.forgot_on_restart_valid",
       "valid_test": "TestLean_forgot_on_restart_valid"
+    },
+    {
+      "id": "acc-route-state-forgotten",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.RouteStateForgotten",
+      "refutes": "Daemon.workflow_state_frame",
+      "witness": "AcceptDaemon.RouteStateForgotten.forgetIssues_rejected",
+      "test": "TestLean_Acc_RouteStateForgotten_forgetIssues_rejected",
+      "valid": "AcceptDaemon.RouteStateForgotten.control",
+      "valid_test": "TestLean_Acc_RouteStateForgotten_control"
     }
   ]
 }

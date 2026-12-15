@@ -37,6 +37,8 @@ import Cores.Workflow.C5Settle
 import Cores.Workflow.Faults.ReleaseKeepsOwed
 import Cores.Workflow.C5Answers
 import Cores.Workflow.Faults.SilentAnswers
+import Cores.Workflow.Faults.AwaitDropsOwed
+import Cores.Workflow.Faults.DeliveredDiscards
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure
@@ -50,6 +52,9 @@ import Cores.Workflow.Faults.SettleGateFaults
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
+import Cores.Workflow.Rows.FailedFix
+import Cores.Workflow.Faults.FailedFixUncounted
+import Cores.Workflow.Faults.FailedFixCountsAll
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

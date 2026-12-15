@@ -369,9 +369,13 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
                        sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
   return (kept, "", "")
 
+/-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
+run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on
+2026-12-15 (18:57Z) over the place number alone, which let another task's reviewer row decide a report on T; the Go
+(`attest.go` `lateReviewReport`) follows this copy. -/
 def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool :=
-  s.attests && !implements t && entry.role == Reviewer && entry.place == t.«at» && entry.given && isStepPlace t t.«at» &&
-    t.wait == WaitAttestation && row.place == t.«at» && row.completed == 0 &&
+  s.attests && !implements t && entry.role == Reviewer && entry.task == t.id && entry.place == t.«at» && entry.given &&
+    isStepPlace t t.«at» && t.wait == WaitAttestation && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
     row.decision.state == DecisionChangesRequested && row.decision.head == r.commit && r.commit != ""
 
 def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) : Stepping := Id.run do
@@ -462,7 +466,7 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
   let mut st := st
   for id in tasksWaitingOn st.s.tasks input do
     let (t, _) := taskOf st.s.tasks id
-    if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskStopped || t.state == TaskPassed) then
+    if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskPassed) then
       continue
     let mut place := t.«at»
     if t.state == TaskPassed || t.wait == WaitAttestation then

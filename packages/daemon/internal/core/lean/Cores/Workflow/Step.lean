@@ -74,7 +74,6 @@ def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run d
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok then return Core.TaskWithdrawn
   let t := s.tasks.getD ti default
-  if t.state == TaskStopped then return Core.TaskStopped
   if t.wait != WaitAgent || t.«at» != w.place then return Core.EntrySuperseded
   if t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
       t.state != TaskHeld then return Core.EntrySuperseded
@@ -236,31 +235,15 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
-def stopLost (st : Stepping) (ti : Nat) (lost : Int64) (worked : StepRecord) : Stepping := Id.run do
-  let t := st.s.tasks.getD ti default
-  let step := (stepAt t lost).1
-  let st := forgetRunningAgent st t.id
-  let mut st := { st with s.tasks := putTask st.s.tasks ti { t with state := TaskStopped, stoppedReason := step.lost } }
-  st := mootAgentTask st t.id Core.TaskStopped
-  st := mootOwed st (fun o => o.task == t.id) Core.TaskStopped
-  let (stop, st') := emit st { (default : Effect) with
-    kind := EffectStop
-    notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
-      role := step.role, phase := (stepAt t t.«at»).1.phase, why := lostStopWords t.id st.s.issue step.lost } }
-  st := st'
-  st := (emit st { (default : Effect) with
-    kind := EffectOpen
-    «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
-                owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
-  return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-
+/-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
+another result (failed, for a failure no return can take back, `defectOf`). -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
   if held then
     if !waited then
-      return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+      return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -270,12 +253,10 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := tellEnded st ended
   else
-    if (stepAt t (t.«at» + 1)).1.lost != "" then
-      return stopLost st ti (t.«at» + 1) { worked with result := ResultPassed }
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := enter st t false carried "" ended
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
@@ -333,8 +314,47 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
       st := (emit st e).2
   return (true, st)
 
+/-- Go's `failedFix`: the step `t` stands at is of the type implementation, so a failure there is a
+failed fix. -/
+def failedFix (t : Task) : Bool :=
+  (stepAt t t.«at»).1.implements
+
+/-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to, and whether that return
+counts a round: `returnTo` where the report names a step, not counted; else the first step before it
+of the type implementation (`returnTarget`), counted where `t`'s own step is of that type (a failed
+fix, design row 5 of INFRA-3570); else the step itself, which runs again, counted. -/
+def returnPlace (t : Task) (returnTo : Int64) : Int64 × Bool :=
+  if returnTo > 0 then (returnTo, false)
+  else
+    let target := returnTarget t
+    if target != 0 then (target, failedFix t) else (t.«at», true)
+
+/-- Go's `defectOf`: the defect a failure of `t`'s step records where no return can take its work
+back, and whether it is one: `t` implements nothing, its step attests, and either its run attests no
+input and the report names no step, or each input the failure failed is done. -/
+def defectOf (s : State) (t : Task) (returnTo : Int64) : String × Bool := Id.run do
+  let (step, ok) := stepAt t t.«at»
+  if implements t || !ok || !step.attests then
+    return ("", false)
+  let summary := (rowAt s.rows t.id t.«at» step.role).summary
+  if (attestedInputs s t t.«at»).length == 0 then
+    return (noInputDefectWords s.issue t.id t.«at» step.role summary, returnTo == 0)
+  let (entry, _) := entryRun s.runs t.id t.«at» step.role
+  let failed := failedInputs s t t.«at» entry.entry
+  for id in failed do
+    let (input, found) := taskOf s.tasks id
+    if !found || !isDone input then
+      return ("", false)
+  return (doneInputsDefectWords s.issue t.id t.«at» step.role summary failed, failed.length > 0)
+
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
+  if isDefect then
+    let t := st.s.tasks.getD ti default
+    let st := (emit st { (default : Effect) with
+      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why } }).2
+    return moveOn st ti carried ended { worked with result := ResultFailed }
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried round
   if returned then
@@ -343,36 +363,15 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  t := { t with wait := "" }
-  let mut target := returnTo
+  let (target, counts) := returnPlace t returnTo
   if target == 0 then
-    target := returnTarget t
-  let worked := { worked with result := ResultFailed, returnedTo := target }
-  if target == 0 then
-    let why := unreturnedReason t.«at» (stepAt t t.«at»).1.role
-    t := { t with state := TaskStopped, stoppedReason := why }
-    st := forgetRunningAgent st t.id
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := mootAgentTask st t.id Core.TaskStopped
-    st := mootOwed st (fun o => o.task == t.id) Core.TaskStopped
-    let (stop, st') := emit st { (default : Effect) with
-      kind := EffectStop
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
-        why := stoppedSentence st.s.issue t.id why } }
-    st := st'
-    st := (emit st { (default : Effect) with
-      kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
-                  owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
-    st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
-  if (stepAt t target).1.lost != "" then
-    return stopLost st ti target worked
+  t := { t with wait := "" }
+  let worked := { worked with result := ResultFailed, returnedTo := target }
   let «from» := t.«at»
   t := { t with «at» := target, pass := t.pass + 1 }
   let mut tells : List Effect := []
-  if round then
+  if round || counts then
     let (counted, told) := countRound st.s t st.s.pullRequest «from»
     t := counted
     tells := told
@@ -549,18 +548,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
-  let mut late := false
-  if !current then
-    let left := leftItsPhase s t row entry r
-    late := !left && t.state == TaskStopped && stoodAt t == reported && stepOfRole t r.role == t.«at» &&
-      isStepPlace t t.«at» && ranUnreported row entry r.claim
-    if !left && !late then
-      return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if !current && !leftItsPhase s t row entry r then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if late then
-    return refuseSpent st r "TASK_STOPPED"
-      (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then

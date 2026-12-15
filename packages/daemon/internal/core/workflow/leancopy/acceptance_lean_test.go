@@ -504,3 +504,25 @@ func TestLean_Acc_StuckForgetsHeldStart_satisfies_c5(t *testing.T) {
 func TestLean_Acc_StuckForgetsHeldStart_held_start_lost(t *testing.T) {
 	accStuckForgetsHeldStart.Check(t, "AccWf.StuckForgetsHeldStart.held_start_lost")
 }
+
+var accAwaitStateUnheld = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitStateUnheld",
+	"AccWf.AwaitStateUnheld.refutes", "AccWf.AwaitStateUnheld.control")
+
+func TestLean_Acc_AwaitStateUnheld_refutes(t *testing.T) {
+	accAwaitStateUnheld.Check(t, "AccWf.AwaitStateUnheld.refutes")
+}
+
+func TestLean_Acc_AwaitStateUnheld_control(t *testing.T) {
+	accAwaitStateUnheld.Check(t, "AccWf.AwaitStateUnheld.control")
+}
+
+var accAwaitPayloadForged = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitPayloadForged",
+	"AccWf.AwaitPayloadForged.refutes", "AccWf.AwaitPayloadForged.control")
+
+func TestLean_Acc_AwaitPayloadForged_refutes(t *testing.T) {
+	accAwaitPayloadForged.Check(t, "AccWf.AwaitPayloadForged.refutes")
+}
+
+func TestLean_Acc_AwaitPayloadForged_control(t *testing.T) {
+	accAwaitPayloadForged.Check(t, "AccWf.AwaitPayloadForged.control")
+}

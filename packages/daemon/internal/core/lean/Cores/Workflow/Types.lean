@@ -40,7 +40,6 @@ abbrev TaskState := String
 
 def TaskRunning : TaskState := "running"
 def TaskPassed : TaskState := "passed"
-def TaskStopped : TaskState := "stopped"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
 def TaskHeld : TaskState := "held"
@@ -199,7 +198,6 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
-  lost : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -207,7 +205,6 @@ structure Task where
   line : List LineStep
   «at» : Int64
   state : TaskState
-  stoppedReason : String
   pass : Int64
   ownersRetro : Bool
   retroHeldTold : List String
@@ -551,7 +548,6 @@ abbrev EffectKind := String
 
 def EffectOweTask : EffectKind := "owe_task"
 def EffectOweEntry : EffectKind := "owe_entry"
-def EffectStop : EffectKind := "stop"
 def EffectNotice : EffectKind := "notice"
 def EffectRefuse : EffectKind := "refuse"
 def EffectOpen : EffectKind := "open"
@@ -565,6 +561,9 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
+/-- Go's `EffectRecordDefect` (`types.go`): the runner records `Defect` as a defect of the issue (R22),
+for the failure of a step of a task that implements nothing, where no return can take the work back. -/
+def EffectRecordDefect : EffectKind := "record_defect"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 
@@ -575,7 +574,6 @@ structure PullRequestKey where
 
 
 def NoticePhaseFinished : String := "phase-finished"
-def NoticeTaskStopped : String := "task-stopped"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
 def NoticePullRequestBlocked : String := "pr-blocked"
@@ -664,6 +662,14 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
+text. -/
+structure Defect where
+  task : String
+  place : Int64
+  why : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -682,9 +688,12 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  defect : Defect := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
+/-- Go's workflow core no longer has `ObligationNotice` (NoStop, `cc1283c4`); the daemon copy still names
+it, as `core/daemon/workflow.go:106` does, until LEGION's co-cutover merge of NoStop removes that use. -/
 def ObligationNotice : String := "notice"
 
 end Workflow

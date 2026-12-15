@@ -18,8 +18,8 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The run end -/
 
-/-- doc.go: a task stands in a step at `place` where it is running, or held for a cause other than its stop or its
-children, its Wait is "", and `place` is its At and a place of its line. -/
+/-- doc.go: a task stands in a step at `place` where it is running, or held for a cause other than its children, its
+Wait is "", and `place` is its At and a place of its line. -/
 def StandsAt (t : Task) (place : Int64) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ t.«at» = place ∧ (stepAt t place).2 = true
 

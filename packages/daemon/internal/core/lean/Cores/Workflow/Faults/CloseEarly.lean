@@ -76,18 +76,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
-  let mut late := false
-  if !current then
-    let left := leftItsPhase s t row entry r
-    late := !left && t.state == TaskStopped && stoodAt t == reported && stepOfRole t r.role == t.«at» &&
-      isStepPlace t t.«at» && ranUnreported row entry r.claim
-    if !left && !late then
-      return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if !current && !leftItsPhase s t row entry r then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if late then
-    return refuseSpent st r "TASK_STOPPED"
-      (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then

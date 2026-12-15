@@ -57,6 +57,7 @@ const (
 	KindAgentOccupant
 	KindAgentWaiter
 	KindAgentWaitIdentity
+	KindDefect
 )
 
 func EncodeState(s workflow.State) []byte {
@@ -846,13 +847,15 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutJoin(w, e.Join)
 	PutAgentWaitIdentity(w, e.AgentWait)
 	PutMessage(w, e.Message)
+	PutDefect(w, e.Defect)
 }
 
 func GetEffect(r *leancodec.Reader) workflow.Effect {
 	return workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
-		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r)}
+		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
+		Defect: GetDefect(r)}
 }
 
 func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
@@ -864,7 +867,8 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Read: MarkPullRequestKey(at+10, e.Read), Merge: MarkPullRequestKey(at+11, e.Merge),
 		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
-		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message)}
+		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
+		Defect: MarkDefect(at+18, e.Defect)}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
@@ -1001,6 +1005,21 @@ func GetMessage(r *leancodec.Reader) workflow.Message {
 func MarkMessage(at int64, m workflow.Message) workflow.Message {
 	return workflow.Message{To: leancodec.MarkString(at+1, m.To), Role: leancodec.MarkString(at+2, m.Role),
 		Body: leancodec.MarkString(at+3, m.Body)}
+}
+
+func PutDefect(w *leancodec.Writer, d workflow.Defect) {
+	w.String(d.Task)
+	w.Int64(d.Place)
+	w.String(d.Why)
+}
+
+func GetDefect(r *leancodec.Reader) workflow.Defect {
+	return workflow.Defect{Task: r.String(), Place: r.Int64(), Why: r.String()}
+}
+
+func MarkDefect(at int64, d workflow.Defect) workflow.Defect {
+	return workflow.Defect{Task: leancodec.MarkString(at+1, d.Task), Place: leancodec.MarkInt64(at+2, d.Place),
+		Why: leancodec.MarkString(at+3, d.Why)}
 }
 
 func PutOwe(w *leancodec.Writer, o workflow.Owe) {

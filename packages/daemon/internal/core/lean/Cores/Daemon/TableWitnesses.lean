@@ -20,9 +20,9 @@ open Core
 def architect : String := "LEG-1/architect"
 def task : ID := ⟨"step", "LEG-7", 3⟩
 def other : ID := ⟨"step", "LEG-7", 4⟩
-def wait : ID := ⟨"wait", "w1", 1⟩
+def held : ID := ⟨"start", "a1", 1⟩
 
-/-- The Open of `id`, a deliver obligation of the architect. -/
+/-- The Open of `id` under the deliver bound, owed by the architect. -/
 def deliver (id : ID) : Core.Open := ⟨id.kind, id.subject, id.episode, architect, DeliverBound, 0⟩
 
 /-- An event of the word of the runner's restart, which the table does not take
@@ -55,18 +55,18 @@ theorem everyPoint_reached :
     (stateAt stepTable defaultLimits everyPoint 6).highest = [⟨"step", "LEG-7", 3⟩] := by
   decide
 
-/-- A declared wait whose worker named its wake for 50000: its core closes it at its work point,
-so the owner check after that tells no one. -/
+/-- An entry whose Open names its own end, 50000 (`core.Open`'s `Until`), closed at its work point:
+the owner check after that tells no one. -/
 def wakeAtWorkPoint : List TableEvent :=
-  [openEvent 1000 ⟨wait.kind, wait.subject, wait.episode, architect, "", 50000⟩,
-   pointEvent 50000 wait pointWork, closeEvent 50000 ⟨"wait", "w1", 1, Core.Woken⟩,
-   ownerCheckEvent 50000 wait]
+  [openEvent 1000 ⟨held.kind, held.subject, held.episode, architect, "", 50000⟩,
+   pointEvent 50000 held pointWork, closeEvent 50000 ⟨"start", "a1", 1, Core.Started⟩,
+   ownerCheckEvent 50000 held]
 
 theorem wakeAtWorkPoint_tells_no_one :
     (List.range wakeAtWorkPoint.length).map
         (fun i => (effectsAt stepTable defaultLimits wakeAtWorkPoint i).map (·.kind)) =
       [["ask_point", "ask_point", "ask_point"], ["work_point"], [], []] ∧
-    (find? wait (stateAt stepTable defaultLimits wakeAtWorkPoint 1).entries).map (·.workPoint) =
+    (find? held (stateAt stepTable defaultLimits wakeAtWorkPoint 1).entries).map (·.workPoint) =
       some 50000 := by
   decide
 
@@ -153,24 +153,16 @@ theorem restartInItem_kept :
     (stateAt stepTable defaultLimits restartInItem 3).outage = 1 := by
   decide
 
-/-- One obligation of each kind a core opens, a notice among them, each opened at 1000; a wait
-names its wake at 50000. -/
+/-- One obligation of each kind a core opens, a notice among them, each opened at 1000. -/
 def eachKindOpens : List TableEvent :=
   [openEvent 1000 ⟨"step", "s1", 1, architect, DeliverBound, 0⟩,
    openEvent 1000 ⟨"step", "s2", 1, architect, DeliverBound, 0⟩,
    openEvent 1000 ⟨"start", "a1", 1, architect, StartBound, 0⟩,
-   openEvent 1000 ⟨"wait", "w1", 1, architect, "", 50000⟩,
-   openEvent 1000 ⟨"wait", "w2", 1, architect, "", 50000⟩,
-   openEvent 1000 ⟨"wait", "w3", 1, architect, "", 50000⟩,
-   openEvent 1000 ⟨"wait", "w4", 1, architect, "", 50000⟩,
-   openEvent 1000 ⟨"deliver", "d1", 1, architect, DeliverBound, 0⟩,
    openEvent 1000 ⟨"notice", "n1", 1, architect, NoticeBound, 0⟩]
 
 /-- A Close by each of R7's work outcomes of each opened kind (`R7Outcome`). -/
 def eachKindCloses : List Core.Close :=
-  [⟨"step", "s1", 1, "delivered"⟩, ⟨"step", "s2", 1, "advanced"⟩, ⟨"start", "a1", 1, "started"⟩,
-   ⟨"wait", "w1", 1, "woken"⟩, ⟨"wait", "w2", 1, "task"⟩, ⟨"wait", "w3", 1, "news"⟩,
-   ⟨"wait", "w4", 1, "new_wait"⟩, ⟨"deliver", "d1", 1, "started"⟩]
+  [⟨"step", "s1", 1, "delivered"⟩, ⟨"step", "s2", 1, "advanced"⟩, ⟨"start", "a1", 1, "started"⟩]
 
 /-- The opens, each Close at 2000, then a Close of the notice, which has no work outcome, and its
 withdrawal. -/
@@ -180,16 +172,16 @@ def eachKindEnds : List TableEvent :=
 
 theorem eachKind_closed :
     (∀ c ∈ eachKindCloses, OpenedKind c.kind ∧ R7Outcome c.kind c.outcome) ∧
-    (stateAt stepTable defaultLimits eachKindEnds 9).entries.length = 9 ∧
+    (stateAt stepTable defaultLimits eachKindEnds 4).entries.length = 4 ∧
     (List.range eachKindCloses.length).all (fun i =>
       (find? (closeID (eachKindCloses.getD i default))
-          (stateAt stepTable defaultLimits eachKindEnds (9 + i)).entries).isSome &&
+          (stateAt stepTable defaultLimits eachKindEnds (4 + i)).entries).isSome &&
         (find? (closeID (eachKindCloses.getD i default))
-          (stateAt stepTable defaultLimits eachKindEnds (10 + i)).entries).isNone &&
-        effectsAt stepTable defaultLimits eachKindEnds (9 + i) == []) = true ∧
-    (effectsAt stepTable defaultLimits eachKindEnds 17).map (·.kind) = ["refuse_close"] ∧
-    (stateAt stepTable defaultLimits eachKindEnds 18).entries.map (·.id) = [⟨"notice", "n1", 1⟩] ∧
-    (stateAt stepTable defaultLimits eachKindEnds 19).entries = [] := by
+          (stateAt stepTable defaultLimits eachKindEnds (5 + i)).entries).isNone &&
+        effectsAt stepTable defaultLimits eachKindEnds (4 + i) == []) = true ∧
+    (effectsAt stepTable defaultLimits eachKindEnds 7).map (·.kind) = ["refuse_close"] ∧
+    (stateAt stepTable defaultLimits eachKindEnds 8).entries.map (·.id) = [⟨"notice", "n1", 1⟩] ∧
+    (stateAt stepTable defaultLimits eachKindEnds 9).entries = [] := by
   decide
 
 /-- A deliver obligation whose worker-named `until` puts its points within r of the largest
