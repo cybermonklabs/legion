@@ -1663,6 +1663,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		listenerSessions: identifierListenerRegistrations{},
 		startupDur:       time.Since(t0),
 	}
+	registerR4WindowStack(t, stack)
 
 	stack.holdIdleDuties(t)
 	if opts.GitHub {

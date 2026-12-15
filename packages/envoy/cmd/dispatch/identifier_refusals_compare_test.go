@@ -6994,6 +6994,9 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		if len(cfg.CompatRules) > 0 {
 			ansCfg.CompatRules = append(slices.Clone(cfg.CompatRules), ansCfg.CompatRules...)
 		}
+		if cfg.Mode == compareWToB && ansCfg.Effects.InterestReads == "" {
+			ansCfg.Effects.InterestReads = identifierInterestReadsEntry(ansCfg.CompatRules)
+		}
 		if perms := answerPerms[name]; len(perms) > 0 {
 			ansCfg.R4Permissions = append(slices.Clone(ansCfg.R4Permissions), perms...)
 		}
@@ -7017,6 +7020,21 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
 		res.liftUnexamined(ansRes, "answer:"+name+":")
 	}
+}
+
+// identifierInterestReadsEntry is the compatibility list v1 entry among rules whose write answer B
+// builds by reading the listener's interests in each subject it stored the write's events on, as
+// identifierRefusalBuildWToBRules names it beside that entry's answer rule (WB-1, WB-3, WB-4), so
+// an R4 answer that takes the entry takes those reads out of B's listener log as a core answer
+// does; "" where rules hold none of them.
+func identifierInterestReadsEntry(rules []identifierCompatibilityRule) string {
+	for _, rule := range rules {
+		switch rule.ID {
+		case "WB-1", "WB-3", "WB-4":
+			return rule.ID
+		}
+	}
+	return ""
 }
 
 func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, tableCompat map[string][]scopedCompatRule, res *identifierComparisonResult) {
@@ -10236,6 +10254,11 @@ type identifierRequestEffectDelta struct {
 	// the head doc_updates row the image's doc_update_row names, as the snapshot that read the
 	// image read it (identifierEffectSnapshot.RenderStamps).
 	RenderStamps map[string]map[string]string
+	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
+	// its request makes at once, for a comparison whose own configuration names neither: an R4
+	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
+	// only where both sides' deltas carry the same (identifierDeltaEffectConfig).
+	EffectConfig *identifierEffectConfig `json:"-"`
 }
 
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
@@ -12299,6 +12322,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	if !identifierRequestEffectsObserved(left) || !identifierRequestEffectsObserved(right) {
 		return
 	}
+	cfg.Effects = identifierDeltaEffectConfig(cfg.Effects, left, right)
 	binder := cfg.IDBinder
 	if binder == nil {
 		binder = newIdentifierIDBinder()
@@ -12383,6 +12407,24 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 			})
 		}
 	}
+}
+
+// identifierDeltaEffectConfig is effects where it names a token key, a blob secret or calls made at
+// once, and otherwise the configuration left's and right's deltas carry
+// (identifierRequestEffectDelta.EffectConfig) where the two carry the same keys, secret and
+// concurrent calls: each side's calls then bind by what its own stack signs with, and only where the
+// two stacks sign alike.
+func identifierDeltaEffectConfig(effects identifierEffectConfig, left, right *identifierRequestEffectDelta) identifierEffectConfig {
+	if effects.TokenKeys != nil || effects.S3Secret != "" || effects.ConcurrentCalls != nil {
+		return effects
+	}
+	l, r := left.EffectConfig, right.EffectConfig
+	if l == nil || r == nil || l.S3Secret != r.S3Secret || !slices.Equal(l.ConcurrentCalls, r.ConcurrentCalls) ||
+		!maps.EqualFunc(l.TokenKeys, r.TokenKeys, func(a, b *rsa.PublicKey) bool { return a.Equal(b) }) {
+		return effects
+	}
+	effects.TokenKeys, effects.S3Secret, effects.ConcurrentCalls = l.TokenKeys, l.S3Secret, l.ConcurrentCalls
+	return effects
 }
 
 type identifierRawJSONBytes []byte

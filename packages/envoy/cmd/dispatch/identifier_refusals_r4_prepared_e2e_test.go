@@ -548,6 +548,9 @@ type r4PreparedStack struct {
 	harness *identifierRefusalsHarness
 	// releaseNoNATS ends the publication hold (r4HoldEffects) of a stack started without NATS.
 	releaseNoNATS func()
+	// gitHubStandIn is the case's GitHub stand-in, which the stack's GitHub front forwards to
+	// (r4StartGitHubFront); a peer fronts its peer's.
+	gitHubStandIn string
 }
 
 // r4PreparedHookProxy forwards each request to the listener unless its hook answers it. A hook
@@ -592,13 +595,14 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	if opts.Label != "" {
 		label = role.Name + "-" + opts.Label
 	}
-	stack := &r4PreparedStack{harness: h, noNATS: opts.NoNATS}
+	stack := &r4PreparedStack{harness: h, noNATS: opts.NoNATS, gitHubStandIn: opts.GitHubURL}
 	var (
 		databaseURL string
 		natsServer  *testnats.Server
 		natsURL     string
 		listener    *nativeListenerProcess
 		proxy       *identifierListenerProxy
+		brokerFront *identifierBrokerFront
 	)
 	if peer := opts.Peer; peer != nil {
 		stack.Store = peer.Store
@@ -607,6 +611,10 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		listener, proxy = peer.Listener, peer.Probes.ListenerProxy
 		stack.ListenerURL = peer.ListenerURL
 		stack.Hook = peer.Hook
+		brokerFront = peer.Probes.BrokerFront
+		if stack.gitHubStandIn == "" {
+			stack.gitHubStandIn = peer.gitHubStandIn
+		}
 	} else {
 		if opts.DatabaseURL != "" {
 			databaseURL = opts.DatabaseURL
@@ -624,7 +632,9 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 			stack.Hook = r4PreparedStartHookProxy(t, proxy.URL())
 			stack.ListenerURL = stack.Hook.server.URL
 		}
+		brokerFront = startIdentifierBrokerFront(t, h.Rig.broker)
 	}
+	probes := &identifierExternalProbes{ListenerProxy: proxy, Broker: h.Rig.broker, BrokerFront: brokerFront}
 
 	env := map[string]string{
 		"DISPATCH_IDENTITY":                         "cookie",
@@ -633,7 +643,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		"DISPATCH_SIGNIN_CLIENT_ID":                 h.Rig.clientID,
 		"DISPATCH_SIGNIN_CLIENT_SECRET":             h.Rig.clientSecret,
 		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
-		"DISPATCH_AGENT_SECRETS_URL":                h.Rig.broker.Server.URL,
+		"DISPATCH_AGENT_SECRETS_URL":                brokerFront.URL(),
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": h.Rig.brokerAccountFile,
 		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
 	}
@@ -644,8 +654,12 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		env["ENVOY_URL"] = stack.ListenerURL
 		env["ENVOY_ACCOUNT_TOKEN_FILE"] = h.Rig.listenerTokenFile
 	}
-	if opts.GitHubURL != "" {
-		maps.Copy(env, githubAppEnv(t, opts.GitHubURL))
+	if stack.gitHubStandIn != "" {
+		// Each stack's App signs with the rig's App key under one client ID, so a comparison
+		// verifies each side's App JWTs by one key (r4WindowTokenKeys).
+		app := githubAppEnv(t, r4StartGitHubFront(t, probes, stack.gitHubStandIn))
+		app["DISPATCH_APP_CLIENT_ID"], app["DISPATCH_APP_PEM_B64"] = idRefGitHubAppClientID, h.Rig.githubPEM
+		maps.Copy(env, app)
 	}
 	maps.Copy(env, opts.Env)
 	stack.env = env
@@ -658,7 +672,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		NATSServer:  natsServer,
 		NATSURL:     natsURL,
 		Listener:    listener,
-		Probes:      &identifierExternalProbes{ListenerProxy: proxy, Broker: h.Rig.broker},
+		Probes:      probes,
 	}
 	stack.launch(t)
 	pool, err := pgxpool.New(context.Background(), databaseURL)
@@ -667,6 +681,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	}
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
+	registerR4WindowStack(t, stack.identifierRoleStack)
 	// A stack without a listener of its own leaves its delivery attempts as they start, and one
 	// without NATS publishes nothing, until the case restarts it with NATS.
 	if listener == nil {
@@ -682,6 +697,11 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	}
 	t.Cleanup(nc.Close)
 	stack.Probes.NATSConn = nc
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("%s jetstream: %v", label, err)
+	}
+	stack.Probes.NATSJetStream = js
 	stack.Creds = stack.signInAndMintTokens(t)
 	stack.startupDur = time.Since(t0)
 	t.Logf("r4 stack %s ready in %s: commit=%s dispatch_exe_sha256=%s listener=%t",
@@ -710,6 +730,7 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
@@ -752,12 +773,13 @@ func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, meth
 }
 
 // windowedCall is call inside an R4 request window on the stack's database (identifierR4Window): the
-// answer, and every row the request changed, for the case to observe beside it (r4ObserveWindow).
+// answer, and every row the request changed and call it made the stack send, for the case to
+// observe beside it (r4ObserveWindow).
 func (s *r4PreparedStack) windowedCall(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierRequestEffectDelta) {
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+method)
 	answer := s.call(t, kind, method, path, body, extra)
-	return answer, window.end(t)
+	return answer, r4WindowRoute(window.end(t), method, path)
 }
 
 // windowedCallExchanged is callExchanged inside an R4 request window, as windowedCall is call.
@@ -765,7 +787,7 @@ func (s *r4PreparedStack) windowedCallExchanged(t *testing.T, kind identifierCre
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+method)
 	answer, exchange, clocks := s.callExchanged(t, kind, method, path, body, extra)
-	return answer, exchange, clocks, window.end(t)
+	return answer, exchange, clocks, r4WindowRoute(window.end(t), method, path)
 }
 
 // callExchanged is call with the witness of each mapped clock value its answer can carry and the
