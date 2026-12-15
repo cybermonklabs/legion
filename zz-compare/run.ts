@@ -788,16 +788,12 @@ interface Reading {
 }
 
 /** Plan v248: c-list-continue judges the textarea's text against the editor's own document, not
- *  against its stored Markdown. A failing comparison is judged again with that document in the
- *  stored Markdown's place where the two read otherwise: it is the textarea's (`textarea`) where
- *  that judgment still fails, whether the textarea reads otherwise than the document or both read
- *  alike and a byte rule, a refused move or a key only one box took fails it; and the writer's
- *  (`writer`) where the judgment passes, as the same or as a named difference, so only the stored
- *  Markdown reads otherwise, or where the writer refused the document. `difference` names what
- *  differs, from the textarea's side for `textarea` and the stored Markdown's for `writer` (with
- *  the class against the document where it is a named difference), by kind and not by position,
- *  so one cause groups its cases (`readingDifference`). `document` is the editor's own document
- *  as GFM reads it (`asGfm`). */
+ *  against its stored Markdown, so a comparison still fails only once judged against that document
+ *  (`judge`). Each that does is the textarea's (`textarea`), whether its text reads otherwise than
+ *  the document or both read alike and a byte rule, a refused move or a key only one box took
+ *  fails it; or the writer's (`writer`) where the writer refused the document. `difference` names
+ *  what differs, by kind and not by position, so one cause groups its cases (`readingDifference`).
+ *  `document` is the editor's own document as GFM reads it (`asGfm`). */
 interface Split {
   readonly side: "textarea" | "writer";
   readonly difference: string;
