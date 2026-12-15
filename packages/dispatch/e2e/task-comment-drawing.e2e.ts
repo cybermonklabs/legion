@@ -147,20 +147,20 @@ test("task drawing/version-tree: a stored version drawn from its server tree hid
 });
 
 // SLOW(>=2s): four documents written and each stored version opened with the display trees taken
-// out of every answer, so the version view parses its Markdown with the editor's setMarkdown.
-test("task drawing/version-browser-parse: a version drawn from its own Markdown by the editor's parse keeps the html atom and hides it", async ({
+// out of every answer, so the version view parses its Markdown with the editor's setMarkdown; then
+// two definition texts stored and each version opened for the same parse.
+test("task drawing/browser-parse: a version drawn from its own Markdown by the editor's parse keeps the html atom and hides it, and the editor's parse of a definition of [x] or [ ] after a task reads the box as the task's, with no link", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(180_000);
-  await versionBrowserParseRow(browser, testInfo);
-});
-
-// SLOW(>=2s): two versions stored and each opened for the editor's own parse of its Markdown.
-test("task drawing/definition-browser-parse: the editor's parse of a definition of [x] or [ ] after a task reads the box as the task's, with no link", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  await definitionBrowserParseRow(browser, testInfo);
+  test.setTimeout(300_000);
+  await test.step("forms: each version drawn from the editor's parse of its Markdown", async () => {
+    await versionBrowserParseRow(browser, testInfo);
+  });
+  await test.step("definitions: each definition text read by the editor's parse", async () => {
+    // Both parts seed the same project key; the definitions start from an empty database.
+    await resetDatabase();
+    await definitionBrowserParseRow(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): four documents written, each opened as its stored version and, its issue closed,
@@ -664,28 +664,25 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
 });
 
 // SLOW(>=2s): separate asks and contexts read a pending preview's exact source and completed
-// recovery, then a failed preview with the drawing engine's chunk refused and reloads spent.
-test("task drawing/source-fallbacks: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it", async ({
+// recovery, then a failed preview with the drawing engine's chunk refused and reloads spent; then
+// a two-comment document written and edited, the command line run three times, the versions
+// panel's diff drawn, and a search read in the palette.
+test("task drawing/source: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it; and the command line, the version diff and the raw search excerpt keep both comments of a two-comment source byte for byte", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   await test.step("pending fallback: exact source with its comment, then recovery", async () => {
     await pendingSourceRow(browser, testInfo);
   });
   await test.step("failed fallback: exact source with its comment when the module fails", async () => {
-    // Both parts seed the same project key; the failed fallback starts from an empty database.
+    // Each part seeds the same project key, so each after the first starts from an empty database.
     await resetDatabase();
     await failedSourceRow(browser, testInfo);
   });
-});
-
-// SLOW(>=2s): a two-comment document written and edited, the command line run three times, the
-// versions panel's diff drawn, and a search read in the palette.
-test("task drawing/source-bytes: the command line, the version diff and the raw search excerpt keep both comments of a two-comment source byte for byte", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(180_000);
-  await sourceBytesRow(browser, testInfo);
+  await test.step("source bytes: the command line, the version diff and the raw search excerpt", async () => {
+    await resetDatabase();
+    await sourceBytesRow(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): a target document, a citing document whose five blocks the test hook cuts, a
