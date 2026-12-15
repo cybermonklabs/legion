@@ -103,8 +103,9 @@ type State struct {
 	RunningAgentsKnown bool
 	RunningAgents      []AgentOccupant
 
-	OpenRuns  []OpenRun
-	TreeWaits bool
+	OpenRuns        []OpenRun
+	TreeWaits       bool
+	MergeCannotLand bool
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -285,6 +286,10 @@ const (
 	// that a re-admission carried a join wait for. It is the one settler of those decisions for the
 	// issue's own objects; what a settle decides of other issues of the tree stays the engine's.
 	EventSettle EventKind = "settle"
+	// EventSettleStart is the settle before a start of a step (the engine's settleStart): it ends
+	// the issue's own runs that are over, the run of the place starting again among them, and runs
+	// no other pass of a settle.
+	EventSettleStart EventKind = "settle_start"
 
 	EventAgentAvailable      EventKind = "agent_available"
 	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
@@ -305,6 +310,16 @@ type Event struct {
 	AgentGeneration int64
 	AgentWithdrawal core.Withdrawal
 	AgentStart      Owe
+
+	Starting StartPlace
+}
+
+// StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
+// in force: its Task and its Place, 0 for a place that line does not hold (the retro beside the
+// merge among them).
+type StartPlace struct {
+	Task  string
+	Place int64
 }
 
 // WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
@@ -373,6 +388,12 @@ func NewRestart(at core.Time) Event {
 // NewSettle runs the settle pass over the issue's loaded state after a legacy fact decided it.
 func NewSettle(at core.Time) Event {
 	return Event{Kind: EventSettle, At: at}
+}
+
+// NewSettleStart runs the settle before a start of task's step at place (the engine's settleStart):
+// it ends the issue's own runs that are over, the run of that place among them.
+func NewSettleStart(at core.Time, task string, place int64) Event {
+	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
 }
 
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.

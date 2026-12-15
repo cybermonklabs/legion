@@ -180,19 +180,27 @@
 //   - Of each run: BeforeWait, it started before ChildrenWaitedAt (step_starts.started_at before
 //     issues.children_waited_at), which the runner derives at each load and writes nowhere.
 //
-// What a settle reads beside these (Settle, below):
+// What a settle reads beside these (Settle and SettleStart, below):
 //
 //   - OpenRuns, by (Generation, Task, Place, Role, Entry): each run of the issue's own steps the
 //     record holds open, of any generation, opened by a start or by the boot for a run no start
 //     counted (record.Store.OpenRuns, OpenUncountedRuns): the Generation it is of, its Task, its
-//     Place on the line of its own generation's plan (0 where that line holds none, the retro
-//     beside the merge among them), its Role, Claim and Entry (0 where no start raised one), and
-//     RetroOpen, that it is its generation's retro and that retro of no phase, after the close or
-//     beside the merge, is open (record.RunRetro.Open). The runner may load it only for a Settle:
-//     Step reads it nowhere else.
+//     Place read on the line of the issue's plan in force whatever its generation, so it compares
+//     with a place starting again as the engine compares the record's places (0 where that line
+//     holds none, the retro beside the merge among them), its Role, Claim and Entry (0 where no
+//     start raised one), and RetroOpen, that it is its generation's retro and that retro of no
+//     phase, after the close or beside the merge, is open (record.RunRetro.Open). The runner may
+//     load it only for a Settle or a SettleStart: Step reads it nowhere else.
 //   - TreeWaits: the tree runs nothing yet for a cause other than its linger (record.TreeRunning
 //     false while Lingers is false): its lifecycle is not open under the workflow, or its root
 //     waits in the line for the promotion that opens it (record.QueuedRoot).
+//   - MergeCannotLand: the issue's merge, awaiting its landing in the tree its root lingers in, can
+//     no longer land there (the engine's mergeCanLand false): the linger has run out at the
+//     event's time (record.Lingering) or a fact closed it, the pull request of the task that merges
+//     is neither open nor merged while a link of its set holds the close (mergeToLand), and the
+//     close of the root's linger handed the issue over to no tree (record.Handover of the root's
+//     tree and generation). The runner may load it only for a Settle or a SettleStart, from the
+//     fact the settle follows, which alone knows whether it closed the linger.
 //
 // No field lives only in memory.
 //
@@ -218,6 +226,10 @@
 //   - Restart (NewRestart): the runner started again.
 //   - Settle (NewSettle): a fact of the engine decided the issue, and the runner asks the core to
 //     settle what that decision leaves of the issue's own runs, retro and joins.
+//   - SettleStart (NewSettleStart): a start of a step is about to begin at Starting, the Task and
+//     the Place on the line of the plan in force (0 for a place that line does not hold), and the
+//     runner asks the core to end the issue's own runs that are over before it (the engine's
+//     settleStart).
 //   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
 //     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
@@ -349,9 +361,11 @@
 // nothing). A Settle emits the attestation settle's effects first; then, for each run it ends, in
 // OpenRuns' order, the withdrawal of the task still owed for that run and the run's end_step; then
 // the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
-// still holds it; then each carried join. A report already applied with the same body has no
-// effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's
-// repeat its receipt says was taken (rule 3).
+// still holds it; then each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
+// order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
+// else. A report already applied with the same body has no effect: the runner answers it
+// HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's repeat its receipt says was taken
+// (rule 3).
 //
 // # Rules of Step
 //
@@ -658,15 +672,16 @@
 //
 //   - The attestations settle (To settle the attestations, above).
 //   - Each run of OpenRuns that is over ends, in OpenRuns' order. A run is over where it is of
-//     another generation than Generation, where its Task is no task of the state, or where that task
-//     stands in no step at its Place, and never where RetroOpen. A task stands in a step at At where
-//     it is running, or held for a cause other than its stop or its children, its Wait is "" and At
-//     is a place of its line. A run a move of the same step already ended (an end_step of its Task
-//     and Place) is not ended again. For every other run that is over, each task Owed still holds
-//     for it (its Task, Role and Entry, where Entry is above 0) is mooted as run end, then end_step
-//     names the run (its Task, Place, Role, Claim, Entry and Generation) with Result stopped. Every
-//     run that is over leaves OpenRuns. The engine's end of a run whose tree's root lingers reads
-//     that root, and stays the engine's.
+//     another generation than Generation, where its Task is no task of the state, where that task
+//     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
+//     step is the task's merge and MergeCannotLand is false; and never where RetroOpen. A task
+//     stands in a step at At where it is running, or held for a cause other than its stop or its
+//     children, its Wait is "" and At is a place of its line. A run a move of the same step already
+//     ended (an end_step of its Task and Place) is not ended again. For every other run that is
+//     over, each task Owed still holds for it (its Task, Role and Entry, where Entry is above 0) is
+//     mooted as run end, then end_step names the run (its Task, Place, Role, Claim, Entry and
+//     Generation) with Result stopped. Every run that is over leaves OpenRuns. The end of the runs
+//     of the tree's other members at its linger stays the engine's.
 //   - Where OutOfWorkflow, Lingers and TreeWaits are false, each task held_for_children at its
 //     retro, or at its merge on the line of the retro beside the merge, is released. Where one of
 //     the three holds on the acceptance still holds it, the first in their order, that hold is told
@@ -682,6 +697,11 @@
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above
 // the issue) stays the engine's.
+//
+// A SettleStart at time t ends, as a Settle's second pass does, each run of OpenRuns that is over,
+// where, before every other clause, a run of Starting's Task at Starting's Place, whatever its
+// Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
+// again). It runs no other pass of a Settle: no attestation settle, no release and no join.
 //
 // # The review round
 //

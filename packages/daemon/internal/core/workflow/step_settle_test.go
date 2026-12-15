@@ -37,9 +37,10 @@ func TestStepSettle(t *testing.T) {
 // it ends is one OpenRuns holds, each task an effect of it names is one of the issue's own, each
 // obligation it opens, closes or withdraws is the issue's, it adds no run to OpenRuns, and the facts
 // it reads of the other issues of the tree (the issues beneath, the resting roots, the open
-// children, the linked pull requests, the tree's linger and its wait) come out as they went in. The
-// end of another member's run at a linger, another issue's join and the release of a parent above
-// the issue stay the engine's. This walks every settle of every settle case, as the core answers it.
+// children, the linked pull requests, the tree's linger, its wait and whether its linger leaves the
+// issue's merge a way to land) come out as they went in. The end of another member's run at a
+// linger, another issue's join and the release of a parent above the issue stay the engine's. This
+// walks every settle, and every settle before a start, of every settle case, as the core answers it.
 func TestSettleTouchesOnlyTheLoadedIssuesOwnObjects(t *testing.T) {
 	t.Parallel()
 	settles := 0
@@ -47,7 +48,7 @@ func TestSettleTouchesOnlyTheLoadedIssuesOwnObjects(t *testing.T) {
 		s := c.start
 		for i, st := range c.steps {
 			next, effects := Step(s, st.event)
-			if st.event.Kind == EventSettle {
+			if st.event.Kind == EventSettle || st.event.Kind == EventSettleStart {
 				settles++
 				for _, fault := range ownObjectFaults(s, next, effects) {
 					t.Errorf("%s, event %d: %s", c.name, i+1, fault)
@@ -127,7 +128,7 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 		{"Issue", s.Issue, next.Issue}, {"Tree", s.Tree, next.Tree}, {"Generation", s.Generation, next.Generation},
 		{"Beneath", s.Beneath, next.Beneath}, {"Resting", s.Resting, next.Resting}, {"OpenChildren", s.OpenChildren, next.OpenChildren},
 		{"Linked", s.Linked, next.Linked}, {"Lingers", s.Lingers, next.Lingers}, {"TreeWaits", s.TreeWaits, next.TreeWaits},
-		{"Receipts", s.Receipts, next.Receipts},
+		{"Receipts", s.Receipts, next.Receipts}, {"MergeCannotLand", s.MergeCannotLand, next.MergeCannotLand},
 	} {
 		if !reflect.DeepEqual(f.was, f.next) {
 			faults = append(faults, "it changed "+f.name+", a fact of the tree's other issues")
@@ -251,6 +252,43 @@ func settleSequences() []sequence {
 		s.Lingers = true
 		s.Tasks = append(s.Tasks, carried.Tasks[0])
 	})
+
+	// twoStanding is task a at its review step and task b at its implementation step, each standing
+	// in an open run of its own.
+	bRun := OpenRun{Generation: 3, Task: "b", Place: 1, Role: Implementer, Claim: "LEG-7/impl-b", Entry: 2}
+	twoStanding := with(reviewing, func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskRunning})
+		s.OpenRuns = []OpenRun{reviewerStands, bRun}
+	})
+	// retroRestarts is task a at its review step with an open retro of no phase of an earlier
+	// generation at its retro's place, 5, and one of its own at no place of its line, 0.
+	earlierRetroAt5 := OpenRun{Generation: 2, Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 1, RetroOpen: true}
+	retroRestarts := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetroAt5, ownRetro} })
+	heldAndCarried := with(held, func(s *State) { s.Tasks = append(s.Tasks, carried.Tasks[0]) })
+
+	lingering := with(reviewing, func(s *State) {
+		s.Lingers = true
+		s.OpenRuns = []OpenRun{ownRetro, reviewerStands}
+	})
+	// merging is task a at its merge, place 6, standing in the merger's open run, its tree lingering.
+	mergerRun := openRun(3, 6, Merger, cMerger, 1)
+	merging := with(reviewing, func(s *State) {
+		s.Tasks[0].At = 6
+		s.Lingers = true
+		s.OpenRuns = []OpenRun{mergerRun}
+	})
+	mergeLost := with(merging, func(s *State) { s.MergeCannotLand = true })
+	notLingering := with(mergeLost, func(s *State) { s.Lingers = false })
+	// owedStands is the reviewer's task owed, its run open and its task standing in it.
+	owedStands := with(afterTesterPass(), func(s *State) { s.OpenRuns = []OpenRun{reviewerStands} })
+	owedLingering := with(owedStands, func(s *State) { s.Lingers = true })
+	owedEnded := func(start State) State {
+		return with(start, func(s *State) {
+			s.Owed, s.OpenRuns = nil, nil
+			s.LastEffect = 6
+		})
+	}
+	owedEndEffects := []Effect{mootStep(5, reviewerSubject, 1, core.RunEnd), stoppedEnd(6, reviewerStands)}
 
 	return []sequence{
 		{
@@ -434,16 +472,97 @@ func settleSequences() []sequence {
 			},
 		},
 		{
-			name: "a settle of a lingering tree's member ends only the run its own task left: the end of a standing run at the linger, " +
-				"and the joins of a lingering tree, stay the engine's",
-			control: "the run end reads the linger, ending the run the task stands in; or a lingering tree's carried join is made",
+			name: "a settle of a lingering tree's member ends its own runs, the run its task stands in among them, and makes no join: " +
+				"the other members' runs and joins stay the engine's",
+			control: "the run end reads no linger, keeping the run the task stands in; or a lingering tree's carried join is made",
 			start:   boundLingering,
 			steps: []step{
 				{NewSettle(300), with(boundLingering, func(s *State) {
-					s.OpenRuns = []OpenRun{reviewerStands}
-					s.LastEffect = 1
-				}), []Effect{stoppedEnd(1, testerLeft)}},
+					s.OpenRuns = nil
+					s.LastEffect = 2
+				}), []Effect{stoppedEnd(1, testerLeft), stoppedEnd(2, reviewerStands)}},
 			},
+		},
+		{
+			name: "a settle before a start ends the open run of the place starting again, though its task stands in it, and leaves " +
+				"the issue's other runs",
+			control: "the place starting again is never read, so the run its task stands in stays; or every run of the task ends",
+			start:   twoStanding,
+			steps: []step{{NewSettleStart(300, "a", 4), with(twoStanding, func(s *State) {
+				s.OpenRuns = []OpenRun{bRun}
+				s.LastEffect = 1
+			}), []Effect{stoppedEnd(1, reviewerStands)}}},
+		},
+		{
+			name:    "with no place starting again, or one no open run stands at, a settle ends no run its task stands in",
+			control: "a settle with no place starting again ends a standing run; or a place starting again ends a run at another place",
+			start:   twoStanding,
+			steps:   []step{unchanged(300, twoStanding), unchangedBy(NewSettleStart(310, "a", 3), twoStanding)},
+		},
+		{
+			name: "a place starting again ends its runs whatever their generation, and though their retro of no phase is open; " +
+				"a place the line does not hold starts again at place 0",
+			control: "the open retro of no phase is read before the place starting again, so its run stays; or the place starting " +
+				"again is read on the issue's generation alone",
+			start: retroRestarts,
+			steps: []step{
+				{NewSettleStart(300, "a", 5), with(retroRestarts, func(s *State) {
+					s.OpenRuns = []OpenRun{ownRetro}
+					s.LastEffect = 1
+				}), []Effect{stoppedEnd(1, earlierRetroAt5)}},
+				{NewSettleStart(310, "a", 0), with(retroRestarts, func(s *State) {
+					s.OpenRuns = nil
+					s.LastEffect = 2
+				}), []Effect{stoppedEnd(2, ownRetro)}},
+			},
+		},
+		{
+			name:    "a settle before a start runs the run end alone: it releases no held retro and makes no carried join",
+			control: "the settle before a start runs a settle's other passes",
+			start:   heldAndCarried,
+			steps:   []step{unchangedBy(NewSettleStart(300, "a", 5), heldAndCarried)},
+		},
+		{
+			name:    "while the issue's tree lingers, the issue's own run its task stands in ends, and an open retro of no phase stays",
+			control: "the linger is never read, so the standing run stays; or the linger is read before the open retro of no phase",
+			start:   lingering,
+			steps: []step{{NewSettle(300), with(lingering, func(s *State) {
+				s.OpenRuns = []OpenRun{ownRetro}
+				s.LastEffect = 1
+			}), []Effect{stoppedEnd(1, reviewerStands)}}},
+		},
+		{
+			name:    "while the tree lingers, the run of the issue's merge stays where that merge can still land",
+			control: "the linger ends a merge's run whether its merge can land or not",
+			start:   merging,
+			steps:   []step{unchanged(300, merging)},
+		},
+		{
+			name:    "while the tree lingers, the run of the issue's merge ends where that merge can no longer land",
+			control: "a merge that can no longer land keeps its run in a lingering tree",
+			start:   mergeLost,
+			steps: []step{{NewSettle(300), with(mergeLost, func(s *State) {
+				s.OpenRuns = nil
+				s.LastEffect = 1
+			}), []Effect{stoppedEnd(1, mergerRun)}}},
+		},
+		{
+			name:    "the linger clause ends nothing where the tree does not linger, a merge that cannot land among it",
+			control: "the run end reads MergeCannotLand without the linger",
+			start:   notLingering,
+			steps:   []step{unchanged(300, notLingering)},
+		},
+		{
+			name:    "the place starting again ends its run whose task is still owed, withdrawing that task as run end first",
+			control: "a run the place starting again ends keeps its owed task's obligation open",
+			start:   owedStands,
+			steps:   []step{{NewSettleStart(300, "a", 4), owedEnded(owedStands), owedEndEffects}},
+		},
+		{
+			name:    "the linger ends the issue's run whose task is still owed, withdrawing that task as run end first",
+			control: "a run the linger ends keeps its owed task's obligation open",
+			start:   owedLingering,
+			steps:   []step{{NewSettle(300), owedEnded(owedLingering), owedEndEffects}},
 		},
 	}
 }
