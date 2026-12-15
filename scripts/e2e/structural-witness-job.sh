@@ -110,9 +110,12 @@
 # Fixed here: one container of the image, /bin/bash running the in-Job script; no service account
 # token; uid, gid and fsGroup 1000, no privilege escalation, every capability dropped and the
 # RuntimeDefault seccomp profile; an 18Gi emptyDir at /work, inside 20Gi of ephemeral storage;
-# backoffLimit 0 with podReplacementPolicy Failed, since a whole new attempt would run the same rows
-# again and could turn a failure into a pass; ttlSecondsAfterFinished 86400; and a checkpoint of the
-# results every 300 seconds while the rows run.
+# a new pod only after the cluster stops one (a pod condition DisruptionTarget, such as a Spot
+# reclaim on --node-selector's Spot class), at most 3 times, with podReplacementPolicy Failed; the
+# Job fails at once when the check container exits nonzero, so a check that fails by itself never
+# runs again, while a stopped pod's rows, which reached no verdict, all run again in the new pod;
+# ttlSecondsAfterFinished 86400; and a checkpoint of the results every 300 seconds while the rows
+# run.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
@@ -849,7 +852,13 @@ structural_witness_render_manifest() {
         kind: "Job",
         metadata: {generateName: $generate_name, namespace: $namespace, labels: $all_labels, annotations: $annotations},
         spec: ({
-          backoffLimit: 0,
+          backoffLimit: 3,
+          podFailurePolicy: {
+            rules: [
+              {action: "Count", onPodConditions: [{type: "DisruptionTarget", status: "True"}]},
+              {action: "FailJob", onExitCodes: {containerName: "check", operator: "NotIn", values: [0]}}
+            ]
+          },
           podReplacementPolicy: "Failed",
           ttlSecondsAfterFinished: $ttl,
           activeDeadlineSeconds: $deadline,
