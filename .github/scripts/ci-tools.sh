@@ -273,9 +273,8 @@ ci_tools__damaged_archive=4
 
 # curl's CURLE_WRITE_ERROR: the exit it answers with where it could not write the file it was
 # given, which is the one cause of a fetch this file can prove. A runner with no room left is
-# the live shape of it — .github/workflows/ci.yaml samples disk space around the envoy-infra
-# live tests because runners fill up — and a fetch that meets it reads no second source, since
-# no other address serves a file this runner will not let it write.
+# the live shape of it, since runners fill up, and a fetch that meets it reads no second source,
+# since no other address serves a file this runner will not let it write.
 # ci_tools__curl_report below writes the one sentence for it and hands this number back, and
 # ci_tools_fetch, ci_tools__second_source and ci_tools_fetch_primary read it to refuse.
 ci_tools__write_error=23
@@ -596,7 +595,7 @@ ci_tools__tempfile() {
 # `--max-time`, and curl starts no attempt after it.
 # What it buys is the hang. Without it a host that accepts and sends nothing costs the whole
 # ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
-# which is about ten minutes for one row, while many jobs of .github/workflows/ci.yaml carry
+# which is about ten minutes for one row, while many CI jobs of this repository carry
 # `timeout-minutes: 10`.
 # Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
 # nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
@@ -604,8 +603,8 @@ ci_tools__tempfile() {
 # that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
 # 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
 # which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408 of
-# .github/workflows/ci.yaml the two kinds of step are apart by a factor of two: seven of the
+# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408, the
+# tool-fallback job of a run of ci.yaml then, the two kinds of step are apart by a factor of two: seven of the
 # eight negative controls each drive two ladders, because their primary meets the fault and
 # their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
 # installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
@@ -617,7 +616,7 @@ ci_tools__tempfile() {
 # The hang is the other shape. It costs 124 s with the bound, where the ladder without the
 # bound costs about ten minutes. So a row's primary costs about one minute before the second
 # source is read against a source that refuses at once, and about two minutes against a host
-# that hangs. Both are inside every ci.yaml budget.
+# that hangs. Both are inside every CI job's budget.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
@@ -892,7 +891,7 @@ ci_tools_blob_url() {
 # ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
 # the package, with <token> as its bearer and the answer's headers in the file <headers>. It is
 # the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and the one the
-# tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy with. The curl
+# tool-fallback job (.github/workflows/tool-fallback.yaml) reads each copy with. The curl
 # arguments, an `Accept` header for a manifest, carry no credential.
 # The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
 # process's command line, and it goes with the first request alone, which follows no redirect.

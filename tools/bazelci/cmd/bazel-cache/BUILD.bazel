@@ -18,6 +18,7 @@ go_test(
         # Captured invocation artifacts, native Bazel outputs and Playwright reports.
         "//tools:bazelci_testdata",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":bazel-cache_lib"],
     deps = [
         "//tools/bazelci/bep",

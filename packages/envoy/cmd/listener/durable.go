@@ -139,13 +139,13 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 }
 
 // listenerDurable reads the machine's durable (durableInfo: the current of its record in the fresh
-// naming mode). It returns a nil info when there is none, listenerDurableRefusal's error when the
-// listener's policy cannot use the one there is, and the lookup's error when NATS cannot say: in
-// the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since the read goes
-// through the client's JetStream context, which waits for nothing and names that refusal itself
-// (bus.Client.JS).
-func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(context.Background(), client, consumer)
+// naming mode), within ctx. It returns a nil info when there is none, listenerDurableRefusal's
+// error when the listener's policy cannot use the one there is, and the lookup's error when NATS
+// cannot say: in the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since
+// the read goes through the client's JetStream context, which waits for nothing and names that
+// refusal itself (bus.Client.JS), and ctx's error once ctx has ended.
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
+	info, err := durableInfo(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil, nil
 	}
@@ -176,18 +176,25 @@ func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, e
 //
 // Its requests through the client's JetStream context wait for no connection, so one made while
 // nats.go reconnects fails at once as bus.ErrReconnecting (bus.Client.JS), and the bind or the
-// rebuild that called it tries again.
-func startListenerSubscription(client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
+// rebuild that called it tries again. ctx bounds the requests it makes itself, the durable's
+// check, create and correction, and once ctx has ended it starts no bind: a start's bind passes
+// the listener's stop, so a signal ends them rather than their own 10 s. The bind's own lookup of
+// the durable takes no context (nats.go v1.55.0 js.go, subscribe), which is why
+// startListenerSubscriptionWithin stops waiting for an attempt at the stop.
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(context.Background(), client, consumer, subjects)
+		physical, err := ensureFreshDurable(ctx, client, consumer, subjects)
 		if err != nil {
 			return nil, err
 		}
 		consumer = physical
-	} else if err := ensureFixedDurable(client, consumer, subjects); err != nil {
+	} else if err := ensureFixedDurable(ctx, client, consumer, subjects); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return client.Subscribe(
@@ -198,12 +205,32 @@ func startListenerSubscription(client *bus.Client, consumer string, handler nats
 	)
 }
 
+// startListenerSubscriptionWithin waits for the bind only while ctx is live. Its own requests
+// take ctx, but nats.go's lookup inside Subscribe does not. A bind still in flight when ctx ends
+// is left to the client's drain; the buffered result lets the attempt finish without a receiver.
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+	attempt := make(chan error, 1)
+	go func() {
+		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		attempt <- err
+	}()
+	var err error
+	select {
+	case err = <-attempt:
+	case <-ctx.Done():
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
 // ensureFixedDurable is startListenerSubscription's create in the fixed naming mode: the durable
-// named consumer, created or its policy corrected in place (correctListenerDurable). Each write
-// first asks the client's marker gate (bus.Client.MarkerUnread), so a shut gate creates and
-// corrects nothing.
-func ensureFixedDurable(client *bus.Client, consumer string, subjects []string) error {
-	info, err := listenerDurable(client, consumer)
+// named consumer, created or its policy corrected in place (correctListenerDurable), each request
+// within ctx. Each write first asks the client's marker gate (bus.Client.MarkerUnread), so a shut
+// gate creates and corrects nothing.
+func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string) error {
+	info, err := listenerDurable(ctx, client, consumer)
 	switch {
 	case err != nil:
 		return err
@@ -224,10 +251,10 @@ func ensureFixedDurable(client *bus.Client, consumer string, subjects []string) 
 		if err := client.MarkerUnread(); err != nil {
 			return err
 		}
-		_, err := client.JS().AddConsumer(bus.Stream, &config)
+		_, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 		return err
 	}
-	return correctListenerDurable(client, info, subjects)
+	return correctListenerDurable(ctx, client, info, subjects)
 }
 
 // listenerDurableConfig is the configuration the listener creates its durable named name with, in
@@ -245,11 +272,11 @@ func listenerDurableConfig(client *bus.Client, name string, subjects []string) n
 
 // correctListenerDurable brings the durable info describes to the canonical policy on subjects, in
 // place, in the fixed naming mode (the fresh mode writes its create's whole configuration instead,
-// ensureFreshDurable): a setting NATS cannot change in place is refused (listenerDurableRefusal),
-// and any other drift is updated once the client's marker gate admits it (a client with no gate
-// always does). Only a field the policy writes can differ: the copy shares every other one, the
-// server-set metadata included.
-func correctListenerDurable(client *bus.Client, info *nats.ConsumerInfo, subjects []string) error {
+// ensureFreshDurable), its update within ctx: a setting NATS cannot change in place is refused
+// (listenerDurableRefusal), and any other drift is updated once the client's marker gate admits it
+// (a client with no gate always does). Only a field the policy writes can differ: the copy shares
+// every other one, the server-set metadata included.
+func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo, subjects []string) error {
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return err
 	}
@@ -261,7 +288,7 @@ func correctListenerDurable(client *bus.Client, info *nats.ConsumerInfo, subject
 	if err := client.MarkerUnread(); err != nil {
 		return err
 	}
-	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected)
+	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 	return err
 }
 
@@ -303,13 +330,16 @@ type durableBind struct {
 // (errListenerDurableRefused, returned as is), the connection's grant refuses a request of the
 // bind (bus.ErrPublishDenied, returned as is: the grant refuses it again however often it is
 // sent, so waiting out deadline would only delay the start's end), deadline passes
-// (errListenerDurableBindExhausted, wrapping the last failure), or ctx ends (ctx.Err()). It logs
-// the first failure and then one every durableBindLogEvery, and the bind itself. A failure the
-// selection bucket's sentinel causes in the fresh mode (sentinelRefusal: absent, another family,
-// malformed) is logged once more each time its reason changes, naming the bucket, the key and
-// the reason, and its end once the sentinel stops refusing. Its retry waits, its deadline and its
-// record of how long it waited (durableBind.waited) run on clk: the real clock in main.go, and a
-// clocktest.Fake a test moves past each wait rather than waiting it out.
+// (errListenerDurableBindExhausted, wrapping the last failure), or ctx ends (ctx.Err()). ctx's end
+// ends it at once, an attempt under way included: the attempt's own requests take ctx, and the
+// bind's lookup of the durable, which takes no context (startListenerSubscription), is left to the
+// bus, whose drain takes a bind still in flight (bus.Client.Drain); an attempt ctx ended is not
+// logged as a failure. It logs the first failure and then one every durableBindLogEvery, and the
+// bind itself. A failure the selection bucket's sentinel causes in the fresh mode (sentinelRefusal:
+// absent, another family, malformed) is logged once more each time its reason changes, naming the
+// bucket, the key and the reason, and its end once the sentinel stops refusing. Its retry waits,
+// its deadline and its record of how long it waited (durableBind.waited) run on clk: the real clock
+// in main.go, and a clocktest.Fake a test moves past each wait rather than waiting it out.
 func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
 	start := clk.Now()
 	var bind durableBind
@@ -345,8 +375,11 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 			return bind, err
 		}
 		bind.attempts++
-		_, err := startListenerSubscription(client, consumer, handler)
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
 		bind.waited = clk.Now().Sub(start)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return bind, ctxErr
+		}
 		if err == nil {
 			return bound(false)
 		}

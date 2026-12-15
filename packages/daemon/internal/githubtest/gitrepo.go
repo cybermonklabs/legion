@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -58,11 +59,23 @@ func (g *GitRepo) Dir() string {
 	return g.dir
 }
 
-// Commit adds a commit on branch that writes each of files (path to content) over its parent's
-// tree, and answers its id. The parent is branch's head, or the default branch's head where the
-// repository has no branch of that name, which the commit then makes.
+// Commit is TryCommit on the test's own goroutine, which fails the test where the commit cannot be
+// made.
 func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, message string) string {
 	t.Helper()
+	commit, err := g.TryCommit(branch, files, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return commit
+}
+
+// TryCommit adds a commit on branch that writes each of files (path to content) over its parent's
+// tree, and answers its id. The parent is branch's head, or the default branch's head where the
+// repository has no branch of that name, which the commit then makes. A test's own handler of the
+// fake calls it, not Commit: the handler runs on the server's goroutine, where testing's FailNow
+// must not run.
+func (g *GitRepo) TryCommit(branch string, files map[string]string, message string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	old, err := g.head(branch)
@@ -71,16 +84,21 @@ func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, m
 		parent, err = g.head(g.defaultBranch)
 	}
 	if err != nil {
-		t.Fatalf("read the head of %s: %v", branch, err)
+		return "", fmt.Errorf("read the head of %s: %w", branch, err)
 	}
 	// The tree is built in an index of the commit's own, since a bare repository has none.
-	index := append(g.env[:len(g.env):len(g.env)], "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"))
+	indexDir, err := os.MkdirTemp(filepath.Dir(g.dir), "index-")
+	if err != nil {
+		return "", fmt.Errorf("make the index of a commit on %s: %w", branch, err)
+	}
+	defer os.RemoveAll(indexDir)
+	index := append(g.env[:len(g.env):len(g.env)], "GIT_INDEX_FILE="+filepath.Join(indexDir, "index"))
 	read := []string{"read-tree", "--empty"}
 	if parent != "" {
 		read = []string{"read-tree", parent}
 	}
 	if _, err := g.gitWith(index, "", read...); err != nil {
-		t.Fatalf("read the parent's tree of a commit on %s: %v", branch, err)
+		return "", fmt.Errorf("read the parent's tree of a commit on %s: %w", branch, err)
 	}
 	for path, content := range files {
 		blob, err := g.gitWith(index, content, "hash-object", "-w", "--stdin")
@@ -88,12 +106,12 @@ func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, m
 			_, err = g.gitWith(index, "", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
 		}
 		if err != nil {
-			t.Fatalf("write %s for a commit on %s: %v", path, branch, err)
+			return "", fmt.Errorf("write %s for a commit on %s: %w", path, branch, err)
 		}
 	}
 	tree, err := g.gitWith(index, "", "write-tree")
 	if err != nil {
-		t.Fatalf("write the tree of a commit on %s: %v", branch, err)
+		return "", fmt.Errorf("write the tree of a commit on %s: %w", branch, err)
 	}
 	args := []string{"commit-tree", tree, "-m", message}
 	if parent != "" {
@@ -101,24 +119,34 @@ func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, m
 	}
 	commit, err := g.git(args...)
 	if err != nil {
-		t.Fatalf("make a commit on %s: %v", branch, err)
+		return "", fmt.Errorf("make a commit on %s: %w", branch, err)
 	}
 	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, orZero(old)); err != nil {
-		t.Fatalf("move %s to its new commit: %v", branch, err)
+		return "", fmt.Errorf("move %s to its new commit: %w", branch, err)
 	}
-	return commit
+	return commit, nil
 }
 
-// Head is branch's head commit, or "" where the repository has no such branch.
+// Head is TryHead on the test's own goroutine, which fails the test where the head cannot be read.
 func (g *GitRepo) Head(t *testing.T, branch string) string {
 	t.Helper()
+	head, err := g.TryHead(branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head
+}
+
+// TryHead is branch's head commit, or "" where the repository has no such branch. A test's own
+// handler of the fake calls it, not Head, as it calls TryCommit.
+func (g *GitRepo) TryHead(branch string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	head, err := g.head(branch)
 	if err != nil {
-		t.Fatalf("read the head of %s: %v", branch, err)
+		return "", fmt.Errorf("read the head of %s: %w", branch, err)
 	}
-	return head
+	return head, nil
 }
 
 // Handler answers r as GitHub's REST API answers it, where r is one of the calls the fake serves
@@ -128,10 +156,10 @@ func (g *GitRepo) Head(t *testing.T, branch string) string {
 //   - GET /repos/{owner}/{name}/git/ref/heads/{branch}: the branch's head, or 404.
 //   - POST /repos/{owner}/{name}/git/refs: the branch refs/heads/{branch} made at the commit it
 //     names (201), or 422 "Reference already exists" with the ref left where it was.
-//   - POST /repos/{owner}/{name}/merges: 201 with the sha of a merge commit on base whose parents
-//     are base's head and head's head, in that order; 204 with no body where base holds head
-//     already; 409 "Merge conflict" with base left where it was; 404 for a base or head the
-//     repository lacks.
+//   - POST /repos/{owner}/{name}/merges, whose head is a branch or a full commit id: 201 with the
+//     sha of a merge commit on base whose parents are base's head and the head's commit, in that
+//     order; 204 with no body where base holds that commit already; 409 "Merge conflict" with base
+//     left where it was; 404 for a base or head the repository lacks.
 //   - GET /repos/{owner}/{name}/compare/{base}...{head}, each a branch or a full commit id: the
 //     head's commits base lacks (ahead_by, total_commits) and base's commits the head lacks
 //     (behind_by), the status they make (ahead, behind, identical or diverged), the merge base and
@@ -325,7 +353,7 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 			g.refuse(w, http.StatusNotFound, "Base does not exist")
 			return
 		}
-		head, err := g.head(headName)
+		head, err := g.commitOf(headName)
 		if err != nil {
 			g.failed(w, "read the merge's head "+headName, err)
 			return

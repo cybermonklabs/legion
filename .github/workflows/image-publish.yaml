@@ -1,0 +1,102 @@
+name: Image Publish
+
+# Everything CI publishes into this repository's package, outside ci.yaml: no job of ci.yaml holds
+# `packages: write`, and ci.yaml's test jobs only build the images, as Bazel targets
+# (//:browser_image and //:pgvector_textsearch_image on x86-64, //:pgvector_textsearch_image_arm64
+# on arm64, //packages/daemon:worker_image on x86-64), with no push.
+#
+#   ci-images                  copies every row of .github/ci-images.yaml and every tool asset of
+#                              .github/ci-tools.yaml that the package does not hold yet
+#                              (.github/scripts/mirror-ci-images.sh, .github/scripts/mirror-ci-tools.sh).
+#   browser-image,             build and push the browser image (linux/amd64) and the
+#   pgvector-textsearch-image  pgvector-textsearch image (an index of linux/amd64 and linux/arm64)
+#                              through .github/workflows/ci-image-build.yaml, which pushes only
+#                              where the image the row pins was built from another recipe than
+#                              this tree's: its prepare job compares the published image's recipe
+#                              label with the tree's recipe hash, the gate
+#                              .github/scripts/check-image-trigger-paths.sh pins, and its build job
+#                              reads the computed input that script lists beside it. Each run
+#                              prints the digest it pushed; the change that pins it in
+#                              .github/ci-images.yaml is a pull request of its own, since this
+#                              repository has no workflow that opens one.
+#
+# The worker image is not here: .github/workflows/release.yaml publishes it on each push to main
+# that reaches its inputs, and .github/workflows/worker-image.yaml publishes it on a dispatch, as
+# before; ci.yaml's call of that file only ever built it, which //packages/daemon:worker_image now
+# does.
+#
+# On every push to main, with no path filter: an unchanged recipe pushes nothing (the recipe hash
+# says so) and a package that holds every row copies nothing, so a run that has nothing to publish
+# ends in its reads, and no input of any image can be left out of a filter. A dispatch of any
+# branch publishes that branch's recipes and copies its rows: the way a pull request that changes a
+# recipe, or adds a row, gets the digest it pins before it merges
+# (`gh workflow run image-publish.yaml --ref <branch>`).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One run of a ref at a time, never cancelled: a newer push waits for the run before it, whose
+# pushes it would otherwise race.
+concurrency:
+  group: image-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci-images:
+    runs-on: ubuntu-24.04-arm
+    # The copy of the images and up to four release archives of the tools, as the ci-images job of
+    # ci.yaml was budgeted before it moved here.
+    timeout-minutes: 25
+    # packages: write pushes the copies; nothing here writes to the repository.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/install-crane
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy every image the package does not hold
+        run: .github/scripts/mirror-ci-images.sh
+
+      # After a failed image copy too: a stale image row says nothing about the tool copies, which
+      # the install actions' second sources and .github/workflows/tool-fallback.yaml read.
+      - name: Fill the copy of every tool asset the package does not hold
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/mirror-ci-tools.sh
+
+  browser-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    # Every scope the called workflow's jobs declare: GitHub refuses a run whose calling job grants
+    # less (rule 8 of .github/scripts/check-workflow-files.sh).
+    permissions: &image-build
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+
+  pgvector-textsearch-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions: *image-build
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch

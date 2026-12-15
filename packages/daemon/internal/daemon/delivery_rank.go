@@ -185,9 +185,14 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 			holders[i] = record.RankHolder(holder)
 		}
 	}
+	var revisions *record.RankReadSet
+	if d.Revisions != nil {
+		converted := record.RankReadSet(*d.Revisions)
+		revisions = &converted
+	}
 	return &record.RankDecision{
 		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, First: d.First, Holders: holders,
-		ReadSet:      record.RankReadSet(d.ReadSet),
+		ReadSet: record.RankReadSet(d.ReadSet), Revisions: revisions,
 		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
 		RequestedAt: requestedAt,
 	}
