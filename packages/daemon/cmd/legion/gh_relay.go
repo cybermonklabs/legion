@@ -302,7 +302,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
-		write.answered(upstream.Context(), response.StatusCode, r.owner.stderr)
+		write.answered(upstream.Context(), response.StatusCode)
 	}
 	// net/http can hold a known-length tail until this handler returns.
 	// Deliver it before a contended cache store waits for its finalization deadline.
