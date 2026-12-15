@@ -459,16 +459,25 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 type startsKey struct{}
 
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
-// end of the run it left for, and each message told after it; and each move of a task into a
-// running step Save left to the owe_task carrier that enters it, by task. owns says the apply
-// opened the engine's fact it settles. Its entries are data the adapter runs by its own methods,
-// not functions, so each write they reach is a call a reader of the code can follow.
+// end of the run it left for, and each message told after it; each move of a task into a running
+// step Save left to the owe_task carrier that enters it, by task; and each move of a task past its
+// last step, whose ready tasks start at the apply's settle (runReady). owns says the apply opened
+// the engine's fact it settles. Its entries are data the adapter runs by its own methods, not
+// functions, so each write they reach is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
+	ready           []passed
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+}
+
+// passed is a move Save wrote of task of subject past its last step, a step of role.
+type passed struct {
+	subject string
+	task    string
+	role    claim.Role
 }
 
 // owedIdentity is copied from the actual composed table effect, not rebuilt
@@ -547,6 +556,42 @@ func deferredMove(ctx context.Context, task string) bool {
 	}
 	_, ok = q.moves[task]
 	return ok
+}
+
+// queueReady keeps Save's move of task of subject past its last step, a step of role, for the
+// apply's settle, which starts each task it made ready (runReady); an error where ctx holds no
+// queue, since no settle would start them.
+func queueReady(ctx context.Context, subject, task string, role claim.Role) error {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return fmt.Errorf("move task %s of %s past its last step: the apply opened no queue to start the tasks it made ready", task, subject)
+	}
+	q.ready = append(q.ready, passed{subject: subject, task: task, role: role})
+	return nil
+}
+
+// runReady starts, for each move past a task's last step Save kept (queueReady), in order, each
+// task of its issue's plan that waits and whose needs are done, on the issue as the apply wrote it
+// (Engine.StartReady), as the engine's own move past a task's last step starts them after it
+// (transition). It runs after every carrier, so the end of the run the task left is already named
+// (end_step) when a start ends that run, and empties the queue.
+func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return nil
+	}
+	for len(q.ready) > 0 {
+		next := q.ready[0]
+		q.ready = q.ready[1:]
+		issue, err := c.issue(ctx, tx, next.subject)
+		if err != nil {
+			return err
+		}
+		if err := c.flow.StartReady(ctx, tx, issue, next.task, next.role); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeMove writes m, a move no carrier entered. A move into a running step is still the engine's
