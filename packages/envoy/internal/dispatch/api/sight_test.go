@@ -2,9 +2,8 @@ package api
 
 // sight_test.go holds the sight gate (sight.go) to its classes: register refuses a table whose
 // classes the gate cannot hold, every row of the table answers a caller that does not see the row
-// its path names as one nobody holds, the rows held until a project is private refuse every caller
-// once one is, a prefix of a hidden row matches nothing, and a kept list answer is keyed by what its
-// caller sees.
+// its path names as one nobody holds, a prefix of a hidden row matches nothing, and a kept list
+// answer is keyed by what its caller sees.
 
 import (
 	"context"
