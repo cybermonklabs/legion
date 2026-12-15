@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -284,14 +285,17 @@ func decodeIndexed(source bool, data []byte) (indexedValue, *expiredReceipt, err
 // value no newer than the one the row applied of its key, a read's delivery again, changes nothing. A
 // source key's marker, which no writer of this build leaves, is its series gone (loseLocked). The
 // head's newest value gives its row its ledger (applyLedgerLocked), or its series' receipt
-// (applyReceiptLocked).
+// (applyReceiptLocked). Only a source value of the row's own series, its series or its receipt, marks
+// the row seen by the read (completeReadLocked): another series' value, as the receipt a head's
+// later series leaves for days, is no evidence the bucket holds the row's, nor is a sending state,
+// which outlives no source of its series.
 func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source bool, head cievidence.Head) {
 	row := l.rows[key]
-	if row != nil {
-		row.read = l.read
-		if source && entry.Revision <= row.sourceRev || !source && entry.Revision <= row.sentRev {
-			return
+	if row != nil && (source && entry.Revision <= row.sourceRev || !source && entry.Revision <= row.sentRev) {
+		if source && keySeries(entry.Key) == row.series {
+			row.read = l.read
 		}
+		return
 	}
 	if entry.Op != kvwatch.OpPut {
 		if source && row != nil {
@@ -305,12 +309,15 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 		return
 	}
 	if receipt != nil {
+		if row != nil && receipt.Series == row.series {
+			row.read = l.read
+		}
 		l.applyReceiptLocked(entry, row, head, receipt)
 		return
 	}
 	own := value.Ledger
 	if row == nil {
-		row = &revisionRow{head: head, read: l.read}
+		row = &revisionRow{head: head}
 		l.rows[key] = row
 		l.repoLocked(head.Owner+"/"+head.Repo).rows++
 	}
@@ -332,7 +339,20 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 	if source {
 		row.legacyGuardAt, row.legacyGuardUnreadable = value.LegacyGuardAt, value.LegacyGuardUnreadable
 	}
+	if source && own.Series == row.series {
+		row.read = l.read
+	}
 	l.settleLocked(key, row)
+}
+
+// keySeries is the series a source key names: its segment after the head's and the source prefix
+// (parseHeadKey).
+func keySeries(key string) string {
+	parts := strings.SplitN(key, ".", 6)
+	if len(parts) < 6 {
+		return ""
+	}
+	return parts[5]
 }
 
 // applyLedgerLocked moves row to own, the ledger of the head's newest value, delivered in entry. A

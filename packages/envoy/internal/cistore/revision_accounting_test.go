@@ -1930,6 +1930,67 @@ func TestTheAccountingStateTable(t *testing.T) {
 	})
 }
 
+// A read confirms a row only by a value of the row's own series. The row's series has left the
+// stream with no receipt, and a read whose leader check failed kept the row unconfirmed. The head's
+// next series then lives and expires where the watch sees none of it, so the next read delivers that
+// series' receipt alone: it must leave the row unread, for the leader check that finds its series
+// gone.
+func TestAReceiptOfAnotherSeriesConfirmsNoRow(t *testing.T) {
+	bucket := evidenceBucketConfig()
+	bucket.TTL = 4 * time.Second
+	r := newRevisionRig(t, bucket)
+	r.living(time.Second)
+	o := capturedRunAt(t, "queued")
+	head := evidenceHead(o)
+	key := indexKey(head)
+	observeEvidence(t, r.store, o)
+	first := r.snapshot(t, head)
+	firstEntry := r.entryOf(t, evidenceSubject(head, sourceKeyPrefix+first.source.Series))
+	loop := &RevisionLoop{store: r.store, clock: r.store.clock, log: r.store.logger.Slog(), rows: map[string]*revisionRow{},
+		acct: accounts{counting: true, repos: map[string]*repoAccount{}}}
+	loop.read++
+	loop.applyHeadLocked(firstEntry, key, true, head)
+	loop.startSegmentLocked(time.Now(), firstEntry.Revision, 0)
+	r.awaitSnapshot(t, head, "the first series to leave the stream", func(s headSnapshot) bool { return s.sourceAt == 0 })
+
+	answering := r.store.clock
+	r.store.clock = endedTimeouts{answering}
+	loop.read++
+	loop.completeReadLocked(kvwatch.Read{})
+	r.store.clock = answering
+	if _, ok := loop.acct.unconfirmed[key]; !ok || loop.rows[key] == nil {
+		t.Fatalf("the read whose leader check failed left the row %+v, want it kept unconfirmed", loop.rows[key])
+	}
+
+	observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+	later := r.awaitPast(t, r.store, head)
+	if later.source.Series == first.source.Series {
+		t.Fatalf("the second change continued the first series %s, want a new one", first.source.Series)
+	}
+	if outcome, err := r.store.expireHead(t.Context(), head); err != nil || outcome != expiryWritten {
+		t.Fatalf("the sweep of the second series answered %v, %v", outcome, err)
+	}
+	receipt := r.entryOf(t, evidenceSubject(head, sourceKeyPrefix+later.source.Series))
+	loop.read++
+	loop.applyHeadLocked(receipt, key, true, head)
+	loop.completeReadLocked(kvwatch.Read{})
+	_, unproven := loop.acct.unconfirmed[key]
+	if row := loop.rows[key]; row != nil || unproven {
+		t.Fatalf("the read that found only the second series' receipt kept the first series' row %+v (unconfirmed %t), want it lost", row, unproven)
+	}
+	loop.endSegmentLocked(time.Now(), receipt.Revision, 0, 0)
+	var line map[string]any
+	for _, l := range loggedLines(r.logs, "ci revisions hour") {
+		if l["repo"] == repoOf(o) {
+			line = l
+		}
+	}
+	reasons, _ := line["incomplete"].([]any)
+	if line["complete"] != false || !slices.Contains(reasons, any("expiry outcome missing")) || num(line, "owed_end") != 0 {
+		t.Fatalf("the hour the first series was lost in is %v, want it incomplete for the missing expiry outcome, owing nothing", line)
+	}
+}
+
 // An expiry whose read of the evidence stream's leader draws no answer, as a read sent across a
 // leader election does, sends that read again and writes the due series' receipt within its
 // RecordWait: the lost read costs one read limit (bus.ReadAgain), not the whole wait. The sweep's
