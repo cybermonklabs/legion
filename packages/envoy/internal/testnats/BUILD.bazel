@@ -46,6 +46,7 @@ go_library(
     embedsrcs = [
         "testdata/host-permissions.json",
         "testdata/listener-permissions.json",
+        "testdata/webhook-listener-permissions.json",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],

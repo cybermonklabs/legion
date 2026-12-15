@@ -11,19 +11,20 @@ import (
 )
 
 // MachinePlaceholder stands for the machine id in the grant fixtures: each fixture holds the grant
-// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant and HostGrant put a
-// machine id in its place. It holds only letters and '_', which both spellings a grant writes a
-// machine id in leave as they are: the listener's names (bus.ListenerDurable, bus.ListenerQueue)
-// and the keys of the listener state bucket (bus.ListenerLeaseKey and the key families beside it),
-// which write '@' as "/40". So every subject of a fixture that names the machine holds it as it is,
-// and no other subject holds it. The machine id goes in as it is too, so a test passes an id both
-// spellings leave unchanged, as "box-a" is.
+// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant, HostGrant and
+// WebhookListenerGrant put a machine id in its place. It holds only letters and '_', which both
+// spellings a grant writes a machine id in leave as they are: the listener's names
+// (bus.ListenerDurable, bus.ListenerQueue) and the keys of the listener state bucket
+// (bus.ListenerLeaseKey and the key families beside it), which write '@' as "/40". So every subject
+// of a fixture that names the machine holds it as it is, and no other subject holds it. The machine
+// id goes in as it is too, so a test passes an id both spellings leave unchanged, as "box-a" is.
 const MachinePlaceholder = "__MACHINE_ID__"
 
-// The grant fixtures, in testdata/: the grants envoy-infra's core.ListenerPermissions and
-// core.HostPermissions render for MachinePlaceholder, so a test here can run a process under
-// exactly the grant a deployment gives it. This package cannot import natsgrant, which builds
-// those grants: natsgrant imports internal/bus, whose own in-package tests import this package.
+// The grant fixtures, in testdata/: the grants envoy-infra's core.ListenerPermissions,
+// core.HostPermissions and core.WebhookListenerHostPermissions render for MachinePlaceholder, so a
+// test here can run a process under exactly the grant a deployment gives it. This package cannot
+// import natsgrant, which builds those grants: natsgrant imports internal/bus, whose own in-package
+// tests import this package.
 // This module cannot import envoy-infra, so the infra module's
 // TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each grant and
 // fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant, rewrite
@@ -31,8 +32,9 @@ const MachinePlaceholder = "__MACHINE_ID__"
 //
 //	go test ./core -run TestTheTestGrantFixturesAreTheRenderedGrants -update
 const (
-	ListenerGrantFixture = "listener-permissions.json"
-	HostGrantFixture     = "host-permissions.json"
+	ListenerGrantFixture        = "listener-permissions.json"
+	HostGrantFixture            = "host-permissions.json"
+	WebhookListenerGrantFixture = "webhook-listener-permissions.json"
 )
 
 //go:embed testdata/listener-permissions.json
@@ -40,6 +42,9 @@ var listenerGrantFixture []byte
 
 //go:embed testdata/host-permissions.json
 var hostGrantFixture []byte
+
+//go:embed testdata/webhook-listener-permissions.json
+var webhookListenerGrantFixture []byte
 
 // Grant is one NATS user's permissions as a grant fixture holds them, in the shape of a
 // nats-server user's permissions object.
@@ -76,6 +81,14 @@ func ListenerGrant(t testing.TB, machineID string) Grant {
 func HostGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, HostGrantFixture, hostGrantFixture, machineID)
+}
+
+// WebhookListenerGrant is the grant of the NATS user of the listener that receives GitHub's
+// webhook, as machine machineID, the one listener user that publishes GitHub's lane and the CI lane
+// (core.WebhookListenerHostPermissions), read from its fixture.
+func WebhookListenerGrant(t testing.TB, machineID string) Grant {
+	t.Helper()
+	return fixtureGrant(t, WebhookListenerGrantFixture, webhookListenerGrantFixture, machineID)
 }
 
 func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Grant {

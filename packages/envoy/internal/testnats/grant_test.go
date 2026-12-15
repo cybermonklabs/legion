@@ -16,7 +16,9 @@ import (
 
 func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 	t.Parallel()
-	for name, grant := range map[string]Grant{"listener": ListenerGrant(t, "box-a"), "host": HostGrant(t, "box-a")} {
+	for name, grant := range map[string]Grant{
+		"listener": ListenerGrant(t, "box-a"), "host": HostGrant(t, "box-a"), "webhook listener": WebhookListenerGrant(t, "box-a"),
+	} {
 		for _, want := range []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-box-a",
 			"$KV.envoy_listener.lease.listener-box-a",
@@ -36,6 +38,9 @@ func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 	}
 	if host := HostGrant(t, "box-a"); !slices.Contains(host.Subscribe.Allow, "notifications.>") {
 		t.Errorf("the host grant does not allow the sessions' subscription to every topic: %q", host.Subscribe.Allow)
+	}
+	if webhook := WebhookListenerGrant(t, "box-a"); !slices.Contains(webhook.Publish.Allow, "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS") {
+		t.Errorf("the webhook listener grant does not allow the read of the CI events stream its CI publish makes after no stream answered: %q", webhook.Publish.Allow)
 	}
 }
 

@@ -6133,8 +6133,9 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
-come the session consumers' selection bucket's calls, `envoy_session_consumers`,
+Last in `ListenerPermissions` and `ListenerHostPermissions`, and in `WebhookListenerHostPermissions`
+just before its CI events stream info read, come the session consumers' selection bucket's calls,
+`envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
@@ -6222,8 +6223,13 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
-publish deny. It still denies Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and
-`githubWebhook: true` holds it.
+publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` last in its publish. A `workflow_job`
+publish that draws "no responders" reads that stream's info: while the stream is there and
+captures the subject, as during its leader change, the publish is sent again within its 5 s bound,
+and while the stream is absent it is sent once and the route answers `503` after that send. A user
+refused the read has the publish sent again until the bound, with the refusal logged at each
+send. The read answers the stream's configuration and state, no message. The set still denies
+Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
 `natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or

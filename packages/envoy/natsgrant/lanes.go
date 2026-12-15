@@ -55,21 +55,35 @@ const (
 )
 
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
-// names github), as machine machineID: Listener with GitHub's lane and the CI lane (githubLane,
-// ciLane) taken off its publish deny. That listener's webhook route and CI summary loop publish
-// every GitHub event, and no other listener may. The set still denies Dispatch's lane. The auth
-// service answers a service of the kind webhook-listener with it (internal/cipher/natscallout).
+// names github), as machine machineID: Listener as webhookListener changes it. That listener's
+// webhook route and CI summary loop publish every GitHub event, and no other listener may. The set
+// still denies Dispatch's lane. The auth service answers a service of the kind webhook-listener
+// with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
-	return publishing(Listener(machineID), githubLane, ciLane)
+	return webhookListener(Listener(machineID))
 }
 
 // WebhookListenerHost is the grant of the user of the listener that receives GitHub's webhook, as
 // machine machineID, when that user is the listener's own static user, one no session shares:
-// ListenerHost with GitHub's lane and the CI lane taken off its publish deny. The set still denies
-// Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it
-// (packages/envoy/infra/core, WebhookListenerHostPermissions).
+// ListenerHost as webhookListener changes it. The set still denies Dispatch's lane. A gcp:NatsHub
+// user with listenerMachineId and githubWebhook holds it (packages/envoy/infra/core,
+// WebhookListenerHostPermissions).
 func WebhookListenerHost(machineID string) Permissions {
-	return publishing(ListenerHost(machineID), githubLane, ciLane)
+	return webhookListener(ListenerHost(machineID))
+}
+
+// webhookListener is grant, a listener's, as the listener that receives GitHub's webhook holds it:
+// GitHub's lane and the CI lane (githubLane, ciLane) taken off its publish deny, and the CI events
+// stream's info ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS) added last to its publish. A CI publish that
+// draws "no responders" reads that info (bus.Client.sendStored): a stream there whose subjects
+// capture the publish's, as during its leader change, has it sent again, and a stream that is gone
+// has it fail after that one send. Refused the read, the publish is sent again until its bound, so
+// each delivery while the stream is absent waits the whole bound before its 503. The read answers
+// the stream's configuration and state, no message, and creates or changes nothing.
+func webhookListener(grant Permissions) Permissions {
+	grant = publishing(grant, githubLane, ciLane)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+bus.CIEventsStream)
+	return grant
 }
 
 // publishing is grant with lanes taken off its publish deny: the grant of those lanes' one

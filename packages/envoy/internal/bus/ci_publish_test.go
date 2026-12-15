@@ -1,13 +1,17 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // nats-server answers a full DiscardNew stream and a closed store with the same code, 10077, and
@@ -88,5 +92,52 @@ func TestACIPublishNoStreamTookIsSentAgainWhileTheCIStreamCapturesIt(t *testing.
 	stored, err := client.JS().GetMsg(CIEventsStream, ack.Sequence, nats.Context(rowWait(t)))
 	if err != nil || stored.Subject != item.Topic {
 		t.Fatalf("%s at %d holds %v (%v), want the publish on %s", CIEventsStream, ack.Sequence, stored, err, item.Topic)
+	}
+}
+
+// A CI-lane publish by the webhook listener's user, under the grant a hub renders for that user
+// (testnats.WebhookListenerGrant), while CIEventsStream is absent, is sent once and fails with "no
+// response from stream" without ErrUnacknowledged. The read after that answer, of CIEventsStream's
+// info, is answered "stream not found", and the meta leader's stream names list no stream for the
+// subject, so sending it again cannot be taken. Under a grant that refuses that read, the read goes
+// unanswered, which says nothing against sending again: the publish is sent again until its bound,
+// with a refusal logged at each send, and every delivery while the stream is absent waits the whole
+// bound before its 503. The context ends at the second send, so such a grant fails here at once.
+func TestACIPublishUnderTheWebhookListenersGrantWithNoCIStreamIsSentOnce(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.WebhookListenerGrant(t, "box-a")})
+	client, err := ConnectOwningStream([]string{server.URL()},
+		WithEnvironment(testnats.SeedOnly(seed)),
+		WithReplicas(1),
+		WithKeepInterval(time.Hour),
+		WithStreamSubjectsRefresh(time.Hour),
+	)
+	if err != nil {
+		t.Fatalf("connect as the webhook listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
+	client.mu.Lock()
+	client.js = counted
+	client.mu.Unlock()
+	ctx, end := context.WithCancel(rowWait(t))
+	defer end()
+	counted.after = func(n int, _ error) {
+		if n >= 2 {
+			end()
+		}
+	}
+	item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
+		Event: contracts.GithubWorkflowJob, Delivery: "d-no-ci-stream",
+		Body:    map[string]any{"repository": map[string]any{"full_name": "acme/widgets"}},
+		EventID: "event-no-ci-stream", TraceID: "trace-no-ci-stream",
+	}, []byte(`{"repository":{"full_name":"acme/widgets"}}`))
+	_, err = client.PublishCI(ctx, item)
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a CI publish with %s absent = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", CIEventsStream, err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
+		t.Fatalf("messages the connection sent during each send = %v, want [1]: one send, not sent again", sent)
 	}
 }

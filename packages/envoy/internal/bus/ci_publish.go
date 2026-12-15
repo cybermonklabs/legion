@@ -29,7 +29,11 @@ var ErrCIStreamFull = errors.New("stream " + CIEventsStream + " is full")
 // acknowledgement. The publish expects that stream (nats.go's expected-stream header), so no other
 // stream stores it and an acknowledgement is that stream's, and a publish no stream answers fails
 // rather than reaching a core subscriber alone. Its bound is the stored path's: publishBound for
-// the acknowledgement, within ctx.
+// the acknowledgement, within ctx. A send no stream answers is followed by a read of
+// CIEventsStream's info (sendStored), which the webhook listener's grant holds
+// (natsgrant.WebhookListener): a user refused that read draws no answer to it, which says nothing
+// against sending again, so its publish is sent again until the bound even while the stream is
+// absent.
 //
 // A full CIEventsStream answers ErrCIStreamFull, and a message past the stream's or the server's
 // largest ErrTooLarge. Its other answers are those of every stored publish: ErrInvalidSubject
