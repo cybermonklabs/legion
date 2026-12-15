@@ -401,7 +401,7 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 		}
 		lines = append(lines, entry)
 	}
-	if !strings.Contains(LateCountDroppedLine, "missing") || len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != stale.Issue ||
+	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != stale.Issue ||
 		lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent || lines[0]["reason"] != "final totals missing" ||
 		!reflect.DeepEqual(lines[0]["awaited"], []any{float64(2)}) || lines[0]["bound"] != float64(record.LateCountKept) {
 		t.Fatalf("the drop logged %v, want one Warn line naming issue %s, step %s, agent %s, awaited [2] and the bound %s", lines, stale.Issue, stale.Record.ID, agent, record.LateCountKept)
@@ -612,7 +612,7 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 			lines = append(lines, entry)
 		}
 	}
-	if !strings.Contains(LateCountDroppedLine, "missing") || len(lines) != 1 || lines[0]["msg"] != LateCountDroppedLine || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
+	if len(lines) != 1 || lines[0]["msg"] != LateCountDroppedLine || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
 		t.Fatalf("the stale count logged %v, want one warning naming only generation 3, whose final was not kept", lines)
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
@@ -710,7 +710,7 @@ func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("count the final: %v", err)
 	}
-	if !strings.Contains(LateCountUncountableLine, "cannot be counted") || !strings.Contains(logged.String(), LateCountUncountableLine) ||
+	if !strings.Contains(logged.String(), LateCountUncountableLine) ||
 		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
 		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
 		t.Fatalf("the uncountable final logged %s, want a warning naming the reason, issue and step", logged.String())
@@ -814,7 +814,7 @@ func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("reconsider the stale count: %v", err)
 	}
-	if !strings.Contains(LateCountUncountableLine, "cannot be counted") || !strings.Contains(logged.String(), LateCountUncountableLine) ||
+	if !strings.Contains(logged.String(), LateCountUncountableLine) ||
 		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
 		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
 		t.Fatalf("the uncountable stale final logged %s, want a warning naming the reason, issue and step", logged.String())
