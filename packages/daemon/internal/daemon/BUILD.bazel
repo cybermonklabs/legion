@@ -39,6 +39,7 @@ go_library(
         "issue_reads.go",
         "kept_role_message.go",
         "kubernetes.go",
+        "late_count_boot.go",
         "launch_profile.go",
         "launch_rounds.go",
         "launchers.go",
@@ -222,6 +223,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
+    "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
@@ -555,6 +557,7 @@ go_test(
         "kept_relay_version_test.go",
         "kubernetes_test.go",
         "late_completion_live_test.go",
+        "late_count_fact_turn_test.go",
         "late_person_handover_prepare_test.go",
         "launch_profile_runs_test.go",
         "launch_spec_names_test.go",
@@ -572,6 +575,7 @@ go_test(
         "linked_pull_requests_test.go",
         "listener_credential_test.go",
         "live_agent_proof_test.go",
+        "live_final_wait_test.go",
         "live_issue_proof_test.go",
         "live_proof_test.go",
         "localruntime_live_test.go",
@@ -824,6 +828,7 @@ go_test(
         "provisioning_lease_test.go",
         "pull_request_reads_test.go",
         "queued_root_entry_test.go",
+        "rank_gate_e2e_test.go",
         "rate_reading_boot_test.go",
         "rate_reading_test.go",
         "readback_bus_rig_test.go",
@@ -888,9 +893,9 @@ go_test(
         "review_reads_test.go",
         "review_round_delivery_test.go",
         "review_round_news_test.go",
+        "reviewer_assignment_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
-        "rig_cleanup_live_test.go",
         "rig_daemon_case_repository_test.go",
         "rig_daemon_live_test.go",
         "rig_daemon_moments_test.go",
@@ -1266,7 +1271,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
@@ -1326,9 +1330,9 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
-# Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
-# the module trees and workspace files that walk reads, alongside the shared test fixtures.
+# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
+# source and runs go list -deps -export through testtypes.CompiledDependencies.
+# Its declared inputs include the module trees and workspace files that go list reads.
 # keep
 go_test_part(
     name = "daemon_group1_test",

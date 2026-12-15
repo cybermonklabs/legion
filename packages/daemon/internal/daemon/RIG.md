@@ -173,8 +173,6 @@ A server a proof puts between the panes and a part they call, such as a proxy in
 `startRig` registers the runtime's cleanup, which stops every pane, before the proof registers any of its own, so a cleanup of the proof's runs while the panes still run, and `httptest.Server.Close` waits for every request it serves.
 A pane's request that nothing answers, one the proxy holds or one it forwards to the daemon's API socket after the daemon stopped (the rig holds that socket for the whole run), then holds the teardown until Oh My Pi gives up on it.
 `cleanupAfterPanes`'s cleanups run once the runtime's cleanup has stopped every pane, last added first.
-`TestTheRigStopsWorkersBeforeItsDaemonProxy` (`rig_cleanup_live_test.go`) holds that order: its proxy holds the worker's ready request unanswered and its cleanup reads that the worker has stopped.
-`scripts/e2e/live-rig-cleanup-order.sh` runs it ([its document](../../../../scripts/e2e/docs/live-rig-cleanup-order.md)), on the hosted runner and in the nightly run too.
 
 The reads a step makes:
 

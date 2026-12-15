@@ -382,6 +382,74 @@ check "a test file a step of a job that runs on every change names is that job's
 check "one query, of the seven targets the legs ran" \
   "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
 
+echo "case: graph and BEP attribute Go and shell service owners to their public labels"
+# Hand-written query results follow the macros: service_test -> _run -> Go _inner, or directly
+# service_test -> shell _inner. The Go sources and selectors live on the inner and public rules.
+cat > "$work/service-query.jsonl" <<'JSON'
+{"type":"RULE","rule":{"name":"//plain:plain_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//plain:plain_test.go"]}]}}
+{"type":"RULE","rule":{"name":"//db:store_test","ruleClass":"service_test","attribute":[{"name":"test","stringValue":"//db:store_test_run"},{"name":"args","stringListValue":["-test.run=^TestKeep$"]},{"name":"data","stringListValue":["//db:fixture"]}]}}
+{"type":"RULE","rule":{"name":"//db:store_test_run","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/go:service-test-run.sh"]},{"name":"data","stringListValue":["//db:store_test_inner"]}]}}
+{"type":"RULE","rule":{"name":"//db:store_test_inner","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//db:store_test.go"]},{"name":"args","stringListValue":["-test.run=^TestKeep$"]}]}}
+{"type":"RULE","rule":{"name":"//shell:db_test","ruleClass":"service_test","attribute":[{"name":"test","stringValue":"//shell:db_test_inner"},{"name":"args","stringListValue":["shell/db.test.sh"]}]}}
+{"type":"RULE","rule":{"name":"//shell:db_test_inner","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:harness.sh"]},{"name":"args","stringListValue":["shell/db.test.sh"]}]}}
+JSON
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$work/service-query.jsonl" \
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$tool" <<'PY' || status=$?
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
+coverage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(coverage)
+rules = coverage.query_rules('tests("//...")')
+owner = rules["//db:store_test"]
+assert owner["data"] == ["//db:fixture"], owner
+assert owner["args"] == ["-test.run=^TestKeep$"], owner
+assert owner["wrapped"]["srcs"] == ["//db:store_test.go"], owner
+assert owner["wrapped"]["args"] == ["-test.run=^TestKeep$"], owner
+assert rules["//shell:db_test"]["wrapped"]["kind"] == "sh_test"
+PY
+check "wrapper resolution preserves source data and selectors" "$(is "$status" 0)"
+cat > "$work/service-units.json" <<'JSON'
+{"text-checks":{"service":{"patterns":["//plain:plain_test","//db:store_test","//shell:db_test"],"runs":[{"steps":[{"flags":["--config=race"]}]}]}}}
+JSON
+printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$work/service-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/service-units.json" 2> "$work/err") || status=$?
+check "graph listing exits 0" "$(is "$status" 0)"
+check "graph keeps plain Go" "$(has "$list" "go${tab}plain tags=- race=on${tab}text-checks/service${tab}//plain:plain_test")"
+check "graph attributes wrapped Go to the public owner" "$(has "$list" "go${tab}db tags=- race=on${tab}text-checks/service${tab}//db:store_test")"
+check "graph attributes shell service to its public owner" "$(has "$list" "harness${tab}shell/db.test.sh${tab}text-checks/service${tab}//shell:db_test")"
+check "graph does not classify shell as Go" "$(lacks "$list" "^go${tab}shell ")"
+check "graph does not list the service runner as a harness" "$(lacks "$list" "service-test-run.sh")"
+check "graph does not leave wrapped targets unassigned" "$(lacks "$list" "^target${tab}//\\(db:store_test_\\|shell:db_test_inner\\)")"
+
+mkdir -p "$work/service-bep/bazel-bep-text-checks-service-1"
+cat > "$work/service-bep/bazel-bep-text-checks-service-1/bep.json" <<'JSON'
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"sections":[{"optionList":{"option":[{"combinedForm":"--@@rules_go+//go/config:tags=integration"},{"combinedForm":"--@@rules_go+//go/config:race=true"}]}}]}}
+{"id":{"testResult":{"label":"//plain:plain_test"}},"testResult":{}}
+{"id":{"testResult":{"label":"//db:store_test"}},"testResult":{"executionInfo":{"cachedRemotely":true}}}
+{"id":{"testResult":{"label":"//shell:db_test"}},"testResult":{}}
+JSON
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$work/service-query.jsonl" \
+  python3 "$tool" --from-bep "$work/service-bep" --root "$root" --units "$work/service-units.json" 2> "$work/err") || status=$?
+check "BEP listing exits 0" "$(is "$status" 0)"
+check "BEP keeps plain Go mode" "$(has "$list" "go${tab}plain tags=integration race=on${tab}text-checks/service${tab}//plain:plain_test (leg 1)")"
+check "BEP attributes cached wrapped Go to the public owner" "$(has "$list" "go${tab}db tags=integration race=on${tab}text-checks/service${tab}//db:store_test (leg 1)")"
+check "BEP attributes shell service to its public owner" "$(has "$list" "harness${tab}shell/db.test.sh${tab}text-checks/service${tab}//shell:db_test (leg 1)")"
+check "BEP does not classify shell as Go" "$(lacks "$list" "^go${tab}shell ")"
+
+echo "case: a missing Go service inner is an error, not a clean coverage list"
+grep -v '"name":"//db:store_test_inner"' "$work/service-query.jsonl" > "$work/service-missing.jsonl"
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$work/service-missing.jsonl" \
+  python3 "$tool" --from-bep "$work/service-bep" --root "$root" --units "$work/service-units.json" > /dev/null 2> "$work/err" || status=$?
+check "missing inner exits 2" "$(is "$status" 2)"
+check "missing inner names the owner" "$(contains "$(cat "$work/err")" "//db:store_test: Go service runner does not hold //db:store_test_inner as a go_test")"
+
 echo "case: a BEP directory that names no unit of the head is refused"
 mkdir -p "$work/bep-odd"
 cp -r "$data/bep/bazel-bep-text-checks-text-checks-1" "$work/bep-odd/bazel-bep-text-checks-gone-1"
