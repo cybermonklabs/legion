@@ -162,6 +162,11 @@ test("the request is the claim's own, and is left unbuilt when no token can be s
     secret: "secret",
     activity: report,
   });
+  expect(sessionActivityRequest({
+    project: "legion",
+    claim: { ...implementer, role: "sub-owner", claimToken: "legion-legion-legion-208-sub-owner-2" },
+    report,
+  })?.claimToken).toBe("legion-legion-legion-208-sub-owner-2");
   expect(
     sessionActivityRequest({ project: undefined, claim: implementer, report })
   ).toBeUndefined();

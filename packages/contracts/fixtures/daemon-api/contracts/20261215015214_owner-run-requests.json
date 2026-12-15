@@ -1,0 +1,20 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "ownerJoinAttempt",
+        "ownerRunId"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/plans/register",
+      "addFieldPaths": [
+        "ownerRunId"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

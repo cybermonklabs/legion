@@ -45,6 +45,7 @@ export {
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);
+const claimRole = z.union([stepRole, z.literal("sub-owner")]);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
 const timestamp = z.iso.datetime({ offset: true });
@@ -897,7 +898,7 @@ const legionPendingStatusWrite = z.object({
  * ("no session-facing response carries suspendedBy" in legion-api.test.ts). */
 const legionStrandedClaim = z.object({
   issue: issueKey.optional(),
-  role: stepRole.optional(),
+  role: claimRole.optional(),
   state: z.enum(["suspended", "failed", "retired"]).optional(),
 });
 
@@ -938,7 +939,7 @@ const legionHeldOutboxRow = z.object({
 const legionWakeWaiting = z.object({
   claim: nonEmptyString.optional(),
   issue: issueKey.optional(),
-  role: stepRole.optional(),
+  role: claimRole.optional(),
   ...legionPacedWake,
   dueAt: timestamp,
 });
@@ -1524,7 +1525,7 @@ const legionIssue = z.object({
    * state. */
   startWaitsForPod: z
     .array(
-      z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
+      z.union([claimRole, z.object({ role: claimRole.optional(), token: nonEmptyString.optional() })])
     )
     .optional(),
   /** Current plan tasks in task ID order; absent before the tasks entry or without a plan. */
@@ -2087,7 +2088,7 @@ const legionEndedPause = z.object({
 const legionPauseStop = z.object({
   claim: nonEmptyString,
   issue: issueKey,
-  role: stepRole,
+  role: claimRole,
   askedAt: timestamp.optional(),
 });
 
@@ -2288,7 +2289,7 @@ const legionStateValue = z
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
-    role: stepRole.optional(),
+    role: claimRole.optional(),
     old: legionStateValue,
     new: legionStateValue,
   })
@@ -2411,7 +2412,7 @@ export const LegionRegisterResponse = z.object({
   claimToken: nonEmptyString,
   tree: nonEmptyString,
   issue: nonEmptyString,
-  role: stepRole,
+  role: claimRole,
   generation: z.number().int().positive(),
   secret: nonEmptyString,
   promptAgents: z.array(nonEmptyString),
@@ -3025,7 +3026,7 @@ export const LegionOperatorClaimResponse = z.object({
   token: nonEmptyString,
   tree: nonEmptyString,
   issue: nonEmptyString,
-  role: stepRole,
+  role: claimRole,
   generation: z.number().int().nonnegative(),
   state: z.enum(LEGION_CLAIM_STATES),
   session: z.string(),
@@ -3453,6 +3454,8 @@ export function legionPlanRatingLoneField(
 export const LegionHandoffCompleteRequest = z
   .strictObject({
     grantId: nonEmptyString,
+    ownerRunId: nonEmptyString.optional(),
+    ownerJoinAttempt: z.number().int().positive().optional(),
     summary: nonEmptyString,
     verdict: z.string(),
     commit: nonEmptyString.optional(),
@@ -3782,6 +3785,7 @@ export const LegionChildRequest = z.strictObject({
  * (`ISSUE_ALREADY_RELEASED` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
+  ownerRunId: nonEmptyString.optional(),
   issue: nonEmptyString,
   artifactId: z.uuid(),
   version: z.number().int().positive(),

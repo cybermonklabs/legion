@@ -5,7 +5,7 @@ import { readSecretFile } from "@legion/envoy-client/secret-file";
 export type LegionSessionKind =
   | { kind: "controller" }
   | { kind: "root-architect"; tree: string }
-  | { kind: "phase-worker"; role: LegionStepRole; tree: string; issue: string }
+  | { kind: "phase-worker"; role: LegionStepRole; tree: string; issue: string; ownerRole?: LegionStepRole }
   | { kind: "not-legion" };
 
 export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
@@ -21,13 +21,19 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
 
   if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
 
-  // A phase worker's role is one of Legion's six, a role of the deployment (the deployment roles'
-  // contract entry) or a role of its issue's plan.
-  if (!isStepRole(env.LEGION_ROLE)) {
+  // A sub-owner is an issue session, but not a role a plan step can name.
+  if (env.LEGION_ROLE !== "sub-owner" && !isStepRole(env.LEGION_ROLE)) {
     throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
   }
   const tree = requiredEnvironment(env, "LEGION_TREE");
   const issue = requiredEnvironment(env, "LEGION_ISSUE");
+  if (env.LEGION_ROLE === "sub-owner") {
+    const ownerRole = requiredEnvironment(env, "LEGION_OWNER_ROLE");
+    if (ownerRole === "sub-owner" || !isStepRole(ownerRole)) {
+      throw new Error(`LEGION_OWNER_ROLE "${ownerRole}" is not a step role`);
+    }
+    return { kind: "phase-worker", role: env.LEGION_ROLE, ownerRole, tree, issue };
+  }
   // The daemon roots an issue tree at itself: the root architect's own issue
   // key equals the tree's. A sub-architect on a child issue is a phase
   // worker like any other role.

@@ -65,10 +65,12 @@ export function sessionSkills(kind: LegionSessionKind): SessionSkills {
       return { key: "controller", skills: roleSkills("controller") };
     case "root-architect":
       return { key: "architect", skills: roleSkills("architect") };
-    case "phase-worker":
-      if (isLegionRole(kind.role)) return { key: kind.role, skills: roleSkills(kind.role) };
+    case "phase-worker": {
+      const role = kind.ownerRole ?? kind.role;
+      if (isLegionRole(role)) return { key: role, skills: roleSkills(role) };
       // A deployment-defined role has no community row. Match Claude's generic step plugin.
       return { key: "deployment", skills: legionOnly(roleSkills("implementer").legion) };
+    }
     case "not-legion":
       return { key: "session", skills: legionOnly(everyRowSkills().legion) };
   }

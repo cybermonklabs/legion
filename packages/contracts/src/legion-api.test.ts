@@ -93,6 +93,28 @@ import {
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
+test("owner run identifiers pass through plan and completion requests without changing root requests", () => {
+  const plan = {
+    grantId: "grant",
+    issue: "LEGION-208",
+    artifactId: "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80",
+    version: 2,
+  };
+  const completion = { grantId: "grant", summary: "Parts joined.", verdict: "pass", commit: "a".repeat(40) };
+  for (const schema of [LegionPlanRegisterRequest, LegionHandoffCompleteRequest]) {
+    const request = schema === LegionPlanRegisterRequest ? plan : completion;
+    expect(schema.parse(request)).toEqual(request);
+    expect(schema.parse({ ...request, ownerRunId: "owner-run-id" })).toEqual({
+      ...request,
+      ownerRunId: "owner-run-id",
+    });
+    expect(schema.safeParse({ ...request, ownerRunId: "" }).success).toBeFalse();
+  }
+  expect(LegionHandoffCompleteRequest.parse({ ...completion, ownerRunId: "owner-run-id", ownerJoinAttempt: 3 }))
+    .toEqual({ ...completion, ownerRunId: "owner-run-id", ownerJoinAttempt: 3 });
+  expect(LegionHandoffCompleteRequest.safeParse({ ...completion, ownerJoinAttempt: 0 }).success).toBeFalse();
+});
+
 test("a look's report names its check and carries no step's record or commit", () => {
   const report = {
     grantId: "grant",
@@ -5363,6 +5385,11 @@ test("a claim, a registration and an operator's claim take a role of the deploym
   expect(
     LegionRegisterResponse.safeParse({ ...registration, role: "Checker" }).success
   ).toBeFalse();
+});
+
+test("a sub-owner claim registration is readable without defining a sub-owner step role", () => {
+  const registration = { ...fixtureBody("register.json"), role: "sub-owner" };
+  expect(LegionRegisterResponse.parse(registration)).toEqual(registration);
 });
 
 // `daemon.stateSeq` is the sequence of the last state event the state's snapshot holds, after

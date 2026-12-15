@@ -156,8 +156,7 @@ func TestRootCannotWriteAnInitialSubOwnersPart(t *testing.T) {
 	}
 }
 
-// The fixture represents a selected plan after F's owner added F1. The request itself uses
-// the route and the real workflow; the document supplies ownership in this schema.
+// The fixture represents a selected plan after F's owner added F1.
 func TestRootCannotRemoveAnotherOwnersPart(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
@@ -173,8 +172,8 @@ func TestRootCannotRemoveAnotherOwnersPart(t *testing.T) {
 	version := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc,
 		Source: record.PlanSourceOwner, GivenBy: w.root.token, GivenAt: time.Now()}
 	tasks := []record.PlanTask{
-		{Issue: "LEGION-209", Generation: 1, Task: "f", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting},
-		{Issue: "LEGION-209", Generation: 1, Task: "f1", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting},
+		{Issue: "LEGION-209", Generation: 1, Task: "f", PlanVersion: 1, BlockText: "Do the change.", Owner: "architect", State: record.TaskWaiting},
+		{Issue: "LEGION-209", Generation: 1, Task: "f1", PlanVersion: 1, BlockText: "Do the change.", PartOf: "f", State: record.TaskWaiting},
 		{Issue: "LEGION-209", Generation: 1, Task: "h", PlanVersion: 1, BlockText: "Do the change.", Needs: []string{"f"}, State: record.TaskWaiting},
 	}
 	var steps []record.PlanStep

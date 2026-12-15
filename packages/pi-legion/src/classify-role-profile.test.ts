@@ -23,3 +23,19 @@ for (const profile of [undefined, "legacy", "rebuilt"] as const) {
     expect(selected["compound-engineering"]).toEqual([]);
   });
 }
+
+test("a sub-owner keeps its claim role and receives its declared role's skills", () => {
+  for (const ownerRole of ["architect", "tester"] as const) {
+    const session = classifySession({
+      LEGION_ROLE: "sub-owner",
+      LEGION_OWNER_ROLE: ownerRole,
+      LEGION_TREE: "ACME-1",
+      LEGION_ISSUE: "ACME-2",
+    });
+    expect(session).toEqual({ kind: "phase-worker", role: "sub-owner", ownerRole, tree: "ACME-1", issue: "ACME-2" });
+    expect(sessionSkills(session).skills).toEqual(roleSkills(ownerRole));
+  }
+  expect(() => classifySession({
+    LEGION_ROLE: "sub-owner", LEGION_TREE: "ACME-1", LEGION_ISSUE: "ACME-2",
+  })).toThrow("LEGION_OWNER_ROLE");
+});

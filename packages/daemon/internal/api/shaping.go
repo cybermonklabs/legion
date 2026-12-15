@@ -1560,6 +1560,134 @@ func deploymentRoleWorkers(issue Issue) []claim.Role {
 	return left
 }
 
+// ownerRole is whether role is the sub-owner's, the one role a caller below
+// ownerRunRequestsContract cannot read: its claim-role schema predates the sub-owner literal.
+func ownerRole(role claim.Role) bool { return role == claim.RoleSubOwner }
+
+// ofNonOwner is list split by whether each entry's role is the sub-owner's (ownerRole): kept, the
+// entries of any other role, and left, the sub-owner's, each in list's order. kept is list itself
+// where left is empty, so a list that names no sub-owner is served as the source answered it.
+func ofNonOwner[T any](list []T, role func(T) claim.Role) (kept, left []T) {
+	if !slices.ContainsFunc(list, func(entry T) bool { return ownerRole(role(entry)) }) {
+		return list, nil
+	}
+	kept = make([]T, 0, len(list))
+	for _, entry := range list {
+		if ownerRole(role(entry)) {
+			left = append(left, entry)
+		} else {
+			kept = append(kept, entry)
+		}
+	}
+	return kept, left
+}
+
+// startWaitRole is the role of a start that waits for its issue's pod, by which ofNonOwner splits
+// an issue's StartWaitsForPod.
+func startWaitRole(wait StartWaitView) claim.Role { return wait.Role }
+
+// ownerTaskKind is the TaskView.Kind of a task a sub-owner owns (record.PlaceOwner, which the
+// projection sets from the task's place), which the band of ownerRunRequestsContract takes out of
+// an issue for a caller below it: that caller's plan has no owner task, and the task's claim is a
+// sub-owner's, which that caller's schema cannot read. It reads the record constant, not a literal,
+// so the gate and the projection cannot drift.
+var ownerTaskKind = string(record.PlaceOwner)
+
+// withoutOwnerTasks is the issue as a caller below ownerRunRequestsContract reads it: no owner task
+// (TaskView kind owner), no worker of the sub-owner role, and no start that waits for the pod of a
+// sub-owner. The task list, the worker map and the start list are each copied before an entry is
+// dropped, so the state the source answered is left as it was.
+func withoutOwnerTasks(issue Issue) (Issue, bool) {
+	moved := false
+	if kept := ownerTasksRemoved(issue.Tasks); kept != nil {
+		issue.Tasks, moved = kept, true
+	}
+	if _, has := issue.Workers[claim.RoleSubOwner]; has {
+		workers := maps.Clone(issue.Workers)
+		delete(workers, claim.RoleSubOwner)
+		issue.Workers, moved = workers, true
+	}
+	if kept, left := ofNonOwner(issue.StartWaitsForPod, startWaitRole); len(left) > 0 {
+		issue.StartWaitsForPod, moved = kept, true
+	}
+	return issue, moved
+}
+
+// ownerTasksRemoved is tasks with every owner task taken out (ownerTaskKind), or nil where it holds
+// none.
+func ownerTasksRemoved(tasks []TaskView) []TaskView {
+	if !slices.ContainsFunc(tasks, func(t TaskView) bool { return t.Kind == ownerTaskKind }) {
+		return nil
+	}
+	kept := make([]TaskView, 0, len(tasks))
+	for _, task := range tasks {
+		if task.Kind != ownerTaskKind {
+			kept = append(kept, task)
+		}
+	}
+	return kept
+}
+
+// withoutOwnerClaims is the state with no stranded claim, waiting wake or pause stop of a
+// sub-owner (ofNonOwner), each of which a caller below ownerRunRequestsContract cannot parse. A
+// list that names no sub-owner is left as the source answered it; one that does is copied before an
+// entry is dropped.
+func withoutOwnerClaims(state State) (State, bool) {
+	stranded, strandedLeft := ofNonOwner(state.StrandedClaims, strandedRole)
+	wakes, wakesLeft := ofNonOwner(state.WakesWaiting, wakeRole)
+	state.StrandedClaims, state.WakesWaiting = stranded, wakes
+	moved := len(strandedLeft) > 0 || len(wakesLeft) > 0
+	if state.Paused != nil {
+		if stops, stopsLeft := ofNonOwner(state.Paused.WaitsOn, stopRole); len(stopsLeft) > 0 {
+			paused := *state.Paused
+			paused.WaitsOn = stops
+			state.Paused, moved = &paused, true
+		}
+	}
+	return state, moved
+}
+
+// leftOwnerClaims is each claim the band of ownerRunRequestsContract leaves out of the body, named
+// with the list it left: `stranded`, `wake` and `pause stop` for each sub-owner entry of
+// `strandedClaims`, `wakesWaiting` and the open pause's `waitsOn`, in the state's order, then
+// `owner task <id> of <key>`, `owner worker of <key>` and `owner start wait of <key>` for each
+// issue, sorted.
+func leftOwnerClaims(state State) []string {
+	var left []string
+	_, stranded := ofNonOwner(state.StrandedClaims, strandedRole)
+	for _, c := range stranded {
+		left = append(left, fmt.Sprintf("stranded %s of %s", c.Role, c.Issue))
+	}
+	_, wakes := ofNonOwner(state.WakesWaiting, wakeRole)
+	for _, wake := range wakes {
+		left = append(left, fmt.Sprintf("wake of %s of %s", wake.Role, wake.Issue))
+	}
+	if state.Paused != nil {
+		_, stops := ofNonOwner(state.Paused.WaitsOn, stopRole)
+		for _, stop := range stops {
+			left = append(left, fmt.Sprintf("pause stop of %s of %s", stop.Role, stop.Issue))
+		}
+	}
+	var issues []string
+	for key, issue := range state.Issues {
+		for _, task := range issue.Tasks {
+			if task.Kind == ownerTaskKind {
+				issues = append(issues, fmt.Sprintf("owner task %s of %s", task.ID, key))
+			}
+		}
+		if _, has := issue.Workers[claim.RoleSubOwner]; has {
+			issues = append(issues, fmt.Sprintf("owner worker of %s", key))
+		}
+		for _, wait := range issue.StartWaitsForPod {
+			if ownerRole(wait.Role) {
+				issues = append(issues, fmt.Sprintf("owner start wait of %s", key))
+			}
+		}
+	}
+	slices.Sort(issues)
+	return append(left, issues...)
+}
+
 // withoutGateBasis is the issue with no `treeRuns`, and with no `gatedSteps` where a step of them
 // carries `basis`: the two keys gateBasisContract added to an issue. `basis` rides only on a step
 // of that contract's two status words, so the gated steps of every other issue are kept whole.

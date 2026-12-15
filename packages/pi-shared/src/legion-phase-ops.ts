@@ -53,6 +53,7 @@ export interface ClaimCapability {
 export const PHASE_OPS = [
   "read_record",
   "read_release_records",
+  "register_plan",
   "handoff_complete",
   "request_backward_move",
   "ready_for_update",
@@ -222,6 +223,12 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
     }),
+    operation("register_plan", {
+      issue: requiredString("register_plan", "issue"),
+      artifactId: z.uuid(),
+      version: z.number().int().positive(),
+      owner_run_id: requiredString("register_plan", "owner_run_id"),
+    }),
     operation("read_release_records", {
       since: windowStart,
     }),
@@ -240,6 +247,11 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // refused in executePhaseOp, before any daemon request.
       issue: z
         .string({ error: "handoff_complete's issue is an issue key, as LEGION-208 is" })
+        .optional(),
+      owner_run_id: requiredString("handoff_complete", "owner_run_id").optional(),
+      owner_join_attempt: z.number().int().positive().optional(),
+      head: requiredString("handoff_complete", "head")
+        .refine((value) => /^[0-9a-f]{40}$/.test(value), { error: "head must be the full joined commit" })
         .optional(),
       verdict: z
         .enum(["pass", "pending", "fail"], {
@@ -455,13 +467,15 @@ export function legionToolDescription(host: {
   return (
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
-    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
+    "handoff_complete for phase workers (the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation; " +
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
     "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
+    "A sub-owner calls handoff_complete with verdict pass, owner_run_id from its task, and owner_join_attempt and head from the joined-work notice. " +
+    "A sub-owner calls register_plan with issue, artifactId, version and owner_run_id to select its parts. " +
     "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
@@ -483,7 +497,7 @@ export function legionToolDescription(host: {
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
     "`look_id` is the look id in that task. Only that task gives the look id. " +
-    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion unless it sends a retro report: a completion with `plan_rating` and no `verdict` whose record says your claim serves a retro (`completionRetroReport`). " +
+    "Only `check_opened_at` selects a check report. A sub-owner report uses its owner run, not a phase handoff. Otherwise the tool prepares a phase completion unless it sends a retro report: a completion with `plan_rating` and no `verdict` whose record says your claim serves a retro (`completionRetroReport`). " +
     "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
     "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
     "A step's completion gives no `look_id`. This tool refuses a step's completion that gives one. " +
@@ -764,6 +778,22 @@ export async function executePhaseOp(
   }
   const args = parsed.data;
   switch (args.op) {
+    case "register_plan": {
+      if (claim.role !== "sub-owner" || args.issue !== claim.issue) {
+        throw new Error("A sub-owner can register only its own issue's plan.");
+      }
+      return retryWhileDaemonRestarts(
+        "register_plan",
+        async () => daemon.planRegister({
+          grantId: await mintClaimGrant(daemon, claim),
+          issue: args.issue,
+          artifactId: args.artifactId,
+          version: args.version,
+          ownerRunId: args.owner_run_id,
+        }),
+        runtime.restart
+      );
+    }
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
@@ -1083,6 +1113,26 @@ async function completeHandoff(
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
+  if (claim.role === "sub-owner") {
+    if (args.owner_run_id === undefined || args.owner_join_attempt === undefined || args.head === undefined || args.verdict !== "pass") {
+      throw new Error("A sub-owner reports pass with owner_run_id, owner_join_attempt and the joined head.");
+    }
+    if (namesCheck(args) || args.wake_at !== undefined || args.look_id !== undefined ||
+        rating !== undefined || args.return_to !== undefined || args.failed_tasks !== undefined) {
+      throw new Error("A sub-owner report names no check, rating or return.");
+    }
+    return daemon.handoffComplete({
+      grantId: await mintClaimGrant(daemon, claim),
+      summary: args.summary,
+      verdict: args.verdict,
+      ownerRunId: args.owner_run_id,
+      ownerJoinAttempt: args.owner_join_attempt,
+      commit: args.head,
+    });
+  }
+  if (args.owner_run_id !== undefined || args.owner_join_attempt !== undefined || args.head !== undefined) {
+    throw new Error("Only a sub-owner report names owner_run_id, owner_join_attempt or head.");
+  }
   // Only the explicit field selects a look report. No record read chooses the call or adds a
   // handoff to it; the daemon checks the named check, its role, the look id and its last-look
   // state. A report that gives no look_id is sent as it is, so the daemon's own answer

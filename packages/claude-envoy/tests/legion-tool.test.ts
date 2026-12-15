@@ -106,6 +106,7 @@ async function daemon(
     "/legion/v1/state": state,
     "/legion/v1/grants": await daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
+    "/legion/v1/plans/register": await daemonFixture("plan-register.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
     "/legion/v1/claims/release-records": RELEASE_RECORDS,
@@ -181,6 +182,33 @@ const grantRequest = {
     issue: "LEGION-208",
   },
 }
+
+test("a sub-owner uses its run to register a plan and report its joined head", async () => {
+  const { client, requests } = await daemon()
+  const claim = { ...implementer, role: "sub-owner", claimToken: "legion-legion-legion-208-sub-owner-2" }
+  const runtime = {
+    daemon: client,
+    claim: () => claim,
+    env: paneEnv,
+    handoffReport: async () => { throw new Error("sub-owner has no phase handoff") },
+    branchHead: noBranchHead,
+  }
+  const artifactId = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
+  await executeLegionTool(runtime, {
+    op: "register_plan", issue: claim.issue, artifactId, version: 2, owner_run_id: "owner-run-id",
+  })
+  await executeLegionTool(runtime, {
+    op: "handoff_complete", summary: "Parts joined.", verdict: "pass",
+    owner_run_id: "owner-run-id", owner_join_attempt: 3, head: "b".repeat(40),
+  })
+  expect(requests.filter((request) => request.path === "/legion/v1/plans/register")[0]?.body).toEqual({
+    grantId: "grant-for-one-command", issue: claim.issue, artifactId, version: 2, ownerRunId: "owner-run-id",
+  })
+  expect(requests.filter((request) => request.path === "/legion/v1/handoff/complete")[0]?.body).toEqual({
+    grantId: "grant-for-one-command", summary: "Parts joined.", verdict: "pass",
+    ownerRunId: "owner-run-id", ownerJoinAttempt: 3, commit: "b".repeat(40),
+  })
+})
 
 /** One directory per row, under which a row's session state directory is named: the marker's
  *  write makes that directory itself, as it does in a fresh session. */

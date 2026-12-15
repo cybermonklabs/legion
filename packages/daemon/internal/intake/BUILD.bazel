@@ -15,6 +15,7 @@ go_library(
         "giveup.go",
         "label_setter.go",
         "linked_pull_requests.go",
+        "owner_run_facts.go",
         "position.go",
         "rank.go",
         "reads.go",
