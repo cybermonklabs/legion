@@ -1737,6 +1737,12 @@ exports_files(
     ],
 )
 
+# The merge bot's tests read the workflow rules' module, workflow_paths.py, as their data (#9216).
+exports_files(
+    ["workflow_paths.py"],
+    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
+)
+
 # Service-wrapped Go tests run this CPU recorder from any package.
 exports_files(
     ["go-cpu-exec.py"],
