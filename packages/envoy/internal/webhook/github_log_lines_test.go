@@ -720,6 +720,51 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 	}
 }
 
+func TestGitHubRecordedLinesFollowSuccessfulCIStores(t *testing.T) {
+	for _, event := range []string{"check_run", "check_suite"} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/fail=%t", event, fail), func(t *testing.T) {
+				logged := captureLog(t)
+				recorder := &mockRecorder{}
+				if fail {
+					recorder.err = fmt.Errorf("store unavailable")
+					recorder.suiteErr = recorder.err
+				}
+				body := githubFixture(t, "recorded/"+event+"-completed")
+				object := body[event].(map[string]any)
+				object["pull_requests"] = []any{map[string]any{"number": 2}, map[string]any{"number": 3}}
+				if event == "check_suite" {
+					object["app"].(map[string]any)["id"] = 15368
+				}
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+				req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+				req.Header.Set("X-GitHub-Delivery", "ci-delivery")
+				req.Header.Set("X-GitHub-Event", event)
+				req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				lines := linesStarting(logged.String(), "github recorded ")
+				if fail {
+					if response.Code != http.StatusServiceUnavailable || len(lines) != 0 {
+						t.Fatalf("failed store: status=%d recorded=%q", response.Code, lines)
+					}
+					return
+				}
+				want := fmt.Sprintf("github recorded delivery=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					"ci-delivery", event, "scrubbed-login-2/Hello-World", "1000001",
+					"ec26c3e57ca3a959ca5aad62de7213c562f8c821", "completed", "success")
+				if response.Code != http.StatusOK || len(lines) != 2 || lines[0] != want || lines[1] != want {
+					t.Fatalf("successful stores: status=%d recorded=%q, want two %q", response.Code, lines, want)
+				}
+			})
+		}
+	}
+}
+
 func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 	for _, tc := range []struct {
 		name, event, fixture, effect  string

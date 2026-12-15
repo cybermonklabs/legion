@@ -173,12 +173,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
 			recorded := false
+			logRecorded := func(o contracts.CIObservation) {
+				log.Printf("github recorded delivery=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					delivery, event, repository, objectID, o.SHA, o.Status, o.Conclusion)
+			}
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
+					logRecorded(o)
 					recorded = true
 					continue
 				}
@@ -197,6 +202,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
+				logRecorded(o)
 				recorded = true
 			}
 			effect := "ignored"
