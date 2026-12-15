@@ -159,8 +159,8 @@ const (
 	// back, so it settles no record of its Send, and the bridge that made it withdraws the Send
 	// only once a later withdrawn record of the same message, not provisional, confirms it. A
 	// bridge that opens the journal finds such a withdrawal standing, as a crash before the stop's
-	// outcome leaves it. One that names no stop, as an older bridge wrote each, and one Dispatch's
-	// record showed (cardReadEnded) is undone by no released record.
+	// outcome leaves it. No released record undoes one that names no stop, as an older bridge
+	// wrote each, or one Dispatch's record showed (cardReadEnded).
 	JournalWithdrawn JournalKind = "withdrawn"
 	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
 	// before it: with DispatchMessageID, the withdrawal of that Send, whose line goes back to the
