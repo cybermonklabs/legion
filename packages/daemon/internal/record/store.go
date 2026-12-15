@@ -5773,10 +5773,16 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
 // that is not JSON, writes row with createdAt as its created_at, the column's own now() where
 // createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits.
+// notice once tx's transaction commits. A task_branch row first takes the kept heads off the rows
+// of its task it is newer than (supersedeTaskBranchHeads).
 func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	if row.Kind == OutboxKindTaskBranch {
+		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
+			return 0, err
+		}
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
@@ -5786,6 +5792,23 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
+}
+
+// supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
+// already queued for the issue, task and generation of row, a task_branch row about to be
+// inserted. The new row joins the needs as they stand when it runs and writes what that join
+// found (SetJoinConflicts), so an older row that runs after it must join them as they stand too:
+// heads it read before the new row was queued would write a stale join's conflicts over the new
+// one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
+// until it commits: a checkpoint of one of them (store.CheckpointTaskBranch) that runs meanwhile
+// waits for the lock, then reads row and keeps nothing.
+func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
+		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
+		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
+		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
+	}
+	return nil
 }
 
 // pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that

@@ -200,6 +200,21 @@ func (rig *taskBranchRig) execute(id int64) error {
 	return ran
 }
 
+// serve points the executor at a fake GitHub that hands each request to intercept first: intercept
+// answers it and says so, or leaves it to the fake's repository. intercept runs on the fake's
+// goroutine, outside every transaction of the executor, so a failure there is reported, not fatal.
+func (rig *taskBranchRig) serve(t *testing.T, intercept func(w http.ResponseWriter, r *http.Request) bool) {
+	t.Helper()
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if intercept(w, r) {
+			return
+		}
+		if !rig.github.Handler(w, r) {
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+}
+
 // parents is the parents of commit in the fake's repository, in order.
 func (rig *taskBranchRig) parents(t *testing.T, commit string) []string {
 	t.Helper()
@@ -382,6 +397,84 @@ func TestARetryAfterALostMergeAnswerMergesNoNewCommit(t *testing.T) {
 	}
 	if head := rig.github.Head(t, rig.branch(t, "d")); !slices.Equal(rig.parents(t, head), []string{first, rejoined}) {
 		t.Fatalf("task d's branch after a new row has parents %v, want the first join %s and the new join %s", rig.parents(t, head), first, rejoined)
+	}
+}
+
+// A row that did not finish and runs again after a newer row of its task ran joins the needs as
+// they stand, never at the heads it kept before the newer row was queued, so it writes over the
+// newer row's conflicts only what a join of the needs as they stand finds. Task d needs a and c.
+// Row R1 reads a's and c's heads and fails at its first merge. A commit that conflicts with a's
+// work is pushed to c. R2, which a later start of d queues, records c's conflict. Then R1 runs
+// again, and d still records it. R2 is queued once R1 kept its heads, or between R1's read of the
+// heads and its keeping of them.
+func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// inRead queues R2 while GitHub answers R1's read of c's head, before R1 keeps the heads.
+		inRead bool
+	}{
+		{name: "R2 queued after R1 kept its heads"},
+		{name: "R2 queued between R1's read of the heads and its keeping of them", inRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, twoNeeds...)
+			rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
+			rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			readC := "/repos/acme/widgets/git/ref/heads/" + rig.branch(t, "c")
+			var mu sync.Mutex
+			var queuedInRead int64
+			failed := false
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if tc.inRead && queuedInRead == 0 && r.Method == http.MethodGet && r.URL.Path == readC {
+					var err error
+					if queuedInRead, err = rig.queue("d"); err != nil {
+						t.Errorf("queue R2 during R1's read of c's head: %v", err)
+					}
+				}
+				if !failed && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" {
+					failed = true
+					w.WriteHeader(http.StatusBadGateway)
+					return true
+				}
+				return false
+			})
+			older, err := rig.queue("d")
+			if err != nil {
+				t.Fatalf("queue R1: %v", err)
+			}
+			if err := rig.execute(older); err == nil {
+				t.Fatal("R1's first run = nil, want the failure of its first merge, retried")
+			}
+			rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c conflicts with a")
+			mu.Lock()
+			newer := queuedInRead
+			mu.Unlock()
+			if !tc.inRead {
+				if newer, err = rig.queue("d"); err != nil {
+					t.Fatalf("queue R2: %v", err)
+				}
+			} else if newer == 0 {
+				t.Fatal("R2 was not queued during R1's read of c's head")
+			}
+			if err := rig.execute(newer); err != nil {
+				t.Fatalf("R2's run: %v", err)
+			}
+			if conflicts := rig.task(t, "d").JoinConflicts; !slices.Equal(conflicts, []string{"c"}) {
+				t.Fatalf("task d's join conflicts after R2 = %v, want [c]", conflicts)
+			}
+
+			if err := rig.execute(older); err != nil {
+				t.Fatalf("R1's run again: %v", err)
+			}
+
+			if conflicts := rig.task(t, "d").JoinConflicts; !slices.Equal(conflicts, []string{"c"}) {
+				t.Fatalf("task d's join conflicts after R1 ran again = %v, want [c]: R1 joined c at the head it read before R2 was queued", conflicts)
+			}
+		})
 	}
 }
 

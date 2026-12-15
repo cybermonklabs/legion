@@ -209,9 +209,14 @@ func (r *outbox) joinBranch(ctx context.Context, row record.OutboxRow, kept map[
 // (record.TaskBranch.Heads), else the one GitHub answers for the branch now. GitHub's merge API
 // takes no idempotency key, so the commits read here are kept on the row, under its lease, before
 // any write is sent (store.CheckpointTaskBranch): a run of the row after an answer that was lost
-// then merges the commit its first run merged, never one pushed to the need since. The join
-// branch's own merge into the task's branch keeps no head: only this row moves the join branch,
-// so its head after the needs' merges is the work to merge.
+// then merges the commit its first run merged, never one pushed to the need since. A newer row of
+// the task takes the heads off the older rows when it is queued (record's
+// supersedeTaskBranchHeads), and an older row keeps none while the newer one is queued, so an
+// older row joins the needs as they stand when it runs and never writes a join of heads read
+// before the newer row's over the newer row's. The join branch's own merge into the task's branch
+// keeps no head: every row of the task moves the join branch, but the lifecycle lane runs one row
+// of an issue at a time, so the join branch's head after this run's merges of the needs is the
+// work to merge.
 func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept map[string]string, issue string, needs []record.PlanTask) (map[string]string, error) {
 	heads := maps.Clone(kept)
 	if heads == nil {
@@ -232,16 +237,19 @@ func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo g
 	if !read {
 		return heads, nil
 	}
-	var saved bool
+	var held, saved bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		saved, err = store.CheckpointTaskBranch(ctx, tx, row.ID, row.LeaseToken, heads)
+		held, saved, err = store.CheckpointTaskBranch(ctx, tx, row.ID, row.LeaseToken, heads)
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	if !saved {
+	if !held {
 		return nil, fmt.Errorf("keep the needs' heads on task branch row %d of %s: %w", row.ID, issue, record.ErrOutboxLeaseLost)
+	}
+	if !saved {
+		r.log.Info("outbox task branch row has a newer row of its task; joins the needs as they stand, keeping no head", "row", row.ID, "issue", issue)
 	}
 	return heads, nil
 }

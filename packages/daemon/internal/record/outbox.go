@@ -2637,7 +2637,11 @@ type TaskBranch struct {
 	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
 	// each merge of a need sends that commit as its head. GitHub's merge API takes no idempotency
 	// key, so a retry after an answer that was lost merges what the first attempt merged, never a
-	// commit pushed to the need since. Nil until the row's first run reads them.
+	// commit pushed to the need since. Nil until the row's first run reads them, and again once a
+	// newer row of the task is queued (supersedeTaskBranchHeads), so the row then joins the needs
+	// as they stand. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so a rollback past this field needs no such row queued; none is
+	// while plan.Supported refuses a plan with needs.
 	Heads map[string]string `json:"heads,omitempty"`
 }
 

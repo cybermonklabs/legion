@@ -5,7 +5,9 @@ body: |-
     key, so the row now reads the commit each need's branch stands at before its first write, keeps
     those commits on itself, and merges each need at its kept commit. Run again, the row merges the
     same commits, which GitHub answers with nothing to merge. A later start of the task queues a new
-    row, which reads the needs' branches as they stand then.
+    row, which reads the needs' branches as they stand then, and takes the kept commits off the
+    task's older rows, so an older row that runs after it joins the needs as they stand too and
+    never records the conflicts of an older join over the newer row's.
 time: 2026-12-15T03:05:47Z
 custom:
     Issue: INFRA-4192
