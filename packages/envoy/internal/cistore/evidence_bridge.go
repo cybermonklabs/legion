@@ -226,9 +226,8 @@ func (s *Store) bridgeBeforePublish(st State) (bool, error) {
 //
 //   - the evidence record does not account for st whole (accountsFor);
 //   - the publish gate: a completed entry of st whose own run the evidence record holds unresolved
-//     or guarded (gatesPublish), or one that completed skipped over such a run of its name
-//     (gatesConcluded). Restoration subsumes it on every schedule; it stays as the authorization
-//     point's local guard of those invariants;
+//     or guarded (gatesPublish). Restoration subsumes it on every schedule; it stays as the
+//     authorization point's local guard of that invariant;
 //   - restoration from live evidence (restores): with active evidence, st is a record the build
 //     before wrote last, or its readiness, groups, snapshot or marker differ from the record the
 //     evidence derives for it.
@@ -247,7 +246,7 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if value.accountsFor(st) && !value.gatesPublish(st) && !value.gatesConcluded(st) && !s.restores(value, st) {
+	if value.accountsFor(st) && !value.gatesPublish(st) && !s.restores(value, st) {
 		if value.AskReason != "" {
 			return false, s.renewAsk(ctx, head, value.AskReason)
 		}
@@ -310,11 +309,22 @@ func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 // fact, folded by bridgeRun. It seeds a guard at seq of each entry's run where the series holds no
 // proof of it (seedGuard): a run st's marker names (RecordExt.UnresolvedRuns), and, where the
 // build before wrote st last (derivedExt nil) and value is no active evidence (Seq 0, a series this
-// change makes), every run of st (Option X). A display seeds nothing by itself.
+// change makes), every run of st (Option X). A display seeds nothing by itself. Where st predates
+// the series -- the series' first change bridges it, or this build derived it from an earlier
+// series (its EvidenceSeq below FirstSeq) -- and the series took no whole read yet, it anchors the
+// whole-read hold at S1 (BridgedAt), once: a change of its own where nothing else changes.
 func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	changed := false
 	ext := derivedExt(st.Ext)
 	legacy := ext == nil && value.Seq == 0
+	if value.BridgedAt == 0 && value.WholeReadAt == 0 {
+		switch {
+		case value.Seq == 0:
+			value.BridgedAt, changed = seq, true
+		case ext != nil && ext.EvidenceSeq < value.FirstSeq:
+			value.BridgedAt, changed = value.FirstSeq, true
+		}
+	}
 	takeCheck := func(name string, check Check) {
 		if check.CheckRunID == 0 {
 			return
@@ -575,14 +585,14 @@ type pullFields struct {
 //     (Store.mergeWindowRun), as applyCheckRun marks one; and current's entry of a name no run
 //     holds that has no check-run id, which the evidence record cannot key and the build before
 //     keeps as it is. An entry that completed skipped keeps the highest readable run of its name
-//     below it that concludes as its concluded run (Check.Concluded, concludedBelow), and is in
-//     progress with no conclusion instead where a run value holds unresolved or guarded stands
-//     above every such run. No other entry keeps one: the ci-fold model's snapshot (modelreplay's
-//     frozenSnapshot) has no concluded entry, and a skipped run is no state of the model's;
+//     below it that concludes as its concluded run (Check.Concluded, readableConcludedBelow). No
+//     other entry keeps one: the ci-fold model's snapshot (modelreplay's frozenSnapshot) has no
+//     concluded entry, and a skipped run is no state of the model's;
 //   - Ext's OtherRuns: for a name two or more Apps' runs share, each App's newest run of it other
 //     than that one;
 //   - each run value holds unresolved or guarded (hidden), in checks and in OtherRuns, in progress
-//     with no conclusion, and a name's entry so too while any App's newest run of the name is
+//     with no conclusion, and a name's entry so too where heldPrimary holds it: while any App's
+//     newest run of the name is hidden, or under the whole-read or in-series hold
 //     (projectedCheck), so no settlement of either build passes the name;
 //   - Ext's UnresolvedRuns: the id of each run checks or OtherRuns projects that value holds
 //     unresolved or guarded, in order, with no conclusion of it;
@@ -607,19 +617,14 @@ func (value evidenceValue) pullFields(current State, now int64, firstMark func(n
 				byApp[run.AppID] = run
 			}
 		}
-		hidden := false
 		for _, run := range byApp {
 			if value.hidden(run) {
-				hidden = true
 				fields.ext.UnresolvedRuns = append(fields.ext.UnresolvedRuns, checkRunID(run.ID))
 			}
 		}
-		check := projectedCheck(newest, hidden)
+		check := projectedCheck(newest, value.heldPrimary(name, runs, newest))
 		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() {
-			var held bool
-			if check.Concluded, held = value.concludedBelow(runs, name, check.CheckRunID); held {
-				check.Status, check.Conclusion, check.Concluded = "in_progress", "", ConcludedRun{}
-			}
+			check.Concluded = value.readableConcludedBelow(runs, check.CheckRunID)
 		}
 		if held, ok := current.Checks[name]; ok && held.CheckRunID == check.CheckRunID {
 			check.MergeWindow = held.MergeWindow
@@ -670,44 +675,6 @@ func (value evidenceValue) pullFields(current State, now int64, firstMark func(n
 	}
 	fields.ext.EvidenceSeq = value.Seq
 	return fields
-}
-
-// concludedBelow is the concluded run main's fold keeps of runs below id of name, from readable
-// runs alone: a masked run supplies no conclusion. held says a masked run stands above every
-// readable run that concludes, whose conclusion main's fold would name in place of the older one,
-// so the check holds rather than settle on an older pass that could hide a failure.
-func (value evidenceValue) concludedBelow(runs []cievidence.CheckRun, name string, id checkRunID) (ConcludedRun, bool) {
-	var concluded ConcludedRun
-	var masked checkRunID
-	for _, run := range runs {
-		if run.Name != name || run.ID <= 0 || checkRunID(run.ID) >= id {
-			continue
-		}
-		if value.hidden(run) {
-			masked = max(masked, checkRunID(run.ID))
-			continue
-		}
-		if check := evidenceCheck(run); concludes(check) && concludedMayReplace(check, concluded) {
-			concluded = check.concludedRun()
-		}
-	}
-	return concluded, masked > concluded.CheckRunID
-}
-
-// gatesConcluded is the publish gate of the concluded run (bridgeRead): st holds an entry that
-// completed skipped over a run of its name that value holds masked (concludedBelow), which the
-// record written from value projects in progress. A writer of the build before can write it over
-// the hold.
-func (value evidenceValue) gatesConcluded(st State) bool {
-	for name, check := range st.Checks {
-		if check.Status != "completed" || !cievidence.Conclusion(check.Conclusion).RanNothing() {
-			continue
-		}
-		if _, held := value.concludedBelow(value.Record.CheckRuns, name, check.CheckRunID); held {
-			return true
-		}
-	}
-	return false
 }
 
 // statusEntries is each status of statuses as a record's entry, keyed by context (statusEntry).

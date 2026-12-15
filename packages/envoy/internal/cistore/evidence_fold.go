@@ -191,8 +191,8 @@ func (value *evidenceValue) holdsForRead() bool {
 }
 
 // askForHeldRuns sets the read the head owes for what its record holds that only a read answer
-// settles: a held run, an unresolved run, a live guard while the head is not LegacyGuardUnreadable,
-// or a held commit status. It never clears AskReason.
+// settles: a held run, an unresolved run, a live guard or a standing whole-read hold while the head
+// is not LegacyGuardUnreadable, or a held commit status. It never clears AskReason.
 func (value *evidenceValue) askForHeldRuns() {
 	for _, run := range value.Record.CheckRuns {
 		if run.Held {
@@ -206,6 +206,10 @@ func (value *evidenceValue) askForHeldRuns() {
 	}
 	if !value.LegacyGuardUnreadable && value.hasLiveGuard() {
 		value.AskReason = askGuarded
+		return
+	}
+	if !value.LegacyGuardUnreadable && value.holdStands() {
+		value.AskReason = askWholeRead
 		return
 	}
 	if len(value.HeldStatuses) > 0 {

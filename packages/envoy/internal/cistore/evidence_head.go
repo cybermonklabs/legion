@@ -882,7 +882,7 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	value := snap.source
 	next := snap.nextSeq(s.clock.Now())
 	if value.Seq == 0 {
-		value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: snap.head}, AskReason: askUnknownHead}
+		value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: snap.head}, AskReason: askUnknownHead, FirstSeq: next}
 		if snap.receipt != nil {
 			value.AskReason = askAfterExpiry
 		}

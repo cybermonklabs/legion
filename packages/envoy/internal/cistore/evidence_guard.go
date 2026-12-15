@@ -25,18 +25,24 @@ import (
 //   - Only a read answer that returns the run, with a boundary at or above the guard's version,
 //     clears the guard (clearGuard).
 
-// The reasons a guard of a run is seeded (seedGuard), which the line that logs a head's new episode
-// of guards names (logGuardSeeded).
+// The reasons a head's episode of constraints begins, which the line that logs it names
+// (logGuardSeeded): a guard of a run is seeded (seedGuard), or the whole-read hold first holds a
+// primary (settleGuards).
 const (
 	// guardByMarker: a pull request's record this build wrote names the run in its marker.
 	guardByMarker = "a pull request's record marks the run unresolved"
 	// guardByLegacyRecord: the build before wrote the pull request's record last, and the head has
 	// no active evidence (Option X).
 	guardByLegacyRecord = "a record the build before wrote, with no active evidence"
+	// heldByWholeRead: the whole-read hold holds a completed skipped primary (heldPrimary).
+	heldByWholeRead = "whole-read hold"
 )
 
 // askGuarded is the read a head owes while it holds a live guard (askForHeldRuns).
 const askGuarded = "check run guarded until a read returns it"
+
+// askWholeRead is the read a head owes while its whole-read hold stands (askForHeldRuns).
+const askWholeRead = "skipped check held until a whole read after a bridge"
 
 // live reports whether g still guards its run: no read answer cleared it.
 func (g runGuard) live() bool {
@@ -111,10 +117,17 @@ func (value *evidenceValue) clearGuard(id int64, boundary uint64) {
 	}
 }
 
-// guardsCoveredBy reports whether value holds a live guard and boundary, an unreadable answer's,
-// covers the version of every one (RecordUnreadable).
-func (value evidenceValue) guardsCoveredBy(boundary uint64) bool {
+// constraintsCoveredBy reports whether value holds a standing constraint -- a live guard or a
+// standing whole-read hold -- and boundary, an unreadable answer's, covers the version of every
+// one: each live guard's, and S1 (BridgedAt) for the hold (RecordUnreadable).
+func (value evidenceValue) constraintsCoveredBy(boundary uint64) bool {
 	covered := false
+	if value.holdStands() {
+		if value.BridgedAt > boundary {
+			return false
+		}
+		covered = true
+	}
 	for _, guard := range value.Guards {
 		if !guard.live() {
 			continue
@@ -127,16 +140,117 @@ func (value evidenceValue) guardsCoveredBy(boundary uint64) bool {
 	return covered
 }
 
-// settleGuards sets the head's guard state after a change at now: LegacyGuardAt where a live guard
-// begins an episode, and, where none is live, neither LegacyGuardAt nor LegacyGuardUnreadable.
+// settleGuards sets the head's constraint state after a change at now: HoldAt where the whole-read
+// hold first holds a primary, LegacyGuardAt where a live guard or that hold begins an episode, and,
+// where neither stands, neither LegacyGuardAt nor LegacyGuardUnreadable. A hold that begins with no
+// guard seeded in the same change names the episode's line (guardSeeded); one that begins beside a
+// guard leaves the guard's reason.
 func (value *evidenceValue) settleGuards(now time.Time) {
-	if !value.hasLiveGuard() {
+	if value.HoldAt == 0 && value.holdsWholeRead() {
+		value.HoldAt = max(now.UnixNano(), 1)
+		if value.LegacyGuardAt == 0 && value.guardSeeded == "" {
+			value.guardSeeded = heldByWholeRead
+		}
+	}
+	if !value.hasLiveGuard() && value.HoldAt == 0 {
 		value.LegacyGuardAt, value.LegacyGuardUnreadable = 0, false
 		return
 	}
 	if value.LegacyGuardAt == 0 {
 		value.LegacyGuardAt = max(now.UnixNano(), 1)
 	}
+}
+
+// holdStands reports whether value's whole-read hold stands: it held a primary since its last
+// release (HoldAt), or holds one now, in a change settleGuards has not yet dated.
+func (value evidenceValue) holdStands() bool {
+	return value.HoldAt != 0 || value.holdsWholeRead()
+}
+
+// holdsWholeRead reports whether the whole-read hold holds a primary of value: the series bridged a
+// record that predates it (BridgedAt), took no whole read since (WholeReadAt), and a name's primary
+// completed skipped (skippedPrimary).
+func (value evidenceValue) holdsWholeRead() bool {
+	if value.BridgedAt == 0 || value.WholeReadAt != 0 {
+		return false
+	}
+	primaries := map[string]cievidence.CheckRun{}
+	for _, run := range value.Record.CheckRuns {
+		if held, ok := primaries[run.Name]; !ok || run.ID > held.ID {
+			primaries[run.Name] = run
+		}
+	}
+	for _, run := range primaries {
+		if skippedPrimary(run) {
+			return true
+		}
+	}
+	return false
+}
+
+// skippedPrimary reports whether run, a name's primary, completed skipped by the state the series
+// holds of it: a run the series holds unresolved has no one conclusion, and a display's lower bound
+// is queued.
+func skippedPrimary(run cievidence.CheckRun) bool {
+	return run.Status == cievidence.RunCompleted && !run.Unresolved && run.Conclusion.RanNothing()
+}
+
+// heldPrimary reports whether a pull request's record projects newest, the primary of name (its run
+// of highest check-run id among runs, which are every run of name value holds), in progress with no
+// conclusion:
+//
+//   - newest, or another App's newest run of name, is unresolved or guarded (hidden), so no
+//     settlement of either build passes the name;
+//   - the whole-read hold holds it: it completed skipped, and the series bridged a record that
+//     predates it with no whole read since (holdsWholeRead), so a lower run that failed may be one
+//     the series never saw;
+//   - the in-series hold holds it: it completed skipped over a lower run of name that value holds
+//     unresolved or guarded, above the highest readable run below it that concludes
+//     (readableConcludedBelow), whose conclusion main's fold would name in place of the older one.
+//     A hidden run below that concluding run holds nothing.
+func (value evidenceValue) heldPrimary(name string, runs []cievidence.CheckRun, newest cievidence.CheckRun) bool {
+	byApp := map[int64]cievidence.CheckRun{}
+	for _, run := range runs {
+		if held, ok := byApp[run.AppID]; !ok || run.ID > held.ID {
+			byApp[run.AppID] = run
+		}
+	}
+	for _, run := range byApp {
+		if value.hidden(run) {
+			return true
+		}
+	}
+	if !skippedPrimary(newest) {
+		return false
+	}
+	if value.BridgedAt != 0 && value.WholeReadAt == 0 {
+		return true
+	}
+	concluded := value.readableConcludedBelow(runs, checkRunID(newest.ID))
+	for _, run := range runs {
+		if run.Name == name && run.ID < newest.ID && checkRunID(run.ID) > concluded.CheckRunID && value.hidden(run) {
+			return true
+		}
+	}
+	return false
+}
+
+// readableConcludedBelow is the concluded run main's fold keeps of runs, every run of one name,
+// below id, from readable runs alone: the highest-id run that completed with a conclusion other
+// than skipped or a class not completed, of those value holds neither unresolved nor guarded. A
+// source fact a pull request's record gave, held for its other fields, is one; a display's lower
+// bound, queued, is none.
+func (value evidenceValue) readableConcludedBelow(runs []cievidence.CheckRun, id checkRunID) ConcludedRun {
+	var concluded ConcludedRun
+	for _, run := range runs {
+		if run.ID <= 0 || checkRunID(run.ID) >= id || value.hidden(run) {
+			continue
+		}
+		if check := evidenceCheck(run); concludes(check) && concludedMayReplace(check, concluded) {
+			concluded = check.concludedRun()
+		}
+	}
+	return concluded
 }
 
 // observeRun folds an observation of a run (takeRun), and makes a run value guards unresolved at

@@ -383,6 +383,44 @@ func fullRun(repository, sha string, id int64, name, status, conclusion, at stri
 	return run
 }
 
+// pagedRunCount is how many check runs pagedRuns lists: more than the hundred a read asks GitHub
+// for a page of (githubapp's objectsPerPage), so GitHub answers such a listing in more than one
+// page, and an answer that stopped at its first page would hold fewer runs than GitHub listed.
+const pagedRunCount = 103
+
+// pagedRuns is a listing of pagedRunCount check runs of sha of repository, each of an App whose
+// runs a read records (fullRun, Reconciler.recordVerdict), named build, test and lint in turn at
+// ascending ids: the listing holds the reruns of each name under the newest run of that name, which
+// the record keeps beside it.
+func pagedRuns(repository, sha string) []object {
+	names := [...]string{"build", "test", "lint"}
+	runs := make([]object, 0, pagedRunCount)
+	for i := range pagedRunCount {
+		runs = append(runs, fullRun(repository, sha, int64(6100+i), names[i%len(names)], "completed", "success", "2026-11-05T02:00:00Z"))
+	}
+	return runs
+}
+
+// requireListedRuns fails unless runs holds exactly the check runs listed, by id, whatever their
+// order: an answer carries every run of the listing it read, the runs of its pages after the first
+// and the reruns under the newest run of a name among them.
+func requireListedRuns(t *testing.T, what string, listed []object, runs []cievidence.CheckRun) {
+	t.Helper()
+	want := make([]int64, 0, len(listed))
+	for _, run := range listed {
+		want = append(want, run["id"].(int64))
+	}
+	got := make([]int64, 0, len(runs))
+	for _, run := range runs {
+		got = append(got, run.ID)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s holds the check runs %v, want the %d GitHub listed: %v", what, got, len(want), want)
+	}
+}
+
 // capturedRuns is each check run the capture holds for sha, by id, with the event of its suite's
 // workflow run where the capture's workflow runs name the suite.
 func capturedRuns(t *testing.T, sha string) map[int64]cievidence.CheckRun {
@@ -622,31 +660,34 @@ func TestAReadOfAHeadTheAppCannotReadIsAnsweredNotComplete(t *testing.T) {
 		serve             func(sha string)
 		// runs is how many check runs the answer read and its record and revision hold.
 		runs int
+		// paged says GitHub lists the head's check runs in more than one page (pagedRuns), every
+		// one of which the answer carries.
+		paged bool
 	}{
 		{"GitHub's 404", gitHubName, "GitHub answered 404", func(sha string) {
 			h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+sha+"/check-runs", http.StatusNotFound)
-		}, 0},
+		}, 0, false},
 		{"GitHub's 410", gitHubName, "status 410", func(sha string) {
 			h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+sha+"/check-runs", http.StatusGone)
-		}, 0},
-		{"the App not installed", "Uninstalled", githubapp.ErrNoInstallation.Error(), func(string) {}, 0},
+		}, 0, false},
+		{"the App not installed", "Uninstalled", githubapp.ErrNoInstallation.Error(), func(string) {}, 0, false},
 		{"GitHub's 403, the repository unreadable", gitHubName, "GitHub answered 403", func(sha string) {
 			h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+sha+"/check-runs", http.StatusForbidden)
-		}, 0},
+		}, 0, false},
 		{"a listing past maxPages", gitHubName, fmt.Sprintf("did not end within %d pages", maxPages), func(sha string) {
 			h.github.setCheckRuns(gitHubRepository, sha, tooMany...)
-		}, 0},
+		}, 0, false},
 		{"a page past the response limit", gitHubName, fmt.Sprintf("exceeds the %d-byte limit", githubapp.PollResponseLimit), func(sha string) {
 			h.github.setCheckRuns(gitHubRepository, sha, huge)
-		}, 0},
+		}, 0, false},
 		{"the statuses list refused", gitHubName, "the head's statuses list was not read", func(sha string) {
-			h.github.setCheckRuns(gitHubRepository, sha, fullRun(gitHubRepository, sha, 61, "build", "completed", "success", "2026-11-05T02:00:00Z"))
+			h.github.setCheckRuns(gitHubRepository, sha, pagedRuns(gitHubRepository, sha)...)
 			h.github.refuseStatuses(gitHubRepository, sha)
-		}, 1},
+		}, pagedRunCount, true},
 		{"the workflow runs not answered", "Partial", "the head's workflow runs were not read", func(sha string) {
-			h.github.setCheckRuns(partial, sha, fullRun(partial, sha, 62, "build", "completed", "success", "2026-11-05T02:00:00Z"))
+			h.github.setCheckRuns(partial, sha, pagedRuns(partial, sha)...)
 			h.github.answerStatus("/repos/"+partial+"/actions/runs", http.StatusBadGateway)
-		}, 1},
+		}, pagedRunCount, true},
 	}
 	heads := make([]cievidence.Head, len(rows))
 	for i, row := range rows {
@@ -673,9 +714,19 @@ func TestAReadOfAHeadTheAppCannotReadIsAnsweredNotComplete(t *testing.T) {
 			t.Fatalf("%s: the revision of %s is %+v (present %v), want one not complete, answering the read, covering %v and carrying %d runs",
 				row.name, head, revision, ok, line["record_seq"], row.runs)
 		}
-		if source := h.mustEvidenceOf(head); source.Complete || source.Unreadable == "" || len(source.Record.CheckRuns) != row.runs {
+		source := h.mustEvidenceOf(head)
+		if source.Complete || source.Unreadable == "" || len(source.Record.CheckRuns) != row.runs {
 			t.Fatalf("%s: the evidence record is complete %v with the cause %q and %d runs, want not complete with its cause and %d runs",
 				row.name, source.Complete, source.Unreadable, len(source.Record.CheckRuns), row.runs)
+		}
+		if row.paged {
+			repository := gitHubOwner + "/" + row.repo
+			if asked := h.github.countPath("/repos/" + repository + "/commits/" + head.SHA + "/check-runs"); asked < 2 {
+				t.Fatalf("%s: the answer read the head's check runs in %d requests, want a listing GitHub answered in more than one page", row.name, asked)
+			}
+			listed := pagedRuns(repository, head.SHA)
+			requireListedRuns(t, row.name+": the evidence record of "+head.String(), listed, source.Record.CheckRuns)
+			requireListedRuns(t, row.name+": the revision of "+head.String(), listed, revision.Record.CheckRuns)
 		}
 		if h.asked(head) {
 			t.Fatalf("%s: the answered read request is still in the CI bucket", row.name)
@@ -1101,6 +1152,58 @@ func TestATransientCheckRunsFailureKeepsTheRequestUnderItsBackoff(t *testing.T) 
 		warnings := h.lines(failed)
 		if reads := h.github.countPath(checkRunsPath); reads != pass.reads || len(warnings) != pass.failures || len(h.answeredLines(head)) != 0 {
 			t.Fatalf("pass %d read the check runs %d times, logged %d failures and %d answers; want %d reads, %d failures and no answer",
+				i+1, reads, len(warnings), len(h.answeredLines(head)), pass.reads, pass.failures)
+		}
+		if last := warnings[len(warnings)-1]; pass.retry != "" && (last["retry_in"] != pass.retry || number(t, last, "failures") != pass.failures) {
+			t.Fatalf("pass %d logged %v, want the failure numbered %d with a retry in %s", i+1, last, pass.failures, pass.retry)
+		}
+		if revision := h.askRevision(head); revision != listed {
+			t.Fatalf("pass %d left the read request at %d, want it at the listed %d", i+1, revision, listed)
+		}
+	}
+	advance(ReadRequestInterval)
+	h.verifyPass()
+	if line := h.answeredLine(head); line["complete"] != true {
+		t.Fatalf("the pass at the end of the wait logged %v, want a complete answer", line)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+}
+
+// A read of a head whose check suites GitHub fails to list with a 502 after it answered the head's
+// check runs, a failure a later read mends, answers nothing, as a failed listing of its check runs
+// does: both check listings are read whole or the head was not read, so no answer of what the read
+// held stands for it. The request stays where the verify loop listed it, and the loop leaves the
+// head for a wait that doubles at each failure (askFailed): a second failure a minute later waits
+// two minutes, so the pass a minute after it reads nothing of the head, and the pass at the end of
+// the wait answers it and deletes the request.
+func TestATransientCheckSuitesFailureKeepsTheRequestUnderItsBackoff(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	build := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, build)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.post("check_run", webhookBody("check_run", build), "d1")
+	listed := h.askRevision(head)
+	h.github.failNext(checkSuitesPath)
+	h.github.failNext(checkSuitesPath)
+	advance := h.clockAt(harnessStart)
+	const failed = "ci verify did not answer a read request of the contract: GitHub's answer for the head was not read whole"
+	for i, pass := range []struct {
+		reads    int
+		failures int
+		retry    string
+	}{{1, 1, "1m0s"}, {2, 2, "2m0s"}, {2, 2, ""}} {
+		if i > 0 {
+			advance(ReadRequestInterval)
+		}
+		h.verifyPass()
+		warnings := h.lines(failed)
+		if reads := h.github.countPath(checkSuitesPath); reads != pass.reads || len(warnings) != pass.failures || len(h.answeredLines(head)) != 0 {
+			t.Fatalf("pass %d read the check suites %d times, logged %d failures and %d answers; want %d reads, %d failures and no answer",
 				i+1, reads, len(warnings), len(h.answeredLines(head)), pass.reads, pass.failures)
 		}
 		if last := warnings[len(warnings)-1]; pass.retry != "" && (last["retry_in"] != pass.retry || number(t, last, "failures") != pass.failures) {

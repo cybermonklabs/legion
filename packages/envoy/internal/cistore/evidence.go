@@ -70,17 +70,36 @@ type evidenceValue struct {
 	// runs again at that series' version. It is no field of cievidence: no revision carries it.
 	Guards map[int64]runGuard `json:"guards,omitempty"`
 	// LegacyGuardAt is when, in Unix nanoseconds on the store's clock, the head's current episode of
-	// live guards began, 0 where it holds no live guard (settleGuards).
+	// standing constraints began -- a live guard or a standing whole-read hold -- 0 where none
+	// stands (settleGuards).
 	LegacyGuardAt int64 `json:"legacy_guard_at,omitempty"`
-	// LegacyGuardUnreadable says a RecordUnreadable answer whose boundary covers every live guard of
-	// the head found it standing: no read of GitHub returns the run, so the head stays guarded, asks
-	// no read for its guards (askForHeldRuns) and waits for its series' expiry. RecordAnswer and
-	// RecordPartialAnswer clear it, and so does the end of the head's last live guard. Unreadable,
-	// which RecordPartialAnswer sets too, never stands for it.
+	// LegacyGuardUnreadable says a RecordUnreadable answer whose boundary covers the version of every
+	// standing constraint of the head found it standing (constraintsCoveredBy): no read of GitHub
+	// returns what it waits on, so the head stays held, asks no read for those constraints
+	// (askForHeldRuns) and waits for its series' expiry. RecordAnswer and RecordPartialAnswer clear
+	// it, and so does the end of the head's last constraint. Unreadable, which RecordPartialAnswer
+	// sets too, never stands for it.
 	LegacyGuardUnreadable bool `json:"legacy_guard_unreadable,omitempty"`
-	// guardSeeded is why the transition that made this value seeded a guard (seedGuard), "" where it
-	// seeded none: the reason of the line that logs a head's new episode of guards (changeSource).
+	// guardSeeded is why the transition that made this value seeded a guard (seedGuard) or began
+	// the whole-read hold (settleGuards), "" where it began neither: the reason of the line that
+	// logs a head's new episode of constraints (changeSource).
 	guardSeeded string
+	// FirstSeq is the version of the series' first change, S1: no read begun before it read
+	// anything this series holds.
+	FirstSeq uint64 `json:"first_seq,omitempty"`
+	// BridgedAt is S1 once the series bridged a pull request's record that predates it (bridgeRecord),
+	// the anchor of the whole-read hold: that record's runs, and the runs it dropped, come from a
+	// series this one cannot read, so a completed skipped primary of the series could stand over a
+	// lower run that failed and that this series never saw. 0 where it bridged none.
+	BridgedAt uint64 `json:"bridged_at,omitempty"`
+	// WholeReadAt is the boundary of the first RecordAnswer or RecordPartialAnswer the series took
+	// with a boundary at or above FirstSeq: each lists the head's check runs whole, so after it no
+	// run the series holds is one it cannot read and the whole-read hold holds nothing.
+	WholeReadAt uint64 `json:"whole_read_at,omitempty"`
+	// HoldAt is when, in Unix nanoseconds on the store's clock, the whole-read hold first held a
+	// completed skipped primary of the series (holdsWholeRead), 0 where it has not, or where the
+	// answer that released it came since: the hold stands from then until that answer.
+	HoldAt int64 `json:"hold_at,omitempty"`
 	// LowerBounds names each run the series knows only from a pull request's record that showed it
 	// in progress with no conclusion, a display rather than a source observation (bridgeDisplay):
 	// the run is held at queued with no time, and its entry here is the earliest version that
@@ -334,6 +353,13 @@ func (s *Store) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) 
 // read did not take, cut to maxUnreadableBytes (RecordUnreadable): the version answers the read and
 // is not complete, since no whole read made it. It answers the sequence of the version it
 // committed.
+//
+// Every writer of a partial answer must have listed every page of the head's check runs and check
+// suites, and the answer must carry every check run that listing gave, under the same App rule as a
+// whole answer: it may leave out only the head's commit statuses or its workflow runs' events. A
+// failure of either check listing is the read's error, never a partial answer. The whole-read hold
+// is released by a partial answer at or above the series' first version for that reason alone
+// (recordAnswer): an answer that could leave out a listed check run must not release it.
 func (w *Writer) RecordPartialAnswer(ctx context.Context, answer cievidence.ReadAnswer, cause string) (uint64, error) {
 	if cause == "" {
 		return 0, fmt.Errorf("cistore: a partial read answer of %s names no cause", answer.Head)
@@ -349,7 +375,9 @@ func (w *Writer) RecordPartialAnswer(ctx context.Context, answer cievidence.Read
 // that committed holds a cause newer than its boundary (writeAnswer) and the head still owes a read
 // once the answer is folded in (renewAfterAnswer). It clears the guard of each run it returns whose
 // version its boundary covers (clearGuard), whole or partial, and clears LegacyGuardUnreadable.
-// Any remaining live guard keeps the head owing a read.
+// Where its boundary is at or above the series' first version, it is the series' whole read: it
+// releases the whole-read hold (WholeReadAt), since it read every run the series could not. Any
+// remaining live guard keeps the head owing a read.
 func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, unread string) (uint64, bool, error) {
 	if answer.Read.ReadAt.IsZero() {
 		return 0, false, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
@@ -367,6 +395,9 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 		if value.Read == nil || !answer.Read.ReadAt.Before(value.Read.ReadAt) {
 			point := answer.Read
 			value.Read = &point
+		}
+		if value.WholeReadAt == 0 && answer.Read.Boundary >= value.FirstSeq {
+			value.WholeReadAt, value.HoldAt = answer.Read.Boundary, 0
 		}
 		value.AskReason, value.LegacyGuardUnreadable = "", false
 		value.AnswersRead = true
@@ -420,9 +451,10 @@ func cutCause(cause string) string {
 // the record keeps the read the head owed, and any its own bridge took in, and the request is renewed
 // (renewAfterAnswer), so Dispatch's delete at the revision it listed leaves it. The record keeps
 // cause, cut to maxUnreadableBytes, and stays not complete until a whole read answers it
-// (RecordAnswer). It takes no run's state, so it clears no guard; where its boundary covers every
-// live guard of the head, it marks the head LegacyGuardUnreadable, which asks no read for those
-// guards again. It names no pull request, as RecordAnswer does, and answers the sequence of the
+// (RecordAnswer). It takes no run's state, so it clears no guard and releases no whole-read hold;
+// where its boundary covers the version of every standing constraint of the head
+// (constraintsCoveredBy), it marks the head LegacyGuardUnreadable, which asks no read for those
+// constraints again. It names no pull request, as RecordAnswer does, and answers the sequence of the
 // version it committed.
 func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, boundary uint64, cause string) (uint64, error) {
 	if cause == "" {
@@ -433,7 +465,7 @@ func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, bou
 		if !newer {
 			value.AskReason = ""
 		}
-		if value.guardsCoveredBy(boundary) {
+		if value.constraintsCoveredBy(boundary) {
 			value.LegacyGuardUnreadable = true
 		}
 		value.AnswersRead = true

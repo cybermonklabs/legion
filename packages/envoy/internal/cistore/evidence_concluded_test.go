@@ -123,7 +123,10 @@ func TestAConcludedChangeRearmsLikeTheFold(t *testing.T) {
 	})
 }
 
-// Neither a hidden failure nor an older readable pass may settle a skipped check above both.
+// In a live series, a lower run the series holds unresolved or guarded above the name's highest
+// readable concluding run holds a skipped primary over both (the in-series hold): main's fold would
+// name that run's conclusion, which no read settled, in place of the older pass. A hidden run below
+// such a concluding run holds nothing (row (j), testAHiddenRunBelowAConcludingRun).
 func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 	for _, guarded := range []bool{false, true} {
 		name := "unresolved"
@@ -140,6 +143,14 @@ func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 					t.Fatal(err)
 				}
 				observeEvidence(t, g.store, passed)
+				liveGuard(t, evidenceOf(t, g.store, failed), failed)
+				// The change that guards the build before's run also anchors the whole-read hold; an
+				// answer at S1 that omits run 200 releases that hold and leaves the guard, so only the
+				// in-series hold can hold 300.
+				g.answer(t, evidenceHeadOf(passed), evidenceOf(t, g.store, passed).Seq, passed)
+				if value := evidenceOf(t, g.store, failed); value.WholeReadAt == 0 {
+					t.Fatal("the answer at S1 left the whole-read hold standing")
+				}
 				liveGuard(t, evidenceOf(t, g.store, failed), failed)
 			} else {
 				observeEvidence(t, g.store, passed)
@@ -190,6 +201,7 @@ func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 			}
 		})
 	}
+	t.Run("(j) below the highest readable concluding run", testAHiddenRunBelowAConcludingRun)
 }
 
 // After expiry the bridge learns a concluded run's App from the other runs, never from the skipped
