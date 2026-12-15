@@ -1267,16 +1267,23 @@ func actorOwnSessDrive(
 		version = "v2"
 	}
 	var target, prefix, topic string
+	var tables []string
 	if rt.artifact {
 		doc := c.seedProjectDoc(c.docName("own"))
 		target, prefix = doc.ID, "/api/"+version+"/artifacts/"+doc.ID
 		topic = "notifications.dispatch.document." + c.project + "." + doc.Slug + ".>"
+		// As buildArtifactSubscriberDelete: the project document's events move its row's last_seq
+		// (events.Broker.QueueAppendWithLogins).
+		tables = []string{"artifacts"}
 	} else {
 		issue := c.seedIssue()
 		target, prefix = issue.Key, "/api/"+version+"/issues/"+issue.Key
 		topic = "notifications.dispatch.issue." + issue.Key + ".>"
+		// As buildIssueSubscriberDelete: the session's first event on the issue writes its
+		// issue_sessions row (events_issue_sessions_inserted).
+		tables = []string{"issue_sessions"}
 	}
-	extra := append(c.extraTables(), "request_keys", "request_key_steps")
+	extra := append(c.extraTables(tables...), "request_keys", "request_key_steps")
 	label := fmt.Sprintf("%s %s/%s", kind, rt.name, credName)
 	userAgent := func(step string) string {
 		return h.nextUserAgent(strings.ToLower(kind) + "-own-" + rt.name + "-" + credName + "-" + step)

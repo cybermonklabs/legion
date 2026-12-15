@@ -497,6 +497,11 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	if len(headers) > 0 {
 		req.Headers = headers
 	}
+	if strings.HasSuffix(pattern, "/rebuild") || strings.HasSuffix(pattern, "/rebuilds") {
+		// RebuildDocument names its actor on the document's pending-settlement row
+		// (docs.recordLatestEditSource) and arms no settle timer, so the row stays past the window.
+		req.ExtraTables = append(actRowExtraTables(entry.Effects), "doc_settlements_pending")
+	}
 	if strings.HasSuffix(pattern, "/definitions") {
 		stored := actRowDefineUseStored(env.Project)
 		req.AfterWarningWrite, req.AfterBaseWrite = stored, stored
