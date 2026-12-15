@@ -209,8 +209,11 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 				stepRecordsWait, issue.Backlog, w.recordTexts(), w.key)
 		}
 		mark := len(w.rt.Calls())
-		if slotHeld(t, w.st.Pool(), w.key) {
-			t.Fatalf("backlog: %s still holds its admission slot once its work was saved", w.key)
+		// The slot comes back once the paused issue's pod is gone with nothing unsaved, a step after
+		// the save is recorded and the agents stop, so it is waited for; a slot that never comes back
+		// still fails here.
+		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool { return !slotHeld(t, w.st.Pool(), w.key) }) {
+			t.Fatalf("backlog: %s still holds its admission slot %s after its work was saved", w.key, stepRecordsWait)
 		}
 		w.watch(func() {
 			if w.anyProcess() {
