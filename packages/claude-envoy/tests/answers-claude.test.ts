@@ -1380,6 +1380,11 @@ describe("over NATS", () => {
           CLAUDE_CONFIG_DIR: setup.env["CLAUDE_CONFIG_DIR"],
         }).refusal,
       ).toContain("100 bytes")
+      const host = streamSession(setup, ["--session-id", setup.session])
+      await host.turn("Establish the deep configuration's session.")
+      // Before the barrier turn: a mod that never links then fails this wait by name, rather than
+      // as a held barrier turn that ends only when `WAIT_MS` kills Claude Code.
+      await modConnected(setup)
       const send = personMessage("DEEP-CONFIG-SEND")
       setup.routes.register(send)
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
@@ -1392,12 +1397,10 @@ describe("over NATS", () => {
         carries(request, "Deep configuration barrier.")
           ? held.promise
           : [{ type: "text", text: "Noted." }]
-      const host = streamSession(setup, ["--session-id", setup.session])
       const turn = host.turn("Deep configuration barrier.")
       await until("the deep configuration barrier's provider payload", () =>
         setup.standin.messages.find((request) => carries(request, "Deep configuration barrier.")),
       )
-      await modConnected(setup)
       await frame.release()
       // As in the same-id resume row: the take record is the row the mod reported, and Claude
       // Code writes that row to the transcript once the turn goes on past the held reply.
