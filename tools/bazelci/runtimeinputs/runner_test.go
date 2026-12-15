@@ -157,15 +157,15 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 // censusPrograms are host programs that cached tests run and no declared tool supplies, each
 // beside a test that runs it: wrapper.sh's tee, database-skips.sh's awk, comm, wc and paste,
 // repocache_test's stat, red_at_base_test's ls, wc, cat, env and sleep, harness_pool_test's stat,
-// main_bypass_check_test's yq, go_cache_working_set_test's go.
+// main_bypass_check_test's yq, release_push_test's changie, go_cache_working_set_test's go.
 var censusPrograms = []string{
-	"awk", "base64", "basename", "blkid", "bun", "busybox", "bwrap", "cat", "cksum", "cmp", "comm",
-	"cut", "dash", "date", "dd", "diff", "du", "env", "false", "getconf", "getent", "gh", "go", "gzip",
-	"head", "iconv", "id", "install", "jj", "kill", "ls", "lscpu", "mkfifo", "mkfs.ext4", "nice", "nm",
-	"node", "nohup", "npm", "nproc", "od", "openssl", "paste", "patch", "perl", "pkill", "printenv",
-	"ps", "readelf", "realpath", "rmdir", "setpriv", "setsid", "shasum", "sleep", "split",
-	"ssh-keygen", "stat", "tac", "tail", "taskset", "tee", "timeout", "tmux", "touch", "tr", "true",
-	"uniq", "unshare", "wc", "yq", "zsh",
+	"awk", "base64", "basename", "blkid", "bun", "busybox", "bwrap", "cat", "changie", "cksum", "cmp",
+	"comm", "cut", "dash", "date", "dd", "diff", "du", "env", "false", "getconf", "getent", "gh", "go",
+	"gzip", "head", "iconv", "id", "install", "jj", "kill", "ls", "lscpu", "mkfifo", "mkfs.ext4",
+	"nice", "nm", "node", "nohup", "npm", "nproc", "od", "openssl", "paste", "patch", "perl", "pkill",
+	"printenv", "ps", "quint", "readelf", "realpath", "rmdir", "setpriv", "setsid", "shasum", "sleep",
+	"split", "ssh-keygen", "stat", "tac", "tail", "taskset", "tee", "timeout", "tmux", "touch", "tr",
+	"true", "uniq", "unshare", "wc", "yq", "zsh",
 }
 
 func sha256Hex(contents string) string {
@@ -328,6 +328,53 @@ func TestPython3ImportsThatAreNotThereAndPython3sThatFail(t *testing.T) {
 	}
 }
 
+// The script names a module's bytecode beside its source: python3 runs a module's cached bytecode
+// whenever the bytecode's header matches the source's size and time, so changed bytecode beside
+// the same source runs other code.
+func TestPython3ImportsScriptNamesEachModulesSourceAndBytecode(t *testing.T) {
+	python := lookPath("python3", os.Getenv("PATH"))
+	if python == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("no python3 on PATH, which every CI runner has")
+		}
+		t.Skip("no python3 on PATH")
+	}
+	site := t.TempDir()
+	writeFixture(t, site+"/yaml/__init__.py", "from . import loader\n", 0o644)
+	writeFixture(t, site+"/yaml/loader.py", "LOADED = True\n", 0o644)
+	if out, err := exec.Command(python, "-m", "compileall", "-q", site+"/yaml/__init__.py").CombinedOutput(); err != nil {
+		t.Fatalf("compileall: %v: %s", err, out)
+	}
+	bytecode, err := exec.Command(python, "-c", "import importlib.util, sys; print(importlib.util.cache_from_source(sys.argv[1]))", site+"/yaml/__init__.py").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not isolated, so the planted package comes first on its path; the runner isolates it.
+	cmd := exec.Command(python, "-B", "-c", python3ImportsScript)
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+site)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var named struct{ YAML map[string]string }
+	if err := json.Unmarshal(out, &named); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := map[string]string{
+		"yaml":          site + "/yaml/__init__.py",
+		"yaml bytecode": strings.TrimSpace(string(bytecode)),
+		"yaml.loader":   site + "/yaml/loader.py",
+	}
+	if len(named.YAML) != len(want) {
+		t.Errorf("yaml: %v, want %v", named.YAML, want)
+	}
+	for label, path := range want {
+		if named.YAML[label] != path {
+			t.Errorf("yaml[%q] = %q, want %q", label, named.YAML[label], path)
+		}
+	}
+}
+
 // The runner's script on this machine's own python3, checked against what that python3 says when
 // asked each question alone.
 func TestPython3ImportsOnThisHost(t *testing.T) {
@@ -368,7 +415,8 @@ func TestPython3ImportsOnThisHost(t *testing.T) {
 			t.Errorf("import yaml loaded no yaml.loader: %v", yaml)
 		}
 	}
-	soname, hasPQ := ask("import ctypes.util, sys; name = ctypes.util.find_library('pq'); print(name or ''); sys.exit(0 if name else 1)")
+	// As scripts/e2e/lib/loopback-dsn.py does: find it, load it, and take PQconninfoParse from it.
+	soname, hasPQ := ask("import ctypes, ctypes.util, sys; name = ctypes.util.find_library('pq') or sys.exit(1); print(name); ctypes.CDLL(name).PQconninfoParse")
 	libpq, _ := imports["libpq"].(map[string]any)
 	if hasPQ != (libpq != nil) {
 		t.Errorf("find_library('pq'): %q, %v; python3_imports.libpq: %#v", soname, hasPQ, imports["libpq"])
@@ -387,7 +435,7 @@ func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "v1:sha256:5aad2d4bf2608db1431d331feea5edc3ae1b244b95945df88e9e4a3e8ad8702c"
+	const want = "v1:sha256:46e3ff7a55c0b4f5435a188e0682d9bd6886a84ac3989d4c334d99ec2233f6bc"
 	if got != want {
 		t.Errorf("runner identity %s, want Python's %s", got, want)
 	}
@@ -509,4 +557,4 @@ func TestLookupAndKernelMachine(t *testing.T) {
 // Python's json.dumps (sort_keys, compact separators, ASCII escapes) of the value fixtureRunner's
 // layout gives; only its temporary absolute root has been replaced. No digest or projection is
 // computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"blkid":null,"bun":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"chmod":null,"cksum":null,"cmp":null,"comm":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"diff":null,"dirname":null,"docker":null,"du":null,"env":null,"false":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"gzip":null,"head":null,"iconv":null,"id":null,"install":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"ld":null,"ln":null,"ls":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"python3":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh-keygen":null,"stat":null,"strace":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"timeout":null,"tmux":null,"touch":null,"tr":null,"true":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"xargs":null,"yq":null,"zsh":null}}`
+const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"blkid":null,"bun":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"comm":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"diff":null,"dirname":null,"docker":null,"du":null,"env":null,"false":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"gzip":null,"head":null,"iconv":null,"id":null,"install":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"ld":null,"ln":null,"ls":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh-keygen":null,"stat":null,"strace":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"timeout":null,"tmux":null,"touch":null,"tr":null,"true":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"xargs":null,"yq":null,"zsh":null}}`

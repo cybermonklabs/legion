@@ -26,52 +26,58 @@ import (
 )
 
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by:
-// every host program that a test whose result may be reused runs and that no declared tool
-// (bazel/tools/defs.bzl) supplies to it. A test that starts running another host program adds it
-// here, or declares it as a tool.
+// the host programs that a census of the call sites found a test whose result may be reused
+// running, where no declared tool (bazel/tools/defs.bzl) supplies them. A test that starts running
+// another host program adds it here, or declares it as a tool.
 var runnerTools = [...]string{
 	"ar", "as", "awk", "base64", "basename", "bash", "blkid", "bun", "busybox", "bwrap", "cat", "cc",
-	"chmod", "cksum", "cmp", "comm", "cp", "curl", "cut", "dash", "date", "dd", "diff", "dirname",
-	"docker", "du", "env", "false", "find", "flock", "gcc", "getconf", "getent", "gh", "git", "go",
-	"gofmt", "grep", "gzip", "head", "iconv", "id", "install", "jj", "jq", "kill", "ld", "ln", "ls",
-	"lscpu", "mkdir", "mkfifo", "mkfs.ext4", "mktemp", "mv", "nice", "nm", "node", "nohup", "npm",
-	"nproc", "od", "openssl", "paste", "patch", "perl", "pgrep", "pkg-config", "pkill", "printenv",
-	"ps", "python3", "readelf", "readlink", "realpath", "rm", "rmdir", "sed", "seq", "setpriv",
-	"setsid", "sh", "sha256sum", "shasum", "sleep", "sort", "split", "ssh-keygen", "stat", "strace",
-	"tac", "tail", "tar", "taskset", "tee", "timeout", "tmux", "touch", "tr", "true", "uname", "uniq",
-	"unshare", "unzip", "wc", "xargs", "yq", "zsh",
+	"changie", "chmod", "cksum", "cmp", "comm", "cp", "curl", "cut", "dash", "date", "dd", "diff",
+	"dirname", "docker", "du", "env", "false", "find", "flock", "gcc", "getconf", "getent", "gh",
+	"git", "go", "gofmt", "grep", "gzip", "head", "iconv", "id", "install", "jj", "jq", "kill", "ld",
+	"ln", "ls", "lscpu", "mkdir", "mkfifo", "mkfs.ext4", "mktemp", "mv", "nice", "nm", "node",
+	"nohup", "npm", "nproc", "od", "openssl", "paste", "patch", "perl", "pgrep", "pkg-config",
+	"pkill", "printenv", "ps", "python3", "quint", "readelf", "readlink", "realpath", "rm", "rmdir",
+	"sed", "seq", "setpriv", "setsid", "sh", "sha256sum", "shasum", "sleep", "sort", "split",
+	"ssh-keygen", "stat", "strace", "tac", "tail", "tar", "taskset", "tee", "timeout", "tmux",
+	"touch", "tr", "true", "uname", "uniq", "unshare", "unzip", "wc", "xargs", "yq", "zsh",
 }
 
 // python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
 // PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports
-// beyond the standard library load: each module `import yaml` brings in, by module name, and the
-// libpq that ctypes loads as scripts/e2e/lib/loopback-dsn.py loads it, read back from the
-// process's own mappings. It prints {"yaml": {module: file} or null, "libpq": file or null}.
-const python3ImportsScript = `import json, sys
+// beyond the standard library load. For `import yaml`, each module's source by its name, and as
+// "<name> bytecode" the cached bytecode python3 runs in its place whenever its header matches the
+// source. For libpq, the file ctypes loads as scripts/e2e/lib/loopback-dsn.py loads it: the mapping
+// that holds PQconninfoParse, whatever the file behind the library's name is called. It prints
+// {"yaml": {label: file} or null, "libpq": file or null}.
+const python3ImportsScript = `import json, os, sys
 found = {"yaml": None, "libpq": None}
 try:
     import yaml
 except ImportError:
     pass
 else:
-    found["yaml"] = {
-        name: module.__file__
-        for name, module in sys.modules.items()
-        if (name in ("yaml", "_yaml") or name.startswith(("yaml.", "_yaml.")))
-        and getattr(module, "__file__", None)
-    }
+    found["yaml"] = {}
+    for name, module in sys.modules.items():
+        if not (name in ("yaml", "_yaml") or name.startswith(("yaml.", "_yaml."))):
+            continue
+        if getattr(module, "__file__", None):
+            found["yaml"][name] = module.__file__
+        cached = getattr(module, "__cached__", None)
+        if cached and os.path.isfile(cached):
+            found["yaml"][name + " bytecode"] = cached
 try:
     import ctypes, ctypes.util
     library = ctypes.util.find_library("pq")
     if library:
-        ctypes.CDLL(library)
+        address = ctypes.cast(ctypes.CDLL(library).PQconninfoParse, ctypes.c_void_p).value
         with open("/proc/self/maps") as maps:
             for line in maps:
                 fields = line.rstrip("\n").split(None, 5)
-                if len(fields) == 6 and fields[5].rsplit("/", 1)[-1].startswith("libpq.so"):
+                low, high = (int(end, 16) for end in fields[0].split("-"))
+                if low <= address < high and len(fields) == 6:
                     found["libpq"] = fields[5]
                     break
-except (ImportError, OSError):
+except (ImportError, OSError, AttributeError):
     pass
 json.dump(found, sys.stdout)
 `
@@ -301,9 +307,10 @@ func (r *runner) compiler(gcc string) (any, error) {
 	return inputs, nil
 }
 
-// python3Imports returns the files python3 loads for PyYAML, by module, and for libpq, each as
-// executableInputs gives it (a module that is an extension carries its libraries). Either is null
-// where that python3 cannot load it, and the whole is null where there is no python3.
+// python3Imports returns the files python3 loads for PyYAML, each module's source and cached
+// bytecode, and for libpq, each as executableInputs gives it (a module that is an extension carries
+// its libraries). Either is null where that python3 cannot load it, and the whole is null where
+// there is no python3.
 func (r *runner) python3Imports(python string) (any, error) {
 	if python == "" {
 		return nil, nil
