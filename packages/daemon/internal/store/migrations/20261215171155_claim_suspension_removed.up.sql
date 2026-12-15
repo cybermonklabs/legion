@@ -5,11 +5,13 @@
 -- the project's pause want decides when the agent starts again. So each suspended claim becomes
 -- queued with its session kept, claims.suspended_by (who suspended it) and claims.step_suspended
 -- (whether a step's preparation suspended it) are dropped, and the check of claims.state no longer
--- admits `suspended`.
+-- admits `suspended`. The supervise outbox op that ends a session is named for what it does: a
+-- pending row of the op `suspend` is renamed `end_session`, so no reader accepts two names.
 --
 -- The way back, run with every daemon stopped before an older release boots, restores both columns
--- with their defaults and checks, and the check of claims.state as it stood. The claims this
--- migration moved stay queued, which the release before starts by its own rules.
+-- with their defaults and checks, and the check of claims.state as it stood, and names a pending
+-- `end_session` row `suspend` again. The claims this migration moved stay queued, which the
+-- release before starts by its own rules.
 --
 -- begin;
 -- alter table claims drop constraint if exists claims_state_check;
@@ -18,9 +20,11 @@
 -- alter table claims drop constraint if exists claims_suspended_by_check;
 -- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'daemon', 'exit'));
 -- alter table claims add column if not exists step_suspended boolean not null default false;
+-- update outbox set payload = jsonb_set(payload, '{op}', '"suspend"') where kind = 'supervise' and payload->>'op' = 'end_session';
 -- delete from schema_version where version = 20261215171155;
 -- commit;
 update claims set state = 'queued' where state = 'suspended';
+update outbox set payload = jsonb_set(payload, '{op}', '"end_session"') where kind = 'supervise' and payload->>'op' = 'suspend';
 alter table claims drop column if exists suspended_by;
 alter table claims drop column if exists step_suspended;
 alter table claims drop constraint if exists claims_state_check;

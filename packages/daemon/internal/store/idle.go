@@ -1151,7 +1151,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' in ('suspend', 'issue_close', 'tree_close')),
+			and payload->>'op' in ('end_session', 'issue_close', 'tree_close')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
 		exists (select 1 from production_checks where issue = $1 and closed_at is null and look_open),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,

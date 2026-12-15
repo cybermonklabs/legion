@@ -1391,10 +1391,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" ends its session, keeping it, and leaves the claim queued (supervise.RequestEnd);
-// "step_stop" ends the process of the step a stopped task ran and keeps its session, as a suspend
-// does, and is its own op rather than a second "suspend" because the open-issue invariant
-// reads the op to say which act it is reading: a suspend stops a role of an issue the workflow is
+// claim; "end_session" ends its session, keeping it, and leaves the claim queued
+// (supervise.RequestEnd); "step_stop" ends the process of the step a stopped task ran and keeps
+// its session, as an end_session does, and is its own op rather than a second "end_session"
+// because the open-issue invariant reads the op to say which act it is reading: an end_session
+// stops a role of an issue the workflow is
 // taking out, and the stopped task's issue stays in the workflow until a later version of its plan
 // starts the task again (workflow's stopTask); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
@@ -4293,8 +4294,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "suspend" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
+		if value.TurnStart != nil && value.Op != "end_session" {
+			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
@@ -5211,7 +5212,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "end_session", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

@@ -616,12 +616,12 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	return row
 }
 
-// suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
-// role can hold two claims (a second agent's numbered claim beside its own) — and each gets a
-// suspend row naming it (claimTargets, record.SuperviseRequest.Claim), which the executor reads to
-// suspend that claim (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's
-// own suspend, which the executor finds no claim for and finishes.
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
+// endSessions ends the session of every claim role holds on issue, for reason, which each claim
+// logs: a role can hold two claims (a second agent's numbered claim beside its own) — and each
+// gets an end_session row naming it (claimTargets, record.SuperviseRequest.Claim), which the
+// executor reads to end that claim's session (record.SuperviseRequest.ClaimOf). A role with no
+// claim enqueues the role's own end_session, which the executor finds no claim for and finishes.
+func (e *Engine) endSessions(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
 	targets, err := e.claimTargets(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -632,7 +632,7 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 			continue
 		}
 		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role,
 			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
 		}
@@ -640,7 +640,7 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if found {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.

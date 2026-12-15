@@ -3869,7 +3869,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	}
-	if (payload.Op == "suspend" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
+	if (payload.Op == "end_session" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
 		return r.stopInLeftTree(ctx, row, payload, issue, token)
 	}
 	// A look's retirement names a look that has ended, of a check that may have closed since or of
@@ -4345,7 +4345,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
-		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
+		// is finished rather than acted on however late it arrives (see "end_session" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
@@ -4620,8 +4620,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		return nil
-	case "suspend", "step_stop":
-		// A suspend ends the claim's session: its process (or the launch under way) goes, its
+	case "end_session", "step_stop":
+		// An end_session ends the claim's session: its process (or the launch under way) goes, its
 		// session stays recorded and the claim is queued (supervise.RequestEnd). A step stop is the
 		// end of the process of the step a stopped task ran (workflow's stopTask): the same fence,
 		// and the step's pending task retires with its phase. It is an op of its own only so the

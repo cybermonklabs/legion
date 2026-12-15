@@ -124,7 +124,7 @@ func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.Backlo
 	}
 	e.logOnCommit(ctx, "workflow: the backlog save of the issue is made; its agents stop and its pod goes",
 		"issue", issue.Key, "generation", issue.Generation, "pushed", len(fact.Heads))
-	if err := e.everyClaim(ctx, tx, *issue, "suspend", fmt.Sprintf("%s is backlog", issue.Key)); err != nil {
+	if err := e.everyClaim(ctx, tx, *issue, "end_session", fmt.Sprintf("%s is backlog", issue.Key)); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation,
