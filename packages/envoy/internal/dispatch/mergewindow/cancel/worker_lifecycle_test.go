@@ -631,6 +631,23 @@ var lifeRows = []traceCase{
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
+	{"lapse-keeps-asking-run", func(t *testing.T, r *rig) {
+		// GitHub takes worker one's force-cancel of run a, and the store refuses the record of its
+		// 202, so worker one leaves its claim to lapse. It had found the asking run, whose ID and
+		// creation time never change, so the worker that takes the event over once the claim has
+		// lapsed decides with that run and lists it no more.
+		a, b := r.olderAndAsking(4501, 4502)
+		a.ReadStatus = "completed"
+		id := r.record(startedOf("guid-b", b))
+		failing := &failingDB{DB: r.db.Pool, fail: recordAnswerSQL}
+		r.worker("one", failing).Pass(t.Context())
+		r.requireLapsed(id, "guid-b", "one", t0.Add(time.Minute))
+		r.takeOverAfterLapse(r.worker("next", r.db.Pool), "next", t0.Add(time.Minute))
+		if lookups := r.lookups(); len(lookups) != 1 || lookups[0].Worker != "one" {
+			t.Fatalf("the asking run was listed by %v, want worker one's listing alone: the worker that took the event over resumes from the asking run worker one found", lookups)
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
 	{"missing-actions-write", func(t *testing.T, r *rig) {
 		_, b := r.olderAndAsking(3701, 3702)
 		r.gh.change(func(f *fakeGitHub) {

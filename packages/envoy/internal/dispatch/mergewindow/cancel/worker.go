@@ -428,8 +428,8 @@ func (p *pass) run(ctx context.Context) result {
 // the claim; or, where the claim was lost, its release, which a pass that took the event refuses.
 // It writes the event's outcome line or its progress line. Its writes outlast the pass's context,
 // bounded by recordTimeout, so a pass its process's shutdown ends still releases its event at
-// once. A pass that leaves its claim to lapse persists the snapshots it took, which keeps its
-// owner token, and neither releases, decides nor leaves waiting the event.
+// once. A pass that leaves its claim to lapse persists the snapshots it took and the asking run it
+// found, which keeps its owner token, and neither releases, decides nor leaves waiting the event.
 func (p *pass) finish(ctx context.Context, r result) {
 	p.hold.stop()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
@@ -448,9 +448,9 @@ func (p *pass) finish(ctx context.Context, r result) {
 	var err error
 	switch r.disposition {
 	case dispositionLapse:
-		if r.first != nil || r.second != nil {
+		if r.first != nil || r.second != nil || r.asking != nil {
 			if err := persist(now); err != nil {
-				p.log.Error("dispatch: merge group cancel: persist the snapshots of an event whose claim is left to lapse", "error", err)
+				p.log.Error("dispatch: merge group cancel: persist the progress of an event whose claim is left to lapse", "error", err)
 			}
 		}
 		p.log.Warn("dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown",
