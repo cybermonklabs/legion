@@ -319,15 +319,16 @@ func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update
 
 // pushSourceObject is the object git's push sends for source, the local ref of a pre-push hook's
 // line, given refs, the objects of the refs it can match (Guard.pushSourceRefs). A source that is
-// the full name of a ref that still exists is that ref: git names a branch or a tag to the hook by
-// its full name, its native transport sends the object it named, and where a remote helper
-// matches the name again it finds the ref itself strong and refuses the push where another strong
-// ref matches too, such as refs/heads/refs/heads/main beside refs/heads/main. Otherwise git's push
-// matches the name against the local refs first (remote.c's count_refspec_match), and reads it as
-// an object name only where no ref matches (get_oid), with replacement objects, so a full object
-// name beside a ref one level under refs/ is still the object. One strong match
-// (pushSourceMatches) is the ref git sends; with no strong match, one weak match is; and two of
-// the class that decides are an ambiguous source, which git's push refuses as well.
+// the full name of a ref below refs/<dir>/ that still exists is that ref: git names a branch, a tag
+// or another such ref it matched to the hook by its full name, its native transport sends the
+// object it named, and where a remote helper matches the name again it finds the ref itself strong
+// and refuses the push where another strong ref matches too, such as refs/heads/refs/heads/main
+// beside refs/heads/main. Otherwise git's push matches the name against the local refs first
+// (remote.c's count_refspec_match), and reads it as an object name only where no ref matches
+// (get_oid), with replacement objects, so a full object name beside a ref one level under refs/ is
+// still the object. One strong match (pushSourceMatches) is the ref git sends; with no strong
+// match, one weak match is; and two of the class that decides are an ambiguous source, which git's
+// push refuses as well.
 func (g *Guard) pushSourceObject(ctx context.Context, dir string, refs map[string]string, source string) (string, error) {
 	if object, ok := refs[source]; ok {
 		return object, nil
