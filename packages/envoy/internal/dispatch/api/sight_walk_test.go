@@ -238,6 +238,10 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		return []string{url.Values{"title": {f.lookup(`select name from projects where key = $1`, of.key) + " work"}, "text": {"A passage."}}.Encode()}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
+	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"), strings.HasSuffix(pattern, "/search/coverage"):
+		// A /api/v1 search row declares no query keys, and reads its words from q: the project's
+		// name, which its issues' titles hold, as the /api/v2 rows are sent it (sightQueryValue).
+		return []string{url.Values{"q": {f.lookup(`select name from projects where key = $1`, of.key)}}.Encode()}
 	}
 	return nil
 }
