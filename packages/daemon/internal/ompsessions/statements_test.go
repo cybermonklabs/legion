@@ -559,7 +559,9 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // comments mark and none of the calls inside their helper, and it must find statements inside the
 // helper in each, or it read nothing.
 func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
+	t.Parallel()
 	t.Run("this package", func(t *testing.T) {
+		t.Parallel()
 		entries, err := os.ReadDir(".")
 		if err != nil {
 			t.Fatal(err)
@@ -606,6 +608,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	// shape with the connection pgx.Connect answers, which must type-check, so the refusal is the
 	// Conn's and no fault of the shape.
 	t.Run("the connection cannot leave the package", func(t *testing.T) {
+		t.Parallel()
 		shapes := map[string]string{
 			"held as another package's interface": `conn, err := OPEN(ctx, dsn)
 	if err != nil {
@@ -656,6 +659,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	}
 	for _, fixture := range fixtures {
 		t.Run("control "+filepath.Base(fixture), func(t *testing.T) {
+			t.Parallel()
 			fset, parsed, info, pkg := typeCheck(t, "fixture", []string{fixture},
 				"github.com/jackc/pgx/v5/pgxpool", "database/sql", "github.com/sjawhar/legion/daemon/internal/store")
 			if helperOf(pkg) == nil {
