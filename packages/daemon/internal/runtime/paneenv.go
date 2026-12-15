@@ -119,7 +119,9 @@ const PersonTradeOff = "off"
 // LEGION_PRIVATE_NAME_RULES is leakguard.RulesSecret and LEGION_GIT_ORIGIN_CA is
 // workspace.GitOriginCASecret, written out so that this package imports neither the leak guard nor
 // the workspace package for one name; internal/daemon's
-// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together.
+// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together. The tmux
+// runtime writes each a launch carries to a file of the launch's claim in SecretsDir, named for it
+// lowercased (claimFiles).
 //
 // It is exported because `legion config check`'s inventory of the names the boot refuses makes
 // one row per name of each list that refuses one (cmd/legion's

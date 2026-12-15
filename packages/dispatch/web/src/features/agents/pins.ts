@@ -18,7 +18,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { UserAgentState, UserAgentStates } from "../../api/types";
 import { agentStateWritten } from "../../api/write-events";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { useAgentText } from "../refs/AgentName";
+import { useCachedAgentText } from "../refs/AgentName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { storeAgentState } from "./unread";
 
@@ -97,7 +97,7 @@ function withPin(state: UserAgentState | undefined, pinned: boolean, at: string)
  */
 export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Promise<boolean> {
   const queryClient = useQueryClient();
-  const text = useAgentText();
+  const text = useCachedAgentText();
   const reread = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
   }, [queryClient]);

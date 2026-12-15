@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -19,7 +20,7 @@ const limitRoom = "0c4b4f2e-9b1f-4f9a-9c3a-1f6a2b5d7e80"
 
 // scriptedSocket is the connection a document socket's filter reads: it hands out the frames a
 // test wrote for it and then ends, and discards what ygo writes back.
-type scriptedSocket struct{ frames *bytes.Reader }
+type scriptedSocket struct{ frames io.Reader }
 
 func (s *scriptedSocket) Read(p []byte) (int, error)       { return s.frames.Read(p) }
 func (s *scriptedSocket) Write(p []byte) (int, error)      { return len(p), nil }
@@ -32,7 +33,7 @@ func (s *scriptedSocket) SetWriteDeadline(time.Time) error { return nil }
 
 // socketSending is the filter over a socket sending frames.
 func socketSending(frames ...[]byte) *awarenessLimitConn {
-	return newAwarenessLimitConn(&scriptedSocket{frames: bytes.NewReader(bytes.Join(frames, nil))}, limitRoom, nil, nil)
+	return newAwarenessLimitConn(&scriptedSocket{frames: bytes.NewReader(bytes.Join(frames, nil))}, limitRoom, nil, nil, newSocketEnd(context.Background(), context.Background()))
 }
 
 // clientFrame is one websocket frame as a browser sends it (RFC 6455 section 5.2): masked, with
@@ -77,30 +78,15 @@ func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 	}
 	var messages []readMessage
 	for rest := stream; len(rest) > 0; {
-		if len(rest) < 2 {
-			t.Fatalf("the filtered stream ends inside a frame header: % x", rest)
+		frame, after, cut := nextClientFrame(t, rest)
+		if cut != "" {
+			t.Fatalf("the filtered stream ends inside a frame's %s", cut)
 		}
-		if rest[1]&0x80 == 0 {
-			t.Fatalf("the filter wrote an unmasked frame, which a websocket server refuses: % x", rest[:2])
+		opcode, payload := frame.opcode, make([]byte, len(frame.payload))
+		for i, b := range frame.payload {
+			payload[i] = b ^ frame.key[i%4]
 		}
-		opcode := rest[0] & 0x0f
-		length, header := int(rest[1]&^0x80), 2
-		switch length {
-		case 126:
-			length, header = int(binary.BigEndian.Uint16(rest[2:4])), 4
-		case 127:
-			length, header = int(binary.BigEndian.Uint64(rest[2:10])), 10
-		}
-		key := rest[header : header+4]
-		header += 4
-		if len(rest) < header+length {
-			t.Fatalf("the filtered stream ends inside a frame's payload")
-		}
-		payload := make([]byte, length)
-		for i := range payload {
-			payload[i] = rest[header+i] ^ key[i%4]
-		}
-		rest = rest[header+length:]
+		rest = after
 		if opcode == continuationFrame && len(messages) > 0 {
 			last := &messages[len(messages)-1]
 			last.payload = append(last.payload, payload...)
@@ -109,6 +95,50 @@ func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 		messages = append(messages, readMessage{opcode: opcode, payload: payload})
 	}
 	return messages
+}
+
+// clientWireFrame keeps a client's payload masked so each reader can assemble it without a copy.
+type clientWireFrame struct {
+	opcode  byte
+	final   bool
+	key     []byte
+	payload []byte
+}
+
+// nextClientFrame decodes one client's frame without the filter's decoder. cut names the part
+// that is incomplete; filtered rejects it while gorillaMessages leaves that message incomplete.
+func nextClientFrame(t *testing.T, stream []byte) (clientWireFrame, []byte, string) {
+	t.Helper()
+	if len(stream) < 2 {
+		return clientWireFrame{}, nil, "header"
+	}
+	length, header := uint64(stream[1]&0x7f), 2
+	switch length {
+	case 126:
+		if len(stream) < 4 {
+			return clientWireFrame{}, nil, "header"
+		}
+		length, header = uint64(binary.BigEndian.Uint16(stream[2:4])), 4
+	case 127:
+		if len(stream) < 10 {
+			return clientWireFrame{}, nil, "header"
+		}
+		length, header = binary.BigEndian.Uint64(stream[2:10]), 10
+	}
+	if stream[1]&0x80 == 0 {
+		t.Fatalf("the filtered stream holds an unmasked frame, which a websocket server refuses: % x", stream[:header])
+	}
+	if len(stream) < header+4 {
+		return clientWireFrame{}, nil, "header"
+	}
+	if length > uint64(len(stream)-header-4) {
+		return clientWireFrame{}, nil, "payload"
+	}
+	end := header + 4 + int(length)
+	return clientWireFrame{
+		opcode: stream[0] & 0x0f, final: stream[0]&0x80 != 0,
+		key: stream[header : header+4], payload: stream[header+4 : end],
+	}, stream[end:], ""
 }
 
 // documentMessage is one Hocuspocus-framed message of room: its type and body.

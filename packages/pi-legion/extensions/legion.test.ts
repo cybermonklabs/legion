@@ -829,7 +829,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:557-577 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:656-678 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -1311,8 +1311,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
-    // A role of the deployment (the deployment roles' contract entry), `checker`, works a step as a
-    // phase worker does.
+    // A role of the deployment (the deployment roles' contract entry) or of the issue's plan,
+    // `checker`, works a step as a phase worker does.
     const checker = classifySession({
       LEGION_ROLE: "checker",
       LEGION_TREE: "REPO-42",
@@ -1332,8 +1332,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   });
   // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
-  // role of the deployment, a phase worker.
+  // role of the deployment or of the plan, a phase worker.
   test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
+    expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
+      'LEGION_ROLE "Explorer" is not an issue role'
+    );
     expect(() => classifySession({ LEGION_ROLE: "invalid_role", LEGION_TREE: "REPO-42" })).toThrow(
       'LEGION_ROLE "invalid_role" is not an issue role'
     );
@@ -1402,7 +1405,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         regained: undefined,
         slackRoleOwned: false,
         controllerProcess: false,
-        readControllerNotice: undefined,
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
@@ -2883,7 +2885,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7111-7117`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:6985-6991`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -3352,6 +3354,23 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           },
         },
       ]);
+    });
+
+    test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
+      for (const [status, answer, wantWarning] of [
+        [200, { owes: false, work: "" }, false],
+        [403, { error: "Invalid session secret" }, true],
+      ] as const) {
+        const worker = await bootStalling({ owed: () => Response.json(answer, { status }) });
+        await worker.arrives(assignment);
+        const { warnings } = await loggedWarnings(async () => worker.settles("Pushed."));
+        const unread = warnings.filter(
+          (warning) =>
+            warning.message ===
+            "legion: the daemon did not say what this claim owes; no reminder is sent"
+        );
+        expect(unread.length).toBe(wantWarning ? 1 : 0);
+      }
     });
 
     test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
@@ -8218,10 +8237,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       }
     });
 
-    // A Slack topic subscribed by hand is registered with the listener, which restores it at every
-    // resume. The resumed controller drops one whose channel its list does not name before it
-    // restores anything, so it is never delivered; the session's other interests come back.
-    test("a resume unregisters a Slack topic an earlier session subscribed to by hand for a channel its list does not name, and never hears it", async () => {
+    // A Slack topic in the listener's stored row is restored at every resume. A resumed daemon
+    // controller retires one its ledger does not remember as its own subscription before it
+    // restores anything, so it is never delivered; the session's other interests come back. The
+    // resumed process here restores no ledger state, so the earlier process's subscription by hand
+    // is such a topic.
+    test("a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it", async () => {
       const old = mention("COLD00001");
       const kept = "notifications.dispatch.issue.LEGION-1.>";
       const first = await daemonController("ses_controller_slack_old", "");
@@ -8260,10 +8281,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
 
     // A Slack topic the listener restores is a plain interest, which outlives the controller
-    // role, so a resumed controller drops every one, a listed channel's team-qualified topic
-    // included, and registers its channels only through the topics its role owns: once another
-    // session takes the role, the old session registers no Slack topic at all.
-    test("a resume drops a listed channel's persisted Slack interest too, so losing the role leaves no Slack subscription", async () => {
+    // role, so a resumed daemon controller retires every one its ledger does not remember as its
+    // own, a listed channel's team-qualified topic included, and registers its channels only
+    // through the topics its role owns: once another session takes the role, the old session
+    // registers no Slack topic at all.
+    test("a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription", async () => {
       const persisted = "notifications.slack.T00000000.C00000000.mention";
       const first = await daemonController("ses_controller_slack_owned", "");
       await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_owned"));
@@ -8386,8 +8408,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // Controllers no longer follow watched workflows; the daemon's alert route handles those
-  // runs. A resumed session still drops topics an older controller left in its stored interests
-  // before claiming, so an edge repository outage cannot refuse the role claim or notice lane.
+  // runs. A resumed session still retires the GitHub topics an older controller left in its stored
+  // interests and did not subscribe to itself, before claiming, so an edge repository outage cannot
+  // refuse the role claim or notice lane.
   describe("watched workflows", () => {
     const lane = "notifications.legion.omp.controller";
     const mention = slackMentionTopic("C00000000");

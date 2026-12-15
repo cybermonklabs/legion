@@ -16,11 +16,7 @@ import {
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  claimEnvoyRole,
-  legionRoleClaimBridge,
-  subscribeLegionNotice,
-} from "@legion/pi-shared/role-claim-bridge";
+import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
@@ -38,7 +34,6 @@ import {
   requiredEnvironment,
   requiredSecret,
 } from "./classify";
-import { controllerNoticeReader } from "./controller-notice-reader";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
 import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
 
@@ -403,18 +398,8 @@ export function createControllerSession(
     // `legion` tool answers for this session with it from here on, before the start message below
     // starts a turn that calls the tool, and whether or not the role claim after it succeeds.
     claimComplete = false;
-    const mint = (): Promise<LegionGrant> =>
+    mintControllerGrant = () =>
       client.controllerGrant({ sessionId: sessionID, secret: registration.secret });
-    mintControllerGrant = mint;
-    // The read-back of the daemon's notices goes in with the grant that authenticates it, before
-    // the role claim below opens the role's lane, so no notice that lane carries reaches a
-    // session with no reader of this registration (pi-envoy's `controllerInbound`). Both launch
-    // forms claim here.
-    legionRoleClaimBridge().readControllerNotice = controllerNoticeReader({
-      daemon: client,
-      grant: mint,
-      pluginContract: PLUGIN_CONTRACT,
-    });
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;

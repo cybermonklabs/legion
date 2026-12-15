@@ -227,7 +227,8 @@ func audienceOf(t *testing.T, response *httptest.ResponseRecorder) model.WriteRe
 	return *answer.Recipients
 }
 
-// Each row drives the real v1 or v2 handler and then lets the publisher process the events.
+// Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
+// row builds a fixture of its own, database, server and listener, so the rows run beside each other.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -272,6 +273,7 @@ func TestWriteAnswersNameEventDestinations(t *testing.T) {
 		}, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecipientFixture(t)
 			path := strings.NewReplacer("{issue}", f.issue, "{document}", f.document, "{project_document}", f.projectDocument, "{direct}", f.direct, "{mentioned}", f.mentioned).Replace(row.path)
 			answer := audienceOf(t, f.request(t, http.MethodPost, path, row.body(f), row.agent, uuid.NewString(), false))
@@ -479,6 +481,35 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	if !slices.Contains(f.subjects, base+".comment.created") || slices.Contains(f.subjects, base+".marker") {
 		t.Fatalf("ListInterests subjects = %v", f.subjects)
 	}
+}
+
+func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	legacy := "notifications.dispatch.issue." + f.issue
+	project := "notifications.dispatch.issue.RECIP." + f.issue
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		"project-only":  {"notifications.dispatch.issue.RECIP.>"},
+		"legacy-only":   {legacy + ".comment.>"},
+		"both":          {legacy + ".comment.>", project + ".comment.>"},
+		"other-project": {"notifications.dispatch.issue.OTHER.>"},
+		"too-short":     {project + ".*"},
+	}
+	f.mu.Unlock()
+	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+		map[string]any{"body": "Project-scoped subscription audience."}, false, uuid.NewString(), false))
+	counts := map[string]int{}
+	for _, item := range answer.Items {
+		if item.Kind == "session" {
+			counts[item.ID]++
+		}
+	}
+	if !answer.Known || len(counts) != 4 || counts["project-only"] != 1 || counts["legacy-only"] != 1 ||
+		counts["both"] != 1 || counts["recipient"] != 1 {
+		t.Fatalf("project-scoped subscriber audience = %#v", answer)
+	}
+	f.comparePublication(t, answer)
 }
 
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {

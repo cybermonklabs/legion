@@ -66,7 +66,7 @@ export const SPEC_TABLE_PLACE = "spec on its own page";
 type OpenPlace = () => Promise<Locator>;
 type AlternatePostHost = { name: string; open: OpenPlace };
 
-type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
+type PostPlaceGroup = "agents" | "asks" | "conversation" | "documents" | "inbox" | "issue-page";
 export type TablePlaceGroup = "editors" | PostPlaceGroup;
 
 interface PostPlace {
@@ -85,8 +85,10 @@ function postPlaces(group: PostPlaceGroup) {
 
 const agents = postPlaces("agents");
 const turns = postPlaces("conversation");
+const issuePage = postPlaces("issue-page");
 const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
+const asks = postPlaces("asks");
 
 const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
   "agent-event-words":
@@ -308,7 +310,7 @@ export async function visitTablePlaces(
         AGENT
       );
     }
-    if (group === "conversation") {
+    if (group === "conversation" || group === "issue-page") {
       // The legacy Conversation and new History read the same stored handoff field.
       await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
     }
@@ -430,18 +432,18 @@ export async function visitTablePlaces(
         await record.getByText("Show 1 earlier answer").click();
         return record.locator("details");
       }),
-      "ask-card-question": inbox(async () => {
+      "ask-card-question": asks(async () => {
         const asked = await ask(markdown);
         return openAsk(asked.id);
       }),
-      "ask-edit-history": inbox(async () => {
+      "ask-edit-history": asks(async () => {
         const asked = await ask(markdown);
         await editAsk(asked.id, { question: QUESTION }, AGENT);
         const card = await openAsk(asked.id);
         await card.getByText("Show 1 previous version").click();
         return card.locator("details");
       }),
-      "ask-thread-reply": inbox(
+      "ask-thread-reply": asks(
         async () => {
           const asked = await ask();
           await createComment(key, { ask_id: asked.id, body: markdown }, AGENT);
@@ -562,12 +564,12 @@ export async function visitTablePlaces(
         await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
         return card;
       }),
-      "issue-page-history-handoff-body": turns(async () => {
+      "issue-page-history-handoff-body": issuePage(async () => {
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
         return historyPanel(outlinePage).locator(HANDOFF_SUMMARY);
       }),
-      "issue-page-history-turn": turns(async () => {
+      "issue-page-history-turn": issuePage(async () => {
         const turn = await createMessage(key, { body: markdown }, daemonOf(PROJECT));
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
@@ -603,7 +605,7 @@ export async function visitTablePlaces(
         const pinned = await openPinned(conversationMessage(message.id));
         return pinned.filter({ hasText: lead });
       }),
-      "node-row-words": turns(async () => {
+      "node-row-words": issuePage(async () => {
         const comment = await createComment(key, { body: markdown });
         const outlinePage = await getOutlinePage();
         await openIssue(outlinePage, key);

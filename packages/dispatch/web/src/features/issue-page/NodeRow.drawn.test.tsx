@@ -12,9 +12,11 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -31,7 +33,7 @@ import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
-import { agentsQuery } from "../refs/agent-registry";
+import { namesValues } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -66,6 +68,7 @@ import * as nodeRowChip from "./node-row-chip";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import {
+  ANSWER_LINES,
   type AuthorKind,
   authorKind,
   BLOCK_TYPE_NAMES,
@@ -135,7 +138,6 @@ interface Parties {
   readonly session?: Agent;
 }
 
-/** Answers the registry's and the people's reads with `parties`, as the shell has read them. */
 function knowParties(queryClient: QueryClient, { login, role, session }: Parties): void {
   const agents = [
     ...(session === undefined ? [] : [session]),
@@ -143,7 +145,8 @@ function knowParties(queryClient: QueryClient, { login, role, session }: Parties
       ? []
       : [{ roles: [role], session_id: "role-holder", title: "Holder" } as unknown as Agent]),
   ];
-  queryClient.setQueryData(["agents"], agents);
+  seedChunk(queryClient, namesValues({ roles: [role], sessions: [session?.session_id] }), agents);
+  answerStatesRequests(agents);
   if (login !== undefined) queryClient.setQueryData(["users"], [{ login }]);
 }
 
@@ -334,7 +337,7 @@ test("an author is drawn by a name and a shape of its own kind", () => {
 /** One row of the tree as `ConversationRows` draws it, its body open: the node as the tree model
  *  built it, its author named by the page's one rule for naming one (`AgentText.author`). */
 function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(drawn.author);
   return (
     <NodeRow
       author={{
@@ -401,7 +404,7 @@ test("an agent's decision draws the session its entry names as its decider, by t
     title,
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(agentsQuery().queryKey, [registered]);
+  seedChunk(queryClient, namesValues({ sessions: [AGENT.id] }), [registered]);
   const drawn = (made: Decision) => {
     const id = blockNodeId(SPEC_SLUG, made.block_id);
     const shown = root.children.find((child) => child.id === id);
@@ -3253,7 +3256,6 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3343,7 +3345,6 @@ function focusedControls(
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3489,7 +3490,6 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3643,5 +3643,51 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
     } finally {
       view.unmount();
     }
+  }
+});
+
+// When neither the clipboard nor the legacy fallback copies a check command, NodeFacts reports
+// `ANSWER_LINES.copy_failed` and never `ANSWER_LINES.copied`.
+test("NodeFacts shows Copy failed and not Copied when copying a command fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const view = renderRow(
+    node({
+      facts: [{ draw: "command", name: "run", value: "bun run test:web" }],
+      id: "check-1",
+      type: "check",
+    })
+  );
+  try {
+    await user.click(view.getByRole("button", { name: CONTROL_LABELS.copy_command }));
+    expect(await view.findByText(ANSWER_LINES.copy_failed)).toBeInTheDocument();
+    expect(view.queryByText(ANSWER_LINES.copied)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restoreCopy();
+  }
+});
+
+// When neither the clipboard nor the legacy fallback copies a node's reference, RowActs reports
+// `ANSWER_LINES.copy_failed` and never `ANSWER_LINES.copied`.
+test("NodeRow Copy reference shows Copy failed and not Copied when copying fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const view = renderRow(
+    node({
+      author: { id: "bob", kind: "user" },
+      id: "comment-1",
+      reference: "dispatch://CORE-1/comment/comment-1",
+      type: "comment",
+    }),
+    { focused: true }
+  );
+  try {
+    await user.click(view.getByRole("button", { name: CONTROL_LABELS.copy_reference }));
+    expect(await view.findByText(ANSWER_LINES.copy_failed)).toBeInTheDocument();
+    expect(view.queryByText(ANSWER_LINES.copied)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restoreCopy();
   }
 });

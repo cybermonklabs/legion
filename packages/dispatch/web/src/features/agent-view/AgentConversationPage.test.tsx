@@ -45,7 +45,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
-
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -56,6 +55,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -232,23 +232,18 @@ function mockDispatch({
   putAgentState,
 }: {
   agentState: UserAgentStates;
-  /** The live sessions, or an Error the agent registry read rejects with. */
+  /** The live sessions, or an Error the agent registry's reads reject with. */
   agents: Agent[] | Error;
   messages: () => AgentConversationRead[] | Promise<AgentConversationRead[]>;
   putAgentState: Mock<typeof api.putAgentState>;
 }): void {
-  const listAgents = spyOn(api, "listAgents");
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  const { listAgentStates, listAgents } = answerRegistry(agents);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
+    listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     putAgentState
@@ -1164,17 +1159,13 @@ describe("Stop", () => {
   });
 });
 
-/** The agent registry's next read, as the shell's poller makes it every 15 s: `agents` the live
- *  sessions it lists, or the Error it fails with. */
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {
-  const listAgents = api.listAgents as Mock<typeof api.listAgents>;
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  answerRegistry(agents, {
+    listAgentStates: api.listAgentStates as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as Mock<typeof api.listAgents>,
+  });
   await act(async () => {
-    await queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
+    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
   });
 }
 
