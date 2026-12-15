@@ -55,15 +55,14 @@ export interface EnvoyStack {
  * that makes the directory where it is called, and Bun evaluates an imported module once per
  * process, so a hook here would take the scope of whichever test file imported this one first.
  *
- * The `afterAll` hands the directory to a removal in a process of its own and does not wait for it
- * (`removeInBackground`): the directory can hold the stack's built binaries, and on a slow disk their
- * removal can outlast Bun's default hook limit of 5 s, which Bun reports as a hook that timed out
- * and a failed file. So no removal of it runs under a time limit of the runner. The hook is
- * registered at module scope so that it runs after every `describe` of the file has stopped the
- * processes writing into the directory.
+ * The `afterAll` waits for the removal, so the directory is gone before the `bun test` process
+ * ends (`temporaryDirectory` says why that matters). Bun gives the hook no time limit, and a file
+ * that states none through `fileLimit` gives the removal none either, so a slow disk's removal of
+ * the stack's built binaries fails no such file. The hook is registered at module scope so that it
+ * runs after every `describe` of the file has stopped the processes writing into the directory.
  */
 export function useEnvoyStackDirectory(): string {
-  return temporaryDirectory("envoy-stack", { removeInBackground: true });
+  return temporaryDirectory("envoy-stack");
 }
 
 /**
