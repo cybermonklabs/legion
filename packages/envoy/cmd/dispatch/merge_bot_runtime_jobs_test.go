@@ -4,9 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -60,12 +62,36 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	}
 }
 
-func TestRuntimeFailureArtifactCarriesEmptyGlobalDirs(t *testing.T) {
-	h := &mergeBotRuntime{scenario: runtimeScenario{Failure: "one"}}
-	_, name, data := h.artifact(runtimeRun{ID: 101, Push: 1})
-	if name != "bazel-failed-10104" {
-		t.Fatalf("artifact name = %q", name)
+// The failed-target artifact of a red staging's first push names the check run of the leg the
+// stand-in fails, as ci.yaml's legs upload bazel-failed-<check run id>: the bot reads a failed
+// job's file only by that id, so an artifact named for another job leaves the cause unknown.
+func TestRuntimeFailureArtifactNamesTheFailedLegsCheckRun(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var names []string
+	if err := json.Unmarshal(b, &names); err != nil {
+		t.Fatal(err)
+	}
+	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test", scenario: runtimeScenario{Failure: "one"}}
+	run := runtimeRun{ID: 101, Push: 1, Event: "workflow_dispatch", Staging: true}
+	_, name, _ := h.artifact(run)
+	var failed []string
+	for _, job := range h.jobs(run) {
+		item := job.(map[string]any)
+		if item["conclusion"] == "failure" && strings.HasPrefix(item["name"].(string), "test-") {
+			failed = append(failed, fmt.Sprintf("bazel-failed-%d", item["id"]))
+		}
+	}
+	if len(failed) != 1 || name != failed[0] {
+		t.Fatalf("artifact %q, failed legs' artifact names %v", name, failed)
+	}
+}
+
+func TestRuntimeFailureArtifactCarriesEmptyGlobalDirs(t *testing.T) {
+	h := &mergeBotRuntime{jobNames: []string{runtimeFailedLeg}, scenario: runtimeScenario{Failure: "one"}}
+	_, _, data := h.artifact(runtimeRun{ID: 101, Push: 1})
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil || len(archive.File) != 1 {
 		t.Fatalf("artifact archive = %+v, %v", archive, err)

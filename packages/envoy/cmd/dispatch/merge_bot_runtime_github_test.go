@@ -42,9 +42,25 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID)}
 }
+
+// runtimeFailedLeg is the test leg the stand-in fails on a red staging's first push. Its
+// failed-target file is the artifact bazel-failed-<its check run id>, as ci.yaml's test legs
+// upload it.
+const runtimeFailedLeg = "test-x86_64 (2)"
+
+// jobID is the id GitHub gives run's job name, which is also its check run's id (check_run_url):
+// one per job of jobs.json, by its place there.
+func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
+	i := slices.Index(h.jobNames, name)
+	if i < 0 {
+		panic(fmt.Sprintf("jobs.json holds no job %q", name))
+	}
+	return run.ID*100 + int64(i)
+}
+
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
-	for i, name := range h.jobNames {
+	for _, name := range h.jobNames {
 		status, conclusion := "completed", "success"
 		step := "Complete job"
 		if strings.HasPrefix(name, "test-") {
@@ -64,12 +80,12 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				status, conclusion = "in_progress", ""
 			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == "ci-ok (dispatch)" || name == "test-x86_64 (2)" {
+				if name == "ci-ok (dispatch)" || name == runtimeFailedLeg {
 					conclusion = "failure"
 				}
 			}
 			if h.scenario.Cancel || h.scenario.FailFast {
-				if name == "test-x86_64 (2)" {
+				if name == runtimeFailedLeg {
 					if h.scenario.Cancel {
 						conclusion = "cancelled"
 					} else {
@@ -81,7 +97,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				}
 			}
 		}
-		job := map[string]any{"id": run.ID*100 + int64(i), "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, h.repo(), run.ID*100+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
+		id := h.jobID(run, name)
+		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, h.repo(), id), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -116,7 +133,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			inputs = []string{"pkg/BUILD.bazel", "pkg/unrelated.go"}
 		}
 		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: 1, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
-		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(run.ID*100+4, 10), runtimeZip("failed-targets.json", data)
+		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
 	}
 	if run.Push > 1 && h.scenario.Retry {
 		key := runtimeInputKey
@@ -124,7 +141,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			key = strings.Repeat("b", 64)
 		}
 		data, _ := json.Marshal(map[string]any{"version": 1, "complete": true, "targets": []any{map[string]any{"label": "//pkg:x_test", "status": "PASSED", "spawns": []any{map[string]any{"key": key, "cache_hit": h.scenario.CacheHit}}}}})
-		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(run.ID*100+4, 10), runtimeZip("executed-targets.json", data)
+		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("executed-targets.json", data)
 	}
 	return 0, "", nil
 }
