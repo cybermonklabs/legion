@@ -10,7 +10,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
-  A merge group or authorized train runs reached tests including those holds and placements, but excludes `merge-group-excluded`.
+  A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
+  A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
   No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
@@ -19,10 +20,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
   For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
 
-- Push to a draft while iterating; its pull-request run tests the draft's current head.
+- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
+  Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
+  A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
-  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs wherever the change reaches it: on a pull request, in the merge group and in the daily run.
+  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the third leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
   On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.

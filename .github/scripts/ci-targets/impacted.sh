@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # impacted: the Bazel targets a change impacts, by bazel-diff between the change's base and HEAD.
-# The `targets` job of .github/workflows/ci.yaml runs it on the pull_request and group routes
-# (.github/scripts/ci-route.sh), with the base .github/scripts/edited-migrations-base.sh printed,
-# and .github/scripts/ci-targets/targets.py reads what it writes.
+# The `targets` job of .github/workflows/ci.yaml runs it on the pull_request route alone (the route
+# .github/scripts/ci-route.sh names), with the base .github/scripts/edited-migrations-base.sh
+# printed, and .github/scripts/ci-targets/targets.py reads what it writes; every other route selects
+# from //... without it.
 #
 # It is the invocation the configured planner made before the Bazel graph chose CI's work, moved
 # here whole: both commits are hashed in this run, the base in a worktree

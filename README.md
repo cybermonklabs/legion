@@ -155,8 +155,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
-bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
+.github/scripts/check-biome-tree.sh                          # what CI's test target //.github/scripts:check_biome_tree runs: `bunx biome check .`, failing on a file too large for Biome to read
+bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is no workspace
@@ -190,11 +190,13 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
 heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
 commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+pod, and CI runs each of them, on a pull request whose change reaches it or, for a test tagged
+`slow` or `merge-group-placement`, in the merge group. CI runs the lanes of `packages/dispatch`'s
+`test` script as Bazel targets that do not inherit `LEGION_TEST_PG_DSN`, so its cases that need a
+server skip there, as the comment above `//packages/dispatch:bun_test_harness` in its `BUILD.bazel` says. A
+role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
+as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
+`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 

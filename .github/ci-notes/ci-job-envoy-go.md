@@ -32,7 +32,11 @@ runs wherever a change reaches it.
 On a pull request, `.github/workflows/ci-job-envoy-go.yaml` also skips
 `TestACalloutStormAfterAServerRestartAdmitsEveryConnection`; the native leg runs it on other events.
 `packages/envoy/internal/cipher/natscallout/BUILD.bazel` runs its race build in the separate
-`natscallout_storm_race_test`, tagged `slow`, while `natscallout_test` skips it.
+`natscallout_storm_race_test`, while `natscallout_test` skips it. That target carries no `slow`
+tag (`.github/ci/test-times.json` has no row for it, and `slow` needs a row above 600 s), so a
+test leg of ci.yaml runs it on a pull request whose change reaches it, as on every merge group
+and daily run. On a pull request, then, the race build of that target runs the storm that the
+native leg skips.
 
 The native command's anchored `--skip` leaves the following rows out of the unit legs:
 

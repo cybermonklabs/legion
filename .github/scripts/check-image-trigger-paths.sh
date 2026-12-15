@@ -106,10 +106,14 @@
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
 #     deadline), and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
-#     for. bazel-diff starts an image target exactly when a change reaches its data, so the two
-#     directions are what make a run build the image a change to its inputs changes, and build it
-#     for nothing else. A target whose args this check cannot read, a query that fails, and no
-#     image target at all are refused, naming them.
+#     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
+#     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
+#     reaches that target's data, and the image leg builds the image for it, so the two directions
+#     are what make a pull request build the image a change to its inputs changes, and build it for
+#     nothing else. The worker image's target runs by its merge-group-placement tag on merge
+#     groups, trains, the daily run and dispatches of main, whatever the change. A target whose
+#     args this check cannot read, a query that fails, and no image target at all are refused,
+#     naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
@@ -186,8 +190,10 @@
 # read green locally.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
-# CI runs it in ci.yaml's targets job, which sets up Bazel for its queries (its step "Check image
-# triggers cover every image input"), and its tests as //.github/scripts:check_image_trigger_paths_test.
+# CI runs it through .github/scripts/graph-checks.sh, once in each run that selects tests (the last
+# step of test-arm64 leg 1, or the targets job on a release or another named dispatch), after
+# Bazel is set up for its queries, and its tests as
+# //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

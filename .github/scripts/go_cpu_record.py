@@ -2267,8 +2267,11 @@ DIRECT_GROUP = re.compile(r"Run (?:exec )?(?:bash )?([^\s]+\.test\.sh)(?:\s|$)")
 DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+)\.?")
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
 FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
+# The inventory harness of runs from before the graph-only cut, which deleted it; its cases ran in
+# two jobs.
 INVENTORY_HARNESS = ".github/scripts/ci-bazel-jobs.test.sh"
-# The lint-fast step "Check ignored directories contain no tracked files" runs this case.
+# The case of that harness that the lint-fast step "Check ignored directories contain no tracked
+# files" ran.
 INVENTORY_LINT_FAST_CASE = "ignored-directories-untracked"
 CALLOUT_PROOF = "scripts/callout-check.sh"
 # The two scripts whose own go test printed go_test_exit= (database-skips.sh also database_skips=)
@@ -2807,8 +2810,8 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
                 continue
             reports = head_shells[harness]
             if harness == INVENTORY_HARNESS:
-                # Its cases run in two jobs. Compare their union, but let a failure in either
-                # report, or in any repeated case, keep its failure.
+                # Its cases ran in two jobs before the graph-only cut. Compare their union, but let
+                # a failure in either report, or in any repeated case, keep its failure.
                 combined = KeptLog(harnesses={harness: all(r.harnesses[harness] for r in reports)})
                 for report in reports:
                     if harness in report.unread:
