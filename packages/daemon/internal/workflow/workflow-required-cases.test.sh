@@ -2,7 +2,7 @@
 # Exercise workflow_test's check against its declaration, including a missing regression result.
 set -euo pipefail
 
-checker=./${1:?expected the required-cases check's rootpath}
+checker=./${1:?expected the required-cases check rootpath}
 cases=packages/daemon/internal/workflow/held-merge-close.json
 target=//packages/daemon/internal/workflow:workflow_test
 regression=TestANewFailedCheckJoinsTheOpenChangeInTheSameRead
