@@ -1,23 +1,17 @@
 package daemon
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -327,162 +321,4 @@ func TestTheCoresSweepTellsTheOwnerAtTheWorkPointAndNotBefore(t *testing.T) {
 		t.Fatalf("Sweep past the work point delivered %d and wrote no owner notice for %+v", delivered, point.ref)
 	}
 	r.requireOwnerTold(point, notices)
-}
-
-// stopSweepAhead is how far past a stop the case of the stop's notice sweeps: a day, past every
-// point an obligation opened at the stop could have under the composed step's limits
-// (core/daemon DefaultLimits), the stop notice's work point among them, 15 minutes after it.
-const stopSweepAhead = 24 * time.Hour
-
-// stopNoticeRig is the whole daemon over a deployment whose settings define checker
-// (deploymentRolesRig), with every outbox row the database writes recorded, and two issues. The
-// first, stopped, is given the plan `checker implementer`: its checker's failing report at step 1
-// has no earlier step of the type implementation to return the work to, so the composed step stops
-// task a, and the stop's notice goes to the issue's architect. The second, owing, walks the default
-// steps to the planner's completion, which owes the implementer its task; its implementer's starts
-// are held, so that step obligation stays open past its work point.
-type stopNoticeRig struct {
-	*deploymentRolesRig
-	stopped, owing string
-}
-
-func newStopNoticeRig(t *testing.T) *stopNoticeRig {
-	t.Helper()
-	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), deploymentRoles(t),
-		[]string{"Widget audit halts early", "Gadget plan owes work"})
-	recordOutboxWrites(t, r.st.Pool())
-	stopped, owing := r.issues[0].key, r.issues[1].key
-	// newDeploymentRolesRig boots the daemon itself, so the daemon boots again to take the hold.
-	r.tune = func(o *overrides) {
-		o.holdOutbox = func(row record.OutboxRow) bool { return implementerStartOf(row, owing) }
-	}
-	r.restart()
-	return &stopNoticeRig{deploymentRolesRig: r, stopped: stopped, owing: owing}
-}
-
-// owe walks owing to the planner's completion, and answers the work point of the implementer's owed
-// task.
-func (r *stopNoticeRig) owe() obligationWorkPoint {
-	r.t.Helper()
-	r.on(r.owing)
-	if first := r.openGate(); first != phase.Planning {
-		r.t.Fatalf("%s, given no plan, opened its gate at %s, want planning: the case's own premise", r.key, first)
-	}
-	r.plan()
-	return implementerWorkPoint(r.stepRecordsRig)
-}
-
-// stop has stopped's checker fail step 1 of task a through the daemon's completion route, and
-// returns once the daemon holds the issue for its stopped task.
-func (r *stopNoticeRig) stop() {
-	r.t.Helper()
-	r.on(r.stopped)
-	r.givePlan(string(deploymentChecker), string(claim.RoleImplementer))
-	if first := r.openGate(); first != phase.Step {
-		r.t.Fatalf("%s, given `checker implementer`, opened its gate at %s, want step, its checker's: the case's own premise", r.key, first)
-	}
-	checker := r.worker(deploymentChecker)
-	checker.take()
-	if status, body := r.complete(checker, api.HandoffCompleteRequest{Summary: "a check fails", Commit: stepRecordsHead, Verdict: "fail"}); status != http.StatusOK {
-		r.t.Fatalf("the checker's failing completion of %s = %d %s, want 200: the case's own premise", r.key, status, body)
-	}
-	checker.endTurn()
-	if err := r.taskStoppedHolds(phase.Step, "step 1 (checker) failed and no earlier step of the type implementation can take the work"); err != nil {
-		r.t.Fatalf("after its checker's failing report: %v: the case's own premise", err)
-	}
-}
-
-// stopNoticePublishes is each publish the stand-in Envoy listener took (POST /v1/messages/publish)
-// whose payload is stopped's task-stopped notice.
-func (r *stopNoticeRig) stopNoticePublishes() []listenerPublish {
-	r.t.Helper()
-	r.notices.mu.Lock()
-	taken := slices.Clone(r.notices.accepted)
-	r.notices.mu.Unlock()
-	var stops []listenerPublish
-	for _, published := range taken {
-		var notice record.Notice
-		if json.Unmarshal([]byte(published.Payload), &notice) == nil && notice.Kind == record.NoticeKind(coreworkflow.NoticeTaskStopped) &&
-			strings.Contains(notice.Reason, r.stopped) {
-			stops = append(stops, published)
-		}
-	}
-	return stops
-}
-
-// ownerNoticesNaming is every owner notice written for issue whose obligation named holds, oldest
-// first.
-func ownerNoticesNaming(r *stepRecordsRig, issue string, named func(record.ObligationRef) bool) []record.Notice {
-	r.t.Helper()
-	var notices []record.Notice
-	for _, notice := range writtenNotices(r.t, r.st.Pool(), issue, record.CoreObligationOwnerNotice) {
-		if notice.Obligation != nil && named(*notice.Obligation) {
-			notices = append(notices, notice)
-		}
-	}
-	return notices
-}
-
-// controllerNoticesNaming is every controller notice an obligation's controller point wrote for
-// issue whose obligation named holds, oldest first, whatever became of its outbox row since.
-func controllerNoticesNaming(r *stepRecordsRig, issue string, named func(record.ObligationRef) bool) []record.ControllerNotice {
-	r.t.Helper()
-	rows, err := r.st.Pool().Query(r.t.Context(), `select payload from outbox_written where issue = $1 and kind = $2 order by id`,
-		issue, string(record.OutboxKindControllerNotice))
-	if err != nil {
-		r.t.Fatalf("read the controller notices of %s: %v", issue, err)
-	}
-	defer rows.Close()
-	var notices []record.ControllerNotice
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatalf("scan a controller notice of %s: %v", issue, err)
-		}
-		var notice record.ControllerNotice
-		if err := json.Unmarshal(payload, &notice); err != nil {
-			r.t.Fatalf("decode a controller notice of %s: %v", issue, err)
-		}
-		if notice.Kind == record.CoreObligationControllerNotice && notice.Obligation != nil && named(*notice.Obligation) {
-			notices = append(notices, notice)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the controller notices of %s: %v", issue, err)
-	}
-	return notices
-}
-
-// A step's stop tells the issue's architect through the old outbox's notice, which the outbox
-// publishes to the Envoy listener, and the composed step opens no obligation for that notice: no
-// delivery event of it reaches the composed step, so an obligation of it would never end, and the
-// sweep would tell its owner and its controller that a notice already published is still open.
-// So a sweep past the stop notice's work point tells nobody of it. The control, in the same run,
-// is the step obligation of another issue's owed task, whose start is held: the same sweep tells
-// that issue's architect of it, so the sweep delivered the points that were due.
-func TestAStopNoticeOpensNoObligationTheSweepEscalates(t *testing.T) {
-	t.Parallel()
-	r := newStopNoticeRig(t)
-	owed := r.owe()
-	r.stop()
-	stoppedBy := time.Now()
-
-	coreSweep(r.stepRecordsRig, func() time.Time { return stoppedBy.Add(stopSweepAhead) })
-	architect := r.tokenOf(r.owing, claim.RoleArchitect)
-	if told := ownerNoticesNaming(r.stepRecordsRig, r.owing, func(ref record.ObligationRef) bool { return ref == owed.ref }); len(told) != 1 || told[0].Claim != architect {
-		t.Fatalf("owner notices of %+v after a sweep %s past %s's stop = %+v, want one to %s: the sweep did not deliver the points that were due",
-			owed.ref, stopSweepAhead, r.stopped, told, architect)
-	}
-	ofStopNotice := func(ref record.ObligationRef) bool {
-		return ref.Kind == coreworkflow.ObligationNotice && ref.Subject == "workflow:"+r.stopped+"/a"
-	}
-	owners, controllers := ownerNoticesNaming(r.stepRecordsRig, r.stopped, ofStopNotice), controllerNoticesNaming(r.stepRecordsRig, r.stopped, ofStopNotice)
-	if len(owners) != 0 || len(controllers) != 0 {
-		t.Fatalf("a sweep %s past %s's stop told its owner %+v and its controller %+v of the stop's notice: the composed step opened an obligation for the stop's notice, which no delivery event ends, and the sweep escalated it",
-			stopSweepAhead, r.stopped, owners, controllers)
-	}
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return len(r.stopNoticePublishes()) > 0 }) {
-		t.Fatalf("no publish of %s's stop notice reached the Envoy listener within %s: the old outbox did not carry the stop's notice to its architect",
-			r.stopped, stepRecordsWait)
-	}
 }

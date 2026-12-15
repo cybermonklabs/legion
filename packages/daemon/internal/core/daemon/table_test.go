@@ -293,7 +293,7 @@ func outageCase(other ID) tableCase {
 				[]TableEffect{{ID: 11, Kind: OutageJoin, Ref: other, Item: 1}}},
 			{closing(outagePoint+2, task, "delivered"),
 				Table{Entries: []Entry{two, entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 11}, nil},
-			{mooting(outagePoint+3, other, core.TaskStopped),
+			{mooting(outagePoint+3, other, core.EntrySuperseded),
 				Table{Entries: []Entry{entryAt(third)}, Highest: hs, LastOutage: 1, LastEffect: 12},
 				[]TableEffect{{ID: 12, Kind: OutageEnd, Item: 1}}},
 			{PointEvent(outagePoint+4, third, PointOutage),
@@ -354,7 +354,7 @@ func TestCloseRequiresKindSpecificOutcome(t *testing.T) {
 }
 func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	t.Parallel()
-	l := Limits{Runner: 1, Turn: 2, Start: 3, WorkStart: 40, WorkDeliver: 50, WorkNotice: 60}
+	l := Limits{Runner: 1, Turn: 2, Start: 3, WorkStart: 40, WorkDeliver: 50}
 	for _, c := range []struct {
 		bound core.Bound
 		want  core.Time
@@ -362,7 +362,7 @@ func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	}{
 		{core.StartBound, 40, true},
 		{core.DeliverBound, 50, true},
-		{core.NoticeBound, 60, true},
+		{"notice", 0, false},
 		{"", 0, false},
 		{"a bound no core names", 0, false},
 	} {

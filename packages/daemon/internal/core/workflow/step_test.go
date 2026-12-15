@@ -183,15 +183,17 @@ func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
 					continue
 				}
 				seen[e.Open.Kind] = true
-				if e.Open.Kind != ObligationStep && e.Open.Kind != "start" {
+				if !slices.Contains(OpenedKinds, e.Open.Kind) {
 					t.Errorf("%s: event %d (%s) opened %s %s, a kind this core does not end", c.name, i+1, st.event.Kind, e.Open.Kind, e.Open.Subject)
 				}
 			}
 			s = next
 		}
 	}
-	if !seen[ObligationStep] || !seen["start"] {
-		t.Fatalf("the sequences opened the kinds %v, want both the step and the start obligation exercised", seen)
+	for _, kind := range OpenedKinds {
+		if !seen[kind] {
+			t.Fatalf("the sequences opened the kinds %v, want each of OpenedKinds %v exercised", seen, OpenedKinds)
+		}
 	}
 }
 

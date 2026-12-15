@@ -40,6 +40,8 @@ import Cores.Workflow.Faults.SilentAnswers
 import Cores.Workflow.Faults.AwaitDropsOwed
 import Cores.Workflow.Faults.DeliveredDiscards
 import Cores.Workflow.Faults.WithdrawalSilent
+import Cores.Workflow.C5Starts
+import Cores.Workflow.C5Points
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure
@@ -58,6 +60,9 @@ import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
 import Cores.Workflow.Faults.LateReviewAnyTask
+import Cores.Workflow.Rows.FailedFix
+import Cores.Workflow.Faults.FailedFixUncounted
+import Cores.Workflow.Faults.FailedFixCountsAll
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -24,10 +24,10 @@ var (
 	genKinds    = []string{"step", "notice", "wait"}
 	genSubjects = []string{"LEG-1", "LEG-2", "LEG-3"}
 	genOwners   = []string{"LEG-1/architect", "LEG-2/architect", ""}
-	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, core.NoticeBound, "", "a bound no core names"}
+	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, "", "a bound no core names"}
 	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, "woken", "task", "news", "new_wait", "saved", "", "published"}
-	genBys      = []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
-		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task stopped", "the reviewer answered", ""}
+	genBys      = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
+		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task_stopped", "task stopped", "the reviewer answered", ""}
 	genPoints = []daemon.Point{daemon.PointWork, daemon.PointController, daemon.PointOutage, "a point no entry has"}
 )
 
@@ -57,7 +57,7 @@ func genLimits(r *rand.Rand) daemon.Limits {
 			return core.Time(r.Int64N(5_000))
 		}
 	}
-	return daemon.Limits{Runner: f(), Turn: f(), Start: f(), WorkStart: f(), WorkDeliver: f(), WorkNotice: f()}
+	return daemon.Limits{Runner: f(), Turn: f(), Start: f(), WorkStart: f(), WorkDeliver: f()}
 }
 
 // genEvents draws n events: opens of every bound, of an Until (past ones too), of no work limit and
@@ -84,7 +84,7 @@ func genEvents(r, held *rand.Rand, l daemon.Limits, start daemon.Table, n int) [
 }
 
 // genStartBys are the withdrawals the workflow core moots a busy agent's held start by.
-var genStartBys = []core.Withdrawal{core.EntrySuperseded, core.TaskStopped, core.TaskWithdrawn, core.NoLongerWanted,
+var genStartBys = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 	core.RunEnd, core.Backlog, core.ProjectPause}
 
 // genStartEvent draws, after one in twelve events, an event of the kind the workflow core opens for a
@@ -236,10 +236,11 @@ func TestFixedSeedsReachEveryInput(t *testing.T) {
 }
 
 var everyInput = []string{
-	"fresh open of a start bound", "fresh open of a deliver bound", "fresh open of a notice bound", "fresh open with Until",
+	"fresh open of a start bound", "fresh open of a deliver bound", "fresh open with Until",
 	"open of no work limit", "open at or below its Highest", "first open of an episode at or below 0",
 	"close of an open entry", "late close", "close of an episode never opened", "invalid close of an open entry",
-	"moot by a withdrawing event", "moot by another event", "moot of an episode never opened",
+	"moot by a withdrawing event", "moot by another event", "moot by task_stopped, no longer a withdrawal",
+	"moot of an episode never opened",
 	"early point", "point of an identity with no entry", "late outage point",
 	"owner check before the work point", "owner check of an identity with no entry",
 	"a carried notice's word of an entry before any notice", "a carried notice's word of an entry after a notice",
@@ -266,7 +267,6 @@ func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
 		fresh := above && e.Open.Until == 0
 		add(fresh && e.Open.WorkLimit == core.StartBound, "fresh open of a start bound")
 		add(fresh && e.Open.WorkLimit == core.DeliverBound, "fresh open of a deliver bound")
-		add(fresh && e.Open.WorkLimit == core.NoticeBound, "fresh open of a notice bound")
 		add(above && e.Open.Until != 0, "fresh open with Until")
 		add(fresh && !named, "open of no work limit")
 		add(!above, "open at or below its Highest")
@@ -280,6 +280,7 @@ func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
 	case daemon.TableMoot:
 		add(held && withdrawingBy(e.Moot.By), "moot by a withdrawing event")
 		add(held && !withdrawingBy(e.Moot.By), "moot by another event")
+		add(held && e.Moot.By == "task_stopped", "moot by task_stopped, no longer a withdrawal")
 		add(!held && above, "moot of an episode never opened")
 	case daemon.TablePoint:
 		add(held && e.Point == daemon.PointWork && e.At < entry.WorkPoint, "early point")
@@ -332,6 +333,6 @@ func aboveHighest(t daemon.Table, id daemon.ID) bool {
 }
 
 func withdrawingBy(by core.Withdrawal) bool {
-	return slices.Contains([]core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn,
+	return slices.Contains([]core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn,
 		core.NoLongerWanted, core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell}, by)
 }

@@ -37,7 +37,11 @@
       "Cores.Acceptance.Workflow.PullRequestSilent",
       "Cores.Acceptance.Workflow.PullRequestMootsOther",
       "Cores.Acceptance.Settle.SettleRunEndNotOver",
-      "Cores.Acceptance.Settle.SettleGateFrame"
+      "Cores.Acceptance.Settle.SettleGateFrame",
+      "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
+      "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+      "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
+      "Cores.Acceptance.Workflow.AwaitBusyStartClosed"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -647,6 +651,46 @@
       "name": "Workflow.stale_agent_available_is_quiet",
       "module": "Cores.Workflow.C5Answers",
       "test": "TestLean_stale_agent_available_is_quiet"
+    },
+    {
+      "name": "Workflow.held_starts_kept",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_held_starts_kept"
+    },
+    {
+      "name": "Workflow.held_starts_kept_coverage",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_held_starts_kept_coverage"
+    },
+    {
+      "name": "Workflow.start_point_rule",
+      "module": "Cores.Workflow.C5Points",
+      "test": "TestLean_start_point_rule"
+    },
+    {
+      "name": "Workflow.agent_available_rule",
+      "module": "Cores.Workflow.C5Points",
+      "test": "TestLean_agent_available_rule"
+    },
+    {
+      "name": "Workflow.start_rules_coverage",
+      "module": "Cores.Workflow.C5Points",
+      "test": "TestLean_start_rules_coverage"
+    },
+    {
+      "name": "AccWf.AwaitAcceptForgetsClosed.held_start_lost",
+      "module": "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
+      "test": "TestLean_Acc_AwaitAcceptForgetsClosed_held_start_lost"
+    },
+    {
+      "name": "AccWf.AwaitMoveForgetsClosed.done_held_start_lost",
+      "module": "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+      "test": "TestLean_Acc_AwaitMoveForgetsClosed_done_held_start_lost"
+    },
+    {
+      "name": "AccWf.AwaitMoveForgetsClosed.retro_held_start_lost",
+      "module": "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+      "test": "TestLean_Acc_AwaitMoveForgetsClosed_retro_held_start_lost"
     },
     {
       "name": "Workflow.delivered_closes",
@@ -1360,9 +1404,9 @@
       "test": "TestLean_Acc_EntryForgetsHeldStart_broken_other"
     },
     {
-      "name": "AccWf.EntryForgetsHeldStart.satisfies_c5",
+      "name": "AccWf.EntryForgetsHeldStart.rejected_c5",
       "module": "Cores.Acceptance.Workflow.EntryForgetsHeldStart",
-      "test": "TestLean_Acc_EntryForgetsHeldStart_satisfies_c5"
+      "test": "TestLean_Acc_EntryForgetsHeldStart_rejected_c5"
     },
     {
       "name": "AccWf.EntryForgetsHeldStart.held_start_lost",
@@ -1445,9 +1489,9 @@
       "test": "TestLean_Acc_StuckForgetsHeldStart_broken_other"
     },
     {
-      "name": "AccWf.StuckForgetsHeldStart.satisfies_c5",
+      "name": "AccWf.StuckForgetsHeldStart.rejected_c5",
       "module": "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
-      "test": "TestLean_Acc_StuckForgetsHeldStart_satisfies_c5"
+      "test": "TestLean_Acc_StuckForgetsHeldStart_rejected_c5"
     },
     {
       "name": "AccWf.StuckForgetsHeldStart.held_start_lost",
@@ -2506,6 +2550,66 @@
       "test": "TestLean_Acc_AwaitStartStateClosed_refutes_forgets",
       "valid": "AccWf.AwaitStartStateClosed.facts",
       "valid_test": "TestLean_Acc_AwaitStartStateClosed_facts"
+    },
+    {
+      "id": "acc-await-accept-forgets",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
+      "refutes": "Workflow.held_starts_kept",
+      "witness": "AccWf.AwaitAcceptForgetsClosed.refutes",
+      "test": "TestLean_Acc_AwaitAcceptForgetsClosed_refutes",
+      "valid": "AccWf.AwaitAcceptForgetsClosed.case_facts",
+      "valid_test": "TestLean_Acc_AwaitAcceptForgetsClosed_case_facts"
+    },
+    {
+      "id": "acc-await-accept-rewrite",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
+      "refutes": "Workflow.held_starts_kept",
+      "witness": "AccWf.AwaitAcceptForgetsClosed.refutes_rewrite",
+      "test": "TestLean_Acc_AwaitAcceptForgetsClosed_refutes_rewrite",
+      "valid": "AccWf.AwaitAcceptForgetsClosed.rewrite_facts",
+      "valid_test": "TestLean_Acc_AwaitAcceptForgetsClosed_rewrite_facts"
+    },
+    {
+      "id": "acc-await-move-done",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+      "refutes": "Workflow.held_starts_kept",
+      "witness": "AccWf.AwaitMoveForgetsClosed.refutes_done",
+      "test": "TestLean_Acc_AwaitMoveForgetsClosed_refutes_done",
+      "valid": "AccWf.AwaitMoveForgetsClosed.done_facts",
+      "valid_test": "TestLean_Acc_AwaitMoveForgetsClosed_done_facts"
+    },
+    {
+      "id": "acc-await-move-retro",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+      "refutes": "Workflow.held_starts_kept",
+      "witness": "AccWf.AwaitMoveForgetsClosed.refutes_retro",
+      "test": "TestLean_Acc_AwaitMoveForgetsClosed_refutes_retro",
+      "valid": "AccWf.AwaitMoveForgetsClosed.retro_facts",
+      "valid_test": "TestLean_Acc_AwaitMoveForgetsClosed_retro_facts"
+    },
+    {
+      "id": "acc-await-silent-start-point",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
+      "refutes": "Workflow.start_point_rule",
+      "witness": "AccWf.AwaitSilentStartPointClosed.refutes",
+      "test": "TestLean_Acc_AwaitSilentStartPointClosed_refutes",
+      "valid": "AccWf.AwaitSilentStartPointClosed.case_facts",
+      "valid_test": "TestLean_Acc_AwaitSilentStartPointClosed_case_facts"
+    },
+    {
+      "id": "acc-await-busy-start",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
+      "refutes": "Workflow.agent_available_rule",
+      "witness": "AccWf.AwaitBusyStartClosed.refutes",
+      "test": "TestLean_Acc_AwaitBusyStartClosed_refutes",
+      "valid": "AccWf.AwaitBusyStartClosed.case_facts",
+      "valid_test": "TestLean_Acc_AwaitBusyStartClosed_case_facts"
     },
     {
       "id": "acc-identity-and-controls-id-report",

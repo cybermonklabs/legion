@@ -73,7 +73,6 @@ structure Close where
 /-- `core.Withdrawal`: why a producer withdrew an obligation. -/
 abbrev Withdrawal := String
 
-def TaskStopped : Withdrawal := "task_stopped"
 def EntrySuperseded : Withdrawal := "entry_superseded"
 def TaskWithdrawn : Withdrawal := "task_withdrawn"
 def NoLongerWanted : Withdrawal := "no_longer_wanted"
