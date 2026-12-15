@@ -17,7 +17,8 @@ import (
 // differing in the one fact the row's field is made of: the read counts one mismatch and records
 // exactly the rows of the fields made of that fact, each with the copy's value and GitHub's. A
 // conclusion makes the state, the verdict, the case and the observed text; the conclusion and the
-// URL are each in the observed text too, so a missing passing-run URL is named in a row of its own.
+// URL are each in the observed text too, so a missing run URL, of a passing run and of a failing
+// one, is named in a row of its own.
 func TestEachFieldOfTheParityListIsCompared(t *testing.T) {
 	t.Parallel()
 	rig := newCIParityRig(t)
@@ -59,6 +60,12 @@ func TestEachFieldOfTheParityListIsCompared(t *testing.T) {
 			map[string][2]string{
 				"run.url":         {"", ciRunURL(18)},
 				"result.observed": {ciParityObserved("success", "", ""), ciParityObserved("success", "", ciRunURL(18))},
+			}},
+		{"the run's URL on a failing run", completedRun(19, ciParityRunName, "failure"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.URL = ""; return c },
+			map[string][2]string{
+				"run.url":         {"", ciRunURL(19)},
+				"result.observed": {ciParityObserved("failure", "", ""), ciParityObserved("failure", "", ciRunURL(19))},
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
