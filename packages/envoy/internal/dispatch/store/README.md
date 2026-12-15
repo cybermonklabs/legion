@@ -105,6 +105,9 @@ The earlier build neither reads nor writes the column, and settles every error r
 Migration `20261214211525_held_awaiting_take` widens the attempt check to accept `awaiting_take`, an attempt that waited behind an input whose take is now durable and waits behind its running turn.
 The check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
 The session check is unchanged: no session is held for `awaiting_take`; an image rollback needs no schema change.
+The three held-reason migrations each replace a check that an earlier one set, and the runner never runs a `.down.sql`: an operator runs a down by hand, and it deletes its own migration record so that the next boot applies that migration again.
+So their downs run newest first: `20261214211525`'s, then `20261214193336`'s, then `20261214042049`'s.
+Each down after the first refuses, changing nothing, while the later migration that replaces the same check is still recorded, since that migration would not be applied again and its widening would be lost; each down also refuses while a row still holds a reason it removes.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
