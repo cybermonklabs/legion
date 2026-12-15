@@ -192,6 +192,15 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 		}
 	}
 	at := s.Now + genDeltas[g.pick(len(genDeltas))]
+	// A park in flight holding an allocation is driven through its chain: back to the workflow, a new
+	// admission, and the second move to backlog the rule of ops.go:35-43 answers.
+	if k, back := g.heldPark(s); k != "" && g.pick(2) == 0 {
+		if back == "" {
+			return sessions.NewAdmitted(at, k, int64(g.pick(4)+1))
+		}
+		return sessions.NewIssueFacts(at, sessions.IssueFacts{Issue: k, Status: back, Rank: int64(g.pick(4)),
+			Pod: genPods[g.pick(len(genPods))]})
+	}
 	if g.pick(20) == 0 && at > 0 {
 		at = s.Now - 1
 	}
@@ -210,9 +219,20 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 			k, _ := g.agent(s)
 			owners = append(owners, k)
 		}
+		// An issue whose park in flight holds an allocation goes back to the workflow, and from there
+		// to the backlog again, so the second move reaches the rule that keeps the park's allocation
+		// (ops.go:35-43).
+		if k, back := g.heldPark(s); back != "" {
+			return sessions.NewIssueFacts(at, sessions.IssueFacts{Issue: k, Status: back, Rank: int64(g.pick(4)),
+				Owners: owners, Pod: genPods[g.pick(len(genPods))]})
+		}
 		return sessions.NewIssueFacts(at, sessions.IssueFacts{Issue: g.issue(), Status: genStatuses[g.pick(len(genStatuses))],
 			Rank: int64(g.pick(4)), Owners: owners, Pod: genPods[g.pick(len(genPods))]})
 	case 5, 6:
+		// A run admitted while a park holds an allocation gives the second move something to give back.
+		if k, _ := g.heldPark(s); k != "" && g.pick(2) == 0 {
+			return sessions.NewAdmitted(at, k, int64(g.pick(4)+1))
+		}
 		return sessions.NewAdmitted(at, g.issue(), int64(g.pick(4)))
 	case 7:
 		return sessions.NewPauseSet(at, g.pick(3) == 0)
@@ -338,6 +358,32 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 		}
 		return sessions.NewTick(at)
 	}
+}
+
+// heldPark steers an issue through the two moves to backlog that reach the rule keeping a park's
+// allocation (ops.go:35-43): a first move while a restore or drop is in flight schedules the park
+// with the run's allocation, the return to the workflow and a new admission give the second move
+// something to give back, and the second move is the one the rule answers.
+func (g *Gen) heldPark(s sessions.State) (string, sessions.Status) {
+	for _, i := range s.Issues {
+		if (i.Op.Phase != sessions.PhaseRestoring && i.Op.Phase != sessions.PhaseDropping) || g.pick(4) == 0 {
+			continue
+		}
+		if i.Op.Then != sessions.OpPark || i.Op.Admission == 0 {
+			if i.Status != sessions.Backlog && i.Admission != 0 {
+				return i.Key, sessions.Backlog
+			}
+			continue
+		}
+		if i.Status == sessions.Backlog {
+			return i.Key, sessions.Workflow
+		}
+		if i.Admission != 0 && i.Admission != i.Op.Admission {
+			return i.Key, sessions.Backlog
+		}
+		return i.Key, ""
+	}
+	return "", ""
 }
 
 // keptIssue is, most of the time, an issue whose operation keeps a volume no pod holds, where one

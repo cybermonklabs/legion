@@ -31,9 +31,7 @@ def MovesBody (st out : Stepping) : Prop :=
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
-        ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
-          X (finishedTasks st.s).length = out ∧
-          ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1)))
+        SettleChain st out)
 
 /-- `Workflow.settle_moves`' statement for a settle of the attestations `p`. -/
 def SettleMovesFor (p : Stepping → Stepping) : Prop :=
@@ -140,9 +138,7 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
                   (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))))
     (hR : ∀ j, j < st.s.tasks.length →
       AttestRule st j (A.s.tasks.getD j default) m)
-    (hC : ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
-      X (finishedTasks st.s).length = A ∧
-      ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))) :
+    (hC : SettleChain st A) :
     AttestationsSettled st A := by
   have hlen : A.s.tasks.length = st.s.tasks.length := by
     simpa using congrArg List.length hid

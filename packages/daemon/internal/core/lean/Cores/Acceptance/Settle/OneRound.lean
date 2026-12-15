@@ -46,7 +46,7 @@ theorem chain_facts :
 theorem not_one_round (out : Stepping) (m : List Effect) (h : AttestRule chainCase 1 (out.s.tasks.getD 1 default) m)
     (ho : (out.s.tasks.getD 1 default).state = TaskPassed) : False := by
   unfold AttestRule at h
-  obtain ⟨-, -, -, -, h5⟩ := h
+  obtain ⟨-, -, -, -, h5, -⟩ := h
   have hd : ((finishedTasks chainCase.s).getD 1 default).state = TaskDone := by decide +kernel
   have h6 := congrArg Task.state (h5 hd)
   rw [hd, ho] at h6

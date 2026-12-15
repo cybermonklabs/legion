@@ -1,18 +1,19 @@
 import Cores.Acceptance.Settle.Common
 
 /-!
-# A settle that moves a task the rule leaves waiting meets `settle_moves` and `settle_passes`
+# A settle that moves a task the rule leaves waiting is no settle
 
 doc.go:652: only "each task whose join is ready (each input it joins passed at a recorded head) is settled";
-doc.go:659-660: a task waiting at reviewing moves "only on an approval of its pull request's head". `AttestRule`
-(SettleAttest.lean:1092-1097) states what must happen to a task its clauses name and nothing about any other task,
-and the frame (SettleAttest.lean:1196-1199) lets a task that waited for attestation become anything once an
-`end_step` names it.
+doc.go:659-660: a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
+`AttestRule` stated nothing about a task its clauses did not name, and the frame let a task that waited for attestation
+become anything once an `end_step` named it, so `notReadyOut` and `reviewOut` met `settle_moves` and `settle_passes`.
+The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins nor moves
+on by the rule is left (`chain_left`).
 
 `notReadyCase`: `x` waits for attestation and needs `z`, which still runs, so `x`'s join is not ready and the copy
-leaves it waiting. `notReadyOut` moves it on (passed, as the copy moves `soloCase`'s task) with an `end_step`.
-`reviewCase`: `r` waits for attestation at reviewing on a completed review approving head `old`, its pull request at
-`p`; the copy leaves it waiting. `reviewOut` moves it on with an `end_step`.
+leaves it waiting. `reviewCase`: `r` waits for attestation at reviewing on a completed review approving head `old`,
+its pull request at `p`; the copy leaves it waiting. `notReady_facts` and `review_facts` are the controls; the two
+theorems below state that moving either task fails the pass.
 -/
 
 namespace Workflow.Acceptance.Settle.StayMoved
@@ -41,15 +42,6 @@ theorem notReady_facts :
     ((settleAttestations soloCase).s.tasks.getD 0 default).state = TaskPassed := by
   decide +kernel
 
-theorem notReadyOut_settled : AttestationsSettled notReadyCase notReadyOut :=
-  settled_of notReadyCase notReadyOut notReadyOut.effects (SettleKeeps.Kept.refl _) rfl rfl rfl rfl rfl rfl
-    (by decide +kernel) (by decide +kernel)
-
-theorem notReadyOut_moves : SettleMovesFor (patched notReadyCase notReadyOut) := patched_moves notReadyOut_settled
-
-theorem notReadyOut_passes : SettlePassesFor (settleWith (patched notReadyCase notReadyOut)) :=
-  patched_passes notReadyOut_settled
-
 def reviewStep : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer }
 
 def reviewCase : Stepping :=
@@ -75,22 +67,61 @@ theorem review_facts :
     (settleAttestations reviewCase).effects = [] := by
   decide +kernel
 
-theorem reviewOut_settled : AttestationsSettled reviewCase reviewOut :=
-  settled_of reviewCase reviewOut reviewOut.effects (SettleKeeps.Kept.refl _) rfl rfl rfl rfl rfl rfl
-    (by decide +kernel) (by decide +kernel)
+/-- `notReadyOut` moves `x`, which neither rejoins nor moves on by the rule, so the chain refuses it. -/
+theorem notReadyOut_is_not_a_settle :
+    ¬ AttestationsSettled notReadyCase notReadyOut ∧ ¬ SettleMovesFor (patched notReadyCase notReadyOut) := by
+  have hlen : (finishedTasks notReadyCase.s).length = 2 := by decide +kernel
+  have hL2 : ∀ k, k < 2 →
+      ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
+        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
+      ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
+  have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
+  have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
+      SettleChain notReadyCase A) → False := by
+    intro A hA hc
+    subst hA
+    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
+  refine ⟨?_, fun h => ?_⟩
+  · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+  · have hb := h notReadyCase (by decide)
+    rw [patched_bad] at hb
+    obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
+    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
 
-theorem reviewOut_moves : SettleMovesFor (patched reviewCase reviewOut) := patched_moves reviewOut_settled
+/-- `reviewOut` moves `r`, which the rule leaves waiting at reviewing, so the chain refuses it. -/
+theorem reviewOut_is_not_a_settle :
+    ¬ AttestationsSettled reviewCase reviewOut ∧ ¬ SettleMovesFor (patched reviewCase reviewOut) := by
+  have hlen : (finishedTasks reviewCase.s).length = 1 := by decide +kernel
+  have hL1 : ∀ k, k < 1 →
+      ¬ (RejoinsIdle reviewCase.s (reviewCase.s.tasks.getD k default) ∨
+        RejoinsWaiting reviewCase.s (reviewCase.s.tasks.getD k default)) ∧
+      ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
+  have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
+  have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →
+      SettleChain reviewCase A) → False := by
+    intro A hA hc
+    subst hA
+    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
+  refine ⟨?_, fun h => ?_⟩
+  · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+  · have hb := h reviewCase (by decide)
+    rw [patched_bad] at hb
+    obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
+    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
 
-theorem reviewOut_passes : SettlePassesFor (settleWith (patched reviewCase reviewOut)) :=
-  patched_passes reviewOut_settled
-
-#print axioms notReady_facts
-#print axioms notReadyOut_settled
-#print axioms notReadyOut_moves
-#print axioms notReadyOut_passes
-#print axioms review_facts
-#print axioms reviewOut_settled
-#print axioms reviewOut_moves
-#print axioms reviewOut_passes
+/--
+info: 'Workflow.Acceptance.Settle.StayMoved.notReadyOut_is_not_a_settle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms notReadyOut_is_not_a_settle
+/--
+info: 'Workflow.Acceptance.Settle.StayMoved.reviewOut_is_not_a_settle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms reviewOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.StayMoved

@@ -174,7 +174,21 @@ func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
 }
 
 var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
-	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage")
+	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage", "Workflow.SettleAttest.settle_chain",
+	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other")
+
+func TestLean_SettleAttest_settle_chain(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.settle_chain")
+}
+func TestLean_SettleAttest_chain_left(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.chain_left")
+}
+func TestLean_SettleAttest_gateOpensAt_iff(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.gateOpensAt_iff")
+}
+func TestLean_SettleAttest_moveOn_other(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.moveOn_other")
+}
 
 func TestLean_settle_moves(t *testing.T) { settleAttest.Check(t, "Workflow.settle_moves") }
 func TestLean_settle_moves_rule_coverage(t *testing.T) {

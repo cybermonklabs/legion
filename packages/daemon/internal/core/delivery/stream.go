@@ -66,6 +66,7 @@ func (st *stepping) turnEnded(ev Turn) {
 	}
 	sess.TurnBy = ""
 	st.emit(Effect{Kind: EffectProgress, Agent: ev.Agent})
+	st.carryShown(ev.Agent, ev.Launch)
 }
 
 func (st *stepping) stepSeen(ev Turn) {

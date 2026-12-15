@@ -45,12 +45,8 @@ theorem keepOut_settle_differs :
 
 /-- Along any chain of the pass's steps from `rejoinOwedCase`, `i` is left and `a` rejoins, so the pass ends with no
 task owed. -/
-theorem chain_moots (A : Stepping)
-    (h : ∃ X : Nat → Stepping, Keeps3 rejoinOwedCase.s (X 0).s ∧ (X 0).s.tasks = finishedTasks rejoinOwedCase.s ∧
-      X (finishedTasks rejoinOwedCase.s).length = A ∧
-      ∀ k, k < (finishedTasks rejoinOwedCase.s).length → SettleStep rejoinOwedCase k (X k) (X (k + 1))) :
-    A.s.owed = [] := by
-  obtain ⟨X, hK, ht, hend, hs⟩ := h
+theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed = [] := by
+  obtain ⟨X, hK, -, ht, hend, hs⟩ := h
   have hlen : (finishedTasks rejoinOwedCase.s).length = 2 := by decide +kernel
   rw [hlen] at hend hs
   have h0 := hs 0 (by decide)
