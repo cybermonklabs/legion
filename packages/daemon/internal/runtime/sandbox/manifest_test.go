@@ -1499,7 +1499,8 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 // deployment names an exchange audience (Runtime.specOwned), protect the names the runtime places
 // in a worker environment itself. Role-init supplies LEGION_REVIEW_GIT after it receives the
 // recorded head and base. Published Git environment names also stay reserved without being set
-// (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent, a
+// (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent that a
+// todo relaunches to restore the work a move to backlog saved (shimwire.RestoreSavedWorkEnv), a
 // Claude Code worker and the controller, under an enrollment that names an exchange audience
 // and one that names none, which tells no role either exchange variable. A name added to the
 // environment and in no reservation is one a spec could override; any other absent reservation
@@ -1536,10 +1537,12 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			}
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
-			// The resumed tree agent gets the session-exclusive input. The reviewer gets its
-			// recorded head and base through agentEnv.
+			// The resumed tree agent gets the session-exclusive input and, as a todo's relaunch of an
+			// issue a move to backlog saved, the restore of that work. The reviewer gets its recorded
+			// head and base through agentEnv.
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
+			resuming.RestoreSavedWork = true
 			told := map[string]bool{}
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
@@ -2254,11 +2257,12 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					pod := podOf(t, r, spec)
 					carry(pod, workerOf(t, r, spec))
 				}
-				// No golden case stamps commits or starts a reviewer. Include both fixtures so
-				// the test covers the issue key and the reviewer's recorded head and base.
+				// No golden case stamps commits, restores a backlog's saved work or starts a reviewer.
+				// Include the fixtures so the test covers the issue key, the restore
+				// (shimwire.RestoreSavedWorkEnv) and the reviewer's recorded head and base.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
-				stamping.IssueTrailer = stamping.Issue
+				stamping.IssueTrailer, stamping.RestoreSavedWork = stamping.Issue, true
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
 				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 				reviewer.Env, reviewer.Secrets = nil, nil

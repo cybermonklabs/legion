@@ -203,6 +203,7 @@ go_test(
         "relaunch_test.go",
         "repocache_test.go",
         "restage_test.go",
+        "restore_launch_test.go",
         "resume_by_id_test.go",
         "resume_directory_test.go",
         "reviewer_launch_test.go",
