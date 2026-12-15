@@ -19,13 +19,13 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast queues its twenty-four commands the same way, in two groups.
-Twenty-three are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
+lint-fast queues its twenty-five commands the same way, in two groups.
+Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
 The first of them runs the image trigger check and then `bazel/test-inventory.sh`, the job's only
 Bazel command, and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout`
-from its own start.
+from its own start. The ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
 gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
@@ -60,9 +60,9 @@ Each check is in one of the two jobs, so a merge group runs each of them once.
 Two of them failed merge groups after the hold: the tree half of `.github/scripts/check-ci-images.sh` refused a Postgres image no row named (group 71, run 49239033676), and `.github/scripts/check-ci-tools.sh` refused release URLs no row named (group 72, run 49263173890).
 The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s.
 In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each other command lint-fast ran took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
-The whole-tree Biome check also runs in lint-fast; it took 25.8 s in group run 49411796916.
+The whole-tree Biome check and the ignored-directories case also run in lint-fast; they took 25.8 s and 0.077 s respectively in group run 49411796916.
 
-These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and inventory cases (107 s and 181 s for the inventory cases), most of which load Bazel's graph; the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
+These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the other inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
 
 ## Why every buildx step skips the builder's teardown
 

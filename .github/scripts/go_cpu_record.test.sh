@@ -2552,6 +2552,44 @@ bazel_head "$kept_variant" 93002 143701406261 envoy-go/natslive-plain "$callout_
 kept_read "$kept_variant" "$kept_base"
 kept_expect "a FAIL line in the callout target's test.log fails by property" 1 "$property #1: fail (base passed)"
 
+# The inventory harness is split between lint and lint-fast. Its old cases must all remain across
+# the two jobs; neither a missing case nor a failed copy may be hidden by the other job.
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - <<'PY'
+import contextlib
+import io
+from types import SimpleNamespace
+
+import go_cpu_record as reader
+
+harness = ".github/scripts/ci-bazel-jobs.test.sh"
+
+def log(cases, status=0):
+    lines = [f"##[group]{harness}: exit {status}, 1 s"]
+    for case, result in cases:
+        lines.extend((f"case: {case}", f"{result}: {case}"))
+    lines.append("##[endgroup]")
+    return reader.kept_log(lines, {harness}, [])
+
+base = log([("first", "PASS"), ("second", "PASS")])
+first = log([("first", "PASS")])
+second = log([("second", "PASS")])
+cache = SimpleNamespace(harnesses={harness}, metadata={1: {"event": "merge_group"}}, jobs={1: {}, 2: {}})
+
+def compare(head):
+    reader.kept_shell_reports = lambda run, *_: ({harness: [base] if run == 1 else head}, False)
+    verdicts = reader.KeptVerdicts("module", {})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        reader.compare_harness_cases([1], [2], cache, verdicts, None)
+    return verdicts.failed
+
+assert compare([first, second]) == 0, "a case moved into a second job is reported missing"
+assert compare([first]) > 0, "a missing case must still fail"
+assert compare([first, log([("second", "FAIL")])]) > 0, "a failed case must still fail"
+assert compare([first, second, log([("second", "FAIL")])]) > 0, "a duplicate failure must not be masked"
+assert compare([first, log([("second", "PASS")], 1)]) > 0, "a failing harness must still fail"
+print("PASS: split inventory reports retain cases and reject missing or failed cases")
+PY
+
 echo "case Kept5: changed shell harness cases and their identities"
 kept_shell="$work/kept-shell"
 shell_job=143703254466
