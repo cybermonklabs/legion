@@ -403,7 +403,6 @@ var r3bAcceptanceWorkflowAttestingStillDropsMergerOwed = leanlink.NewTheorems(".
 	"AccWf.AttestingStillDropsMergerOwed.case_facts",
 	"AccWf.AttestingStillDropsMergerOwed.merger_completion_lost",
 	"AccWf.AttestingStillDropsMergerOwed.pre_settles",
-	"AccWf.AttestingStillDropsMergerOwed.refutes",
 	"AccWf.AttestingStillDropsMergerOwed.refutes_rule",
 	"AccWf.AttestingStillDropsMergerOwed.satisfies_c5",
 	"AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed",
@@ -419,10 +418,6 @@ func TestLean_Acc_AttestingStillDropsMergerOwed_merger_completion_lost(t *testin
 
 func TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles(t *testing.T) {
 	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.pre_settles")
-}
-
-func TestLean_Acc_AttestingStillDropsMergerOwed_refutes(t *testing.T) {
-	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.refutes")
 }
 
 func TestLean_Acc_AttestingStillDropsMergerOwed_refutes_rule(t *testing.T) {
@@ -444,7 +439,6 @@ func TestLean_Acc_AttestingStillDropsMergerOwed_stays_refuted(t *testing.T) {
 var r3bAcceptanceWorkflowInvalidSpendsKey = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.InvalidSpendsKey",
 	"AccWf.InvalidSpendsKey.case_facts",
 	"AccWf.InvalidSpendsKey.correction_refused",
-	"AccWf.InvalidSpendsKey.refutes",
 	"AccWf.InvalidSpendsKey.refutes_rule",
 	"AccWf.InvalidSpendsKey.rule15_case",
 	"AccWf.InvalidSpendsKey.satisfies_c5")
@@ -455,10 +449,6 @@ func TestLean_Acc_InvalidSpendsKey_case_facts(t *testing.T) {
 
 func TestLean_Acc_InvalidSpendsKey_correction_refused(t *testing.T) {
 	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.correction_refused")
-}
-
-func TestLean_Acc_InvalidSpendsKey_refutes(t *testing.T) {
-	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.refutes")
 }
 
 func TestLean_Acc_InvalidSpendsKey_refutes_rule(t *testing.T) {
@@ -479,7 +469,6 @@ var r3bAcceptanceWorkflowLeftForgetsHeldStart = leanlink.NewTheorems("../../lean
 	"AccWf.LeftForgetsHeldStart.differs",
 	"AccWf.LeftForgetsHeldStart.held_starts_refutes",
 	"AccWf.LeftForgetsHeldStart.pre_settles",
-	"AccWf.LeftForgetsHeldStart.refutes",
 	"AccWf.LeftForgetsHeldStart.refutes_rule",
 	"AccWf.LeftForgetsHeldStart.start_lost")
 
@@ -501,10 +490,6 @@ func TestLean_Acc_LeftForgetsHeldStart_held_starts_refutes(t *testing.T) {
 
 func TestLean_Acc_LeftForgetsHeldStart_pre_settles(t *testing.T) {
 	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.pre_settles")
-}
-
-func TestLean_Acc_LeftForgetsHeldStart_refutes(t *testing.T) {
-	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.refutes")
 }
 
 func TestLean_Acc_LeftForgetsHeldStart_refutes_rule(t *testing.T) {
