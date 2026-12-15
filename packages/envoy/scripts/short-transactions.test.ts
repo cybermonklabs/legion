@@ -32,6 +32,7 @@ import {
   AUX_APPLICATION,
   admitMeasuredServer,
   admitsLaterPass,
+  arrayParamHas,
   attachWaitCase,
   awaitQuietComments,
   type BootCohort,
@@ -39,9 +40,11 @@ import {
   blockIndexPasses,
   bootServer,
   boundedCase,
+  boundedRefusals,
   boundedShutdownEvidence,
   browserDeleteUpdate,
   browserParagraphUpdate,
+  CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
   type CommentListBuild,
   type CommentListIO,
@@ -62,17 +65,20 @@ import {
   commentListRequired,
   commentListSpeedSummary,
   commentListUnwarmed,
+  commitWrote,
   confirmCohort,
   contentionVerdict,
   DECISIONS_STEP_HELD,
   type DrainPoll,
+  defaultWaitGrade,
   drainRetired,
   drainSettled,
   driveNeedsRetry,
   endSite,
+  estimateMs,
   type FillBatch,
   fillBatchCase,
-  fillBatchSize,
+  fillBatchOf,
   fillsSettled,
   firstAdmitted,
   historyReplacedClosed,
@@ -90,18 +96,24 @@ import {
   loggedTransactions,
   MAIN_WAITS_REFUSAL,
   MEANING_CASE_IDS,
+  MEANING_DEFAULT_PROBE,
   type MeaningCatalog,
+  type MeaningFigures,
   type MeaningVectorsRead,
+  meaningBoundedCase,
+  meaningFillBatch,
   meaningVectorsVerdict,
   measureCommentList,
+  NOWAIT_REWRITE_LINE,
+  NOWAIT_REWRITE_WRITERS,
   type NodePauseInput,
   newLockWaitsFile,
   notApplicableAtBase,
   type OwnerSource,
   observationHealth,
   type ParkedRead,
-  PENDING_FILL_BEGAN,
   PUBLISHER_HOLD_SHARE_STATEMENT,
+  pageCacheArgv,
   parkedState,
   pgTextArray,
   pickProtectedRead,
@@ -115,6 +127,7 @@ import {
   type ReadWitness,
   type RecoverySnapshot,
   type RefusalBacklogRecord,
+  type RefusedOwner,
   type RestartAdmission,
   readRollbackRows,
   readWitnessMissing,
@@ -133,6 +146,7 @@ import {
   SampleOutput,
   SERVER_WRITER_PREFIXES,
   type SearchExclusionRecord,
+  type ServerTransaction,
   SITES,
   type SmallCase,
   SWEEP_ELIGIBILITY_MARGIN_S,
@@ -140,6 +154,7 @@ import {
   searchExclusionCase,
   searchIndexBuildState,
   searchTransactions,
+  serverTransactions,
   serverWriterPrefixProblems,
   setupSite,
   shutdownProblems,
@@ -155,6 +170,7 @@ import {
   type TryDrive,
   transactionEvidence,
   tryDriveCase,
+  txFigures,
   WATERMARK_MADE_HOLD,
   type WaitRecord,
   type WaitSampling,
@@ -165,7 +181,6 @@ import {
   windowInvocations,
   windowRowAttempts,
   windowRowCase,
-  withCold,
   withinBound,
   withPostWindowStorage,
   withSamplerCoverage,
@@ -1519,17 +1534,26 @@ function flatBacklog(fromUs: number, toUs: number): RefusalBacklogRecord {
     unattached_projects: 0,
     task_progress_drift: 0,
   };
+  // The oldest pending row at the end is younger than the oldest at the start: the window drained
+  // the cohort it began with.
+  const ages = (pending: number, owed: number) => ({
+    pending_embeddings: pending,
+    owed_issues: owed,
+    owner_repairs: null,
+    unattached_projects: null,
+    task_progress_drift: null,
+  });
   return {
-    schema: "short-transactions/refusal-backlog/v1",
+    schema: "short-transactions/refusal-backlog/v2",
     every_s: 60,
     started_us: fromUs,
     ended_us: toUs,
     samples: [
-      { at_us: fromUs, figures, errors: {} },
-      { at_us: toUs, figures, errors: {} },
+      { at_us: fromUs, figures, ages_s: ages(30, 20), errors: {} },
+      { at_us: toUs, figures, ages_s: ages(5, 3), errors: {} },
     ],
     refusals: [],
-    probes: [],
+    owners: [],
   };
 }
 
@@ -2060,7 +2084,9 @@ function writeRun(c: Case): string {
     // A base phase drives none of main's meaning vector sites: each is recorded not applicable
     // with its reason (Site.baseAbsent) and has no record, as lock-waits --arm base writes it.
     const absent = (id: unknown) =>
-      c.arm === "base" && SITES.find((site) => site.id === id)?.mainBaseline !== undefined;
+      c.arm === "base" &&
+      SITES.find((site) => site.id === id && site.baseAbsent !== undefined)?.mainBaseline !==
+        undefined;
     if (c.arm === "base")
       file.not_applicable = SITES.filter(
         (site) =>
@@ -2082,7 +2108,11 @@ function writeRun(c: Case): string {
         not_driven_whole: [],
         stopped: null,
       });
-      endSite(file, lane, { ...wait, lane: laneOf.get(String(wait.id)) } as never);
+      endSite(file, lane, {
+        ...wait,
+        arm: c.arm ?? "head",
+        lane: laneOf.get(String(wait.id)),
+      } as never);
     }
     file.ended_us = LOCK_END;
     writeLockWaits(join(dir, "lock-waits.json"), file);
@@ -3058,6 +3088,9 @@ const BASE_SITE_STATEMENTS: Record<string, string> = {
   "mention-role-wait": "commit",
   "delivery-watermark-unowned": "commit",
   "delivery-watermark-made": "commit",
+  // 605c67fb's reconciliation batch writes the issue row W9 holds (docs/task_progress.go:288-295).
+  "meaning-task-progress-try":
+    "update issues set tasks_done = $2, tasks_total = $3, tasks_version = $4 where key = $1",
 };
 
 /** Each lock's statement in the baseline build, 605c67fb, inside the transaction that waits on it. */
@@ -15349,12 +15382,14 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   );
   // Two boots of 300 s, the warm-ups' 600 s, the reads' 1200 s, the stops' 45 s and a minute.
   expect(bounds.comment_list_s).toBe(2505);
-  // B1's 900 s span, a cold reset and a batch past it (1,260); three try drives of a 6 s hold and
-  // two 60 s batches (378); B2's copy and build of 1,800 s each, a cold reset and the commit
-  // (3,960); B4's control hold and commit, its drive's 120 s reach and 6 s hold, its 120 s wait
-  // for the write and its PATCH's 120 s (432); B3's cold reset and attach (360); B6's cold reset
-  // and 180 s span (480); B5's 240 s span and a 120 s request (360); 30 statements (1,800).
-  expect(bounds.meaning_cases_s).toBe(9030);
+  // Three try drives, each a 120 s reach, a 6 s hold and a 180 s wait for the cursor (918); B1's
+  // 1,200 s span and a cold reset (1,500); B2's copy and build of 1,800 s each, a cold reset, its
+  // 120 s PATCH and its 180 s wait for the write (4,200); B6's cold reset and 600 s span (900);
+  // B4's control hold, its 120 s reach and 6 s hold, its 180 s wait and its 120 s PATCH (432);
+  // B3's cold reset and 180 s span (480); B5's 240 s span and an owner's 180 s bound past it (420);
+  // twelve statement logs, each two 10 s reloads and three 5 s settling reads (420); and 30
+  // statements of 60 s (1,800).
+  expect(bounds.meaning_cases_s).toBe(11070);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -18095,49 +18130,44 @@ test("R12 A2: a concurrent index build's transaction open past 5 s in the measur
   );
   expect(plain.concurrent_index_builds).toEqual([]);
   expect(plain.census.transactions).toContainEqual(expect.objectContaining({ pid: 821 }));
-});
+}, 20_000);
 
-test("R12 A2b: a long transaction R3 alone saw whose stack names a concurrent index build is listed apart as unresolved and fails nothing, though the meaning-default path's frames name that build; any other such stack still fails", () => {
-  const build = {
-    ...unseenR3(
-      841,
-      "dispatch/store.(*Store).createMeaningVectorIndex meaning_vectors_indexes.go:160 < dispatch/store.(*Store).BuildMeaningVectorIndexes meaning_vectors_indexes.go:60 < dispatch/api.RunMeaningVectorIndexBuild"
-    ),
-  };
-  const result = analyze(
+test("R13 1: only a sampled statement that opens with CREATE or DROP INDEX CONCURRENTLY is a concurrent index build; the words in a comment or a later clause are not, and a long transaction R3 alone saw with a build's stack stays unresolved and fails", () => {
+  // An R3-only transaction has no statement, whatever its stack names.
+  const build = unseenR3(
+    841,
+    "dispatch/store.(*Store).createMeaningVectorIndex meaning_vectors_indexes.go:160 < dispatch/store.(*Store).BuildMeaningVectorIndexes meaning_vectors_indexes.go:60 < dispatch/api.RunMeaningVectorIndexBuild"
+  );
+  const unseen = analyze(
     writeRun({ transactions: headTries(), r3: { Transactions: [build] } }),
     "head"
   );
-  expect(result.failures).toEqual([]);
-  expect(result.exit).toBe(0);
-  expect(
-    (result as unknown as { unresolved_index_builds: Record<string, unknown>[] })
-      .unresolved_index_builds
-  ).toEqual([expect.objectContaining({ pid: 841, statement: null, r3_age_ms: 9000 })]);
-  expect(result.notes).toContainEqual(
+  expect(unseen.exit).toBe(1);
+  expect(unseen.failures).toContainEqual(
     expect.stringContaining(
-      "1 long transactions R3 alone saw have a concurrent index build's stack"
+      `R3 confirmed 841@${BACKEND_START}#13/841 long (9000 ms), a transaction no sample saw`
     )
   );
-  // The undo control is the stack of the attach the same path names: it still fails.
-  const attach = analyze(
-    writeRun({
-      transactions: headTries(),
-      r3: {
-        Transactions: [
-          unseenR3(842, "dispatch/store.(*Store).attachMeaningVectorPartition partitions.go:70"),
+  // A statement that names the build in a comment, or after its own verb, is no build: its long
+  // transaction stays the census's, never apart.
+  for (const query of [
+    "/* create index concurrently */ select * from meaning_vectors_p_alpha",
+    "select 'drop index concurrently' as note from projects",
+  ]) {
+    const result = analyze(
+      writeRun({
+        transactions: [
+          ...headTries(),
+          { pid: 851, vxid: "12/51", from: LOAD_END + 2 * S, to: LOAD_END + 11 * S, query },
         ],
-      },
-    }),
-    "head"
-  );
-  expect(attach.exit).toBe(1);
-  expect(attach.failures).toContainEqual(
-    expect.stringContaining(
-      `R3 confirmed 842@${BACKEND_START}#13/842 long (9000 ms), a transaction no sample saw`
-    )
-  );
-});
+      }),
+      "head"
+    );
+    expect(result.concurrent_index_builds).toEqual([]);
+    expect(result.census.transactions).toContainEqual(expect.objectContaining({ pid: 851 }));
+  }
+  expect(CONCURRENT_INDEX_BUILD.test("  CREATE UNIQUE INDEX CONCURRENTLY x on y (z)")).toBe(true);
+}, 20_000);
 
 test("R12 A3: a partition attach open past 5 s in the measured window fails the head as the meaning-default path's transaction; one under 5 s passes", () => {
   const attach: Tx = {
@@ -18178,125 +18208,459 @@ test("R12 A3: a partition attach open past 5 s in the measured window fails the 
   );
   expect(short.failures).toEqual([]);
   expect(short.exit).toBe(0);
-});
+}, 20_000);
 
-/** meaningBatch is one of B1's fill batches, cold at 1 ms a block read (slower than the floor). */
-function meaningBatch(
-  kind: string,
-  size: number,
-  lengthMs: number,
-  change: Partial<FillBatch> = {}
-): FillBatch {
+const MEANING_INVOCATION = { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" };
+
+/** meaningFigures is one server transaction of a case: 300 ms long, 1,000 pages read or hit. */
+function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): MeaningFigures {
   return {
-    statement: "select written, done, paused from public.meaning_vectors_fill_batch($1::int)",
+    statement: "the server's transaction",
+    key,
     backend_pid: 7,
     vxid: "3/1",
-    rows: size,
+    rows: 1,
     blocks_read: 100,
     read_ms: 100,
     ms_per_block_read: 1,
-    length_ms: lengthMs,
-    kind,
-    size,
-    written: size,
-    refused: false,
+    blocks_touched: 1000,
+    started_ms: 1000,
+    length_ms: 300,
     ...change,
   };
 }
 
-const MEANING_INVOCATION = { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" };
+/** meaningBatch is one of B1's fill batches of the server's: 200 copies inserted. */
+function meaningBatch(
+  kind: string,
+  index: number,
+  lengthMs: number,
+  change: Partial<FillBatch> = {}
+): FillBatch {
+  return {
+    ...meaningFigures(`7@1797000000#3/${kind}-${index}`, { length_ms: lengthMs }),
+    kind,
+    size: 200,
+    written: 200,
+    refused: false,
+    timed_out: false,
+    ...change,
+  };
+}
 
-test("R12 B1: the fill batch case gives each kind's p50, p90 and max at the server's size, passes under 2.5 s cold at the floor, fails over it naming the largest smaller size under it, and is unproven on reads faster than the floor; a refused batch counts apart", () => {
+const MEANING_FILL = { size: 200, source: "the server's default" };
+
+test("R13 B1: the fill batch case needs 20 batches with copies inserted in each kind, each under 2.5 s by its elapsed length and by its upper estimate; a refused batch counts apart, a failed one fails, a batch past the sized span or with no buffer count proves nothing", () => {
   const kinds = ["ask_part", "comment_block", "document_block", "issue", "message_block"];
+  const fillKinds = kinds.map((kind) => ({
+    kind,
+    sources: 4400,
+    advances: 20,
+    ended: false,
+    cold: { applied: true, detail: "x" },
+  }));
   const fast = kinds.flatMap((kind) =>
-    Array.from({ length: 20 }, (_, index) => meaningBatch(kind, 200, 100 + index * 10))
+    Array.from({ length: 20 }, (_, index) => meaningBatch(kind, index, 100 + index * 10))
   );
-  const refused = meaningBatch("issue", 200, 3, {
+  const refused = meaningBatch("issue", 99, 3, {
     refused: true,
     error: "meaning vector fill span has a key a writer holds",
     written: null,
   });
-  const passed = fillBatchCase([...fast, refused], 200, 0.687, MEANING_INVOCATION);
-  expect(passed.verdict).toBe("pass");
-  expect(passed.reasons).toEqual([]);
+  const judged = (batches: FillBatch[], change: Partial<(typeof fillKinds)[number]> = {}) =>
+    fillBatchCase(
+      batches,
+      fillKinds.map((kind) => ({ ...kind, ...change })),
+      MEANING_FILL,
+      0.687,
+      MEANING_INVOCATION,
+      false
+    );
+  const passed = judged([...fast, refused]);
+  expect(passed).toMatchObject({ verdict: "pass", reasons: [] });
   expect(passed.witness).toMatchObject({
-    kinds: { issue: { batches: 20, p50: 200, p90: 280, max: 290 } },
+    fill_batch: { size: 200, source: "the server's default", uncopied_per_kind: 4400 },
+    kinds: expect.arrayContaining([
+      expect.objectContaining({
+        kind: "issue",
+        batches: 20,
+        p50: 200,
+        p90: 280,
+        max: 290,
+        estimate_ms: expect.objectContaining({ max: 687 }),
+      }),
+    ]),
     refused: 1,
-    largest_size_under_bound: 200,
   });
-  const slow = [...fast, meaningBatch("comment_block", 200, 3100)];
-  const smaller = [
-    ...Array.from({ length: 10 }, () => meaningBatch("comment_block", 100, 2600)),
-    ...Array.from({ length: 10 }, () => meaningBatch("comment_block", 50, 1400)),
-  ];
-  const failed = fillBatchCase([...slow, ...smaller], 200, 0.687, MEANING_INVOCATION);
-  expect(failed.verdict).toBe("fail");
-  expect(failed.reasons).toEqual([
-    "a cold batch of 200 rows took 3100 ms, not under 2500 ms; the largest size whose cold max stayed under it is 50",
-  ]);
-  // Reads faster than production's floor prove nothing cold, so the case is unproven.
-  const warm = fast.map((batch) => ({ ...batch, read_ms: 20 }));
-  expect(fillBatchCase(warm, 200, 0.687, MEANING_INVOCATION)).toMatchObject({
-    verdict: "unproven",
+  // Elapsed under the bound, the upper estimate over it: 4,000 pages at 0.687 ms is 2,748 ms.
+  const costly = meaningBatch("issue", 5, 300, { blocks_touched: 4000 });
+  expect(judged([...fast, costly])).toMatchObject({
+    verdict: "fail",
     reasons: [
-      "its batches together: it read 10000 blocks at 0.2 ms a block, faster than the floor of 0.687 ms",
+      `${costly.key}'s upper estimate, 4000 pages read or hit at 0.687 ms each, is 2748 ms, not under 2500 ms`,
     ],
   });
-  expect(fillBatchCase([refused], 200, 0.687, MEANING_INVOCATION).verdict).toBe("unproven");
-  // A reset that could not make the cache cold leaves a pass unproven, a failure a failure.
-  const reset = [{ applied: false, detail: "the page-cache hint did not apply: x" }];
-  expect(withCold(passed, reset)).toMatchObject({
+  // Its control: the same batch with 3,000 pages (2,061 ms) passes.
+  expect(judged([...fast, { ...costly, blocks_touched: 3000 }]).verdict).toBe("pass");
+  const slow = meaningBatch("comment_block", 7, 3100);
+  expect(judged([...fast, slow]).reasons).toEqual([`${slow.key} took 3100 ms, not under 2500 ms`]);
+  expect(judged([...fast, meaningBatch("issue", 6, 300, { blocks_touched: null })])).toMatchObject({
     verdict: "unproven",
-    reasons: ["the page-cache hint did not apply: x"],
+    reasons: [
+      "1 successful batches have no buffer counts in the statement log, so no upper estimate",
+    ],
   });
-  expect(withCold(failed, reset).verdict).toBe("fail");
-  // The server's batch size is its fill's last began line's, else DISPATCH_MEANING_FILL_BATCH's 200.
-  const began = (batch: string) =>
-    `time=2026-12-15T10:00:00Z level=INFO msg="${PENDING_FILL_BEGAN.message}" ${PENDING_FILL_BEGAN.size}=${batch}`;
-  expect(fillBatchSize([began("200"), began("100")].join("\n"))).toBe(100);
-  expect(fillBatchSize(began("none"))).toBe(200);
-  expect(fillBatchSize("")).toBe(200);
+  expect(judged([...fast, meaningBatch("issue", 8, 300, { size: 400 })]).reasons).toEqual([
+    "1 batches ran past the 200 rows (the server's default) the case sized its uncopied span for",
+  ]);
+  const timedOut = meaningBatch("issue", 9, 3500, {
+    error: "canceling statement due to statement timeout",
+    written: null,
+    timed_out: true,
+  });
+  expect(judged([...fast, timedOut]).reasons).toEqual([
+    `a batch of 200 rows (${timedOut.key}) passed its 3.5 s statement bound and rolled back`,
+  ]);
+  // A batch that inserted nothing (its copies stood) is no successful batch.
+  const empty = fast.map((batch) => (batch.kind === "issue" ? { ...batch, written: 0 } : batch));
+  expect(judged(empty).reasons).toEqual([
+    "issue: 0 successful batches with copies inserted, not the 20 B1 needs",
+  ]);
+  expect(
+    judged(
+      fast.filter((batch) => batch.kind !== "issue"),
+      { ended: true }
+    ).reasons
+  ).toEqual([
+    "issue: 0 successful batches with copies inserted, not one before the fill ended the kind",
+  ]);
+  // A cold reset is recorded, not judged: the upper estimate charges every page cold.
+  expect(judged(fast, { cold: { applied: false, detail: "no hint" } }).verdict).toBe("pass");
 });
 
-test("R12 D: a fill try drive passes where the batch was refused at once and wrote after the release, and fails where it waited or answered late; a hold not past 5 s or a batch that never reached the lock proves nothing", () => {
+test("R13 B1: meaning-cases sizes its uncopied span from the server's batch setting, the server's default where it is unset, and refuses one the server would refuse", () => {
+  expect(meaningFillBatch(undefined)).toEqual({ size: 200, source: "the server's default" });
+  expect(meaningFillBatch(" ")).toEqual({ size: 200, source: "the server's default" });
+  expect(meaningFillBatch("400")).toEqual({ size: 400, source: "DISPATCH_MEANING_FILL_BATCH" });
+  for (const raw of ["0", "-5", "2.5", "many"])
+    expect(() => meaningFillBatch(raw)).toThrow("is no positive whole number of sources");
+});
+
+test("R13 bounded: a meaning case judges each committed transaction by its elapsed length and its upper estimate, fails one its own timeout ended, and is unproven on one with no buffer count or no proven end", () => {
+  const judged = (figures: MeaningFigures[]) =>
+    meaningBoundedCase("meaning-repair-cold", "s", figures, 2500, 0.687, MEANING_INVOCATION, {});
+  const quick = meaningFigures("7@1#3/1");
+  expect(judged([quick])).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(judged([quick]).witness).toMatchObject({
+    transactions: [expect.objectContaining({ estimate_ms: 687 })],
+    largest_estimate_ms: 687,
+    floor_ms: 0.687,
+  });
+  // Elapsed 300 ms passes; 3,700 pages charged cold (2,541.9 ms) fail it.
+  expect(judged([meaningFigures("7@1#3/2", { blocks_touched: 3700 })])).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      "7@1#3/2's upper estimate, 3700 pages read or hit at 0.687 ms each, is 2542 ms, not under 2500 ms",
+    ],
+  });
+  expect(judged([meaningFigures("7@1#3/3", { length_ms: 2600 })]).reasons).toEqual([
+    "7@1#3/3 took 2600 ms, not under 2500 ms",
+  ]);
+  expect(
+    judged([
+      quick,
+      meaningFigures("7@1#3/4", { error: "terminating connection due to transaction timeout" }),
+    ]).verdict
+  ).toBe("fail");
+  expect(judged([meaningFigures("7@1#3/5", { blocks_touched: null })])).toMatchObject({
+    verdict: "unproven",
+    reasons: ["1 transactions have no buffer counts in the statement log, so no upper estimate"],
+  });
+  expect(judged([meaningFigures("7@1#3/6", { length_ms: null })]).reasons).toEqual([
+    "1 transactions have no end the statement log proves",
+  ]);
+  expect(judged([]).reasons).toEqual(["no transaction of it ran whole"]);
+  expect(estimateMs({ blocks_touched: null }, 0.687)).toBeNull();
+});
+
+/** serverTx is one transaction of a server's session as the statement log shows it. */
+function serverTx(change: Partial<ServerTransaction> = {}): ServerTransaction {
+  return {
+    key: "7@1797000000#3/1",
+    pid: 7,
+    session_start_s: 1797000000,
+    vxid: "3/1",
+    xid: null,
+    app: "envoy-dispatch",
+    started_ms: 1000,
+    ended_ms: 1300,
+    outcome: "committed",
+    statements: [],
+    errors: [],
+    plans: [],
+    ...change,
+  };
+}
+
+/** serverPlan is one of a server transaction's plans: 900 pages read or hit, 90 of them read. */
+function serverPlan(
+  query: string,
+  change: Partial<ServerTransaction["plans"][number]> = {}
+): ServerTransaction["plans"][number] {
+  return {
+    query,
+    nested: false,
+    modified_rows: null,
+    inserted_rows: null,
+    returned_rows: 1,
+    blocks_touched: 900,
+    blocks_read: 90,
+    read_ms: 60,
+    ...change,
+  };
+}
+
+const FILL_TEXT = "select written, done, paused from public.meaning_vectors_fill_batch($1)";
+
+test("R13 cold: the server's fill batch is read from its own transaction, its size from its bound parameter, its copies from its nested insert's rows inserted and its pages from its own plan; a refusal and a statement timeout are told apart", () => {
+  const batch = serverTx({
+    statements: [
+      {
+        text: "select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true)",
+        params: "parameters: $1 = '3500'",
+        at_ms: 1000,
+        ended_ms: 1001,
+      },
+      { text: FILL_TEXT, params: "parameters: $1 = '200'", at_ms: 1001, ended_ms: 1300 },
+    ],
+    plans: [
+      serverPlan("select set_config('statement_timeout', $1, true)", { blocks_touched: 0 }),
+      serverPlan(FILL_TEXT),
+      serverPlan("insert into public.meaning_vectors as v (project_key, kind, id) select 1", {
+        nested: true,
+        inserted_rows: 180,
+        modified_rows: 200,
+      }),
+    ],
+  });
+  expect(fillBatchOf(batch, "issue")).toMatchObject({
+    kind: "issue",
+    size: 200,
+    written: 180,
+    refused: false,
+    timed_out: false,
+    blocks_touched: 900,
+    length_ms: 300,
+  });
+  const refusedText = "meaning vector fill span has a key a writer holds";
+  expect(
+    fillBatchOf(
+      {
+        ...batch,
+        outcome: "rolled back",
+        ended_ms: 1003,
+        errors: [{ at_ms: 1003, text: refusedText }],
+      },
+      "issue"
+    )
+  ).toMatchObject({ refused: true, timed_out: false, written: null, error: refusedText });
+  expect(
+    fillBatchOf(
+      {
+        ...batch,
+        outcome: "rolled back",
+        errors: [{ at_ms: 4500, text: "canceling statement due to statement timeout" }],
+      },
+      "issue"
+    )
+  ).toMatchObject({ refused: false, timed_out: true });
+  expect(
+    fillBatchOf(
+      serverTx({ statements: [{ text: "select 1", params: null, at_ms: 1, ended_ms: 2 }] }),
+      "issue"
+    )
+  ).toBeNull();
+  // A plan's top node holds the whole statement's pages, shared and local, read and hit.
+  const text = "select last_id, changed from public.meaning_vectors_repair_owner_batch($1, $2)";
+  const log = [
+    witnessLine("05.000", 31, "9/4", "LOG", "statement: begin"),
+    witnessLine("05.010", 31, "9/4", "LOG", `execute s1: ${text}`),
+    witnessLine(
+      "05.300",
+      31,
+      "9/4",
+      "LOG",
+      `duration: 290.000 ms  plan:\n\tQuery Text: ${text}\n\tFunction Scan on meaning_vectors_repair_owner_batch  (actual rows=1.00 loops=1)\n\t  Buffers: shared hit=3000 read=600 dirtied=4, local hit=20 read=5\n\t  I/O Timings: shared read=420.5`
+    ),
+    witnessLine("05.400", 31, "9/4", "LOG", "statement: commit"),
+    witnessLine("05.401", 31, "9/4", "LOG", "duration: 0.200 ms"),
+  ].join("\n");
+  const [repair] = serverTransactions(log);
+  expect(repair?.outcome).toBe("committed");
+  expect(repair?.plans).toEqual([
+    expect.objectContaining({ blocks_touched: 3625, blocks_read: 600 }),
+  ]);
+  const figures = txFigures(repair as ServerTransaction, "a repair batch");
+  expect(figures).toMatchObject({ blocks_touched: 3625, blocks_read: 600 });
+  expect(estimateMs(figures, 0.687)).toBe(2490.375);
+});
+
+test("R13 cold: the cold reset's page-cache hint names its command first, as short-transactions.sh reads it, and --postgres-control after it", () => {
+  const tools = { recipeSh: "/r/st.sh", control: "/scratch/ctl", data: "/pg", work: "/w" };
+  const argv = pageCacheArgv(tools, "16384", "/w/r.json", "/w/o.json");
+  expect(argv.slice(0, 6)).toEqual([
+    "bash",
+    "/r/st.sh",
+    "postgres-act",
+    "--postgres-control",
+    "/scratch/ctl",
+    "page-cache",
+  ]);
+  expect(argv.slice(6)).toEqual([
+    "--running",
+    "true",
+    "--data",
+    "/pg",
+    "--database-oid",
+    "16384",
+    "--relations",
+    "/w/r.json",
+    "--out",
+    "/w/o.json",
+  ]);
+  expect(pageCacheArgv({ ...tools, control: "" }, "1", "r", "o").slice(2, 4)).toEqual([
+    "postgres-act",
+    "page-cache",
+  ]);
+});
+
+test("R13 14: a sampled request whose own transaction the statement log shows refused within 1 s is a bounded refusal, the try's 1 ms backstop at work; one refused later, one not refused and one with no backend start are not", () => {
+  const start = 0x6b1f90b1 * 1_000_000;
+  const log = [
+    witnessLine("07.000", 41, "8/3", "LOG", "execute s1: with v as (select 1)"),
+    witnessLine("07.001", 41, "8/3", "ERROR", "canceling statement due to lock timeout"),
+    witnessLine("07.001", 41, "8/3", "STATEMENT", "with v as (select 1)"),
+    witnessLine("09.000", 42, "9/3", "LOG", "execute s1: with v as (select 1)"),
+    witnessLine("10.500", 42, "9/3", "ERROR", "canceling statement due to lock timeout"),
+    witnessLine("10.500", 42, "9/3", "STATEMENT", "with v as (select 1)"),
+    witnessLine("11.000", 43, "10/3", "LOG", "execute s1: with v as (select 1)"),
+    witnessLine("11.200", 43, "10/4", "LOG", "statement: select 1"),
+  ].join("\n");
+  const requests = [
+    { pid: 41, backend_start_us: start, vxid: "8/3" },
+    { pid: 42, backend_start_us: start, vxid: "9/3" },
+    { pid: 43, backend_start_us: start, vxid: "10/3" },
+    { pid: 41, backend_start_us: null, vxid: "8/3" },
+  ];
+  expect(boundedRefusals(log, requests)).toEqual([
+    {
+      pid: 41,
+      backend_start_us: start,
+      vxid: "8/3",
+      length_ms: 1,
+      error: "canceling statement due to lock timeout",
+    },
+  ]);
+});
+
+test("R13 B2: the server's commit is found by the issue it carries and counts only where its update wrote the row", () => {
+  const params = "parameters: $1 = '{issue,issue}', $2 = '{LW-12,LW-3}'";
+  expect(arrayParamHas(params, "LW-12")).toBe(true);
+  expect(arrayParamHas(params, "LW-3")).toBe(true);
+  expect(arrayParamHas(params, "LW-1")).toBe(false);
+  expect(arrayParamHas(null, "LW-3")).toBe(false);
+  const commitText =
+    "with v as ( select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding) ), locked as materialized (select 1)";
+  const commit = (modified: number, outcome: ServerTransaction["outcome"] = "committed") =>
+    serverTx({ outcome, plans: [serverPlan(commitText, { modified_rows: modified })] });
+  expect(commitWrote(commit(1))).toBe(true);
+  // The held row's commit, which wrote nothing, and a rolled back one count as no write.
+  expect(commitWrote(commit(0))).toBe(false);
+  expect(commitWrote(commit(1, "rolled back"))).toBe(false);
+});
+
+test("R13 D: a fill try drive passes where the server's batch in the hold was refused within 1 s and a later batch wrote after the release; an unbounded wait, a late refusal, a failure or no write after fails, and a hold not past 5 s or a batch that never met the lock proves nothing", () => {
   const drive = (change: Partial<TryDrive> = {}): TryDrive => ({
     holder: "begin; select 1",
     held_ms: 6000,
-    waited: false,
-    during: { answer_ms: 12, outcome: "refused", detail: "a key a writer holds" },
-    after: { answer_ms: 10, outcome: "written", detail: "wrote 8" },
+    waits: [],
+    during: { key: "7@1#3/1", length_ms: 2, outcome: "refused", detail: "a key a writer holds" },
+    after: { key: "7@1#3/2", length_ms: 300, written: 180 },
     ...change,
   });
   const judged = (change: Partial<TryDrive>) =>
     tryDriveCase("meaning-fill-row-try", "w", drive(change), MEANING_INVOCATION);
   expect(judged({})).toMatchObject({ verdict: "pass", reasons: [] });
-  // The undo control is main's batch today: it waits on the held row and answers after the release.
-  expect(
-    judged({ waited: true, during: { answer_ms: 6040, outcome: "written", detail: "wrote 0" } })
-  ).toMatchObject({
+  // A sighting of the 1 ms backstop before it refused is a bounded refusal, no wait.
+  expect(judged({ waits: [{ pid: 7, vxid: "3/1", bounded: true }] }).verdict).toBe("pass");
+  expect(judged({ waits: [{ pid: 7, vxid: "3/1", bounded: false }] })).toMatchObject({
     verdict: "fail",
     reasons: [
-      "the batch waited on the held lock while the holder held it, where the head refuses at once",
+      "the server's batch waited on the held lock (pid 7 3/1) while the holder held it, where the head refuses at once",
     ],
   });
-  // A wait any read saw fails, however soon the batch then answered.
   expect(
-    judged({ waited: true, during: { answer_ms: 200, outcome: "refused", detail: "lock timeout" } })
-      .verdict
-  ).toBe("fail");
+    judged({ during: { key: "k", length_ms: 1500, outcome: "refused", detail: "lock timeout" } })
+      .reasons
+  ).toEqual(["the server's batch answered its refusal after 1500 ms, not within 1000 ms"]);
   expect(
-    judged({ during: { answer_ms: 1500, outcome: "refused", detail: "lock timeout" } }).verdict
-  ).toBe("fail");
+    judged({ during: { key: "k", length_ms: 30, outcome: "error", detail: "boom" } }).reasons
+  ).toEqual(["the server's batch in the hold failed otherwise than by a refusal: boom"]);
+  expect(judged({ after: null }).reasons).toEqual([
+    "no batch of the server's fill wrote rows within 180 s of the release",
+  ]);
   expect(judged({ held_ms: 4000 }).verdict).toBe("unproven");
-  expect(judged({ during: { answer_ms: 12, outcome: "written", detail: "wrote 8" } }).verdict).toBe(
-    "unproven"
-  );
+  expect(judged({ during: null }).verdict).toBe("unproven");
   expect(
-    judged({ after: { answer_ms: 10, outcome: "refused", detail: "a key a writer holds" } }).verdict
-  ).toBe("fail");
+    judged({ during: { key: "k", length_ms: 300, outcome: "written", detail: "wrote 180 copies" } })
+      .verdict
+  ).toBe("unproven");
 });
 
-test("R12 B4: at the head no server writer waits on the held default partition inside its transaction; a refusal line or the issue's copy written after the release passes, a wait fails, and a control that did not wait proves nothing", () => {
+test("R13 B4: a waiting server backend is told by its own transaction: a probe try within its 2 s bound or a 1 ms backstop refused in time waits outside, any other transaction waited inside it; the probe matches the server's text with only", () => {
+  const rowTry =
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)";
+  const probe = (text: string, ended: number) =>
+    serverTx({
+      ended_ms: ended,
+      outcome: "rolled back",
+      statements: [
+        { text: rowTry, params: "parameters: $1 = '2000'", at_ms: 1000, ended_ms: 1000 },
+        { text, params: null, at_ms: 1000, ended_ms: null },
+      ],
+      errors: [{ at_ms: ended, text: "canceling statement due to lock timeout" }],
+    });
+  const server = "delete from only public.meaning_vectors_default where false";
+  expect(MEANING_DEFAULT_PROBE.test(server)).toBe(true);
+  expect(defaultWaitGrade(probe(server, 3000))).toBe("probe");
+  // The undo control: main's text without only is no probe of the server's.
+  expect(MEANING_DEFAULT_PROBE.test("delete from public.meaning_vectors_default where false")).toBe(
+    false
+  );
+  expect(
+    defaultWaitGrade(probe("delete from public.meaning_vectors_default where false", 3000))
+  ).toBe("protected");
+  expect(defaultWaitGrade(probe(server, 3200))).toBe("protected");
+  expect(
+    defaultWaitGrade(
+      serverTx({
+        outcome: "rolled back",
+        statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: null }],
+        errors: [{ at_ms: 1002, text: "canceling statement due to lock timeout" }],
+      })
+    )
+  ).toBe("bounded refusal");
+  expect(
+    defaultWaitGrade(
+      serverTx({
+        statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: 7000 }],
+      })
+    )
+  ).toBe("protected");
+  expect(defaultWaitGrade(undefined)).toBe("unknown");
+});
+
+test("R13 B4: at the head no server transaction waits on the held default partition inside itself and every probe try ends within its bound; the issue's copy must be written after the release, a refusal line or not, and a control that did not wait proves nothing", () => {
   const sampling = (waits: boolean[]): WaitSampling => ({
     every_ms: 100,
     samples: waits.map((waiting, index) => ({
@@ -18319,10 +18683,19 @@ test("R12 B4: at the head no server writer waits on the held default partition i
     )
   ).toBe(0);
   const held = { from: LOAD_END, to: LOAD_END + 7 * S };
+  const wait = (grade: AttachDrive["waits"][number]["grade"]): AttachDrive["waits"][number] => ({
+    pid: 77,
+    vxid: "5/3",
+    seen_ms: 6100,
+    grade,
+    length_ms: 6100,
+    statements: ["with v as (select * from unnest($1))"],
+  });
   const drive = (change: Partial<AttachDrive> = {}): AttachDrive => ({
     held_us: held,
     reached_us: null,
     waits: [],
+    probes: [{ key: "9@1#4/2", length_ms: 2001 }],
     refusals: [],
     patch: { status: 200, end_us: LOAD_END + S },
     landed_us: LOAD_END + 20 * S,
@@ -18330,29 +18703,34 @@ test("R12 B4: at the head no server writer waits on the held default partition i
   });
   const judged = (change: Partial<AttachDrive>, control = waited) =>
     attachWaitCase(drive(change), control, MEANING_INVOCATION);
-  // The copy written after the release, or a refusal line, is the head's pass.
   expect(judged({})).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(judged({ waits: [wait("probe"), wait("bounded refusal")] }).verdict).toBe("pass");
+  // The undo control is main's commit: its transaction waits on the partition inside itself.
+  expect(judged({ waits: [wait("protected")] })).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      "1 server transactions waited on meaning_vectors_default inside themselves while the holder held it (pid 77 5/3: with v as (select * from unnest($1))), where the head's writers refuse or wait outside",
+    ],
+  });
+  expect(judged({ probes: [{ key: "9@1#4/2", length_ms: 2600 }] }).reasons).toEqual([
+    "1 probe tries ran past SessionLockTry's 2000 ms or to no end the log proves (9@1#4/2 2600 ms)",
+  ]);
+  expect(judged({ waits: [wait("unknown")] }).verdict).toBe("unproven");
+  // A refusal line with no write after the release is starvation, not a pass.
   expect(
     judged({
       landed_us: null,
       refusals: [{ at_us: LOAD_END + 2 * S, site: "commit", owner: "issue/A-1", line: "refused" }],
-    }).verdict
-  ).toBe("pass");
-  // The undo control is main's commit: its backend waits on the partition inside its transaction.
-  expect(
-    judged({ waits: [{ pid: 77, wait_ms: 6100, query: "with v as (select * from unnest($1))" }] })
+    })
   ).toMatchObject({
     verdict: "fail",
     reasons: [
-      expect.stringContaining(
-        "1 server backends waited on meaning_vectors_default inside their transaction while the holder held it, the longest 6100 ms (pid 77"
-      ),
+      "the issue's copy was not written within 180 s of the release, though its writer was refused 1 times",
     ],
   });
   expect(judged({ landed_us: LOAD_END + 3 * S }).reasons).toEqual([
     "the issue's copy was written while the holder held the partition, so its writer never reached it",
   ]);
-  expect(judged({ landed_us: null }).verdict).toBe("unproven");
   expect(judged({ landed_us: null, patch: { status: 503, end_us: 0 } }).reasons).toEqual([
     "the issue's PATCH answered 503, so no write of it was owed",
   ]);
@@ -18360,7 +18738,7 @@ test("R12 B4: at the head no server writer waits on the held default partition i
   expect(judged({}, sampling([false, false, false])).verdict).toBe("unproven");
 });
 
-test("R12 B5: the liveness case reports each turned try's refusals and time to success, names every owner that never succeeded, and fails only where a project's partition never attached", () => {
+test("R13 B5: the liveness case fails each refused owner not written within its 180 s bound, lists one whose bound had not passed as not yet due, and fails where a project's partition never attached", () => {
   const owner = (
     site: string,
     name: string,
@@ -18378,31 +18756,28 @@ test("R12 B5: the liveness case reports each turned try's refusals and time to s
     owner("fill", "issue/A-2", 0, 4_000_000),
     owner("repair", "comment_block/comment/x", 0, null),
   ];
-  const project = { key: "LWNEW", created_us: 0, attached_us: 9_000_000, refusals: 3, items: 40 };
-  const live = livenessCase(owners, project, [], MEANING_INVOCATION);
-  expect(live.verdict).toBe("pass");
-  expect(live.witness).toMatchObject({
+  const due = livenessCase(owners, [], 100_000_000, MEANING_INVOCATION);
+  expect(due.verdict).toBe("pass");
+  expect(due.witness).toMatchObject({
     sites: {
-      fill: {
-        refusals: 4,
-        owners: 2,
-        to_success_ms: { max: 4000, p90: 4000 },
-        never_succeeded: [],
-      },
-      repair: { refusals: 2, owners: 1, never_succeeded: ["comment_block/comment/x"] },
+      fill: { refusals: 4, owners: 2, to_success_ms: { max: 4000, p90: 4000 }, late: [] },
+      repair: { owners: 1, late: [], not_yet_due: ["comment_block/comment/x"] },
     },
   });
-  expect(
-    livenessCase(owners, { ...project, attached_us: null }, [], MEANING_INVOCATION)
-  ).toMatchObject({
+  // The undo control: the same owner watched past its bound, still unwritten, fails.
+  expect(livenessCase(owners, [], 200_000_000, MEANING_INVOCATION)).toMatchObject({
     verdict: "fail",
     reasons: [
-      expect.stringContaining(
-        "the project made under load, LWNEW, never attached within the span (3 refusals of its attach)"
+      expect.stringMatching(
+        /^repair comment_block\/comment\/x was first refused at .* and not written within 180 s$/
       ),
     ],
   });
-  expect(livenessCase(owners, project, ["BETA"], MEANING_INVOCATION).reasons).toEqual([
+  expect(
+    livenessCase([owner("fill", "issue/A-3", 0, 190_000_000)], [], 200_000_000, MEANING_INVOCATION)
+      .reasons
+  ).toEqual(["fill issue/A-3 was written 190 s after its first refusal, past 180 s"]);
+  expect(livenessCase([], ["BETA"], 0, MEANING_INVOCATION).reasons).toEqual([
     "1 projects' partitions never attached within the span: BETA",
   ]);
 });
@@ -18460,8 +18835,8 @@ test("R12 B: meaning-cases binds its arrays as PostgreSQL literals and refuses a
 /**
  * growingBacklog is a refusal backlog record over the fixture's window in which the pending
  * embeddings grow from 40 to 55, the commit of issue/A-1 is refused three times in the window and
- * never written, the claim of issue/A-2 is refused three times and written, the fill is refused
- * once, and one commit refusal falls before the window.
+ * never found written, the claim of issue/A-2 is refused three times and found written after its
+ * last refusal, the fill is refused once, and one commit refusal falls before the window.
  */
 function growingBacklog(): RefusalBacklogRecord {
   const flat = flatBacklog(T0, WINDOW_END + 2 * S);
@@ -18471,6 +18846,8 @@ function growingBacklog(): RefusalBacklogRecord {
     owner,
     line: `msg="${MAIN_WAITS_REFUSAL}" site=${site} owner=${owner}`,
   });
+  const commits = [5, 10, 15].map((s) => LOAD_END + s * S);
+  const claims = [6, 11, 16].map((s) => LOAD_END + s * S);
   return {
     ...flat,
     samples: [
@@ -18482,55 +18859,83 @@ function growingBacklog(): RefusalBacklogRecord {
     ],
     refusals: [
       refusal(T0, "commit", "issue/A-1"),
-      ...[5, 10, 15].map((s) => refusal(LOAD_END + s * S, "commit", "issue/A-1")),
-      ...[6, 11, 16].map((s) => refusal(LOAD_END + s * S, "claim", "issue/A-2")),
+      ...commits.map((at) => refusal(at, "commit", "issue/A-1")),
+      ...claims.map((at) => refusal(at, "claim", "issue/A-2")),
       refusal(LOAD_END + 12 * S, "fill", ""),
     ],
-    probes: [
-      { site: "commit", owner: "issue/A-1", read_us: WINDOW_END + 2 * S, written: false },
-      { site: "claim", owner: "issue/A-2", read_us: WINDOW_END + 2 * S, written: true },
+    owners: [
+      { site: "commit", owner: "issue/A-1", refused_us: [T0, ...commits], written_us: null },
+      { site: "claim", owner: "issue/A-2", refused_us: claims, written_us: LOAD_END + 20 * S },
+      { site: "fill", owner: "", refused_us: [LOAD_END + 12 * S], written_us: LOAD_END + 13 * S },
     ],
   };
 }
 
 type BacklogSampleFixture = RefusalBacklogRecord["samples"][number];
 
-test("R12 E: the refusal backlog counts each turned try's refusals in the window, and fails the head where a backlog grew from the window's start to its end, a row refused 3 times was never written, or no record was kept", () => {
+test("R13 10: the refusal backlog follows each refused owner to its write and each backlog's oldest row through the window, and fails the head where a backlog grew, its oldest row at the start still waited at the end, a row refused 3 times was never written after its last refusal, or no record was kept", () => {
   const section = refusalBacklogSection(growingBacklog(), WINDOW_START, WINDOW_END);
   expect(section.refusals_by_site).toMatchObject({ commit: 3, claim: 3, fill: 1, attach: 0 });
-  expect(section.backlog.pending_embeddings).toEqual({
+  expect(section.backlog.pending_embeddings).toMatchObject({
     start: 40,
     end: 55,
     grew: true,
+    start_age_s: 30,
+    end_age_s: 5,
+    oldest_drained: true,
     samples: [40, 55],
   });
-  expect(section.backlog.owed_issues).toMatchObject({ start: 2, end: 2, grew: false });
+  expect(section.refused.map((one) => [one.site, one.written_at === null])).toEqual([
+    ["commit", true],
+    ["claim", false],
+    ["fill", false],
+  ]);
   expect(section.stuck).toEqual([
     {
       site: "commit",
       owner: "issue/A-1",
       refused_at: [5, 10, 15].map((s) => new Date((LOAD_END + s * S) / 1000).toISOString()),
-      written: false,
+      written_at: null,
     },
   ]);
   expect(section.failures).toEqual([
     "the pending_embeddings backlog grew from 40 at the window's start to 55 at its end",
     expect.stringMatching(
-      /^commit issue\/A-1 was refused 3 times in the window \(.*\) and never written within it$/
+      /^commit issue\/A-1 was refused 3 times in the window \(.*\) and no probe found it written after its latest refusal before the window's end$/
     ),
   ]);
-  // A row refused 3 times whose writing could not be read is a failure too, named.
+  // A write found before the owner's latest refusal, or after the window, is no transition.
+  const early = growingBacklog();
+  (early.owners[1] as RefusedOwner).written_us = LOAD_END + 7 * S;
+  expect(
+    refusalBacklogSection(early, WINDOW_START, WINDOW_END).stuck.map((one) => one.site)
+  ).toEqual(["commit", "claim"]);
+  const late = growingBacklog();
+  (late.owners[1] as RefusedOwner).written_us = WINDOW_END + S;
+  expect(refusalBacklogSection(late, WINDOW_START, WINDOW_END).stuck).toHaveLength(2);
+  // A failed probe is named.
   const unread = growingBacklog();
-  unread.probes = [];
+  (unread.owners[0] as RefusedOwner).probe_error = "canceling statement due to statement timeout";
   expect(refusalBacklogSection(unread, WINDOW_START, WINDOW_END).failures).toContainEqual(
-    expect.stringContaining("and whether it was written could not be read: no probe of it")
+    expect.stringContaining(
+      "and whether it was written could not be read: canceling statement due to statement timeout"
+    )
+  );
+  // The oldest row at the start still waiting at the end, the whole span older: none drained.
+  const stale = growingBacklog();
+  const span = (WINDOW_END + 2 * S - T0) / 1e6;
+  (stale.samples[1] as BacklogSampleFixture).ages_s.owed_issues = 20 + span;
+  expect(refusalBacklogSection(stale, WINDOW_START, WINDOW_END).failures).toContainEqual(
+    expect.stringContaining(
+      "the oldest owed_issues row at the window's start (20 s owed) still waited at its end"
+    )
   );
   // A backlog read only after the window began proves nothing of its start.
-  const late = growingBacklog();
-  late.samples = late.samples.map((sample, index) =>
+  const unstarted = growingBacklog();
+  unstarted.samples = unstarted.samples.map((sample, index) =>
     index === 0 ? { ...sample, at_us: WINDOW_START + S } : sample
   );
-  expect(refusalBacklogSection(late, WINDOW_START, WINDOW_END).failures).toContainEqual(
+  expect(refusalBacklogSection(unstarted, WINDOW_START, WINDOW_END).failures).toContainEqual(
     "the backlogs were not read both at or before the window's start and at or after its end (refusal-backlog.json)"
   );
   // The head's analysis counts the section's failures, and keeps the section.
@@ -18544,4 +18949,22 @@ test("R12 E: the refusal backlog counts each turned try's refusals in the window
     "the run holds no refusal-backlog.json, so no turned try's backlog was read",
   ]);
   expect(analyze(writeRun({}), "head").failures).toEqual([]);
+}, 30_000);
+
+test("R13 rewrites: the refusal backlog counts each NOWAIT writer's writes again on 55P03 by writer, null and marked pending while the server logs no line for them", () => {
+  expect(NOWAIT_REWRITE_WRITERS).toEqual(["issue-title-patch", "comment-delete", "message-delete"]);
+  expect(NOWAIT_REWRITE_LINE).toBeNull();
+  const section = refusalBacklogSection(growingBacklog(), WINDOW_START, WINDOW_END);
+  expect(section.refusals_by_site).toMatchObject({
+    commit: 3,
+    "issue-title-patch": null,
+    "comment-delete": null,
+    "message-delete": null,
+  });
+  expect(section.rewrites_pending).toBe(
+    "PENDING: the server logs no line for a NOWAIT writer's write again on 55P03 (issue-title-patch, comment-delete, message-delete), so their counts are null (NOWAIT_REWRITE_LINE)"
+  );
+  expect(refusalBacklogSection(null, WINDOW_START, WINDOW_END).refusals_by_site).toMatchObject({
+    "message-delete": null,
+  });
 });

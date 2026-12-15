@@ -4681,6 +4681,24 @@ export const MAIN_WAITS_REFUSAL =
   "dispatch: meaning vectors: a try was refused; the write is left for the next pass";
 
 /**
+ * The request writers that wait for their rows before BEGIN, take them NOWAIT with their write,
+ * and write again on 55P03 until the request context ends (MainWaitsFix3): the issue title PATCH
+ * (api writeIssueAgainOnStale, writeIssueRow), the comment delete (deleteCommentAs) and the message
+ * delete (deleteMessageAs, deleteMessageAttempt). Each rewrite is a refusal the request itself
+ * retries, so it leaves no backlog to follow; the refusal-backlog section counts them by writer.
+ */
+export const NOWAIT_REWRITE_WRITERS = ["issue-title-patch", "comment-delete", "message-delete"];
+
+/**
+ * PENDING (MainWaitsFix3): the INFO line each NOWAIT_REWRITE_WRITERS writer logs for each write it
+ * runs again on 55P03; null while the server logs none, so their counts are null. The line the
+ * recipe reads once it exists: msg="dispatch: a write found its rows held; writing it again"
+ * writer=<issue-title-patch|comment-delete|message-delete> owner=<the issue key, the comment id or
+ * the message id> error=<the 55P03 error>.
+ */
+export const NOWAIT_REWRITE_LINE: string | null = null;
+
+/**
  * The task-progress publish's own INFO line of its refusal (MainWaitsFix), with site=task-progress,
  * issues= (the batch's keys) and error=, one refusal for each issue of the batch.
  */
@@ -4749,13 +4767,14 @@ export const MAIN_WAITS_BASELINES: Record<string, string | null> = {
 };
 
 /**
- * PENDING (MainWaitsFix2): the no-op probe a request route or window write sends in tries,
- * outside its transaction, after the default partition refused its hold step (`lock table only
- * meaning_vectors_default in row exclusive mode nowait`) and it rolled back. Its wait is outside
- * the writer's transaction, so B4 counts none of it.
+ * The no-op probe a request route or window write sends in tries of SessionLockTry, each beside
+ * RowTryBound in an implicit transaction of its own, after the default partition refused its hold
+ * step (`lock table only meaning_vectors_default in row exclusive mode nowait`) and its
+ * transaction rolled back (store.meaningVectorsDefaultWait). B4 tells such a try by its own
+ * transaction (defaultWaitGrade), not by this text alone.
  */
 export const MEANING_DEFAULT_PROBE =
-  /^\s*delete\s+from\s+(?:public\.)?meaning_vectors_default\s+where\s+false\b/i;
+  /^\s*delete\s+from\s+only\s+public\.meaning_vectors_default\s+where\s+false\s*$/i;
 
 /**
  * The statements of main's meaning vector partition attach (store.attachMeaningVectorPartitionInTx,
@@ -4775,11 +4794,18 @@ const MEANING_BASE_ABSENT =
 /** The background window writer's statement (refs.windowsStatement), which stamps its window state. */
 const WINDOW_WRITE_STATEMENT = "\\binsert\\s+into\\s+embedding_window_states\\b";
 
-/** The task-progress publish's update of the issues it counts (docs.taskProgressPublish). */
-const TASK_PROGRESS_PUBLISH_STATEMENT = "\\bupdate\\s+issues\\s+i\\s+set\\s+tasks_done\\b";
+/**
+ * The task-progress reconciliation's update of the issue rows it counts: the head's publish
+ * (docs.taskProgressPublish, `update issues i set tasks_done`) and the base's per-issue update
+ * (605c67fb docs/task_progress.go:288-295, `update issues set tasks_done`).
+ */
+const TASK_PROGRESS_PUBLISH_STATEMENT = "\\bupdate\\s+issues\\s+(?:i\\s+)?set\\s+tasks_done\\b";
 
-/** The owner repair's call (store.repairOneMeaningVectorOwner, meaning_vectors_repair_owner). */
-const REPAIR_STATEMENT = "\\bmeaning_vectors_repair_owner\\s*\\(";
+/**
+ * The owner repair's batch (store.repairMeaningVectorOwnerBatch, MainWaitsFix2): one transaction
+ * that calls meaning_vectors_repair_owner_batch for at most DISPATCH_MEANING_REPAIR_BATCH ids.
+ */
+export const REPAIR_STATEMENT = "\\bmeaning_vectors_repair_owner_batch\\s*\\(";
 
 /**
  * Whether an issue (alias i) drifts from this build's task count (docs.TaskProgressDrift, with
@@ -4923,15 +4949,18 @@ export interface TryRefusal {
 
 /**
  * tryRefusals reads every refusal line of a serving process's log: a meaning vector try's
- * (MAIN_WAITS_REFUSAL), its owner as the line names it, and the task-progress publish's
- * (TASK_PROGRESS_REFUSAL), one refusal for each issue its issues= names (slog's `[A B]`).
+ * (MAIN_WAITS_REFUSAL), its owner as the line names it; the task-progress publish's
+ * (TASK_PROGRESS_REFUSAL), one refusal for each issue its issues= names (slog's `[A B]`); and,
+ * once the server logs it, a NOWAIT writer's write again on 55P03 (NOWAIT_REWRITE_LINE), its site
+ * the writer= it names.
  */
 export function tryRefusals(log: string): TryRefusal[] {
   return log.split("\n").flatMap((line) => {
     const msg = slogField(line, "msg");
-    if (msg !== MAIN_WAITS_REFUSAL && msg !== TASK_PROGRESS_REFUSAL) return [];
+    const rewrite = NOWAIT_REWRITE_LINE !== null && msg === NOWAIT_REWRITE_LINE;
+    if (msg !== MAIN_WAITS_REFUSAL && msg !== TASK_PROGRESS_REFUSAL && !rewrite) return [];
     const at = rfc3339Micros(slogField(line, "time") ?? "");
-    const site = slogField(line, "site");
+    const site = slogField(line, rewrite ? "writer" : "site");
     if (Number.isNaN(at) || site === null) return [];
     if (msg === TASK_PROGRESS_REFUSAL)
       return (slogField(line, "issues") ?? "")
@@ -5445,9 +5474,18 @@ type SetupName =
   | "owed-issue-embedding"
   | "embedded-comment-windows"
   | "settled-task-progress"
+  | "unpublished-task-progress"
   | "drifted-task-progress"
   | "uncopied-issue"
-  | "queued-owner-repair";
+  | "observed-owner-repair"
+  | "released-owner-key";
+
+/** taskProgressStamps is whether the build stamps task counts (main's issue_task_progress_rules). */
+async function taskProgressStamps(sql: SQL): Promise<boolean> {
+  const rows: { stamped: boolean }[] =
+    await sql`select to_regclass('public.issue_task_progress_rules') is not null as stamped`;
+  return rows[0]?.stamped === true;
+}
 
 /**
  * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
@@ -9699,21 +9737,26 @@ export const SITES: Site[] = [
   },
   {
     id: "meaning-task-progress-try",
-    site: "docs.Service.publishTaskProgress, the task-progress reconciliation's publish of an issue's counts on its row (docs/task_progress.go:426-436, under a 200 ms lock_timeout and a 4 s transaction_timeout); at the head store.TryWrite, the issue left drifting for the next pass when refused (site task-progress)",
+    site: "docs.Service.publishTaskProgress, the task-progress reconciliation's update of an issue's counts on its row: at the head publishTaskProgress itself (docs/task_progress.go:426-436), store.TryWrite under a 200 ms lock_timeout and a 4 s transaction_timeout, the issue left drifting for the next pass when refused (site task-progress), and its rule stamped in issue_task_progress_rules; at 605c67fb docs.Service.reconcileTaskProgressBatch's `update issues set tasks_done` (docs/task_progress.go:288-295), run by a boot, which waits on the held row inside its transaction",
     lock: "owner-row",
     key: (c) => c.o.key ?? "",
-    setup: ["issue", "settled-task-progress"],
+    // The base updates the issue row too; only the stamp table is the head's alone. A boot runs
+    // the reconciliation at either arm (the base runs it at boot alone, the head every minute
+    // too), so the issue's count is left unpublished where the base reads drift (its version)
+    // before the hold, and the head's stamp is removed under it.
+    setup: ["issue", "settled-task-progress", "unpublished-task-progress"],
     afterHold: ["drifted-task-progress"],
-    baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-task-progress-try"] ?? null,
     tries: { site: "task-progress", owner: (c) => c.o.key ?? "" },
-    reach: "pass",
+    reach: "boot",
     eventual: true,
-    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    request: () => ({ method: "BOOT", path: "boot task-progress reconciliation", as: "agent" }),
     proof: (c) =>
       rowProof(
-        "a later pass published the issue's counts and stamped its rule again",
-        `select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}`,
+        "a later pass published the issue's counts of its latest version on its row",
+        `select 1 from issues i where i.key = $1 and i.tasks_version is not distinct from (
+           select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
+           where a.issue_key = i.key and a.is_primary)`,
         [c.o.key ?? ""]
       ),
     writer: [TASK_PROGRESS_PUBLISH_STATEMENT],
@@ -9725,8 +9768,12 @@ export const SITES: Site[] = [
     lock: "meaning-vector-row",
     key: issueOwnerKey,
     rowKey: (c) => ["issue", c.o.key ?? ""],
-    setup: ["issue", "embedded-issue", "uncopied-issue"],
-    afterHold: ["queued-owner-repair"],
+    // The repair is queued and observed (seen_at) before the holder opens, while the case holds
+    // the owner's key so no pass repairs it yet; then the key goes back under the hold. A repair
+    // waits for every older transaction of the server's login to end before it is picked, and the
+    // holder's opens after the repair was observed, so it never keeps the repair ineligible.
+    setup: ["issue", "embedded-issue", "uncopied-issue", "observed-owner-repair"],
+    afterHold: ["released-owner-key"],
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-repair-try"] ?? null,
     tries: { site: "repair", owner: issueOwnerKey },
@@ -11444,38 +11491,42 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
 }
 
 /**
- * meaningCasesLimitS bounds meaning-cases whole, in seconds: B1's span with one cold reset and one
- * batch past it; the three try drives, each a hold and two batches; B2's copy and graph build, each
- * under its own bound, its cold reset and its commit; B4's control (a hold with its commit), its
- * drive's reach and hold past it, the wait for the write after the release and the PATCH's own
- * timeout; B3's cold
- * reset and attach; B6's cold reset and span; B5's span with one request past it; and a statement
- * bound for each of the about 30 other reads and writes the cases make.
+ * meaningCasesLimitS bounds meaning-cases whole, in seconds: the three try drives, each the
+ * server's reach, a hold past it, the wait for its cursor to pass and its log's settling reads;
+ * B1's span with one kind's cold reset and settling reads past it; B2's copy and graph build, each
+ * under its own bound, its cold reset, its PATCH and the wait for its write; B6's cold reset and
+ * span; B4's control hold, its drive's reach and hold past it, the wait for the write and the
+ * PATCH's own timeout; B3's cold reset and span; B5's span with the last refused owner's bound
+ * past it; for each of the twelve statement logs, its open's and its close's reload of 10 s and
+ * its settling reads; and 30 statement bounds of slack for the reads and writes between them.
  */
 export function meaningCasesLimitS(): number {
   const statement = MEANING_STATEMENT_LIMIT_S;
   const cold = MEANING_COLD_LIMIT_S;
   const hold = MEANING_HOLD_MS / 1000;
+  const request = REQUEST_TIMEOUT_MS / 1000;
+  const logs = 3 + MEANING_KINDS.length + 4;
+  const perLog = 2 * 10 + (3 * MEANING_LOG_SETTLE_MS) / 1000;
   return (
+    3 * (MEANING_REACH_S + hold + MEANING_WRITE_AFTER_S) +
     MEANING_FILL_SPAN_S +
     cold +
-    statement +
-    3 * (hold + 2 * statement) +
     2 * MEANING_INDEX_BUILD_LIMIT_S +
     cold +
-    statement +
-    hold +
-    statement +
-    MEANING_ATTACH_REACH_S +
-    hold +
+    request +
     MEANING_WRITE_AFTER_S +
-    REQUEST_TIMEOUT_MS / 1000 +
-    cold +
-    statement +
     cold +
     MEANING_REPAIR_SPAN_S +
+    hold +
+    MEANING_REACH_S +
+    hold +
+    MEANING_WRITE_AFTER_S +
+    request +
+    cold +
+    MEANING_ATTACH_SPAN_S +
     MEANING_LIVENESS_SPAN_S +
-    REQUEST_TIMEOUT_MS / 1000 +
+    MEANING_SUCCESS_BOUND_S +
+    logs * perLog +
     30 * statement
   );
 }
@@ -11762,6 +11813,17 @@ export interface WaitRecord {
   /** The counts reconcile's statement-log evidence (reconcileEvidence). */
   reconcile?: ReconcileEvidence;
   id: string;
+  /**
+   * The arm of the phase that drove it: a site turned into a try at the head (Site.tries) is
+   * judged as one only there, and as the base's moved wait at the base, where it waits.
+   */
+  arm?: "base" | "head";
+  /**
+   * A turned try's requests the samples saw ungranted whose own transaction the statement log,
+   * open from the hold, shows refused within MEANING_TRY_ANSWER_MS (boundedRefusals): the try's
+   * 1 ms lock_timeout backstop, graded as a refusal, never as a wait.
+   */
+  bounded_refusals?: BoundedRefusal[];
   lane?: number;
   span_s?: number;
   site: string;
@@ -13333,13 +13395,25 @@ export function contentionVerdict(
       problems,
     };
   }
-  // A turned try (Site.tries) never waits: no request of its writer may wait while the holder
-  // holds, it reached the hold by its own refusal, and its work is done after the release.
+  // A turned try (Site.tries) never waits at the head: no request of its writer may wait while the
+  // holder holds, it reached the hold by its own refusal, and its work is done after the release.
+  // A request the samples saw ungranted whose own transaction the statement log shows refused
+  // (55P03) within MEANING_TRY_ANSWER_MS is the try's 1 ms lock_timeout backstop at work, a
+  // refusal, not a wait (boundedRefusals). At the base the same writer waits, its moved wait.
   const turned = SITES.find((site) => site.id === record.id);
-  if (turned?.tries !== undefined) {
+  if (turned?.tries !== undefined && record.arm !== "base") {
     const released = record.marks.find((mark) => mark.what === "released");
-    const asked = triedRequests(turned, requests, released);
-    if (asked.length === 0 && record.reached?.how !== "refused try")
+    const bounded = record.bounded_refusals ?? [];
+    const asked = triedRequests(turned, requests, released).filter(
+      (request) =>
+        !bounded.some(
+          (refusal) =>
+            refusal.pid === request.pid &&
+            refusal.backend_start_us === request.backend_start_us &&
+            refusal.vxid === request.vxid
+        )
+    );
+    if (asked.length === 0 && record.reached?.how !== "refused try" && bounded.length === 0)
       problems.push(
         "no refusal of its own owner reached the hold, so no try of it is known to have run"
       );
@@ -14604,224 +14678,220 @@ async function runLockWaits(flags: Flags): Promise<number> {
           return null;
         }
       };
-      {
-        // A site's own record, or a bound reached while the site ran (its own attempt bound, or
-        // the phase's backstop): the drive is then stopped, and the phase ends naming it.
-        for (const { id } of laneSites) {
-          const index = plan.sites.findIndex((site) => site.id === id);
-          const siteStarted = performance.now();
-          const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
-          const notDriven = selected.filter((id) => !file.waits.some((wait) => wait.id === id));
-          if (phaseLeftMs() <= 0) {
-            file.failures.push(
-              `the lock-wait phase reached its ${phaseLimitS} s bound before site ${id}; ${notDriven.length} sites were not driven: ${notDriven.join(", ")}`
-            );
-            console.log(
-              `${isoOf(nowMicros())} BOUND before ${id}: ${notDriven.length} sites not driven`
-            );
-            break;
-          }
-          const site = SITES.find((candidate) => candidate.id === id) as Site;
-          if (arm === "base" && site.baseAbsent !== undefined) {
-            file.not_applicable = [
-              ...(file.not_applicable ?? []),
-              {
-                id,
-                reason: site.baseAbsent,
-                ...(site.mainBaseline === undefined ? {} : { baseline_test: site.mainBaseline }),
-              },
-            ];
-            console.log(`${isoOf(nowMicros())} not applicable ${id}: ${site.baseAbsent}`);
-            continue;
-          }
-          const resources = siteResources(site);
-          if (resources.includes("second-boot/census")) {
-            if (!(site.on === "intake" || site.on === "window-intake")) await stopIntake(phase);
-            if (!(site.on === "aux" || site.on === "spec" || site.gate !== undefined)) {
-              await phase.aux?.booted.stop();
-              phase.aux = null;
-            }
-          }
-          const siteLimitS = siteBoundS(plan, site);
-          console.log(
-            `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
+      // A site's own record, or a bound reached while the site ran (its own attempt bound, or
+      // the phase's backstop): the drive is then stopped, and the phase ends naming it.
+      for (const { id } of laneSites) {
+        const index = plan.sites.findIndex((site) => site.id === id);
+        const siteStarted = performance.now();
+        const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
+        const notDriven = selected.filter((id) => !file.waits.some((wait) => wait.id === id));
+        if (phaseLeftMs() <= 0) {
+          file.failures.push(
+            `the lock-wait phase reached its ${phaseLimitS} s bound before site ${id}; ${notDriven.length} sites were not driven: ${notDriven.join(", ")}`
           );
-          const paused: WaitRecord[] = [];
-          // Before each attempt the file names it, with the site's attempts already ended, so a
-          // phase ended from outside (the drive's process-group timeout, a kill) leaves which site
-          // and which attempt it was driving.
-          const attempt = (): InFlight => {
-            const inFlight: InFlight = {
-              lane,
-              site: id,
-              site_number: index + 1,
-              sites: plan.sites.length,
-              attempt: paused.length + 1,
-              started_us: nowMicros(),
-              finished_attempts: [...paused],
-              not_driven_whole: notDriven,
-              stopped: null,
-            };
-            beginAttempt(file, inFlight);
-            writeLockWaits(out, file);
-            return inFlight;
+          console.log(
+            `${isoOf(nowMicros())} BOUND before ${id}: ${notDriven.length} sites not driven`
+          );
+          break;
+        }
+        const site = SITES.find((candidate) => candidate.id === id) as Site;
+        if (arm === "base" && site.baseAbsent !== undefined) {
+          file.not_applicable = [
+            ...(file.not_applicable ?? []),
+            {
+              id,
+              reason: site.baseAbsent,
+              ...(site.mainBaseline === undefined ? {} : { baseline_test: site.mainBaseline }),
+            },
+          ];
+          console.log(`${isoOf(nowMicros())} not applicable ${id}: ${site.baseAbsent}`);
+          continue;
+        }
+        const resources = siteResources(site);
+        if (resources.includes("second-boot/census")) {
+          if (!(site.on === "intake" || site.on === "window-intake")) await stopIntake(phase);
+          if (!(site.on === "aux" || site.on === "spec" || site.gate !== undefined)) {
+            await phase.aux?.booted.stop();
+            phase.aux = null;
+          }
+        }
+        const siteLimitS = siteBoundS(plan, site);
+        console.log(
+          `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
+        );
+        const paused: WaitRecord[] = [];
+        // Before each attempt the file names it, with the site's attempts already ended, so a
+        // phase ended from outside (the drive's process-group timeout, a kill) leaves which site
+        // and which attempt it was driving.
+        const attempt = (): InFlight => {
+          const inFlight: InFlight = {
+            lane,
+            site: id,
+            site_number: index + 1,
+            sites: plan.sites.length,
+            attempt: paused.length + 1,
+            started_us: nowMicros(),
+            finished_attempts: [...paused],
+            not_driven_whole: notDriven,
+            stopped: null,
           };
-          const withinBounds = async (inFlight: InFlight, work: Promise<WaitRecord>) => {
-            const outcome = await withinBound(work, Math.min(siteLimitS * 1000, phaseLeftMs()));
-            if (outcome !== "phase bound") return outcome;
-            const bound =
-              phaseLeftMs() <= 0
-                ? `the lock-wait phase reached its ${phaseLimitS} s bound`
-                : `site ${id} passed its ${siteLimitS} s attempt bound`;
-            const atS = elapsedS();
-            console.log(`${isoOf(nowMicros())} BOUND during ${id} after ${atS} s: ${bound}`);
-            inFlight.stopped = await stopDrive(id, work);
-            console.log(
-              `${isoOf(nowMicros())} stopped ${id}'s drive ${elapsedS() - atS} s after its bound`
-            );
-            return { bound, atS };
-          };
-          // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
-          // before the site's own deadline, so the waiting call succeeds (Site.contention).
-          // All samplers' actual shared-pause rule selects retries, including a contention gap
-          // at most 100 ms that joins another sampler's wide gap, and so does a read-only site's
-          // protected read that was not seen or not tied to its waiting request. Every attempt
-          // remains evidence.
-          const drive = async (): Promise<WaitRecord> => {
-            const record = await driveSite(phase, site, "hold");
-            if (
-              site.contention !== undefined &&
-              stoppedSite === null &&
-              !(site.id === "shutdown-cursor" && record.waiters.length === 0)
-            )
-              record.contention_drive = await driveSite(phase, site, "contention");
-            return record;
-          };
-          const gapped = async (record: WaitRecord) => {
-            let start = Number.POSITIVE_INFINITY;
-            let end = Number.NEGATIVE_INFINITY;
-            for (const drive of allWaitDrives(record)) {
-              const reads = drive.contention?.reads;
-              start = Math.min(start, reads?.[0]?.[3] ?? Number.POSITIVE_INFINITY);
-              end = Math.max(end, reads?.at(-1)?.[3] ?? Number.NEGATIVE_INFINITY);
-            }
-            if (!Number.isFinite(start) || end <= start) return false;
-            // Read through the drive's final answer, rather than decide on an incomplete journal.
-            const deadline = performance.now() + plan.reach_limit_s * 1000;
-            try {
-              const [activity, clock, locks] = await Promise.all([
-                activityLive.read(start, end, deadline),
-                clockLive.read(start, end, deadline),
-                lockLive.read(start, end, deadline),
-              ]);
-              return driveNeedsRetry(record, {
-                windowStart: start,
-                windowEnd: end,
-                activity: activity.samples.map((sample) => sample.paced),
-                activityTimes: activity.samples.map((sample) => sample.t_us ?? sample.paced[3]),
-                activityPid: activity.pid,
-                unpaced: 0,
-                hidden: new Map(),
-                activityHeldOff: activity.samples.flatMap((sample) =>
+          beginAttempt(file, inFlight);
+          writeLockWaits(out, file);
+          return inFlight;
+        };
+        const withinBounds = async (inFlight: InFlight, work: Promise<WaitRecord>) => {
+          const outcome = await withinBound(work, Math.min(siteLimitS * 1000, phaseLeftMs()));
+          if (outcome !== "phase bound") return outcome;
+          const bound =
+            phaseLeftMs() <= 0
+              ? `the lock-wait phase reached its ${phaseLimitS} s bound`
+              : `site ${id} passed its ${siteLimitS} s attempt bound`;
+          const atS = elapsedS();
+          console.log(`${isoOf(nowMicros())} BOUND during ${id} after ${atS} s: ${bound}`);
+          inFlight.stopped = await stopDrive(id, work);
+          console.log(
+            `${isoOf(nowMicros())} stopped ${id}'s drive ${elapsedS() - atS} s after its bound`
+          );
+          return { bound, atS };
+        };
+        // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
+        // before the site's own deadline, so the waiting call succeeds (Site.contention).
+        // All samplers' actual shared-pause rule selects retries, including a contention gap
+        // at most 100 ms that joins another sampler's wide gap, and so does a read-only site's
+        // protected read that was not seen or not tied to its waiting request. Every attempt
+        // remains evidence.
+        const drive = async (): Promise<WaitRecord> => {
+          const record = await driveSite(phase, site, "hold");
+          if (
+            site.contention !== undefined &&
+            stoppedSite === null &&
+            !(site.id === "shutdown-cursor" && record.waiters.length === 0)
+          )
+            record.contention_drive = await driveSite(phase, site, "contention");
+          return record;
+        };
+        const gapped = async (record: WaitRecord) => {
+          let start = Number.POSITIVE_INFINITY;
+          let end = Number.NEGATIVE_INFINITY;
+          for (const drive of allWaitDrives(record)) {
+            const reads = drive.contention?.reads;
+            start = Math.min(start, reads?.[0]?.[3] ?? Number.POSITIVE_INFINITY);
+            end = Math.max(end, reads?.at(-1)?.[3] ?? Number.NEGATIVE_INFINITY);
+          }
+          if (!Number.isFinite(start) || end <= start) return false;
+          // Read through the drive's final answer, rather than decide on an incomplete journal.
+          const deadline = performance.now() + plan.reach_limit_s * 1000;
+          try {
+            const [activity, clock, locks] = await Promise.all([
+              activityLive.read(start, end, deadline),
+              clockLive.read(start, end, deadline),
+              lockLive.read(start, end, deadline),
+            ]);
+            return driveNeedsRetry(record, {
+              windowStart: start,
+              windowEnd: end,
+              activity: activity.samples.map((sample) => sample.paced),
+              activityTimes: activity.samples.map((sample) => sample.t_us ?? sample.paced[3]),
+              activityPid: activity.pid,
+              unpaced: 0,
+              hidden: new Map(),
+              activityHeldOff: activity.samples.flatMap((sample) =>
+                sample.held_off === null
+                  ? []
+                  : [
+                      {
+                        ended_us: sample.t_us ?? sample.paced[3],
+                        ...sample.held_off,
+                      },
+                    ]
+              ),
+              clock: {
+                pid: clock.pid,
+                samples: clock.samples.map((sample) => sample.paced),
+                heldOff: clock.samples.flatMap((sample) =>
                   sample.held_off === null
                     ? []
                     : [
                         {
-                          ended_us: sample.t_us ?? sample.paced[3],
+                          answered_us: sample.paced[3],
                           ...sample.held_off,
                         },
                       ]
                 ),
-                clock: {
-                  pid: clock.pid,
-                  samples: clock.samples.map((sample) => sample.paced),
-                  heldOff: clock.samples.flatMap((sample) =>
-                    sample.held_off === null
-                      ? []
-                      : [
-                          {
-                            answered_us: sample.paced[3],
-                            ...sample.held_off,
-                          },
-                        ]
-                  ),
-                  errors: 0,
-                  failures: [],
-                  ended: true,
-                },
-                locks: {
-                  pid: locks.pid,
-                  samples: locks.samples.map((sample) => sample.paced),
-                  heldOff: locks.samples.flatMap((sample) =>
-                    sample.held_off === null
-                      ? []
-                      : [{ answered_us: sample.paced[3], ...sample.held_off }]
-                  ),
-                  errors: 0,
-                  failures: [],
-                  ended: true,
-                },
-                waits: [],
-                outage: null,
-              });
-            } catch (error) {
-              record.failures.push(`reading live pause evidence: ${messageOf(error)}`);
-              return true;
-            }
-          };
-          const first = await withinBounds(attempt(), drive());
-          if ("bound" in first) {
-            file.failures.push(
-              `${first.bound} while site ${id} ran (${first.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
-            );
-            writeLockWaits(out, file);
-            break;
+                errors: 0,
+                failures: [],
+                ended: true,
+              },
+              locks: {
+                pid: locks.pid,
+                samples: locks.samples.map((sample) => sample.paced),
+                heldOff: locks.samples.flatMap((sample) =>
+                  sample.held_off === null
+                    ? []
+                    : [{ answered_us: sample.paced[3], ...sample.held_off }]
+                ),
+                errors: 0,
+                failures: [],
+                ended: true,
+              },
+              waits: [],
+              outage: null,
+            });
+          } catch (error) {
+            record.failures.push(`reading live pause evidence: ${messageOf(error)}`);
+            return true;
           }
-          let record = first;
-          let bounded: { bound: string; atS: number } | null = null;
-          const againReason = async (record: WaitRecord): Promise<string | null> =>
-            (await gapped(record))
-              ? "its drive has a proved node pause or a sampler coverage gap over 100 ms"
-              : site.readWitness !== undefined && readWitnessMissing(record, site.readWitness)
-                ? `its protected read of ${site.readWitness} was not seen tied to its waiting request`
-                : null;
-          for (
-            let reason = await againReason(record);
-            paused.length < DRIVE_AGAINS && reason !== null;
-            reason = await againReason(record)
-          ) {
-            paused.push(record);
-            console.log(
-              `${isoOf(nowMicros())} again ${id}: ${reason}; earlier evidence is retained`
-            );
-            const again = await withinBounds(attempt(), drive());
-            if ("bound" in again) {
-              bounded = again;
-              break;
-            }
-            record = again;
-          }
-          if (bounded !== null) {
-            // The attempts already ended stay as evidence (in_flight.finished_attempts); the site
-            // holds no record of a whole drive.
-            file.failures.push(
-              `${bounded.bound} while site ${id} ran again (${bounded.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
-            );
-            writeLockWaits(out, file);
-            break;
-          }
-          if (paused.length > 0) record.paused_attempts = paused;
-          record.lane = lane;
-          record.span_s = (performance.now() - siteStarted) / 1000;
-          endSite(file, lane, record);
-          // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
-          // evidence if the enclosing process is interrupted before the final record is written.
-          writeLockWaits(out, file);
-          const problems = waitProblems(record, plan);
-          console.log(
-            `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
+        };
+        const first = await withinBounds(attempt(), drive());
+        if ("bound" in first) {
+          file.failures.push(
+            `${first.bound} while site ${id} ran (${first.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
           );
+          writeLockWaits(out, file);
+          break;
         }
+        let record = first;
+        let bounded: { bound: string; atS: number } | null = null;
+        const againReason = async (record: WaitRecord): Promise<string | null> =>
+          (await gapped(record))
+            ? "its drive has a proved node pause or a sampler coverage gap over 100 ms"
+            : site.readWitness !== undefined && readWitnessMissing(record, site.readWitness)
+              ? `its protected read of ${site.readWitness} was not seen tied to its waiting request`
+              : null;
+        for (
+          let reason = await againReason(record);
+          paused.length < DRIVE_AGAINS && reason !== null;
+          reason = await againReason(record)
+        ) {
+          paused.push(record);
+          console.log(`${isoOf(nowMicros())} again ${id}: ${reason}; earlier evidence is retained`);
+          const again = await withinBounds(attempt(), drive());
+          if ("bound" in again) {
+            bounded = again;
+            break;
+          }
+          record = again;
+        }
+        if (bounded !== null) {
+          // The attempts already ended stay as evidence (in_flight.finished_attempts); the site
+          // holds no record of a whole drive.
+          file.failures.push(
+            `${bounded.bound} while site ${id} ran again (${bounded.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+          );
+          writeLockWaits(out, file);
+          break;
+        }
+        if (paused.length > 0) record.paused_attempts = paused;
+        record.lane = lane;
+        record.span_s = (performance.now() - siteStarted) / 1000;
+        endSite(file, lane, record);
+        // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
+        // evidence if the enclosing process is interrupted before the final record is written.
+        writeLockWaits(out, file);
+        const problems = waitProblems(record, plan);
+        console.log(
+          `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
+        );
       }
       // The analysis leaves these backends' transactions out of the server's, so they must still be
       // the backends they were named as. A bound that stopped a drive ended the holder and watch
@@ -16307,7 +16377,8 @@ export async function setupSite(
     ) {
       // A state the running server reaches on its own, waited for before the hold: the issue's
       // embedding committed, the comment's windows embedded, or the issue's task count published
-      // and stamped by the reconciliation.
+      // (and, at the head, stamped by the reconciliation).
+      const stamped = name === "settled-task-progress" && (await taskProgressStamps(phase.watch));
       const ready = {
         "embedded-issue": rowProof(
           "the issue's embedding is committed",
@@ -16322,11 +16393,19 @@ export async function setupSite(
                and (o.embedding is null or o.embedded_hash is distinct from o.content_hash))`,
           [`comment/${c.o.comment ?? ""}`]
         ),
-        "settled-task-progress": rowProof(
-          "the issue's task count is published and stamped",
-          `select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}`,
-          [c.o.key ?? ""]
-        ),
+        "settled-task-progress": stamped
+          ? rowProof(
+              "the issue's task count is published and stamped",
+              `select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}`,
+              [c.o.key ?? ""]
+            )
+          : rowProof(
+              "the issue's task count is published at its latest version",
+              `select 1 from issues i where i.key = $1 and i.tasks_version is not distinct from (
+                 select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
+                 where a.issue_key = i.key and a.is_primary)`,
+              [c.o.key ?? ""]
+            ),
       }[name];
       const by = performance.now() + phase.plan.complete_limit_s * 1000;
       while (!(await proofHolds(phase.watch, ready))) {
@@ -16348,17 +16427,45 @@ export async function setupSite(
         status: 200,
         detail: `staged the issue's embedding owed under the holder, content_hash ${c.o.owedHash}`,
       });
+    } else if (name === "unpublished-task-progress") {
+      // The base, which has no stamp table, reads drift from the count's version alone and runs
+      // its reconciliation only at boot: the count is left unpublished before the hold, which no
+      // pass of the running server publishes. The head's minute pass would publish it before the
+      // hold, so the head's drift is its stamp removed under the hold (drifted-task-progress).
+      if (await taskProgressStamps(phase.watch)) {
+        record.setup.push({
+          name,
+          status: 200,
+          detail: "the build stamps task counts, so its drift is staged under the hold instead",
+        });
+      } else {
+        await phase.stage`update issues set tasks_version = null where key = ${c.o.key ?? ""}`;
+        record.setup.push({
+          name,
+          status: 200,
+          detail: "left the issue's task count unpublished (tasks_version null), the base's drift",
+        });
+      }
     } else if (name === "drifted-task-progress") {
       // The issue's stamp removed, so its count drifts (docs.TaskProgressDrift) and the
-      // reconciliation's next pass publishes it, on the issue's row the holder holds.
-      const removed: unknown[] = await phase.stage`
-        delete from issue_task_progress_rules where issue_key = ${c.o.key ?? ""} returning issue_key`;
-      if (removed.length === 0) throw new Error("the issue had no task-progress stamp to remove");
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `removed the issue's task-progress stamp under the holder, so its count drifts`,
-      });
+      // reconciliation's next pass publishes it, on the issue's row the holder holds. A build
+      // with no stamp table drifts already (unpublished-task-progress).
+      if (await taskProgressStamps(phase.watch)) {
+        const removed: unknown[] = await phase.stage`
+          delete from issue_task_progress_rules where issue_key = ${c.o.key ?? ""} returning issue_key`;
+        if (removed.length === 0) throw new Error("the issue had no task-progress stamp to remove");
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `removed the issue's task-progress stamp under the holder, so its count drifts`,
+        });
+      } else {
+        record.setup.push({
+          name,
+          status: 200,
+          detail: "the build has no stamp table: its count was left unpublished before the hold",
+        });
+      }
     } else if (name === "uncopied-issue") {
       // The issue's copy removed, so the holder's uncommitted insert of it is the only one.
       const removed: unknown[] = await phase.stage`
@@ -16368,16 +16475,47 @@ export async function setupSite(
         status: 200,
         detail: `removed the issue's ${removed.length} meaning vector copies before the hold`,
       });
-    } else if (name === "queued-owner-repair") {
-      // A repair of the issue queued as an owner move queues one (meaning_vectors_owner_changed).
+    } else if (name === "observed-owner-repair") {
+      // The case holds the owner's key at session level on its staging login, which is not the
+      // server's, then queues the repair as an owner move queues one
+      // (meaning_vectors_owner_changed) and waits for the maintenance pass to observe it
+      // (seen_at): every pass that tries it meanwhile is refused at the key and leaves it queued.
+      // The holder opens after, so no transaction of the server's login older than the
+      // observation stands in the repair's way (store.nextMeaningVectorOwnerRepair).
+      const owner = `issue/${c.o.key ?? ""}`;
+      await phase.stage`select pg_advisory_lock(hashtextextended('meaning_vectors:' || ${owner}::text, 0))`;
+      resources.cleanups.push(async () => {
+        await phase.stage`select pg_advisory_unlock(hashtextextended('meaning_vectors:' || ${owner}::text, 0))`;
+      });
       const queued: { id: string }[] = await phase.stage`
         insert into meaning_vectors_owner_repairs (kind, owner_id)
         values ('issue', ${c.o.key ?? ""}) returning id::text`;
+      const repair = id(queued[0]?.id, name);
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      for (;;) {
+        const seen: { seen: boolean }[] = await phase.watch`
+          select exists (select 1 from meaning_vectors_owner_repairs
+                         where id = ${repair}::bigint and seen_at is not null) as seen`;
+        if (seen[0]?.seen === true) break;
+        if (performance.now() >= by)
+          throw new Error(
+            `no maintenance pass observed repair ${repair} within ${phase.plan.complete_limit_s} s`
+          );
+        await Bun.sleep(phase.plan.poll_ms);
+      }
       record.setup.push({
         name,
         status: 200,
-        detail: `queued owner repair ${id(queued[0]?.id, name)} of the issue under the holder`,
+        detail: `queued owner repair ${repair} of the issue under the case's hold of its key, and saw a pass observe it before the hold`,
       });
+    } else if (name === "released-owner-key") {
+      // Under the hold, the owner's key goes back: the next pass picks the observed repair and
+      // meets the holder's uncommitted copy.
+      const owner = `issue/${c.o.key ?? ""}`;
+      const freed: { freed: boolean }[] = await phase.stage`
+        select pg_advisory_unlock(hashtextextended('meaning_vectors:' || ${owner}::text, 0)) as freed`;
+      if (freed[0]?.freed !== true) throw new Error("the case no longer held the owner's key");
+      record.setup.push({ name, status: 200, detail: "gave back the owner's key under the hold" });
     } else if (name === "due-edit-notice") {
       await phase.stage`insert into document_edit_notices(artifact_id,from_version,to_version,editors,last_editor,due_at)
         select ${c.o.doc}::uuid,0,max(number),jsonb_build_array(${c.login}::text),
@@ -20306,6 +20444,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
   };
   const record: WaitRecord = {
     id: site.id,
+    arm: phase.arm,
     site: site.site,
     holder: { lock: site.lock, statement: "", args: [], vxid: "" },
     setup: [],
@@ -20860,6 +20999,13 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       }
     }
     const held = mark("held");
+    // A turned try's 1 ms lock_timeout backstop can leave an ungranted request for a sample to see;
+    // the statement log from the hold tells its own transaction refused within its bound.
+    const tryLog =
+      site.tries !== undefined && phase.arm === "head"
+        ? await openWitnessLog(phase.stage, resources.cleanups)
+        : null;
+    let tryLogText: string | null = null;
     // A head writer is told by its name and the boot of the server it runs in, the one serving now.
     if ((record.writer_name ?? null) !== null) record.writer_boot = siteBootId(phase, site);
     // A proof of work that must postdate the hold reads its time (a claim's applied_at).
@@ -21054,6 +21200,10 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     record.held_ms = released.mono_ms - held.mono_ms;
     if (!freed) record.failures.push("the holder's session no longer held the lock it released");
     await followingRead;
+    if (tryLog !== null) {
+      tryLogText = await tryLog.read();
+      await tryLog.close();
+    }
     if (witnessLog !== null && site.readWitness !== undefined) {
       const table = site.readWitness;
       const at = released.t_us;
@@ -21209,6 +21359,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       );
     }
     record.contention = await sampler.stop();
+    if (tryLogText !== null)
+      record.bounded_refusals = boundedRefusals(tryLogText, record.contention?.requests ?? []);
     sampler = null;
   } catch (error) {
     record.failures.push(`the wait failed: ${messageOf(error)}`);
@@ -21423,26 +21575,6 @@ function coverageOpening(path: string): number | null {
     if (framesName(PATHS[index], functions)) return index;
   }
   return null;
-}
-
-/**
- * The server's functions that build an index concurrently (store/meaning_vectors_indexes.go,
- * store/search_indexes.go), by r3Functions' names. A long transaction R3 alone saw has no
- * statement, only its stack; one whose stack names any of these is a concurrent index build's,
- * which the spec's non-goals name, so it is reported unresolved and fails nothing, though the
- * meaning-default-lock path's frames name BuildMeaningVectorIndexes too.
- */
-const CONCURRENT_INDEX_BUILD_FRAMES = [
-  "store.Store.BuildMeaningVectorIndexes",
-  "store.Store.createMeaningVectorIndex",
-  "store.Store.BuildSearchIndexes",
-  "store.Store.buildSearchIndexes",
-  "store.Store.buildOutlivingContext",
-];
-
-/** r3IndexBuild is whether an R3 stack names a concurrent index build's function. */
-function r3IndexBuild(path: string): boolean {
-  return r3Functions(path).some((name) => CONCURRENT_INDEX_BUILD_FRAMES.includes(name));
 }
 
 /**
@@ -22047,10 +22179,13 @@ function foldActivity(activity: Activity, row: RowActivity): void {
  * The statement of a concurrent index build, CREATE INDEX CONCURRENTLY or DROP INDEX CONCURRENTLY
  * (main's store.BuildMeaningVectorIndexes and the search index build among them), which the spec's
  * non-goals name: each transaction of its backend is listed apart with its length
- * (concurrent_index_builds), passing and failing nothing, and no other statement is.
+ * (concurrent_index_builds), passing and failing nothing, and no other statement is. It must be the
+ * sampled statement itself, from its start: the words in a comment, a string or a later clause of
+ * another statement are no such build. PostgreSQL runs either outside any transaction block, so a
+ * transaction that ran one is that build's whole.
  */
 export const CONCURRENT_INDEX_BUILD =
-  /\b(?:create\s+(?:unique\s+)?index\s+concurrently|drop\s+index\s+concurrently)\b/i;
+  /^\s*(?:create\s+(?:unique\s+)?index\s+concurrently|drop\s+index\s+concurrently)\b/i;
 
 /** What R2's census and cold inventory name a concurrent index build's transaction (excluded_as). */
 const CONCURRENT_INDEX_BUILD_APART = "a concurrent index build";
@@ -24781,7 +24916,11 @@ function planRecord(text: string): {
   duration_ms: number;
   returned_rows: number | null;
   modified_rows: number | null;
+  /** An INSERT ... ON CONFLICT's rows inserted (its Tuples Inserted), apart from its conflicts. */
+  inserted_rows: number | null;
   blocks_read: number;
+  /** The top node's pages read or hit, shared and local: the whole statement's, its children's held. */
+  blocks_touched: number;
   read_ms: number;
 } | null {
   const plan = /^duration: ([\d.]+) ms plan: Query Text: (.*)$/.exec(text);
@@ -24796,12 +24935,25 @@ function planRecord(text: string): {
       /(?:Update|Insert|Delete) on \w+.*?\(actual rows=[\d.]+.*?actual rows=([\d.]+)/g
     ),
   ].map((match) => Number(match[1]));
+  const inserted = /Tuples Inserted: (\d+)/.exec(body)?.[1];
+  const top =
+    /Buffers: ((?:(?:shared|local|temp)(?: (?:hit|read|dirtied|written)=\d+)+(?:, )?)+)/.exec(
+      body
+    )?.[1] ?? "";
+  const count = (scope: string, name: string) =>
+    Number(new RegExp(`${scope}(?: \\w+=\\d+)*? ${name}=(\\d+)`).exec(top)?.[1] ?? 0);
   return {
     query: body,
     duration_ms: Number(plan[1]),
     returned_rows: returned === undefined ? null : Number(returned),
     modified_rows: modified.length === 0 ? null : modified.reduce((sum, rows) => sum + rows, 0),
+    inserted_rows: inserted === undefined ? null : Number(inserted),
     blocks_read: Number(/read=(\d+)/.exec(buffers)?.[1] ?? 0),
+    blocks_touched:
+      count("shared", "hit") +
+      count("shared", "read") +
+      count("local", "hit") +
+      count("local", "read"),
     read_ms: Number(/I\/O Timings: shared(?: hit=[\d.]+)? read=([\d.]+)/.exec(body)?.[1] ?? 0),
   };
 }
@@ -24874,6 +25026,165 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
           ? null
           : { at_ms: entries[timeout]?.at_ms ?? 0, statement: timedOut?.text ?? "" },
     };
+  });
+}
+
+/**
+ * ServerTransaction is one transaction of a server's session as PostgreSQL's own statement log
+ * shows it (WITNESS_LOG_PREFIX: %m, %p, %c, %v and %x, every statement with its duration, and
+ * auto_explain's plans): its backend, session and virtual transaction; its first statement's
+ * start; its end, the database's own: an explicit transaction's COMMIT or ROLLBACK completion, an
+ * implicit one's error, or its last statement's completion once a later line of its backend
+ * carries another transaction; its outcome; its statements, each with its bind parameters and
+ * its start and end; its errors; and the plan of each statement, nested ones included.
+ */
+export interface ServerTransaction {
+  key: string;
+  pid: number;
+  session_start_s: number;
+  vxid: string;
+  xid: string | null;
+  app: string;
+  started_ms: number;
+  ended_ms: number | null;
+  outcome: "committed" | "rolled back" | "unknown";
+  statements: { text: string; params: string | null; at_ms: number; ended_ms: number | null }[];
+  errors: { at_ms: number; text: string }[];
+  plans: {
+    query: string;
+    nested: boolean;
+    modified_rows: number | null;
+    inserted_rows: number | null;
+    returned_rows: number | null;
+    blocks_touched: number;
+    blocks_read: number;
+    read_ms: number;
+  }[];
+}
+
+/** The error a try's refusal ends its statement with (SQLSTATE 55P03), as PostgreSQL logs it. */
+export const REFUSAL_ERROR =
+  /^(?:canceling statement due to lock timeout|could not obtain lock\b|lock not available|.*\ba key a writer holds\b)/i;
+
+const BEGIN_STATEMENT = /^\s*(?:begin|start\s+transaction)\b/i;
+
+/** serverTransactions reads every transaction of a statement log as the database ran it. */
+export function serverTransactions(log: string): ServerTransaction[] {
+  const entries = statementLogEntries(log);
+  const byKey = new Map<string, number[]>();
+  entries.forEach((entry, index) => {
+    const key = loggedKey(entry);
+    if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), index]);
+  });
+  return [...byKey.entries()].map(([key, indices]) => {
+    const own = indices.map((index) => entries[index] as StatementLogEntry);
+    const first = own[0] as StatementLogEntry;
+    const statements: ServerTransaction["statements"] = [];
+    for (const index of indices) {
+      const entry = entries[index] as StatementLogEntry;
+      const text = loggedStatement(entry);
+      if (text === null) continue;
+      const next = entries.slice(index + 1).find((other) => other.pid === entry.pid);
+      statements.push({
+        text,
+        params: next?.level === "DETAIL" ? (next.raw ?? next.text) : null,
+        at_ms: entry.at_ms,
+        ended_ms: entry.ended_ms ?? null,
+      });
+    }
+    const tops = statements.map((statement) => statement.text.replace(/\s+/g, " ").trim());
+    const plans = own.flatMap((entry) => {
+      const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
+      if (plan === null) return [];
+      const query = plan.query;
+      return [
+        {
+          query: query.slice(0, 500),
+          nested: !tops.some((top) => top !== "" && query.startsWith(top.slice(0, 200))),
+          modified_rows: plan.modified_rows,
+          inserted_rows: plan.inserted_rows,
+          returned_rows: plan.returned_rows,
+          blocks_read: plan.blocks_read,
+          blocks_touched: plan.blocks_touched,
+          read_ms: plan.read_ms,
+        },
+      ];
+    });
+    const errors = own
+      .filter((entry) => entry.level === "ERROR")
+      .map((entry) => ({ at_ms: entry.at_ms, text: entry.text }));
+    const startedMs = statements[0]?.at_ms ?? first.at_ms;
+    let endedMs: number | null = null;
+    let outcome: ServerTransaction["outcome"] = "unknown";
+    if (BEGIN_STATEMENT.test(statements[0]?.text ?? "")) {
+      const end = [...statements].reverse().find((one) => END_STATEMENT.test(one.text));
+      if (end?.ended_ms !== null && end?.ended_ms !== undefined) {
+        endedMs = end.ended_ms;
+        outcome =
+          /^\s*(?:commit|end)\b/i.test(end.text) && errors.length === 0
+            ? "committed"
+            : "rolled back";
+      }
+    } else if (errors.length > 0) {
+      endedMs = (errors[0] as { at_ms: number }).at_ms;
+      outcome = "rolled back";
+    } else {
+      const lastIndex = indices[indices.length - 1] ?? 0;
+      const later = entries
+        .slice(lastIndex + 1)
+        .some((other) => other.pid === first.pid && loggedKey(other) !== key);
+      if (later && statements.length > 0 && statements.every((one) => one.ended_ms !== null)) {
+        endedMs = Math.max(...statements.map((one) => one.ended_ms as number));
+        outcome = "committed";
+      }
+    }
+    return {
+      key,
+      pid: first.pid,
+      session_start_s: first.session_start_s ?? 0,
+      vxid: first.vxid ?? "",
+      xid: own.find((entry) => entry.xid !== undefined)?.xid ?? null,
+      app: first.app,
+      started_ms: startedMs,
+      ended_ms: endedMs,
+      outcome,
+      statements,
+      errors,
+      plans,
+    };
+  });
+}
+
+/** BoundedRefusal is a sampled ungranted request whose own transaction ended refused in time. */
+export interface BoundedRefusal {
+  pid: number;
+  backend_start_us: number | null;
+  vxid: string;
+  length_ms: number;
+  error: string;
+}
+
+/**
+ * boundedRefusals is each request of requests whose own transaction (its pid, its backend's start
+ * and its virtual transaction) the statement log shows ended in a refusal (REFUSAL_ERROR) within
+ * MEANING_TRY_ANSWER_MS of its first statement's start: a 1 ms lock_timeout backstop a sample
+ * caught before it fired, which refused, as a try does.
+ */
+export function boundedRefusals(
+  log: string,
+  requests: Pick<ContentionRequest, "pid" | "backend_start_us" | "vxid">[]
+): BoundedRefusal[] {
+  const transactions = serverTransactions(log);
+  return requests.flatMap((request) => {
+    if (request.backend_start_us === null) return [];
+    const key = `${request.pid}@${Math.floor(request.backend_start_us / 1_000_000)}#${request.vxid}`;
+    const tx = transactions.find((one) => one.key === key);
+    const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+    if (tx === undefined || refusal === undefined) return [];
+    const lengthMs = refusal.at_ms - tx.started_ms;
+    return lengthMs <= MEANING_TRY_ANSWER_MS
+      ? [{ ...request, length_ms: lengthMs, error: refusal.text }]
+      : [];
   });
 }
 
@@ -26242,15 +26553,14 @@ async function runWindowRow(flags: Flags): Promise<number> {
   }
 }
 
-// --- meaning-cases: main's meaning vectors after the window (B1 to B6, the fill's try drives) ----
+// --- meaning-cases: main's meaning vectors after the window, as the server runs them ----------
 
 /**
- * The fill's duty lease (api's meaning-vectors-fill lease) and the partition attach's key
- * (store.meaningVectorsPartitionAttachLockKey, tried with pg_try_advisory_xact_lock): the cases
- * hold both at session level while they run fill batches and an attach of their own, so no
- * server's fill or attach runs beside them, and give both back for the liveness and repair cases.
+ * The partition attach's key (store.meaningVectorsPartitionAttachLockKey, tried with
+ * pg_try_advisory_xact_lock): B4 and B3 hold it at session level from B4's staging to B3's cold
+ * reset, so the server's attach pass, which attaches nothing while it is held, moves none of the
+ * rows the cases staged until B3 gives it back and measures the server's own attach.
  */
-const MEANING_FILL_LEASE = "meaning-vectors-fill";
 const MEANING_ATTACH_KEY = BigInt("0x4d56454350415254").toString();
 
 /** The five kinds main copies, in the fill's order (meaning_vectors_fill_batch's v_order). */
@@ -26262,67 +26572,105 @@ export const MEANING_KINDS = [
   "message_block",
 ] as const;
 
-/** The server's fill batch (store.FillMeaningVectorsBatch), its size the server's setting's. */
-const MEANING_FILL_BATCH =
-  "select written, done, paused from public.meaning_vectors_fill_batch($1::int)";
+/** The server's fill batch (store.FillMeaningVectorsBatch), by the statement it sends. */
+export const FILL_BATCH_STATEMENT =
+  /^\s*select\s+written,\s*done,\s*paused\s+from\s+public\.meaning_vectors_fill_batch\(\$1\)/i;
 
-/**
- * PENDING (MainWaitsFix): the fill's line as it begins, and the attribute naming its batch size
- * (DISPATCH_MEANING_FILL_BATCH), which each halving after a 57014 logs again.
- */
-export const PENDING_FILL_BEGAN = {
-  message: "dispatch: meaning vectors: the fill began",
-  size: "batch",
-};
+/** The fill batch's insert of the copies, a nested statement of meaning_vectors_fill_batch. */
+const FILL_INSERT_STATEMENT = /^\s*insert\s+into\s+public\.meaning_vectors\s+as\s+v\b/i;
 
-/** The fill's batch size where no line names one: DISPATCH_MEANING_FILL_BATCH's default. */
+/** The server's fill batch size where DISPATCH_MEANING_FILL_BATCH is unset (api.DefaultMeaningVectorsPacing). */
 const MEANING_FILL_DEFAULT_BATCH = 200;
 
+/** The server's embedding commit (embedqueue.commitStatement), by its opening. */
+export const SERVER_COMMIT_STATEMENT =
+  /^\s*with\s+v\s+as\s+\(\s*select\s+\*\s+from\s+unnest\(\$1::text\[\],\s*\$2::text\[\],\s*\$3::text\[\],\s*\$4::text\[\]\)\s+as\s+v\(kind,\s*id,\s*content_hash,\s*embedding\)/i;
+
+/** The server's partition attach (store.attachMeaningVectorPartitionInTx), by its last statement, naming the partition. */
+export const PARTITION_ATTACH_STATEMENT =
+  /^\s*alter\s+table\s+public\.meaning_vectors\s+attach\s+partition\s+"?public"?\."?([A-Za-z0-9_]+)"?/i;
+
 /**
- * The owner repair's INFO line for each batch it commits (MainWaitsFix2): one transaction under a
- * 2.5 s transaction_timeout and statement_timeout and a 1 ms lock_timeout, of
- * DISPATCH_MEANING_REPAIR_BATCH owners (1 by default). PENDING: the attributes naming the batch's
- * size and the copies it wrote, which are not passed yet.
+ * The owner repair's INFO line for each batch it commits (store.meaningVectorOwnerRepairProgress):
+ * one transaction under a 2.5 s transaction_timeout and statement_timeout and a 1 ms lock_timeout,
+ * of DISPATCH_MEANING_REPAIR_BATCH copies (1 by default), with its owner (kind/owner), phase,
+ * batch, after, through, changed and duration.
  */
-export const PENDING_REPAIR_BATCH = {
+export const REPAIR_BATCH_LINE = {
   message: "dispatch: meaning vector owner repair batch committed",
+  owner: "owner",
   size: "batch",
-  copies: "copies",
+  changed: "changed",
 };
 
-/** The bounds: a fill batch, a repair transaction and the one-row commit's report, 2.5 s cold; an attach 5 s, and 2.5 s inside a failover window. */
+/** The bounds: a fill batch, a repair transaction and the one-row commit, 2.5 s cold; an attach 5 s, and 2.5 s inside a failover window. */
 const MEANING_COLD_BOUND_MS = 2_500;
 const MEANING_ATTACH_BOUND_MS = 5_000;
 
-/** B1's cold batches of each kind: 20, so each kind's p90 is its 19th of 20, not its max. */
+/** B1's successful batches of each kind: 20, so each kind's p90 is its 19th of 20, not its max. */
 export const MEANING_BATCHES_PER_KIND = 20;
-/** The smaller sizes B1 tries, cold, each 10 batches, where the server's size passes 2.5 s. */
-const MEANING_SMALLER_SIZES = [100, 50, 25, 12];
-const MEANING_SMALLER_BATCHES = 10;
-/** B1's span: it starts no cold reset and no batch past it. */
-const MEANING_FILL_SPAN_S = 900;
+/**
+ * The batches whose copies B1 removes ahead of the server's fill in each kind, at the size the
+ * server runs (meaningFillBatch): two more than the 20 it counts, so each counted batch inserts.
+ */
+export const MEANING_UNCOPIED_BATCHES = MEANING_BATCHES_PER_KIND + 2;
+
+/**
+ * meaningFillBatch is the fill batch size the diagnostic's server runs with, from the environment
+ * both inherit (the drive boots the server and runs meaning-cases from the same shell):
+ * DISPATCH_MEANING_FILL_BATCH, or the server's default where it is unset or blank. A value the
+ * server would refuse at boot is refused here too.
+ */
+export function meaningFillBatch(raw: string | undefined): {
+  size: number;
+  source: "DISPATCH_MEANING_FILL_BATCH" | "the server's default";
+} {
+  const value = (raw ?? "").trim();
+  if (value === "") return { size: MEANING_FILL_DEFAULT_BATCH, source: "the server's default" };
+  if (!/^[1-9]\d*$/.test(value))
+    throw new InputError(
+      `DISPATCH_MEANING_FILL_BATCH=${JSON.stringify(value)} is no positive whole number of sources`
+    );
+  return { size: Number(value), source: "DISPATCH_MEANING_FILL_BATCH" };
+}
+
+/** B1's whole span, and each kind's: the server's retry of its paused pass, then its 20 batches. */
+const MEANING_FILL_SPAN_S = 1_200;
+const MEANING_KIND_SPAN_S = 240;
 /** Each statement's bound in the cases (their sessions' statement_timeout). */
 const MEANING_STATEMENT_LIMIT_S = 60;
 /** The bound of B2's copy of its project's vectors and of its partition graph's build, each. */
 const MEANING_INDEX_BUILD_LIMIT_S = 1_800;
 /** How long a cold reset may take: the buffers' eviction and the database's page-cache hint. */
 const MEANING_COLD_LIMIT_S = 300;
-/** How long the holders of B4 and of the fill's try drives hold: past 5 s. */
+/** How long a holder holds past a server writer's reach: past 5 s. */
 const MEANING_HOLD_MS = 6_000;
 /** The longest a try may take to answer its refusal before it counts as a wait. */
-const MEANING_TRY_ANSWER_MS = 1_000;
+export const MEANING_TRY_ANSWER_MS = 1_000;
 /**
- * B4's bounds: how long the holder of the default partition waits for a server writer to reach
- * it (a backend waiting on it, or a refusal line naming the drive's issue or project) before it
- * lets go, and how long after the release the issue's re-embedded copy may take to be written.
+ * How long a holder waits for a server writer to reach what it holds (a sighting of the writer,
+ * or its refusal line) before it lets go: past the server's minute-long retry of a refused pass.
  */
-const MEANING_ATTACH_REACH_S = 120;
-const MEANING_WRITE_AFTER_S = 120;
-/** The liveness case's span (B5) and the cold repair's (B6). */
+const MEANING_REACH_S = 120;
+/**
+ * Each converted writer's stated bound to write a refused owner after its refusal: a refused
+ * commit's row waits out its claim (embedqueue's claimWindow, 2 minutes) before a scan takes it
+ * again, and the fill, the repair and the attach each try again within a minute; then the retry's
+ * own work. B4 and the fill's try drives hold the write after the release to it too.
+ */
+export const MEANING_SUCCESS_BOUND_S = 180;
+const MEANING_WRITE_AFTER_S = MEANING_SUCCESS_BOUND_S;
+/** A request writer's admission probe try's bound (store.SessionLockTry). */
+export const MEANING_PROBE_TRY_MS = 2_000;
+/** The liveness case's span (B5), the cold repair's (B6) and the attach's after its key's release (B3). */
 const MEANING_LIVENESS_SPAN_S = 240;
-const MEANING_REPAIR_SPAN_S = 180;
-/** How often B5 makes an issue in its new project, so its items get embedding writes throughout. */
-const MEANING_NEW_ITEM_EVERY_MS = 2_000;
+const MEANING_REPAIR_SPAN_S = 600;
+const MEANING_ATTACH_SPAN_S = 180;
+/**
+ * How long apart a case reads its statement log again, three times at most, while a transaction it
+ * needs has no end the log proves: an implicit one's is proven once its backend logs a later one.
+ */
+const MEANING_LOG_SETTLE_MS = 5_000;
 
 /** The cases' ids, each of which a diagnostic's summary must hold (meaning-cases.json). */
 export const MEANING_CASE_IDS = [
@@ -26337,17 +26685,54 @@ export const MEANING_CASE_IDS = [
   "meaning-liveness",
 ];
 
-/** MeaningFigures is one transaction of a case as its backend read it (B1 to B6). */
+/**
+ * MeaningFigures is one server transaction of a case as the database ran it (txFigures): its
+ * backend, session and virtual transaction, its statement, the rows its writes processed, the
+ * blocks its statements read and their time, the pages they read or hit, shared or local
+ * (auto_explain's plans of its own statements, which hold their nested ones'; null where the log
+ * holds no plan of its own), and its length from its first statement's start to its end, null
+ * where the log proves no end; error is how it ended where it did not commit.
+ */
 export interface MeaningFigures {
   statement: string;
+  key: string;
   backend_pid: number;
   vxid: string | null;
   rows: number | null;
   blocks_read: number;
   read_ms: number;
   ms_per_block_read: number | null;
-  length_ms: number;
+  blocks_touched: number | null;
+  started_ms: number;
+  length_ms: number | null;
   error?: string;
+}
+
+/** txFigures is a server transaction's figures (MeaningFigures), named by what it is. */
+export function txFigures(tx: ServerTransaction, statement: string): MeaningFigures {
+  const own = tx.plans.filter((plan) => !plan.nested);
+  const blocks = own.reduce((sum, plan) => sum + plan.blocks_read, 0);
+  const readMs = own.reduce((sum, plan) => sum + plan.read_ms, 0);
+  const modified = tx.plans.flatMap((plan) =>
+    plan.modified_rows === null ? [] : [plan.modified_rows]
+  );
+  return {
+    statement,
+    key: tx.key,
+    backend_pid: tx.pid,
+    vxid: tx.vxid || null,
+    rows: modified.length === 0 ? null : modified.reduce((sum, rows) => sum + rows, 0),
+    blocks_read: blocks,
+    read_ms: Math.round(readMs * 1000) / 1000,
+    ms_per_block_read: msPerBlock(blocks, readMs),
+    blocks_touched:
+      own.length === 0 ? null : own.reduce((sum, plan) => sum + plan.blocks_touched, 0),
+    started_ms: tx.started_ms,
+    length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+    ...(tx.outcome === "committed"
+      ? {}
+      : { error: tx.errors[0]?.text ?? `its outcome is ${tx.outcome}` }),
+  };
 }
 
 /** msPerBlock is read_ms over blocks, or null with no block read. */
@@ -26356,129 +26741,213 @@ function msPerBlock(blocks: number, readMs: number): number | null {
 }
 
 /**
- * storageProblem names why figures do not show a cold read at the storage floor (floorMs, 0.687 ms
- * a block read or slower): no block read, so nothing was cold, or reads faster than the floor.
+ * estimateMs is a transaction's upper estimate: every page its own statements read or hit, shared
+ * or local, charged as one cold read at the storage floor (floorMs, --min-ms-per-block), so a page
+ * the cache held cannot hide a cold cost; null where the log holds no buffer count of it.
  */
-export function storageProblem(
-  figures: Pick<MeaningFigures, "blocks_read" | "read_ms">,
+export function estimateMs(
+  figures: Pick<MeaningFigures, "blocks_touched">,
   floorMs: number
-): string | null {
-  const ms = msPerBlock(figures.blocks_read, figures.read_ms);
-  if (ms === null) return "it read no block, so nothing it read was cold";
-  return ms < floorMs
-    ? `it read ${Math.round(figures.blocks_read)} blocks at ${ms} ms a block, faster than the floor of ${floorMs} ms`
-    : null;
-}
-
-/** sumFigures is the blocks and read time of several transactions together. */
-function sumFigures(figures: Pick<MeaningFigures, "blocks_read" | "read_ms">[]) {
-  return {
-    blocks_read: figures.reduce((sum, one) => sum + one.blocks_read, 0),
-    read_ms: figures.reduce((sum, one) => sum + one.read_ms, 0),
-  };
-}
-
-/** FillBatch is one batch B1 ran: its kind, its size, what it wrote, and whether a key refused it. */
-export interface FillBatch extends MeaningFigures {
-  kind: string;
-  size: number;
-  written: number | null;
-  refused: boolean;
+): number | null {
+  return figures.blocks_touched === null
+    ? null
+    : Math.round(figures.blocks_touched * floorMs * 1000) / 1000;
 }
 
 /**
- * fillBatchCase is B1, the fill batch cold (bound 2.5 s): each kind's batches at the server's size
- * with their p50, p90 and max length, the whole run's, the batches a writer's key refused, and,
- * where the server's size passes the bound, the largest smaller size whose cold max stayed under
- * it. It passes where every batch at the server's size stayed under 2.5 s, and is unproven where
- * the batches' reads together were not cold at the storage floor.
+ * boundJudgement judges finished transactions (noun names them) against a bound twice: each one's
+ * elapsed length from the statement log, and its upper estimate (estimateMs). One at or past the
+ * bound by either fails; one with no end the log proves, or with no buffer count, is unproven.
+ */
+function boundJudgement(
+  figures: MeaningFigures[],
+  boundMs: number,
+  floorMs: number,
+  noun: string,
+  report = ""
+): {
+  failures: string[];
+  unproven: string[];
+  longest_ms: number | null;
+  largest_estimate_ms: number | null;
+} {
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const unended = figures.filter((one) => one.length_ms === null).length;
+  const uncounted = figures.filter((one) => one.blocks_touched === null).length;
+  if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log proves`);
+  if (uncounted > 0)
+    unproven.push(
+      `${uncounted} ${noun} have no buffer counts in the statement log, so no upper estimate`
+    );
+  let longest: MeaningFigures | null = null;
+  let costliest: MeaningFigures | null = null;
+  for (const one of figures) {
+    if (one.length_ms !== null && (longest === null || one.length_ms > (longest.length_ms ?? 0)))
+      longest = one;
+    if (
+      one.blocks_touched !== null &&
+      (costliest === null || one.blocks_touched > (costliest.blocks_touched ?? 0))
+    )
+      costliest = one;
+  }
+  const longestMs = longest?.length_ms ?? null;
+  if (longest !== null && longestMs !== null && longestMs >= boundMs)
+    failures.push(
+      `${longest.key} took ${Math.round(longestMs)} ms, not under ${boundMs} ms${report}`
+    );
+  const largestEstimate = costliest === null ? null : estimateMs(costliest, floorMs);
+  if (costliest !== null && largestEstimate !== null && largestEstimate >= boundMs)
+    failures.push(
+      `${costliest.key}'s upper estimate, ${costliest.blocks_touched} pages read or hit at ${floorMs} ms each, is ${Math.round(largestEstimate)} ms, not under ${boundMs} ms${report}`
+    );
+  return { failures, unproven, longest_ms: longestMs, largest_estimate_ms: largestEstimate };
+}
+
+/**
+ * FillBatch is one batch of the server's fill (FILL_BATCH_STATEMENT) as the database ran it: its
+ * figures, the kind B1 resumed the fill on, its size (its bound $1), the copies its insert
+ * inserted, whether a lock refused it (REFUSAL_ERROR) and whether its statement bound ended it
+ * (57014, which halves the server's next batch).
+ */
+export interface FillBatch extends MeaningFigures {
+  kind: string;
+  size: number | null;
+  written: number | null;
+  refused: boolean;
+  timed_out: boolean;
+}
+
+/**
+ * FillKind is one kind B1 resumed the fill on: its source rows with a vector within the span it
+ * left uncopied, how many times the case saw the fill's cursor advance in it, whether the cursor
+ * left it (the kind ended) and the cold reset made before it, with each target's residency after.
+ */
+export interface FillKind {
+  kind: string;
+  sources: number;
+  advances: number;
+  ended: boolean;
+  cold: { applied: boolean; detail: string };
+}
+
+/**
+ * fillBatchCase is B1, the server's fill batches cold (bound 2.5 s). Every kind with sources needs
+ * successful batches (committed, copies inserted): MEANING_BATCHES_PER_KIND of them, or every batch
+ * of a kind the fill ended with fewer; a batch that failed for any reason but a refusal fails the
+ * case (one its 3.5 s statement bound ended among them); a batch larger than the size the case
+ * sized its uncopied span for (fill) leaves it unproven. Each successful batch is judged by its
+ * elapsed length and its upper estimate (boundJudgement): it passes where both stay under 2.5 s
+ * for every one. Each kind's and each size's p50, p90 and max of both are given.
  */
 export function fillBatchCase(
   batches: FillBatch[],
-  size: number,
+  kinds: FillKind[],
+  fill: { size: number; source: string },
   floorMs: number,
-  invocation: SmallCase["invocation"]
+  invocation: SmallCase["invocation"],
+  cut: boolean
 ): SmallCase {
-  // A refused batch carries its refusal as its error, so only batches that ran whole count.
-  const counted = batches.filter((batch) => batch.size === size && batch.error === undefined);
-  const kinds = Object.fromEntries(
-    MEANING_KINDS.map((kind) => {
-      const lengths = counted
-        .filter((batch) => batch.kind === kind)
-        .map((batch) => batch.length_ms);
-      return [kind, { batches: lengths.length, ...quantiles(lengths) }];
-    })
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const successful = batches.filter(
+    (batch) => batch.error === undefined && (batch.written ?? 0) > 0
   );
-  const overall = quantiles(counted.map((batch) => batch.length_ms));
-  const smaller = [...new Set(batches.map((batch) => batch.size))]
-    .filter((tried) => tried < size)
-    .sort((a, b) => b - a)
-    .map((tried) => {
-      const lengths = batches
-        .filter((batch) => batch.size === tried && batch.error === undefined)
-        .map((batch) => batch.length_ms);
-      return {
-        size: tried,
-        batches: lengths.length,
-        max: lengths.length === 0 ? null : Math.max(...lengths),
-      };
-    });
-  const largestUnder =
-    smaller.find((one) => one.max !== null && one.max < MEANING_COLD_BOUND_MS)?.size ?? null;
-  const storage = storageProblem(sumFigures(counted), floorMs);
-  const reasons = [
-    ...(counted.length === 0 ? [`no batch of ${size} rows ran whole`] : []),
-    ...(storage === null ? [] : [`its batches together: ${storage}`]),
-    ...(overall.max !== null && overall.max >= MEANING_COLD_BOUND_MS
-      ? [
-          `a cold batch of ${size} rows took ${Math.round(overall.max)} ms, not under ${MEANING_COLD_BOUND_MS} ms; ${largestUnder === null ? "no smaller size tried stayed under it" : `the largest size whose cold max stayed under it is ${largestUnder}`}`,
-        ]
-      : []),
-  ];
+  for (const kind of kinds) {
+    if (kind.sources === 0) continue;
+    const own = successful.filter((batch) => batch.kind === kind.kind);
+    const needed = kind.ended ? 1 : MEANING_BATCHES_PER_KIND;
+    if (own.length < needed)
+      unproven.push(
+        `${kind.kind}: ${own.length} successful batches with copies inserted, not ${kind.ended ? "one before the fill ended the kind" : `the ${MEANING_BATCHES_PER_KIND} B1 needs`}`
+      );
+  }
+  for (const batch of batches.filter((one) => one.error !== undefined && !one.refused))
+    failures.push(
+      batch.timed_out
+        ? `a batch of ${batch.size} rows (${batch.key}) passed its 3.5 s statement bound and rolled back`
+        : `a batch (${batch.key}) failed: ${batch.error}`
+    );
+  const larger = successful.filter((batch) => batch.size === null || batch.size > fill.size);
+  if (larger.length > 0)
+    unproven.push(
+      `${larger.length} batches ran past the ${fill.size} rows (${fill.source}) the case sized its uncopied span for`
+    );
+  const judged = boundJudgement(successful, MEANING_COLD_BOUND_MS, floorMs, "successful batches");
+  failures.push(...judged.failures);
+  unproven.push(...judged.unproven);
+  if (successful.length === 0) unproven.push("no batch of the server's fill inserted copies");
+  if (cut) unproven.push(`B1's span of ${MEANING_FILL_SPAN_S} s ended before its kinds did`);
+  const figures = (of: FillBatch[]) => ({
+    batches: of.length,
+    ...quantiles(of.flatMap((batch) => (batch.length_ms === null ? [] : [batch.length_ms]))),
+    estimate_ms: quantiles(of.flatMap((batch) => estimateMs(batch, floorMs) ?? [])),
+  });
   return {
     id: "meaning-fill-batch",
     fixture_state:
-      "the diagnostic's own copy after the window, the fill resumed with the diagnostic's backup_ref and the cache made cold before each kind, under the post-window load",
+      "the diagnostic's own copy after the window, the fill resumed with the diagnostic's backup_ref on each kind in turn after a cold reset, run by the server under the post-window load",
     invocation,
     witness: {
-      size,
       batches_per_kind: MEANING_BATCHES_PER_KIND,
-      kinds,
-      overall,
+      fill_batch: { ...fill, uncopied_per_kind: MEANING_UNCOPIED_BATCHES * fill.size },
+      floor_ms: floorMs,
+      kinds: kinds.map((kind) => ({
+        ...kind,
+        ...figures(successful.filter((batch) => batch.kind === kind.kind)),
+      })),
+      sizes: [...new Set(successful.map((batch) => batch.size))]
+        .sort((a, b) => (b ?? 0) - (a ?? 0))
+        .map((size) => ({ size, ...figures(successful.filter((batch) => batch.size === size)) })),
+      longest_ms: judged.longest_ms,
+      largest_estimate_ms: judged.largest_estimate_ms,
       refused: batches.filter((batch) => batch.refused).length,
-      smaller,
-      largest_size_under_bound:
-        overall.max !== null && overall.max < MEANING_COLD_BOUND_MS ? size : largestUnder,
-      batches,
+      batches: batches.map((batch) => ({ ...batch, estimate_ms: estimateMs(batch, floorMs) })),
     },
-    verdict:
-      counted.length === 0 || storage !== null
-        ? "unproven"
-        : overall.max !== null && overall.max >= MEANING_COLD_BOUND_MS
-          ? "fail"
-          : "pass",
-    reasons,
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
   };
 }
 
 /**
- * TryDrive is one of the fill's try drives: a holder past 5 s on the lock the try asks for, the
- * server's batch run while it holds, and again after its release. waited is whether any read of
- * pg_locks saw the batch's backend wait.
+ * ServerSighting is one 100 ms read of a server backend running the statement a drive follows:
+ * its backend, session and virtual transaction, and whether it held an ungranted lock request.
+ */
+export interface ServerSighting {
+  at_us: number;
+  pid: number;
+  session_start_s: number;
+  vxid: string;
+  waiting: boolean;
+}
+
+/**
+ * TryDrive is one of the fill's try drives on the server's own fill: a holder past 5 s on the lock
+ * the fill's batch tries; every sighting of the server's batch while it held, each waiting one
+ * graded by its own transaction in the statement log (bounded: refused within
+ * MEANING_TRY_ANSWER_MS, the 1 ms lock_timeout backstop at work); the first batch that began in
+ * the hold, as the database ran it; and the first batch after the release that wrote rows.
  */
 export interface TryDrive {
   holder: string;
   held_ms: number;
-  waited: boolean;
-  during: { answer_ms: number; outcome: "refused" | "written" | "error"; detail: string };
-  after: { answer_ms: number; outcome: "refused" | "written" | "error"; detail: string } | null;
+  waits: { pid: number; vxid: string; bounded: boolean }[];
+  during: {
+    key: string;
+    length_ms: number | null;
+    outcome: "refused" | "written" | "error";
+    detail: string;
+  } | null;
+  after: { key: string; length_ms: number | null; written: number | null } | null;
 }
 
 /**
- * tryDriveCase is a fill try drive's verdict: it passes where the batch never waited while the
- * holder held, answered its refusal within MEANING_TRY_ANSWER_MS, and a batch after the release
- * wrote; it fails where the batch waited or answered later; it is unproven where the batch never
- * reached the held lock (it wrote while the holder held).
+ * tryDriveCase is a fill try drive's verdict: it passes where the server's batch in the hold was
+ * refused within MEANING_TRY_ANSWER_MS of its start, no sighting of it waited but a bounded
+ * refusal's, and a later batch wrote rows after the release; it fails where a sighting waited
+ * unbounded, the refusal came later or the batch failed otherwise, or no batch wrote after the
+ * release within MEANING_WRITE_AFTER_S; it is unproven where the hold was not past 5 s, the
+ * server ran no batch in it, or its batch wrote without meeting the held lock.
  */
 export function tryDriveCase(
   id: string,
@@ -26486,36 +26955,40 @@ export function tryDriveCase(
   drive: TryDrive,
   invocation: SmallCase["invocation"]
 ): SmallCase {
-  const reasons: string[] = [];
-  let verdict: SmallCase["verdict"] = "pass";
-  if (drive.held_ms <= LONG_US / 1000) {
-    verdict = "unproven";
-    reasons.push(`the holder held ${Math.round(drive.held_ms)} ms, not past 5 s`);
-  }
-  if (drive.waited || drive.during.answer_ms > MEANING_TRY_ANSWER_MS) {
-    verdict = "fail";
-    reasons.push(
-      `the batch ${drive.waited ? "waited on the held lock" : `answered after ${Math.round(drive.during.answer_ms)} ms`} while the holder held it, where the head refuses at once`
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  if (drive.held_ms <= LONG_US / 1000)
+    unproven.push(`the holder held ${Math.round(drive.held_ms)} ms, not past 5 s`);
+  const waited = drive.waits.filter((wait) => !wait.bounded);
+  if (waited.length > 0)
+    failures.push(
+      `the server's batch waited on the held lock (${waited.map((wait) => `pid ${wait.pid} ${wait.vxid}`).join(", ")}) while the holder held it, where the head refuses at once`
     );
-  } else if (drive.during.outcome !== "refused") {
-    verdict = verdict === "pass" ? "unproven" : verdict;
-    reasons.push(
-      `the batch ${drive.during.outcome} while the holder held, so it never reached the held lock: ${drive.during.detail}`
+  const during = drive.during;
+  if (during === null) unproven.push("the server's fill ran no batch while the holder held");
+  else if (during.outcome === "written")
+    unproven.push(
+      `the server's batch wrote while the holder held, so it never met the held lock: ${during.detail}`
     );
-  }
-  if (drive.after === null || drive.after.outcome !== "written") {
-    verdict = verdict === "pass" ? "fail" : verdict;
-    reasons.push(
-      `no batch wrote after the release${drive.after === null ? "" : `: ${drive.after.detail}`}`
+  else if (during.outcome === "error")
+    failures.push(
+      `the server's batch in the hold failed otherwise than by a refusal: ${during.detail}`
     );
-  }
+  else if (during.length_ms === null || during.length_ms > MEANING_TRY_ANSWER_MS)
+    failures.push(
+      `the server's batch answered its refusal ${during.length_ms === null ? "at no time the log proves" : `after ${Math.round(during.length_ms)} ms`}, not within ${MEANING_TRY_ANSWER_MS} ms`
+    );
+  if (drive.after === null || (drive.after.written ?? 0) === 0)
+    failures.push(
+      `no batch of the server's fill wrote rows within ${MEANING_WRITE_AFTER_S} s of the release`
+    );
   return {
     id,
-    fixture_state: `the diagnostic's own copy after the window, the fill resumed and its lease held by the case; ${what}`,
+    fixture_state: `the diagnostic's own copy after the window, the fill resumed and run by the server; ${what}`,
     invocation,
     witness: drive,
-    verdict,
-    reasons,
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
   };
 }
 
@@ -26540,17 +27013,64 @@ export function relationWaitMs(sampling: WaitSampling, relation: string): number
     : (last.at_us - first.at_us) / 1000 + sampling.every_ms;
 }
 
+/** The row-try bound a request writer's probe try sends first (store.RowTryBound). */
+const ROW_TRY_BOUND =
+  /^\s*select\s+set_config\('lock_timeout',\s*\$1,\s*true\),\s*set_config\('statement_timeout',\s*\$1,\s*true\)/i;
+
+/** The log's clock and the probe's own statement timer may each run a few ms past its bound. */
+const PROBE_SLACK_MS = 50;
+
+/**
+ * A server backend's wait on the held default partition, its own transaction told from the
+ * statement log by its pid, session and virtual transaction: "probe", an admission probe try
+ * (only the row-try bound and MEANING_DEFAULT_PROBE, outside any transaction block) that ended
+ * within MEANING_PROBE_TRY_MS; "bounded refusal", one refused (REFUSAL_ERROR) within
+ * MEANING_TRY_ANSWER_MS of its start, a 1 ms lock_timeout backstop at work; "protected", any other
+ * transaction, which waited inside itself; "unknown", one the log does not hold.
+ */
+export type DefaultWaitGrade = "probe" | "bounded refusal" | "protected" | "unknown";
+
+/** defaultWaitGrade tells a waiting backend's own transaction (DefaultWaitGrade). */
+export function defaultWaitGrade(tx: ServerTransaction | undefined): DefaultWaitGrade {
+  if (tx === undefined) return "unknown";
+  const refusal = tx.errors.find((error) => REFUSAL_ERROR.test(error.text));
+  if (refusal !== undefined && refusal.at_ms - tx.started_ms <= MEANING_TRY_ANSWER_MS)
+    return "bounded refusal";
+  const probeOnly =
+    tx.statements.length > 0 &&
+    tx.statements.some((statement) => MEANING_DEFAULT_PROBE.test(statement.text)) &&
+    tx.statements.every(
+      (statement) =>
+        ROW_TRY_BOUND.test(statement.text) || MEANING_DEFAULT_PROBE.test(statement.text)
+    );
+  if (
+    probeOnly &&
+    tx.ended_ms !== null &&
+    tx.ended_ms - tx.started_ms <= MEANING_PROBE_TRY_MS + PROBE_SLACK_MS
+  )
+    return "probe";
+  return "protected";
+}
+
 /**
  * AttachDrive is B4's drive of the server's own writers while a holder holds the default partition
- * ACCESS EXCLUSIVE: the hold's span, each server backend seen waiting on the partition inside a
- * transaction (pid, how long the 100 ms reads saw it, its statement), each refusal line naming
- * the drive's issue or project within the hold, the issue's PATCH answer, and when the issue's
- * re-embedded copy was first read written, which needs its writer to reach the partition.
+ * ACCESS EXCLUSIVE: the hold's span; each server backend the 100 ms reads saw waiting on the
+ * partition, graded by its own transaction (defaultWaitGrade); every probe try of the hold in the
+ * statement log with its length; each refusal line naming the drive's issue or project; the
+ * issue's PATCH answer; and when the issue's re-embedded copy was first read written.
  */
 export interface AttachDrive {
   held_us: { from: number; to: number };
   reached_us: number | null;
-  waits: { pid: number; wait_ms: number; query: string }[];
+  waits: {
+    pid: number;
+    vxid: string;
+    seen_ms: number;
+    grade: DefaultWaitGrade;
+    length_ms: number | null;
+    statements: string[];
+  }[];
+  probes: { key: string; length_ms: number | null }[];
   refusals: TryRefusal[];
   patch: { status: number; end_us: number };
   landed_us: number | null;
@@ -26559,9 +27079,12 @@ export interface AttachDrive {
 /**
  * attachWaitCase is B4 at the head (MainWaitsFix2): while a holder holds ACCESS EXCLUSIVE on the
  * default partition past 5 s, as an attach holds it, no server writer may wait on it inside its
- * transaction; a refusal line naming the drive's issue or project, or the issue's re-embedded copy
- * written after the release, passes it. The control is main's embedding commit run by the case
- * under the same hold, which waits there: a control that does not wait proves nothing.
+ * transaction. A wait is told by the waiting transaction itself: an admission probe try that ended
+ * within its 2 s bound waits outside the writer's transaction, and a 1 ms backstop refused in time
+ * refused; every probe try of the hold must end within its bound. The writer's work must be done:
+ * the issue's re-embedded copy written after the release, within MEANING_WRITE_AFTER_S, whether or
+ * not a refusal line came first. The control is main's embedding commit run by the case under the
+ * same hold, which waits there: a control that does not wait proves nothing.
  */
 export function attachWaitCase(
   drive: AttachDrive,
@@ -26570,38 +27093,42 @@ export function attachWaitCase(
 ): SmallCase {
   const controlMs = relationWaitMs(control, "meaning_vectors_default");
   const heldMs = (drive.held_us.to - drive.held_us.from) / 1000;
-  const longest = drive.waits.reduce<AttachDrive["waits"][number] | null>(
-    (top, wait) => (top === null || wait.wait_ms > top.wait_ms ? wait : top),
-    null
-  );
-  const reasons: string[] = [];
-  let verdict: SmallCase["verdict"];
-  if (longest !== null) {
-    verdict = "fail";
-    reasons.push(
-      `${drive.waits.length} server backends waited on meaning_vectors_default inside their transaction while the holder held it, the longest ${Math.round(longest.wait_ms)} ms (pid ${longest.pid}: ${longest.query.slice(0, 120)}), where the head's writers refuse or write after the release`
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const protectedWaits = drive.waits.filter((wait) => wait.grade === "protected");
+  if (protectedWaits.length > 0)
+    failures.push(
+      `${protectedWaits.length} server transactions waited on meaning_vectors_default inside themselves while the holder held it (${protectedWaits.map((wait) => `pid ${wait.pid} ${wait.vxid}: ${(wait.statements[0] ?? "").slice(0, 80)}`).join("; ")}), where the head's writers refuse or wait outside`
     );
-  } else if (controlMs === 0) {
-    verdict = "unproven";
-    reasons.push(
+  const longProbes = drive.probes.filter(
+    (probe) => probe.length_ms === null || probe.length_ms > MEANING_PROBE_TRY_MS + PROBE_SLACK_MS
+  );
+  if (longProbes.length > 0)
+    failures.push(
+      `${longProbes.length} probe tries ran past SessionLockTry's ${MEANING_PROBE_TRY_MS} ms or to no end the log proves (${longProbes.map((probe) => `${probe.key} ${probe.length_ms ?? "?"} ms`).join(", ")})`
+    );
+  const unknown = drive.waits.filter((wait) => wait.grade === "unknown");
+  if (unknown.length > 0)
+    unproven.push(
+      `${unknown.length} waiting server backends have no transaction in the statement log, so their waits cannot be told`
+    );
+  if (controlMs === 0)
+    unproven.push(
       "the control showed no wait on the held default partition, so the drive cannot tell a wait"
     );
-  } else if (heldMs <= LONG_US / 1000) {
-    verdict = "unproven";
-    reasons.push(`the holder held ${Math.round(heldMs)} ms, not past 5 s`);
-  } else if (drive.refusals.length > 0) {
-    verdict = "pass";
-  } else if (drive.landed_us !== null && drive.landed_us >= drive.held_us.to) {
-    verdict = "pass";
-  } else {
-    verdict = "unproven";
-    reasons.push(
-      drive.landed_us !== null
-        ? "the issue's copy was written while the holder held the partition, so its writer never reached it"
-        : drive.patch.status < 200 || drive.patch.status >= 300
-          ? `the issue's PATCH answered ${drive.patch.status}, so no write of it was owed`
-          : `no writer reached the held partition: no refusal line named the issue or its project within the hold, and the issue's copy was not written within ${MEANING_WRITE_AFTER_S} s of the release`
+  if (heldMs <= LONG_US / 1000)
+    unproven.push(`the holder held ${Math.round(heldMs)} ms, not past 5 s`);
+  if (drive.landed_us !== null && drive.landed_us < drive.held_us.to)
+    unproven.push(
+      "the issue's copy was written while the holder held the partition, so its writer never reached it"
     );
+  else if (drive.landed_us === null) {
+    if (drive.patch.status < 200 || drive.patch.status >= 300)
+      unproven.push(`the issue's PATCH answered ${drive.patch.status}, so no write of it was owed`);
+    else
+      failures.push(
+        `the issue's copy was not written within ${MEANING_WRITE_AFTER_S} s of the release${drive.refusals.length > 0 ? `, though its writer was refused ${drive.refusals.length} times` : ""}`
+      );
   }
   return {
     id: "meaning-attach-wait",
@@ -26609,15 +27136,18 @@ export function attachWaitCase(
       "the diagnostic's own copy after the window, a project's partition detached with its rows in the default partition, under the post-window load",
     invocation,
     witness: { drive, control, control_wait_ms: controlMs, held_ms: heldMs },
-    verdict,
-    reasons,
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
   };
 }
 
 /**
- * meaningBoundedCase is a case of one or more measured transactions under a bound: it passes where each
- * stayed under bound and their reads were cold at the floor, fails where one did not, and is
- * unproven where none ran or the reads were not cold. report adds to the reasons of a failure.
+ * meaningBoundedCase is a case of one or more server transactions under a bound, each as the
+ * database ran it (txFigures). Each that committed is judged by its elapsed length and its upper
+ * estimate (boundJudgement). It fails where either is at or past the bound for one, or where one's
+ * own statement or transaction timeout ended it; it is unproven where none committed, one did not
+ * commit otherwise, or one has no end or no buffer count in the log. report adds to the reasons of
+ * a failure.
  */
 export function meaningBoundedCase(
   id: string,
@@ -26630,30 +27160,39 @@ export function meaningBoundedCase(
   report = ""
 ): SmallCase {
   const ran = figures.filter((one) => one.error === undefined);
-  const storage = ran.length === 0 ? null : storageProblem(sumFigures(ran), floorMs);
-  const longest = ran.length === 0 ? null : Math.max(...ran.map((one) => one.length_ms));
-  const reasons = [
+  const timedOut = figures.filter(
+    (one) => one.error !== undefined && TIMEOUT_ERROR.test(one.error)
+  );
+  const judged = boundJudgement(ran, boundMs, floorMs, "transactions", report);
+  const failures = [
+    ...timedOut.map(
+      (one) => `a transaction (${one.key}) ended at its own timeout: ${one.error}${report}`
+    ),
+    ...judged.failures,
+  ];
+  const unproven = [
     ...figures.flatMap((one) =>
-      one.error === undefined ? [] : [`a transaction failed: ${one.error}`]
+      one.error === undefined || timedOut.includes(one)
+        ? []
+        : [`a transaction (${one.key}) did not commit: ${one.error}`]
     ),
     ...(ran.length === 0 ? ["no transaction of it ran whole"] : []),
-    ...(storage === null ? [] : [storage]),
-    ...(longest !== null && longest >= boundMs
-      ? [`a cold transaction took ${Math.round(longest)} ms, not under ${boundMs} ms${report}`]
-      : []),
+    ...judged.unproven,
   ];
   return {
     id,
     fixture_state: state,
     invocation,
-    witness: { ...witness, transactions: figures, longest_ms: longest, bound_ms: boundMs },
-    verdict:
-      ran.length === 0 || ran.length < figures.length || storage !== null
-        ? "unproven"
-        : longest !== null && longest >= boundMs
-          ? "fail"
-          : "pass",
-    reasons,
+    witness: {
+      ...witness,
+      transactions: figures.map((one) => ({ ...one, estimate_ms: estimateMs(one, floorMs) })),
+      longest_ms: judged.longest_ms,
+      largest_estimate_ms: judged.largest_estimate_ms,
+      bound_ms: boundMs,
+      floor_ms: floorMs,
+    },
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
   };
 }
 
@@ -26667,25 +27206,28 @@ export interface LivenessOwner {
 }
 
 /**
- * livenessCase is B5: under the load, for each turned try, its refusals, the time from each owner's
- * first refusal to its success (max and p90) and every owner that never succeeded within the span;
- * the project the case made under load, its items written throughout, and whether and when its
- * partition attached (a refusal repeating with no success inside the span is its starvation); and
- * every project's partition at the span's end. It reports figures and fails only where a project's
- * partition never attached.
+ * livenessCase is B5: under the load, each turned try's refusals and every refused owner's time
+ * from its first refusal to its work written (max and p90 by site). Each exercised owner must be
+ * written within MEANING_SUCCESS_BOUND_S of its first refusal: one written later, or one never
+ * written whose bound had passed when the case stopped watching (observedUs), fails; one whose
+ * bound had not yet passed is listed as not yet due. A project whose partition never attached
+ * fails it too.
  */
 export function livenessCase(
   owners: LivenessOwner[],
-  newProject: {
-    key: string;
-    created_us: number;
-    attached_us: number | null;
-    refusals: number;
-    items: number;
-  } | null,
   unattached: string[],
+  observedUs: number,
   invocation: SmallCase["invocation"]
 ): SmallCase {
+  const boundUs = MEANING_SUCCESS_BOUND_S * 1_000_000;
+  const late = owners.filter((one) =>
+    one.success_us === null
+      ? one.first_us + boundUs <= observedUs
+      : one.success_us - one.first_us > boundUs
+  );
+  const notDue = owners.filter(
+    (one) => one.success_us === null && one.first_us + boundUs > observedUs
+  );
   const sites = Object.fromEntries(
     [...new Set(owners.map((one) => one.site))].sort().map((site) => {
       const of = owners.filter((one) => one.site === site);
@@ -26699,94 +27241,32 @@ export function livenessCase(
           refusals: of.reduce((sum, one) => sum + one.refusals, 0),
           owners: of.length,
           to_success_ms: { max: timed.max, p90: timed.p90 },
-          never_succeeded: of.filter((one) => one.success_us === null).map((one) => one.owner),
+          late: late.filter((one) => one.site === site).map((one) => one.owner),
+          not_yet_due: notDue.filter((one) => one.site === site).map((one) => one.owner),
         },
       ];
     })
   );
-  const starved = newProject !== null && newProject.attached_us === null;
   const reasons = [
+    ...late.map((one) =>
+      one.success_us === null
+        ? `${one.site} ${one.owner || "(no owner)"} was first refused at ${isoOf(one.first_us)} and not written within ${MEANING_SUCCESS_BOUND_S} s`
+        : `${one.site} ${one.owner || "(no owner)"} was written ${Math.round((one.success_us - one.first_us) / 1_000_000)} s after its first refusal, past ${MEANING_SUCCESS_BOUND_S} s`
+    ),
     ...(unattached.length === 0
       ? []
       : [
           `${unattached.length} projects' partitions never attached within the span: ${unattached.join(", ")}`,
         ]),
-    ...(starved
-      ? [
-          `the project made under load, ${newProject?.key}, never attached within the span (${newProject?.refusals} refusals of its attach): the starvation case`,
-        ]
-      : []),
   ];
   return {
     id: "meaning-liveness",
     fixture_state:
-      "the diagnostic's own copy after the window, the fill resumed and run by the server, under the post-window load",
+      "the diagnostic's own copy after the window, every converted writer run by the server, under the post-window load",
     invocation,
-    witness: { sites, owners, new_project: newProject, unattached },
+    witness: { sites, owners, unattached, observed_until: isoOf(observedUs) },
     verdict: reasons.length === 0 ? "pass" : "fail",
     reasons,
-  };
-}
-
-/** refusedBatch is whether a batch's error is its try's refusal: no lock to be had (55P03). */
-function refusedBatch(error: string): boolean {
-  return /\b55P03\b|lock not available|could not obtain lock|lock timeout|a key a writer holds/i.test(
-    error
-  );
-}
-
-/** backendReads is this session's own block reads so far and their time (pg_stat_get_backend_io). */
-async function backendReads(sql: SQL): Promise<{ blocks: number; ms: number }> {
-  // The backend's pending statistics reach the shared ones when it goes idle; force that now.
-  await sql`select pg_stat_force_next_flush()`;
-  const rows: { bytes: number; ms: number }[] = await sql`
-    select coalesce(sum(read_bytes), 0)::float8 as bytes, coalesce(sum(read_time), 0)::float8 as ms
-    from pg_stat_get_backend_io(pg_backend_pid()) where object in ('relation', 'temp relation')`;
-  return { blocks: (rows[0]?.bytes ?? 0) / 8192, ms: rows[0]?.ms ?? 0 };
-}
-
-/**
- * measuredTransaction runs work in one transaction of sql's session and answers its figures: its
- * length from BEGIN to its COMMIT's end, the blocks its backend read and their time, its vxid, and
- * what work answered as its rows; a failure rolls it back and is its error.
- */
-async function measuredTransaction(
-  sql: SQL,
-  statement: string,
-  work: () => Promise<number | null>
-): Promise<MeaningFigures> {
-  const pid: { pid: number }[] = await sql`select pg_backend_pid() as pid`;
-  const before = await backendReads(sql);
-  const started = performance.now();
-  let rows: number | null = null;
-  let vxid: string | null = null;
-  let error: string | undefined;
-  try {
-    await sql.unsafe("begin");
-    rows = await work();
-    const own: { vxid: string }[] = await sql`
-      select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
-                        and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
-    vxid = own[0]?.vxid || null;
-    await sql.unsafe("commit");
-  } catch (caught) {
-    error = messageOf(caught);
-    await sql.unsafe("rollback").catch(() => undefined);
-  }
-  const lengthMs = performance.now() - started;
-  const after = await backendReads(sql);
-  const blocks = after.blocks - before.blocks;
-  const readMs = after.ms - before.ms;
-  return {
-    statement,
-    backend_pid: pid[0]?.pid ?? 0,
-    vxid,
-    rows,
-    blocks_read: blocks,
-    read_ms: Math.round(readMs * 1000) / 1000,
-    ms_per_block_read: msPerBlock(blocks, readMs),
-    length_ms: Math.round(lengthMs * 1000) / 1000,
-    ...(error === undefined ? {} : { error }),
   };
 }
 
@@ -26798,52 +27278,121 @@ interface ColdTools {
   work: string;
 }
 
+/** ColdReset is one cold reset: whether it applied, why not where it did not, and its record. */
+interface ColdReset {
+  applied: boolean;
+  detail: string;
+  record: unknown;
+}
+
+/**
+ * pageCacheArgv is a cold reset's page-cache hint as short-transactions.sh takes it: its command,
+ * postgres-act, first, then --postgres-control where PostgreSQL runs in a container of its own,
+ * then the act and its flags.
+ */
+export function pageCacheArgv(
+  tools: ColdTools,
+  oid: string,
+  relations: string,
+  out: string
+): string[] {
+  return [
+    "bash",
+    tools.recipeSh,
+    "postgres-act",
+    ...(tools.control === "" ? [] : ["--postgres-control", tools.control]),
+    "page-cache",
+    "--running",
+    "true",
+    "--data",
+    tools.data,
+    "--database-oid",
+    oid,
+    "--relations",
+    relations,
+    "--out",
+    out,
+  ];
+}
+
 /**
  * makeCold makes the run's copy cold as the cold phase does, under the running server: every
- * shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first), then the
- * database's files written back and dropped from the page cache in PostgreSQL's container
- * (page-cache --running, through short-transactions.sh postgres-act).
+ * shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first and skips a
+ * pinned one), then the database's files written back and dropped from the page cache in
+ * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). It records
+ * what each target relation kept right after, its buffers in shared buffers and its pages in the
+ * page cache: each relation withIndexes names, a partitioned one as its leaves, with every index
+ * of each, and each relation alone names as it is. It applied where the hint applied to every
+ * file. No verdict rests on it: each transaction's upper estimate charges every page it read or
+ * hit as a cold read (estimateMs), so a page the load kept warm hides no cold cost.
  */
 async function makeCold(
   sql: SQL,
-  tools: ColdTools
-): Promise<{ applied: boolean; detail: string; record: unknown }> {
+  tools: ColdTools,
+  withIndexes: string[],
+  alone: string[]
+): Promise<ColdReset> {
   try {
+    const relations: { relation: string; filenode: string; pages: number }[] = await sql`
+      with targets as (
+        select t.rel::oid as rel, true as indexes
+        from unnest(${pgTextArray(withIndexes)}::regclass[]) as t(rel)
+        union all
+        select t.rel::oid, false from unnest(${pgTextArray(alone)}::regclass[]) as t(rel)
+      ),
+      leaves as (
+        select coalesce(p.relid, t.rel) as relid, t.indexes
+        from targets t left join lateral pg_partition_tree(t.rel::regclass) p on true
+        where p.relid is null or p.isleaf
+      ),
+      named as (
+        select relid from leaves
+        union
+        select i.indexrelid from pg_index i join leaves l on l.indexes and i.indrelid = l.relid
+      )
+      select c.oid::regclass::text as relation, pg_relation_filenode(c.oid)::text as filenode,
+             (pg_relation_size(c.oid) / current_setting('block_size')::int)::float8 as pages
+      from named n join pg_class c on c.oid = n.relid
+      where pg_relation_filenode(c.oid) is not null
+      order by 1`;
     const evicted: Record<string, number>[] = await sql`select * from pg_buffercache_evict_all()`;
     const oid: { oid: string }[] =
       await sql`select oid::text from pg_database where datname = current_database()`;
     const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const relations = `${tools.work}/page-cache-relations.json`;
+    const named = `${tools.work}/page-cache-relations-${tag}.json`;
     const out = `${tools.work}/page-cache-${tag}.json`;
-    writeFileSync(relations, "[]");
-    const run = Bun.spawnSync(
-      [
-        "bash",
-        tools.recipeSh,
-        ...(tools.control === "" ? [] : ["--postgres-control", tools.control]),
-        "postgres-act",
-        "page-cache",
-        "--running",
-        "true",
-        "--data",
-        tools.data,
-        "--database-oid",
-        oid[0]?.oid ?? "",
-        "--relations",
-        relations,
-        "--out",
-        out,
-      ],
-      { stdout: "pipe", stderr: "pipe", timeout: MEANING_COLD_LIMIT_S * 1000 }
+    writeFileSync(
+      named,
+      JSON.stringify(relations.map(({ relation, filenode }) => ({ relation, filenode })))
     );
+    const run = Bun.spawnSync(pageCacheArgv(tools, oid[0]?.oid ?? "", named, out), {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: MEANING_COLD_LIMIT_S * 1000,
+    });
     const record = parseJSON(readIfPresent(out) ?? "null");
+    const left: { relation: string; buffers: number }[] = await sql`
+      select c.relation, count(*)::float8 as buffers
+      from pg_buffercache b
+      join (select oid::regclass::text as relation, pg_relation_filenode(oid) as filenode
+            from pg_class
+            where oid::regclass::text = any(${pgTextArray(relations.map((one) => one.relation))}::text[])) c
+        on b.relfilenode = c.filenode
+      where b.reldatabase = (select oid from pg_database where datname = current_database())
+      group by 1`;
+    const tallies = (member(record, "relations") ?? {}) as Record<string, PageCacheTally>;
+    const residency = relations.map((one) => ({
+      ...one,
+      buffers_left: left.find((row) => row.relation === one.relation)?.buffers ?? 0,
+      page_cache: tallies[one.relation] ?? null,
+    }));
     const applied = run.exitCode === 0 && member(record, "applied") === true;
     return {
       applied,
       detail: applied
-        ? "every shared buffer evicted and the database's files dropped from the page cache"
+        ? `every shared buffer evicted and the database's files dropped from the page cache; each of ${relations.length} target relations' residency after is recorded`
         : `the page-cache hint did not apply: ${run.stderr.toString().trim().slice(-300) || "no record"}`,
-      record: { evicted: evicted[0] ?? null, page_cache: record },
+      record: { evicted: evicted[0] ?? null, page_cache: record, residency },
     };
   } catch (error) {
     return {
@@ -26854,16 +27403,325 @@ async function makeCold(
   }
 }
 
-/** withCold leaves a case unproven where the cache it ran on could not be made cold. */
-export function withCold(one: SmallCase, cold: { applied: boolean; detail: string }[]): SmallCase {
-  const failed = cold.find((reset) => !reset.applied);
-  return failed === undefined
-    ? one
-    : {
-        ...one,
-        verdict: one.verdict === "fail" ? "fail" : "unproven",
-        reasons: [...one.reasons, failed.detail],
-      };
+/**
+ * openCaseLog opens a case's statement log (openWitnessLog): SMALL_CASE_LOG's settings, with each
+ * statement's plan, its rows, its blocks read and their time (auto_explain at 0 ms).
+ */
+function openCaseLog(stage: SQL, cleanups: SiteResources["cleanups"]): Promise<WitnessLog> {
+  return openWitnessLog(stage, cleanups, {
+    ...SMALL_CASE_LOG,
+    "auto_explain.log_min_duration": "0",
+  });
+}
+
+/**
+ * readCaseLog reads a case's statement log as the server's own transactions (none of the recipe's
+ * short-transactions sessions), again MEANING_LOG_SETTLE_MS apart, three times at most, while
+ * settled does not hold of them, and closes the log.
+ */
+async function readCaseLog(
+  log: WitnessLog,
+  settled: (transactions: ServerTransaction[]) => boolean
+): Promise<ServerTransaction[]> {
+  const server = async () =>
+    serverTransactions(await log.read()).filter((tx) => !tx.app.startsWith("short-transactions"));
+  try {
+    let transactions = await server();
+    for (let reads = 0; reads < 3 && !settled(transactions); reads++) {
+      await Bun.sleep(MEANING_LOG_SETTLE_MS);
+      transactions = await server();
+    }
+    return transactions;
+  } finally {
+    await log.close();
+  }
+}
+
+/** allEnded is whether each of transactions has an end the statement log proves. */
+function allEnded(transactions: ServerTransaction[]): boolean {
+  return transactions.every((tx) => tx.ended_ms !== null);
+}
+
+/** The error a statement's statement_timeout ends it with, as PostgreSQL logs it. */
+const STATEMENT_TIMEOUT_ERROR = /^canceling statement due to statement timeout/i;
+
+/** The errors a transaction's own statement_timeout or transaction_timeout ends it with. */
+const TIMEOUT_ERROR = /^canceling statement due to statement timeout|transaction timeout/i;
+
+/**
+ * arrayParamHas is whether a statement's bind parameters (its DETAIL line) hold value as an
+ * element of a text[] parameter.
+ */
+export function arrayParamHas(params: string | null, value: string): boolean {
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`[{,]"?${escaped}"?[,}]`).test(params ?? "");
+}
+
+/** fillBatchOf is a server transaction of the fill's batch (FILL_BATCH_STATEMENT) as a FillBatch, else null. */
+export function fillBatchOf(tx: ServerTransaction, kind: string): FillBatch | null {
+  const statement = tx.statements.find((one) => FILL_BATCH_STATEMENT.test(one.text));
+  if (statement === undefined) return null;
+  const size = Number(/\$1 = '(\d+)'/.exec(statement.params ?? "")?.[1]);
+  const figures = txFigures(tx, "the server's fill batch (store.FillMeaningVectorsBatch)");
+  const inserts = tx.plans.filter((plan) => plan.nested && FILL_INSERT_STATEMENT.test(plan.query));
+  return {
+    ...figures,
+    kind,
+    size: Number.isInteger(size) && size > 0 ? size : null,
+    written:
+      figures.error !== undefined || inserts.length === 0
+        ? null
+        : inserts.reduce((sum, plan) => sum + (plan.inserted_rows ?? plan.modified_rows ?? 0), 0),
+    refused: tx.errors.some((error) => REFUSAL_ERROR.test(error.text)),
+    timed_out: tx.errors.some((error) => STATEMENT_TIMEOUT_ERROR.test(error.text)),
+  };
+}
+
+/** sightingKey is a sighting's transaction as the statement log keys it (loggedKey). */
+function sightingKey(sighting: Pick<ServerSighting, "pid" | "session_start_s" | "vxid">): string {
+  return `${sighting.pid}@${sighting.session_start_s}#${sighting.vxid}`;
+}
+
+/**
+ * sightServer reads, every 100 ms until done, each server backend whose statement matches
+ * statement (ServerSighting), into seen.
+ */
+async function sightServer(
+  watch: SQL,
+  statement: RegExp,
+  done: () => boolean,
+  seen: ServerSighting[]
+): Promise<void> {
+  while (!done()) {
+    const rows: ServerSighting[] = await watch`
+      select (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us, a.pid,
+             floor(extract(epoch from a.backend_start))::float8 as session_start_s,
+             coalesce((select l.virtualxid from pg_locks l where l.pid = a.pid
+                       and l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' limit 1), '') as vxid,
+             exists (select 1 from pg_locks l where l.pid = a.pid and not l.granted) as waiting
+      from pg_stat_activity a
+      where a.datname = current_database() and a.pid <> pg_backend_pid()
+        and a.application_name not like 'short-transactions%' and a.query ~* ${statement.source}`;
+    seen.push(...rows);
+    await Bun.sleep(100);
+  }
+}
+
+/**
+ * fillCursorBefore puts the fill's cursor just before a source row and marks it not done, so the
+ * server's next batch starts there, and removes the copies of the batch of size rows it covers
+ * (the server's, meaningFillBatch), so that batch inserts them.
+ */
+async function fillCursorBefore(sql: SQL, kind: string, id: string, size: number): Promise<void> {
+  await sql`
+    delete from public.meaning_vectors v using (
+      select e.kind, e.id from public.embeddings e
+      where e.kind = ${kind} and e.id >= ${id} order by e.id limit ${size}
+    ) s where v.kind = s.kind and v.id = s.id`;
+  await sql`
+    update public.meaning_vectors_fill
+    set kind = ${kind}, done = false,
+        id = coalesce((select max(e.id) from public.embeddings e
+                       where e.kind = ${kind} and e.id < ${id}), '')
+    where singleton`;
+}
+
+/**
+ * fillTryDrive is one of the fill's try drives on the server's own fill, its cursor before row:
+ * the case resumes the fill and holder takes take with args in a transaction of its own; the case
+ * reads the server's batch every 100 ms (sightServer) and the server's refusal lines, holds past
+ * 5 s after the first of either (MEANING_REACH_S where neither comes), lets go, waits until the
+ * server's fill moves its cursor past row, pauses the fill again, and reads the server's batches
+ * of the hold and after it from the statement log.
+ */
+async function fillTryDrive(
+  sessions: { stage: SQL; holder: SQL; watch: SQL },
+  log: WitnessLog,
+  serverLogs: string,
+  take: string,
+  args: string[],
+  row: { kind: string; id: string }
+): Promise<TryDrive> {
+  const { stage, holder, watch } = sessions;
+  const refusalsOf = logRefusals(serverLogs);
+  await stage`update public.meaning_vectors_fill set paused = false where singleton`;
+  let held = false;
+  let sighting = true;
+  const sightings: ServerSighting[] = [];
+  const sighted = sightServer(watch, FILL_BATCH_STATEMENT, () => !sighting, sightings);
+  try {
+    await holder.unsafe("begin");
+    held = true;
+    await holder.unsafe(take, args);
+    const heldFromUs = nowMicros();
+    const refusals: TryRefusal[] = [];
+    let reachedUs: number | null = null;
+    for (;;) {
+      refusals.push(
+        ...refusalsOf().filter((one) => one.site === "fill" && one.at_us >= heldFromUs)
+      );
+      if (reachedUs === null) {
+        const firsts = [
+          refusals[0]?.at_us,
+          sightings.find((one) => one.at_us >= heldFromUs)?.at_us,
+        ].filter((at): at is number => at !== undefined);
+        if (firsts.length > 0) reachedUs = Math.min(...firsts);
+      }
+      const until =
+        reachedUs === null
+          ? heldFromUs + MEANING_REACH_S * 1_000_000
+          : reachedUs + MEANING_HOLD_MS * 1000;
+      if (nowMicros() >= until) break;
+      await Bun.sleep(100);
+    }
+    await holder.unsafe("rollback");
+    held = false;
+    const heldToUs = nowMicros();
+    const passBy = performance.now() + MEANING_WRITE_AFTER_S * 1000;
+    while (performance.now() < passBy) {
+      const at: { passed: boolean }[] = await watch`
+        select done or kind > ${row.kind} or (kind = ${row.kind} and id >= ${row.id}) as passed
+        from public.meaning_vectors_fill where singleton`;
+      if (at[0]?.passed === true) break;
+      await Bun.sleep(500);
+    }
+    sighting = false;
+    await sighted;
+    await stage`update public.meaning_vectors_fill set paused = true where singleton`;
+    const ownBatches = (transactions: ServerTransaction[]) =>
+      transactions.filter(
+        (tx) => tx.started_ms * 1000 >= heldFromUs && fillBatchOf(tx, row.kind) !== null
+      );
+    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)));
+    const batches = ownBatches(transactions)
+      .flatMap((tx) => fillBatchOf(tx, row.kind) ?? [])
+      .sort((a, b) => a.started_ms - b.started_ms);
+    const during = batches.find((batch) => batch.started_ms * 1000 <= heldToUs);
+    const after = batches.find(
+      (batch) =>
+        batch.started_ms * 1000 > heldToUs && batch.error === undefined && (batch.written ?? 0) > 0
+    );
+    const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
+    const waiting = new Map(
+      sightings
+        .filter((one) => one.waiting && one.at_us >= heldFromUs && one.at_us <= heldToUs)
+        .map((one) => [sightingKey(one), one])
+    );
+    return {
+      holder: `begin; ${take}`,
+      held_ms: (heldToUs - heldFromUs) / 1000,
+      waits: [...waiting.entries()].map(([key, one]) => {
+        const tx = byKey.get(key);
+        const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+        return {
+          pid: one.pid,
+          vxid: one.vxid,
+          bounded:
+            tx !== undefined &&
+            refusal !== undefined &&
+            refusal.at_ms - tx.started_ms <= MEANING_TRY_ANSWER_MS,
+        };
+      }),
+      during:
+        during === undefined
+          ? null
+          : {
+              key: during.key,
+              length_ms: during.length_ms,
+              outcome: during.refused
+                ? "refused"
+                : during.error !== undefined
+                  ? "error"
+                  : "written",
+              detail: during.error ?? `wrote ${during.written ?? 0} copies`,
+            },
+      after:
+        after === undefined
+          ? null
+          : { key: after.key, length_ms: after.length_ms, written: after.written },
+    };
+  } finally {
+    sighting = false;
+    await sighted.catch(() => undefined);
+    if (held) await holder.unsafe("rollback").catch(() => undefined);
+  }
+}
+
+/**
+ * The control's writer of B4: an embedding commit of one row with no owner key try and no
+ * lock_timeout, as main's commit ran before MainWaitsFix2, which waits on a held default partition.
+ */
+const CONTROL_EMBEDDING_COMMIT = `
+	with v as (
+		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+	),
+	locked as (
+		select e.kind, e.id
+		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		for update of e skip locked
+	),
+	written as (
+		update embeddings e
+		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		from v join locked l on l.kind = v.kind and l.id = v.id
+		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		returning e.kind, e.id
+	)
+	select true, kind, id from written`;
+
+/** EmbeddedIssue is an embedded issue of a project: its key, and the content_hash it stands at. */
+interface EmbeddedIssue {
+  key: string;
+  content_hash: string;
+}
+
+/** embeddedIssue is the first issue of project whose vector stands at its text. */
+async function embeddedIssue(sql: SQL, project: string): Promise<EmbeddedIssue> {
+  const rows: EmbeddedIssue[] = await sql`
+    select e.id as key, e.content_hash from public.embeddings e
+    where e.project_key = ${project} and e.kind = 'issue' and e.embedding is not null
+      and e.embedded_hash = e.content_hash
+    order by e.id limit 1`;
+  const row = rows[0];
+  if (row === undefined) throw new Error(`project ${project} holds no embedded issue`);
+  return row;
+}
+
+/**
+ * controlCommit is B4's control: the case's own commit (CONTROL_EMBEDDING_COMMIT) of issue with
+ * its vector nudged, in a transaction of stage's, so its new version makes an insert into
+ * embeddings_cosine and, through its trigger, a new copy in the default partition.
+ */
+async function controlCommit(stage: SQL, issue: EmbeddedIssue): Promise<void> {
+  const rows: { vector: string; model: string }[] = await stage`
+    select embedding::text as vector, model from public.embeddings where kind = 'issue' and id = ${issue.key}`;
+  const row = rows[0];
+  if (row === undefined) throw new Error(`issue ${issue.key} has no embedding row`);
+  const values = row.vector
+    .replace(/^\[|\]$/g, "")
+    .split(",")
+    .map(Number);
+  values[0] = (values[0] ?? 0) + 0.001;
+  await stage.unsafe("begin");
+  try {
+    await stage.unsafe(CONTROL_EMBEDDING_COMMIT, [
+      pgTextArray(["issue"]),
+      pgTextArray([issue.key]),
+      pgTextArray([issue.content_hash]),
+      pgTextArray([`[${values.join(",")}]`]),
+      row.model,
+    ]);
+    await stage.unsafe("commit");
+  } catch (error) {
+    await stage.unsafe("rollback").catch(() => undefined);
+    throw error;
+  }
+}
+
+/** pgTextArray is values as a PostgreSQL text[] literal, each element quoted. */
+export function pgTextArray(values: string[]): string {
+  return `{${values.map((value) => `"${value.replace(/["\\]/g, (char) => `\\${char}`)}"`).join(",")}}`;
 }
 
 /** sampleWaits reads, every 100 ms until done, whether pid stands in a transaction and what it waits on. */
@@ -26882,178 +27740,59 @@ async function sampleWaits(watch: SQL, pid: number, done: () => boolean): Promis
   return sampling;
 }
 
-/** fillBatchSize is the fill's batch size its last began or halving line names, else the default. */
-export function fillBatchSize(log: string): number {
-  let size = MEANING_FILL_DEFAULT_BATCH;
-  for (const line of log.split("\n")) {
-    if (slogField(line, "msg") !== PENDING_FILL_BEGAN.message) continue;
-    const named = Number(slogField(line, PENDING_FILL_BEGAN.size));
-    if (Number.isInteger(named) && named > 0) size = named;
-  }
-  return size;
-}
-
 /**
- * fillCursorBefore puts the fill's cursor just before a source row and marks it not done, so its
- * next batch starts there.
+ * landedNow is whether issue's vector stands written at a newer text than issue's, with its copy
+ * in meaning_vectors equal to it.
  */
-async function fillCursorBefore(sql: SQL, kind: string, id: string): Promise<void> {
-  await sql`
-    update public.meaning_vectors_fill
-    set kind = ${kind}, done = false,
-        id = coalesce((select max(e.id) from public.embeddings e
-                       where e.kind = ${kind} and e.id < ${id}), '')
-    where singleton`;
-}
-
-/**
- * runFillBatch is one of the server's fill batches on the case's session (MEANING_FILL_BATCH), in a
- * transaction of its own as the server's implicit one, with its figures.
- */
-async function runFillBatch(sql: SQL, kind: string, size: number): Promise<FillBatch> {
-  let written: number | null = null;
-  const figures = await measuredTransaction(sql, MEANING_FILL_BATCH, async () => {
-    const rows: { written: number }[] = await sql.unsafe(MEANING_FILL_BATCH, [size]);
-    written = Number(rows[0]?.written ?? 0);
-    return written;
-  });
-  return {
-    ...figures,
-    kind,
-    size,
-    written,
-    refused: figures.error !== undefined && refusedBatch(figures.error),
-  };
-}
-
-/** batchOutcome is what a fill batch did: refused by its try, failed otherwise, or wrote. */
-function batchOutcome(batch: FillBatch): "refused" | "error" | "written" {
-  return batch.refused ? "refused" : batch.error !== undefined ? "error" : "written";
-}
-
-/**
- * fillTryDrive is one of the fill's try drives: holder takes take with args in a transaction of its
- * own; the case starts the server's batch while it holds, reading the batch's backend for a wait
- * every 100 ms; the holder lets go past 5 s whether or not the batch has answered, so a batch that
- * waits answers after the release in the same invocation; and the case runs the batch again.
- */
-async function fillTryDrive(
-  stage: SQL,
-  holder: SQL,
-  watch: SQL,
-  take: string,
-  args: string[],
-  size: number
-): Promise<TryDrive> {
-  const stagePid: { pid: number }[] = await stage`select pg_backend_pid() as pid`;
-  await holder.unsafe("begin");
-  let held = true;
-  try {
-    await holder.unsafe(take, args);
-    const heldAt = performance.now();
-    let answered = false;
-    let answerMs = 0;
-    const sampling = sampleWaits(watch, stagePid[0]?.pid ?? 0, () => answered);
-    const started = performance.now();
-    const batch = runFillBatch(stage, "", size).finally(() => {
-      answerMs = performance.now() - started;
-      answered = true;
-    });
-    batch.catch(() => undefined);
-    while (performance.now() - heldAt < MEANING_HOLD_MS) await Bun.sleep(50);
-    await holder.unsafe("rollback");
-    held = false;
-    const heldMs = performance.now() - heldAt;
-    const during = await batch;
-    const samples = await sampling;
-    const afterStarted = performance.now();
-    const after = await runFillBatch(stage, "", size);
-    return {
-      holder: `begin; ${take}`,
-      held_ms: heldMs,
-      waited: samples.samples.some((sample) => sample.waiting_on !== ""),
-      during: {
-        answer_ms: answerMs,
-        outcome: batchOutcome(during),
-        detail: during.error ?? `wrote ${during.written}`,
-      },
-      after: {
-        answer_ms: performance.now() - afterStarted,
-        outcome: batchOutcome(after),
-        detail: after.error ?? `wrote ${after.written}`,
-      },
-    };
-  } finally {
-    if (held) await holder.unsafe("rollback").catch(() => undefined);
-  }
-}
-
-/** The head's embedding commit (embedqueue.commitStatement), the statement B2 and B4 run for one row. */
-const HEAD_EMBEDDING_COMMIT = `
-	with v as (
-		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-	),
-	locked as (
-		select e.kind, e.id
-		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		for update of e skip locked
-	),
-	written as (
-		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from v join locked l on l.kind = v.kind and l.id = v.id
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		returning e.kind, e.id
-	)
-	select true, kind, id from written
-	union all
-	select false, v.kind, v.id from v
-	where (v.kind, v.id) not in (select kind, id from locked)
-	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`;
-
-/**
- * embeddingCommit is the head's commit of one embedded issue row of project with its vector nudged,
- * so its new version makes an insert into embeddings_cosine and, through its trigger, a new copy in
- * the project's partition (the default partition where the project has none), as a re-embedded
- * text does.
- */
-async function embeddingCommit(
-  stage: SQL,
-  project: string
-): Promise<{ run: () => Promise<number | null>; row: string }> {
-  const rows: { kind: string; id: string; content_hash: string; vector: string; model: string }[] =
-    await stage`
-      select e.kind, e.id, e.content_hash, e.embedding::text as vector, e.model
-      from public.embeddings e
-      where e.project_key = ${project} and e.kind = 'issue' and e.embedding is not null
+async function landedNow(watch: SQL, issue: EmbeddedIssue): Promise<boolean> {
+  const rows: { ok: boolean }[] = await watch`
+    select exists (select 1 from public.embeddings e
+      join public.meaning_vectors v on v.kind = e.kind and v.id = e.id
+      where e.kind = 'issue' and e.id = ${issue.key} and e.content_hash <> ${issue.content_hash}
         and e.embedded_hash = e.content_hash
-      order by e.id limit 1`;
-  const row = rows[0];
-  if (row === undefined) throw new Error(`project ${project} holds no embedded issue to commit`);
-  const values = row.vector
-    .replace(/^\[|\]$/g, "")
-    .split(",")
-    .map(Number);
-  values[0] = (values[0] ?? 0) + 0.001;
-  return {
-    row: `${row.kind} ${row.id}`,
-    run: async () => {
-      const answered: unknown[] = await stage.unsafe(HEAD_EMBEDDING_COMMIT, [
-        pgTextArray([row.kind]),
-        pgTextArray([row.id]),
-        pgTextArray([row.content_hash]),
-        pgTextArray([`[${values.join(",")}]`]),
-        row.model,
-      ]);
-      return answered.length;
-    },
-  };
+        and v.embedding = e.embedding::public.halfvec(1536)) as ok`;
+  return rows[0]?.ok === true;
 }
 
-/** pgTextArray is values as a PostgreSQL text[] literal, each element quoted. */
-export function pgTextArray(values: string[]): string {
-  return `{${values.map((value) => `"${value.replace(/["\\]/g, (char) => `\\${char}`)}"`).join(",")}}`;
+/** landedSince polls landedNow every 500 ms for at most seconds: when it first held, else null. */
+async function landedSince(
+  watch: SQL,
+  issue: EmbeddedIssue,
+  seconds: number
+): Promise<number | null> {
+  const by = performance.now() + seconds * 1000;
+  for (;;) {
+    if (await landedNow(watch, issue)) return nowMicros();
+    if (performance.now() >= by) return null;
+    await Bun.sleep(500);
+  }
+}
+
+/** commitsOf is each server embedding commit (SERVER_COMMIT_STATEMENT) of transactions begun from fromUs that carries issue. */
+function commitsOf(
+  transactions: ServerTransaction[],
+  issue: string,
+  fromUs: number
+): ServerTransaction[] {
+  return transactions.filter(
+    (tx) =>
+      tx.started_ms * 1000 >= fromUs &&
+      tx.statements.some(
+        (statement) =>
+          SERVER_COMMIT_STATEMENT.test(statement.text) && arrayParamHas(statement.params, issue)
+      )
+  );
+}
+
+/** commitWrote is whether a server embedding commit committed and its update wrote a row. */
+export function commitWrote(tx: ServerTransaction): boolean {
+  return (
+    tx.outcome === "committed" &&
+    tx.plans.some(
+      (plan) =>
+        !plan.nested && SERVER_COMMIT_STATEMENT.test(plan.query) && (plan.modified_rows ?? 0) > 0
+    )
+  );
 }
 
 /** partitionOf is a project's meaning vector partition's name (meaning_vectors_partition_name). */
@@ -27080,15 +27819,28 @@ function unrun(
   };
 }
 
+/** unprovenWith is one with problems added to its reasons, unproven where it did not fail. */
+function unprovenWith(one: SmallCase, problems: string[]): SmallCase {
+  return problems.length === 0
+    ? one
+    : {
+        ...one,
+        verdict: one.verdict === "fail" ? "fail" : "unproven",
+        reasons: [...one.reasons, ...problems],
+      };
+}
+
 /**
- * runMeaningCases is a diagnostic's cases of main's meaning vectors (round 12's B1 to B6 and the
- * fill's try drives), on the run's own copy after the window, under the post-window load, each
- * recording its rows, blocks read (shared and local) and time per block read, and its
- * transactions' lengths, backends, vxids and statements. While it runs batches and an attach of
- * its own it holds the fill's lease and the attach key, so no server's fill or attach runs beside
- * them; it gives both back for the repair (B6) and liveness (B5) cases, which the server's own
- * passes run, and pauses the fill again at its end. A build without meaning_vectors records every
- * case unproven. It writes meaning-cases.json (--out).
+ * runMeaningCases is a diagnostic's cases of main's meaning vectors on the run's own copy after the
+ * window, under the post-window load, each measured as the server ran it: every case's operation
+ * is the server's own (its fill, its embedding commit, its owner repair, its partition attach and
+ * its request writers), which the case stages, makes cold and lets run, and each transaction it
+ * judges is the database's own, read from a statement log (openCaseLog: every statement under
+ * WITNESS_LOG_PREFIX with its duration and plan) by its backend, session and virtual
+ * transaction: its start, its COMMIT or ROLLBACK, its rows and its blocks read. In order: the
+ * fill's three try drives, B1, B2, B6, B4, B3 and B5; the fill stays paused between the cases that
+ * resume it. A build without meaning_vectors records every case unproven. It writes
+ * meaning-cases.json (--out).
  */
 async function runMeaningCases(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
@@ -27110,6 +27862,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
   const admin = parseConninfo(secretFrom(flags, "--admin-env"));
   const fixture = readJSON<Fixture>(required(flags, "--fixture"));
   const serverLog = required(flags, "--server-log");
+  const serverLogs = serverLog.replace(/\/[^/]*$/, "");
   const floorMs = Number(required(flags, "--min-ms-per-block"));
   if (!Number.isFinite(floorMs) || floorMs <= 0)
     throw new InputError("--min-ms-per-block must be a positive number of milliseconds");
@@ -27121,12 +27874,14 @@ async function runMeaningCases(flags: Flags): Promise<number> {
   };
   const backupRef = required(flags, "--backup-ref");
   const out = required(flags, "--out");
-  const [stage, holder, watch, lease] = [1, 2, 3, 4].map(() => connect(admin)) as [
+  const fill = meaningFillBatch(process.env.DISPATCH_MEANING_FILL_BATCH);
+  const [stage, holder, watch, keyHolder] = [1, 2, 3, 4].map(() => connect(admin)) as [
     SQL,
     SQL,
     SQL,
     SQL,
   ];
+  const cleanups: SiteResources["cleanups"] = [];
   const cases: SmallCase[] = [];
   const spanStartUs = nowMicros();
   const invocation = (what: string, startedUs: number, detail = ""): SmallCase["invocation"] => ({
@@ -27136,14 +27891,52 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     status: null,
     detail,
   });
+  const pause = () =>
+    stage`update public.meaning_vectors_fill set paused = true where singleton`.catch(
+      () => undefined
+    );
+  // Every cleanup closes a statement log; the newest first, since each log puts back the settings
+  // it found, which an older log still open had set.
+  const closeLogs = async () => {
+    for (const cleanup of [...cleanups].reverse()) await cleanup();
+  };
+  // Every CREATE or DROP INDEX CONCURRENTLY of a meaning vector partition the server ran from B1
+  // on, listed apart as a concurrent index build (A2), never as a transaction a case counts.
+  const indexBuilds: {
+    case: string;
+    key: string;
+    statement: string;
+    started_ms: number;
+    ended_ms: number | null;
+  }[] = [];
+  const noteBuilds = (caseId: string, transactions: ServerTransaction[]) => {
+    for (const tx of transactions)
+      for (const statement of tx.statements)
+        if (CONCURRENT_INDEX_BUILD.test(statement.text) && /meaning_vectors/i.test(statement.text))
+          indexBuilds.push({
+            case: caseId,
+            key: tx.key,
+            statement: statement.text.slice(0, 300),
+            started_ms: statement.at_ms,
+            ended_ms: statement.ended_ms,
+          });
+  };
+  const graphIndexes = async (): Promise<string[]> => {
+    const rows: { name: string }[] = await watch`
+      select x.relname as name from pg_inherits h
+      join pg_index i on i.indrelid = h.inhrelid join pg_class x on x.oid = i.indexrelid
+      where h.inhparent = 'public.meaning_vectors'::regclass and x.relname like '%\\_hnsw'
+      order by 1`;
+    return rows.map((row) => row.name);
+  };
   try {
     const sessions = [
       await nameSession(stage, "stage", "short-transactions-meaning-stage"),
       await nameSession(holder, "holder", "short-transactions-meaning-holder"),
       await nameSession(watch, "watch", "short-transactions-meaning-watch"),
-      await nameSession(lease, "stage", "short-transactions-meaning-lease"),
+      await nameSession(keyHolder, "stage", "short-transactions-meaning-keys"),
     ];
-    for (const sql of [stage, holder, watch, lease])
+    for (const sql of [stage, holder, watch, keyHolder])
       await sql.unsafe(`set statement_timeout = '${MEANING_STATEMENT_LIMIT_S}s'`);
     const stands: { present: boolean }[] =
       await stage`select to_regclass('public.meaning_vectors') is not null as present`;
@@ -27163,151 +27956,186 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
       return 0;
     }
-    await lease`select pg_advisory_lock(${DUTY_LEASE_NAMESPACE}::int, hashtext(${MEANING_FILL_LEASE}))`;
-    await lease`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
-    await stage`update public.meaning_vectors_fill set paused = false, backup_ref = ${backupRef} where singleton`;
-    const size = fillBatchSize(readIfPresent(serverLog) ?? "");
+    await stage`update public.meaning_vectors_fill set paused = true, backup_ref = ${backupRef} where singleton`;
 
-    // B1: the fill batch cold, each kind from its start at the server's size, and smaller sizes
-    // cold where that size's max passes the bound.
-    const b1Started = nowMicros();
-    const b1By = performance.now() + MEANING_FILL_SPAN_S * 1000;
-    let b1Cut = false;
-    const colds: { applied: boolean; detail: string; record: unknown }[] = [];
-    const batches: FillBatch[] = [];
-    const runKind = async (kind: string, batchSize: number, count: number) => {
-      if (performance.now() >= b1By) {
-        b1Cut = true;
-        return;
-      }
-      await stage`update public.meaning_vectors_fill set kind = ${kind}, id = '', done = false where singleton`;
-      colds.push(await makeCold(stage, tools));
-      for (let index = 0; index < count; index++) {
-        if (performance.now() >= b1By) {
-          b1Cut = true;
-          return;
-        }
-        batches.push(await runFillBatch(stage, kind, batchSize));
-        const at: { kind: string; done: boolean }[] =
-          await stage`select kind, done from public.meaning_vectors_fill where singleton`;
-        if (at[0]?.done === true || at[0]?.kind !== kind) break;
-      }
-    };
-    try {
-      for (const kind of MEANING_KINDS) await runKind(kind, size, MEANING_BATCHES_PER_KIND);
-      const worst = batches
-        .filter((batch) => batch.error === undefined)
-        .reduce<FillBatch | null>(
-          (slowest, batch) =>
-            slowest === null || batch.length_ms > slowest.length_ms ? batch : slowest,
-          null
-        );
-      if (worst !== null && worst.length_ms >= MEANING_COLD_BOUND_MS) {
-        for (const smaller of MEANING_SMALLER_SIZES.filter((one) => one < size)) {
-          const from = batches.length;
-          await runKind(worst.kind, smaller, MEANING_SMALLER_BATCHES);
-          const tried = batches.slice(from).filter((batch) => batch.error === undefined);
-          if (
-            tried.length > 0 &&
-            Math.max(...tried.map((batch) => batch.length_ms)) < MEANING_COLD_BOUND_MS
-          )
-            break;
-        }
-      }
-      const judged = withCold(
-        fillBatchCase(
-          batches,
-          size,
-          floorMs,
-          invocation(`${batches.length} fill batches`, b1Started, `the server's batch size ${size}`)
-        ),
-        colds
-      );
-      cases.push(
-        b1Cut
-          ? {
-              ...judged,
-              verdict: judged.verdict === "fail" ? "fail" : "unproven",
-              reasons: [
-                ...judged.reasons,
-                `B1's span of ${MEANING_FILL_SPAN_S} s ended before its batches did`,
-              ],
-            }
-          : judged
-      );
-    } catch (error) {
-      cases.push(
-        unrun("meaning-fill-batch", "the fill resumed", invocation("batches", b1Started), error)
-      );
-    }
-
-    // The fill's try drives: its batch key, its singleton row and its insert, each held past 5 s.
-    // B1 may have run the fill to its end, so each drive puts the cursor before a source row of
-    // its own; the insert try first removes that row's copy, as a row the fill has not reached yet.
-    const nextRow = async (uncopied: boolean) => {
+    // The fill's try drives come before B1, which can run the fill to its end and so end the
+    // server's fill loop for good: its batch key, its singleton row and its insert, each held past
+    // 5 s while the server's own fill resumes at a source row whose batch's copies the case removed.
+    const firstRow = async () => {
       const rows: { kind: string; id: string }[] = await stage`
         select e.kind, e.id from public.embeddings e
-        where e.kind in ('ask_part', 'comment_block', 'document_block', 'issue', 'message_block')
+        where e.kind = any(${pgTextArray([...MEANING_KINDS])}::text[])
           and e.embedding is not null and e.model is not null
         order by e.kind, e.id limit 1`;
       const row = rows[0];
       if (row === undefined) throw new Error("the copy holds no source row with a vector");
-      if (uncopied)
-        await stage`delete from public.meaning_vectors where kind = ${row.kind} and id = ${row.id}`;
-      await fillCursorBefore(stage, row.kind, row.id);
+      await fillCursorBefore(stage, row.kind, row.id, fill.size);
       return row;
     };
-    const drives: [string, string, () => Promise<{ take: string; args: string[] }>][] = [
+    const drives: [
+      string,
+      string,
+      (row: { kind: string; id: string }) => { take: string; args: string[] },
+    ][] = [
       [
         "meaning-fill-key-try",
         "the holder holds the owner key of the batch's first source row exclusively, as a writer holds it",
-        async () => {
-          const row = await nextRow(false);
-          return {
-            take: MEANING_HOLDS["meaning-owner"],
-            args: [`${row.kind}/${row.id.split("#")[0]}`],
-          };
-        },
+        (row) => ({
+          take: MEANING_HOLDS["meaning-owner"],
+          args: [`${row.kind}/${row.id.split("#")[0]}`],
+        }),
       ],
       [
         "meaning-fill-row-try",
         "the holder holds the fill's singleton row for update, as an operator's update holds it",
-        async () => {
-          await nextRow(false);
-          return { take: MEANING_HOLDS["meaning-fill-row"], args: [] };
-        },
+        () => ({ take: MEANING_HOLDS["meaning-fill-row"], args: [] }),
       ],
       [
         "meaning-fill-insert-try",
         "the holder holds an uncommitted copy of the batch's first source row, as an owner repair's copy holds it",
-        async () => {
-          const row = await nextRow(true);
-          return { take: MEANING_HOLDS["meaning-vector-row"], args: [row.kind, row.id] };
-        },
+        (row) => ({ take: MEANING_HOLDS["meaning-vector-row"], args: [row.kind, row.id] }),
       ],
     ];
-    for (const [id, what, prepare] of drives) {
+    for (const [id, what, hold] of drives) {
       const started = nowMicros();
       try {
-        const { take, args } = await prepare();
-        const drive = await fillTryDrive(stage, holder, watch, take, args, size);
+        const row = await firstRow();
+        const { take, args } = hold(row);
+        const log = await openCaseLog(stage, cleanups);
+        const drive = await fillTryDrive(
+          { stage, holder, watch },
+          log,
+          serverLogs,
+          take,
+          args,
+          row
+        );
         const judged = tryDriveCase(
           id,
           what,
           drive,
-          invocation(`the server's fill batch of ${size}`, started)
+          invocation(`the server's fill batch at ${row.kind} ${row.id}`, started)
         );
         cases.push({
           ...judged,
           witness: { ...drive, baseline_test: MAIN_WAITS_BASELINES[id] ?? null },
         });
       } catch (error) {
+        await closeLogs();
+        await pause();
         cases.push(unrun(id, what, invocation("the drive", started), error));
       }
     }
 
-    // B2: the one-row commit with both HNSW inserts, cold, in the fixture's project, whose
-    // partition then holds all its vectors and its graph.
+    // B1: the server's fill on each kind in turn from its start, the copies of its first batches
+    // removed and the cache made cold before the case resumes it, paused again once the case has
+    // seen its cursor advance MEANING_BATCHES_PER_KIND times, the kind end, or the kind's span pass.
+    const b1Started = nowMicros();
+    const b1By = performance.now() + MEANING_FILL_SPAN_S * 1000;
+    let b1Cut = false;
+    const kinds: FillKind[] = [];
+    const batches: FillBatch[] = [];
+    const b1Colds: unknown[] = [];
+    const uncopied = MEANING_UNCOPIED_BATCHES * fill.size;
+    const graphsAtB1 = await graphIndexes();
+    try {
+      for (const kind of MEANING_KINDS) {
+        if (performance.now() >= b1By) {
+          b1Cut = true;
+          break;
+        }
+        const sources: { n: number }[] = await stage`
+          select count(*)::float8 as n from (
+            select 1 from public.embeddings
+            where kind = ${kind} and embedding is not null and model is not null
+            limit ${uncopied}) s`;
+        await stage`
+          delete from public.meaning_vectors v using (
+            select e.kind, e.id from public.embeddings e
+            where e.kind = ${kind} order by e.id limit ${uncopied}
+          ) s where v.kind = s.kind and v.id = s.id`;
+        const cold = await makeCold(
+          stage,
+          tools,
+          ["public.meaning_vectors"],
+          ["public.embeddings", "public.embeddings_pkey"]
+        );
+        b1Colds.push(cold.record);
+        const log = await openCaseLog(stage, cleanups);
+        const resumedUs = nowMicros();
+        await stage`
+          update public.meaning_vectors_fill set kind = ${kind}, id = '', done = false, paused = false
+          where singleton`;
+        let advances = 0;
+        let ended = false;
+        let last = "";
+        const kindBy = performance.now() + MEANING_KIND_SPAN_S * 1000;
+        for (;;) {
+          const at: { kind: string; id: string; done: boolean }[] =
+            await watch`select kind, id, done from public.meaning_vectors_fill where singleton`;
+          const cursor = at[0];
+          if (cursor === undefined) throw new Error("the fill has no progress row");
+          if (cursor.done || cursor.kind !== kind) {
+            ended = true;
+            break;
+          }
+          if (cursor.id !== "" && cursor.id !== last) {
+            advances++;
+            last = cursor.id;
+          }
+          if (advances >= MEANING_BATCHES_PER_KIND || performance.now() >= kindBy) break;
+          if (performance.now() >= b1By) {
+            b1Cut = true;
+            break;
+          }
+          await Bun.sleep(100);
+        }
+        await pause();
+        const pausedUs = nowMicros();
+        const own = (transactions: ServerTransaction[]) =>
+          transactions.flatMap((tx) => {
+            const batch = fillBatchOf(tx, kind);
+            return batch !== null &&
+              batch.started_ms * 1000 >= resumedUs &&
+              batch.started_ms * 1000 <= pausedUs
+              ? [{ tx, batch }]
+              : [];
+          });
+        const transactions = await readCaseLog(log, (all) =>
+          allEnded(own(all).map((one) => one.tx))
+        );
+        noteBuilds("meaning-fill-batch", transactions);
+        batches.push(...own(transactions).map((one) => one.batch));
+        kinds.push({
+          kind,
+          sources: sources[0]?.n ?? 0,
+          advances,
+          ended,
+          cold: { applied: cold.applied, detail: cold.detail },
+        });
+        if (b1Cut) break;
+      }
+      const judged = fillBatchCase(
+        batches,
+        kinds,
+        fill,
+        floorMs,
+        invocation(`the server's fill on ${kinds.length} kinds`, b1Started),
+        b1Cut
+      );
+      cases.push({ ...judged, witness: { ...(judged.witness as object), cold_resets: b1Colds } });
+    } catch (error) {
+      await closeLogs();
+      await pause();
+      cases.push(
+        unrun("meaning-fill-batch", "the fill resumed", invocation("the fill", b1Started), error)
+      );
+    }
+
+    // B2: the server's own embedding commit of one issue of the fixture's project, cold, the
+    // project's partition holding all its vectors and its graph: the issue's title PATCH owes its
+    // vector again, the server's queue embeds it, and its commit writes the vector, both HNSW
+    // inserts and, through its trigger, the issue's copy.
     const project = fixture.project;
     const part = await partitionOf(stage, project);
     const b2Started = nowMicros();
@@ -27331,254 +28159,93 @@ async function runMeaningCases(flags: Flags): Promise<number> {
          using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 48, ef_construction = 400)`
       );
       await stage.unsafe(`set statement_timeout = '${MEANING_STATEMENT_LIMIT_S}s'`);
-      const commit = await embeddingCommit(stage, project);
-      const indexReads = async () => {
-        await stage`select pg_stat_force_next_flush()`;
-        const rows: { name: string; read: number }[] = await stage`
-          select indexrelname as name, idx_blks_read::float8 as read from pg_statio_user_indexes
-          where indexrelname in ('embeddings_cosine', ${`${part}_hnsw`})`;
-        return Object.fromEntries(rows.map((row) => [row.name, row.read]));
+      const graphs: { valid: boolean }[] = await stage`
+        select coalesce((select i.indisvalid from pg_index i
+                         where i.indexrelid = to_regclass(${`public."${part}_hnsw"`})), false) as valid`;
+      const graph = {
+        index: `${part}_hnsw`,
+        valid: graphs[0]?.valid === true,
+        built_by:
+          "the case's own CREATE INDEX CONCURRENTLY before its cold reset, since the server builds a partition's graph only once the fill is done and unpaused",
       };
-      const cold = await makeCold(stage, tools);
-      const before = await indexReads();
-      const figures = await measuredTransaction(stage, HEAD_EMBEDDING_COMMIT, commit.run);
-      const after = await indexReads();
+      const issue = await embeddedIssue(stage, project);
+      const cold = await makeCold(stage, tools, [`public."${part}"`, "public.embeddings"], []);
+      const log = await openCaseLog(stage, cleanups);
+      const patchedUs = nowMicros();
+      const patch = await call(
+        url,
+        "PATCH",
+        `/api/v1/issues/${encodeURIComponent(issue.key)}`,
+        bearer,
+        { title: `Short transactions commit graphs ${patchedUs}`, actor: actor(LOCK_WAIT_SESSION) }
+      );
+      if (patch.status < 200 || patch.status >= 300)
+        throw new Error(`the issue's PATCH answered ${patch.status}: ${patch.text.slice(0, 200)}`);
+      const landedUs = await landedSince(watch, issue, MEANING_WRITE_AFTER_S);
+      const transactions = await readCaseLog(log, (all) =>
+        allEnded(commitsOf(all, issue.key, patchedUs))
+      );
+      noteBuilds("meaning-commit-graphs", transactions);
+      const commits = commitsOf(transactions, issue.key, patchedUs);
+      const wrote = commits.filter(commitWrote);
+      const judged = meaningBoundedCase(
+        "meaning-commit-graphs",
+        `the diagnostic's own copy after the window; project ${project}'s partition ${part} holding its vectors and its graph, the cache cold, under the post-window load`,
+        wrote.map((tx) =>
+          txFigures(tx, "the server's embedding commit (embedqueue.commitStatement)")
+        ),
+        MEANING_COLD_BOUND_MS,
+        floorMs,
+        invocation(`the server's embedding commit of issue ${issue.key}`, b2Started),
+        {
+          issue: issue.key,
+          patch_status: patch.status,
+          landed_us: landedUs,
+          commits: commits.map((tx) => ({
+            key: tx.key,
+            outcome: tx.outcome,
+            wrote: commitWrote(tx),
+            length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+          })),
+          graph,
+          cold: cold.record,
+        },
+        ": the architect must hear of it"
+      );
       cases.push(
-        withCold(
-          meaningBoundedCase(
-            "meaning-commit-graphs",
-            `the diagnostic's own copy after the window; project ${project}'s partition ${part} holding its vectors and its graph, the cache cold, under the post-window load`,
-            [figures],
-            MEANING_COLD_BOUND_MS,
-            floorMs,
-            invocation(`the head's embedding commit of ${commit.row}`, b2Started),
-            {
-              row: commit.row,
-              index_blocks_read: Object.fromEntries(
-                Object.entries(after).map(([name, read]) => [name, read - (before[name] ?? 0)])
-              ),
-              index_blocks_read_note:
-                "pg_statio_user_indexes counts every session's reads, so the post-window load's reads of either index between the two reads are in these figures too",
-            },
-            ": the architect must hear of it"
-          ),
-          [cold]
-        )
+        unprovenWith(judged, [
+          ...(graph.valid
+            ? []
+            : [
+                `the project's partition ${part} has no valid graph (${graph.index}), so the commit made no second HNSW insert`,
+              ]),
+          ...(landedUs === null
+            ? [
+                `the issue's new vector and its copy were not read written within ${MEANING_WRITE_AFTER_S} s of its PATCH`,
+              ]
+            : []),
+          ...(wrote.length === 0
+            ? [
+                `no commit of the server's queue that the statement log holds wrote the issue (${commits.length} carried it)`,
+              ]
+            : []),
+        ])
       );
     } catch (error) {
+      await closeLogs();
       cases.push(
         unrun(
           "meaning-commit-graphs",
           `project ${project}'s partition ${part}`,
-          invocation("the head's embedding commit", b2Started),
+          invocation("the server's embedding commit", b2Started),
           error
         )
       );
     }
 
-    // B4 and B3 share a staging: the project's partition detached and dropped, its rows in the
-    // default partition, so it has none, as a new project's rows stand before the next pass.
-    const b4Started = nowMicros();
-    let staged = 0;
-    try {
-      await stage.unsafe("begin");
-      await stage.unsafe(`alter table public.meaning_vectors detach partition public."${part}"`);
-      const copied: unknown[] = await stage.unsafe(
-        `insert into public.meaning_vectors_default (project_key, kind, id, owner_id, author_kind, model, embedding)
-         select project_key, kind, id, owner_id, author_kind, model, embedding from public."${part}" returning 1`
-      );
-      staged = copied.length;
-      await stage.unsafe(`drop table public."${part}"`);
-      await stage.unsafe("commit");
-      // B4's control: main's embedding commit, run by the case under a holder past 5 s.
-      const stagePid: { pid: number }[] = await stage`select pg_backend_pid() as pid`;
-      const underHolder = async (work: () => Promise<unknown>) => {
-        await holder.unsafe("begin");
-        await holder.unsafe(MEANING_HOLDS["meaning-default"]);
-        const heldAt = performance.now();
-        let finished = false;
-        const sampling = sampleWaits(watch, stagePid[0]?.pid ?? 0, () => finished);
-        const working = work();
-        while (performance.now() - heldAt < MEANING_HOLD_MS) await Bun.sleep(50);
-        await holder.unsafe("rollback");
-        await working.catch(() => undefined);
-        finished = true;
-        return sampling;
-      };
-      const commit = await embeddingCommit(stage, project);
-      const control = await underHolder(() =>
-        measuredTransaction(stage, HEAD_EMBEDDING_COMMIT, commit.run)
-      );
-      // B4's drive: the server's own writers under the same hold. The issue's title PATCH owes
-      // its vector again, so the server's queue re-embeds it and its commit's trigger writes the
-      // issue's copy, which the project's missing partition routes to the default partition.
-      const issueKey = commit.row.slice("issue ".length);
-      const before: { content_hash: string }[] =
-        await stage`select content_hash from public.embeddings where kind = 'issue' and id = ${issueKey}`;
-      const recipePids: { pid: number }[] = await watch`
-        select pid from pg_stat_activity where application_name like 'short-transactions-meaning-%'`;
-      const exclude = pgTextArray(recipePids.map((row) => String(row.pid)));
-      const refusalsOf = logRefusals(serverLog.replace(/\/[^/]*$/, ""));
-      const landed = async () => {
-        const rows: { ok: boolean }[] = await watch`
-          select exists (select 1 from public.embeddings e
-            join public.meaning_vectors v on v.kind = e.kind and v.id = e.id
-            where e.kind = 'issue' and e.id = ${issueKey} and e.content_hash <> ${before[0]?.content_hash ?? ""}
-              and e.embedded_hash = e.content_hash
-              and v.embedding = e.embedding::public.halfvec(1536)) as ok`;
-        return rows[0]?.ok === true;
-      };
-      await holder.unsafe("begin");
-      await holder.unsafe(MEANING_HOLDS["meaning-default"]);
-      const heldFromUs = nowMicros();
-      const heldAt = performance.now();
-      const patching = call(
-        url,
-        "PATCH",
-        `/api/v1/issues/${encodeURIComponent(issueKey)}`,
-        bearer,
-        {
-          title: `Short transactions attach drive ${heldFromUs}`,
-          actor: actor(LOCK_WAIT_SESSION),
-        }
-      ).then((answer) => ({ status: answer.status, end_us: nowMicros() }));
-      patching.catch(() => undefined);
-      const waits = new Map<number, { first_us: number; last_us: number; query: string }>();
-      const refusals: TryRefusal[] = [];
-      let reachedUs: number | null = null;
-      let landedUs: number | null = null;
-      for (let round = 0; ; round++) {
-        const rows: { pid: number; query: string; at_us: number }[] = await watch`
-          select a.pid, left(a.query, 300) as query,
-                 (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us
-          from pg_stat_activity a join pg_locks l on l.pid = a.pid
-          where not l.granted and l.locktype = 'relation'
-            and l.relation = 'public.meaning_vectors_default'::regclass
-            and a.xact_start is not null and a.pid <> all(${exclude}::int[])`;
-        for (const row of rows) {
-          // A refused writer's no-op probe waits outside its transaction, as the head allows.
-          if (MEANING_DEFAULT_PROBE.test(row.query)) continue;
-          const known = waits.get(row.pid);
-          if (known === undefined)
-            waits.set(row.pid, { first_us: row.at_us, last_us: row.at_us, query: row.query });
-          else known.last_us = row.at_us;
-        }
-        refusals.push(
-          ...refusalsOf().filter(
-            (one) =>
-              one.at_us >= heldFromUs &&
-              (one.owner === `issue/${issueKey}` || one.owner === issueKey || one.owner === project)
-          )
-        );
-        if (round % 10 === 0 && landedUs === null && (await landed())) landedUs = nowMicros();
-        if (reachedUs === null && (waits.size > 0 || refusals.length > 0)) reachedUs = nowMicros();
-        const now = performance.now();
-        const holdUntil =
-          reachedUs === null
-            ? heldAt + MEANING_ATTACH_REACH_S * 1000
-            : Math.max(heldAt, heldAt + (reachedUs - heldFromUs) / 1000) + MEANING_HOLD_MS;
-        if (now >= holdUntil) break;
-        await Bun.sleep(100);
-      }
-      await holder.unsafe("rollback");
-      const heldToUs = nowMicros();
-      const landBy = performance.now() + MEANING_WRITE_AFTER_S * 1000;
-      while (landedUs === null && performance.now() < landBy) {
-        if (await landed()) landedUs = nowMicros();
-        else await Bun.sleep(500);
-      }
-      const patch = await patching.catch(() => ({ status: 0, end_us: nowMicros() }));
-      const drive: AttachDrive = {
-        held_us: { from: heldFromUs, to: heldToUs },
-        reached_us: reachedUs,
-        waits: [...waits.entries()].map(([pid, wait]) => ({
-          pid,
-          wait_ms: (wait.last_us - wait.first_us) / 1000 + 100,
-          query: wait.query,
-        })),
-        refusals,
-        patch,
-        landed_us: landedUs,
-      };
-      cases.push(
-        attachWaitCase(
-          drive,
-          control,
-          invocation(`the server's writers of ${commit.row} and its project ${project}`, b4Started)
-        )
-      );
-    } catch (error) {
-      await stage.unsafe("rollback").catch(() => undefined);
-      cases.push(
-        unrun(
-          "meaning-attach-wait",
-          `project ${project}'s partition detached`,
-          invocation("the drive", b4Started),
-          error
-        )
-      );
-    }
-
-    // B3: the head's attach with the project's rows to move, cold, on the session that holds the
-    // attach key, so its own try of the key is granted.
-    const b3Started = nowMicros();
-    try {
-      const cold = await makeCold(lease, tools);
-      const literal = `'${project.replaceAll("'", "''")}'`;
-      const statements = [
-        "set local lock_timeout = '1ms'",
-        `select pg_try_advisory_xact_lock(${MEANING_ATTACH_KEY}::bigint)`,
-        "lock table only public.meaning_vectors in share update exclusive mode nowait",
-        "lock table only public.meaning_vectors_default in access exclusive mode nowait",
-        `create table public."${part}" (like public.meaning_vectors including all)`,
-        `alter table public."${part}" add constraint "${part}_project_check" check (project_key = ${literal})`,
-        `with moved as (delete from public.meaning_vectors_default where project_key = ${literal}
-           returning project_key, kind, id, owner_id, author_kind, model, embedding),
-         copied as (insert into public."${part}" (project_key, kind, id, owner_id, author_kind, model, embedding)
-           select project_key, kind, id, owner_id, author_kind, model, embedding from moved returning kind, id)
-         insert into public.meaning_vectors_owner_repairs (kind, owner_id)
-         select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`,
-        `alter table public.meaning_vectors attach partition public."${part}" for values in (${literal})`,
-      ];
-      const figures = await measuredTransaction(lease, statements.join("; "), async () => {
-        for (const statement of statements) await lease.unsafe(statement);
-        return staged;
-      });
-      cases.push(
-        withCold(
-          meaningBoundedCase(
-            "meaning-attach-move",
-            `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
-            [figures],
-            MEANING_ATTACH_BOUND_MS,
-            floorMs,
-            invocation(`the head's attach of ${project}'s partition`, b3Started),
-            {
-              rows_moved: staged,
-              within_failover_window:
-                figures.error === undefined && figures.length_ms < MEANING_COLD_BOUND_MS,
-            }
-          ),
-          [cold]
-        )
-      );
-    } catch (error) {
-      cases.push(
-        unrun(
-          "meaning-attach-move",
-          `project ${project} with no partition`,
-          invocation("the attach", b3Started),
-          error
-        )
-      );
-    }
-
-    // The server's own passes run the rest: the lease and the attach key go back.
-    await lease`select pg_advisory_unlock_all()`;
-
-    // B6: the owner repair cold, of the largest owner by window count, run by the server's
-    // maintenance pass; each of its transactions read from pg_stat_activity every 100 ms, its
-    // blocks from its backend's own reads.
+    // B6: the server's own owner repair, cold, of the owner with the most windows, queued by the
+    // case and run by the server's maintenance pass, each batch's transaction measured through its
+    // COMMIT and the count tied to the server's committed-batch lines.
     const b6Started = nowMicros();
     try {
       const largest: { kind: string; owner: string; windows: number }[] = await stage`
@@ -27589,95 +28256,70 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         group by 1, 2 order by 3 desc limit 1`;
       const owner = largest[0];
       if (owner === undefined) throw new Error("no owner holds a window with a vector");
-      const cold = await makeCold(stage, tools);
+      const ownerPart: { part: string }[] = await stage`
+        select public.meaning_vectors_partition_name(o.project_key) as part
+        from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
+        where e.kind = ${owner.kind} and split_part(e.id, '#', 1) = ${owner.owner} limit 1`;
+      const cold = await makeCold(
+        stage,
+        tools,
+        [`public."${ownerPart[0]?.part ?? ""}"`, "public.meaning_vectors_owner_repairs"],
+        ["public.embeddings", "public.embeddings_pkey"]
+      );
+      const log = await openCaseLog(stage, cleanups);
+      const queuedUs = nowMicros();
       await stage`insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (${owner.kind}, ${owner.owner})`;
-      const seen = new Map<
-        string,
-        { figures: MeaningFigures; first_us: number; blocks_at_first: number; ms_at_first: number }
-      >();
       const by = performance.now() + MEANING_REPAIR_SPAN_S * 1000;
-      let repaired = false;
-      for (;;) {
-        const rows: {
-          pid: number;
-          vxid: string;
-          query: string;
-          xact_us: number;
-          at_us: number;
-          bytes: number;
-          ms: number;
-        }[] = await watch`
-          select a.pid, coalesce(l.virtualxid, '') as vxid, left(a.query, 300) as query,
-                 (extract(epoch from a.xact_start) * 1000000)::float8 as xact_us,
-                 (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us,
-                 (select coalesce(sum(io.read_bytes), 0) from pg_stat_get_backend_io(a.pid) io
-                  where io.object in ('relation', 'temp relation'))::float8 as bytes,
-                 (select coalesce(sum(io.read_time), 0) from pg_stat_get_backend_io(a.pid) io
-                  where io.object in ('relation', 'temp relation'))::float8 as ms
-          from pg_stat_activity a
-          left join pg_locks l on l.pid = a.pid and l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock'
-          where a.datname = current_database() and a.xact_start is not null
-            and (a.query ~* ${REPAIR_STATEMENT} or exists (
-              select 1 from pg_locks k where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-                and ((k.classid::int8 << 32) | k.objid::int8) =
-                    hashtextextended('meaning_vectors:' || ${owner.kind} || '/' || ${owner.owner}, 0)))`;
-        for (const row of rows) {
-          const key = `${row.pid}:${row.vxid}`;
-          const known = seen.get(key);
-          if (known === undefined)
-            seen.set(key, {
-              figures: {
-                statement: row.query,
-                backend_pid: row.pid,
-                vxid: row.vxid || null,
-                rows: null,
-                blocks_read: 0,
-                read_ms: 0,
-                ms_per_block_read: null,
-                length_ms: (row.at_us - row.xact_us) / 1000,
-              },
-              first_us: row.xact_us,
-              blocks_at_first: row.bytes / 8192,
-              ms_at_first: row.ms,
-            });
-          else {
-            known.figures.length_ms = (row.at_us - known.first_us) / 1000;
-            known.figures.blocks_read = row.bytes / 8192 - known.blocks_at_first;
-            known.figures.read_ms = row.ms - known.ms_at_first;
-            known.figures.ms_per_block_read = msPerBlock(
-              known.figures.blocks_read,
-              known.figures.read_ms
-            );
-          }
-        }
+      let repairedUs: number | null = null;
+      while (repairedUs === null && performance.now() < by) {
         const queued: { queued: boolean }[] = await watch`
           select exists (select 1 from public.meaning_vectors_owner_repairs
                          where kind = ${owner.kind} and owner_id = ${owner.owner}) as queued`;
-        repaired = queued[0]?.queued === false;
-        if (repaired || performance.now() >= by) break;
-        await Bun.sleep(100);
+        if (queued[0]?.queued === false) repairedUs = nowMicros();
+        else await Bun.sleep(1000);
       }
+      const repairStatement = new RegExp(REPAIR_STATEMENT, "i");
+      const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
+      const ownBatches = (transactions: ServerTransaction[]) =>
+        transactions.filter(
+          (tx) =>
+            tx.started_ms * 1000 >= queuedUs &&
+            tx.statements.some(
+              (statement) =>
+                repairStatement.test(statement.text) &&
+                (statement.params ?? "").includes(`$1 = ${quoted(owner.kind)}`) &&
+                (statement.params ?? "").includes(`$2 = ${quoted(owner.owner)}`)
+            )
+        );
+      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)));
+      noteBuilds("meaning-repair-cold", transactions);
+      const repairs = ownBatches(transactions);
+      const lines = (readIfPresent(serverLog) ?? "")
+        .split("\n")
+        .filter(
+          (line) =>
+            slogField(line, "msg") === REPAIR_BATCH_LINE.message &&
+            slogField(line, REPAIR_BATCH_LINE.owner) === `${owner.kind}/${owner.owner}` &&
+            rfc3339Micros(slogField(line, "time") ?? "") >= queuedUs
+        );
+      const committed = repairs.filter((tx) => tx.outcome === "committed");
       // A copy's owner_id is the item's id (meaning_vectors_owner), not the windows' owner key a
       // comment, message or ask window names (comment/<id>), so the copies are counted by key.
       const copies: { copies: number }[] = await stage`
         select count(*)::int as copies from public.meaning_vectors
         where kind = ${owner.kind} and split_part(id, '#', 1) = ${owner.owner}`;
-      const batchLines = (readIfPresent(serverLog) ?? "")
-        .split("\n")
-        .filter(
-          (line) =>
-            slogField(line, "msg") === PENDING_REPAIR_BATCH.message &&
-            rfc3339Micros(slogField(line, "time") ?? "") >= b6Started
-        )
-        .map((line) => ({
-          batch: slogField(line, PENDING_REPAIR_BATCH.size),
-          copies: slogField(line, PENDING_REPAIR_BATCH.copies),
-          line,
-        }));
       const judged = meaningBoundedCase(
         "meaning-repair-cold",
         `the diagnostic's own copy after the window; the repair of ${owner.kind}/${owner.owner}, the owner with the most windows (${owner.windows}), queued with the cache cold and run by the server's maintenance pass under the post-window load`,
-        [...seen.values()].map((one) => one.figures),
+        // A batch refused at its 1 ms lock_timeout is left for the repair's next pass.
+        repairs
+          .filter((tx) => !tx.errors.some((error) => REFUSAL_ERROR.test(error.text)))
+          .map((tx) =>
+            txFigures(
+              tx,
+              "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)"
+            )
+          ),
         MEANING_COLD_BOUND_MS,
         floorMs,
         invocation(`the server's repair of ${owner.kind}/${owner.owner}`, b6Started),
@@ -27685,37 +28327,27 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           owner: `${owner.kind}/${owner.owner}`,
           windows: owner.windows,
           copies_written: copies[0]?.copies ?? 0,
-          repaired,
-          batch_lines: batchLines,
-          reads_note:
-            "each transaction's blocks are its backend's reads between the first and the last 100 ms read that saw it, as far as its statistics had reached the shared ones",
+          repaired_us: repairedUs,
+          batch_lines: lines.length,
+          cold: cold.record,
         }
       );
-      const problems = [
-        ...(repaired
-          ? []
-          : [
-              `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
-            ]),
-        ...(repaired && seen.size === 0
-          ? [
-              `the owner was repaired in ${batchLines.length} committed batches, each under the server's 2.5 s transaction_timeout, but no 100 ms read saw a transaction of one, so none was measured cold`,
-            ]
-          : []),
-      ];
       cases.push(
-        withCold(
-          problems.length === 0
-            ? judged
-            : {
-                ...judged,
-                verdict: judged.verdict === "fail" ? "fail" : "unproven",
-                reasons: [...judged.reasons, ...problems],
-              },
-          [cold]
-        )
+        unprovenWith(judged, [
+          ...(repairedUs === null
+            ? [
+                `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
+              ]
+            : []),
+          ...(committed.length !== lines.length
+            ? [
+                `the statement log holds ${committed.length} committed batches of the repair and the server logged ${lines.length} committed-batch lines, so the measured batches are not the repair's whole`,
+              ]
+            : []),
+        ])
       );
     } catch (error) {
+      await closeLogs();
       cases.push(
         unrun(
           "meaning-repair-cold",
@@ -27726,51 +28358,276 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     }
 
-    // B5: the liveness of every turned try under the load, the fill run by the server, and a
-    // project made under load whose items are written throughout.
+    // B4 and B3 share a staging: the attach key held, the project's partition detached and
+    // dropped and its rows put in the default partition, so it has none, as a new project's rows
+    // stand before the server's next attach pass.
+    const b4Started = nowMicros();
+    let staged = 0;
+    let detached = false;
+    try {
+      await keyHolder`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
+      await stage.unsafe("begin");
+      await stage.unsafe(`alter table public.meaning_vectors detach partition public."${part}"`);
+      const copied: unknown[] = await stage.unsafe(
+        `insert into public.meaning_vectors_default (project_key, kind, id, owner_id, author_kind, model, embedding)
+         select project_key, kind, id, owner_id, author_kind, model, embedding from public."${part}" returning 1`
+      );
+      staged = copied.length;
+      await stage.unsafe(`drop table public."${part}"`);
+      await stage.unsafe("commit");
+      detached = true;
+      // B4's control: the case's own commit with no try, run under a holder past 5 s.
+      const stagePid: { pid: number }[] = await stage`select pg_backend_pid() as pid`;
+      await holder.unsafe("begin");
+      await holder.unsafe(MEANING_HOLDS["meaning-default"]);
+      const controlAt = performance.now();
+      let controlDone = false;
+      const controlSampling = sampleWaits(watch, stagePid[0]?.pid ?? 0, () => controlDone);
+      const controlling = controlCommit(stage, await embeddedIssue(stage, project));
+      controlling.catch(() => undefined);
+      while (performance.now() - controlAt < MEANING_HOLD_MS) await Bun.sleep(50);
+      await holder.unsafe("rollback");
+      await controlling.catch(() => undefined);
+      controlDone = true;
+      const control = await controlSampling;
+      // B4's drive: the server's own writers under the same hold. The issue's title PATCH owes
+      // its vector again, so the server's queue re-embeds it and its commit's trigger writes the
+      // issue's copy, which the project's missing partition routes to the default partition.
+      const issue = await embeddedIssue(stage, project);
+      const refusalsOf = logRefusals(serverLogs);
+      const log = await openCaseLog(stage, cleanups);
+      await holder.unsafe("begin");
+      await holder.unsafe(MEANING_HOLDS["meaning-default"]);
+      const heldFromUs = nowMicros();
+      const patching = call(
+        url,
+        "PATCH",
+        `/api/v1/issues/${encodeURIComponent(issue.key)}`,
+        bearer,
+        { title: `Short transactions attach drive ${heldFromUs}`, actor: actor(LOCK_WAIT_SESSION) }
+      ).then((answer) => ({ status: answer.status, end_us: nowMicros() }));
+      patching.catch(() => undefined);
+      const waits = new Map<
+        string,
+        { pid: number; vxid: string; first_us: number; last_us: number }
+      >();
+      const refusals: TryRefusal[] = [];
+      let reachedUs: number | null = null;
+      let landedUs: number | null = null;
+      for (let round = 0; ; round++) {
+        const rows: { pid: number; session_start_s: number; vxid: string; at_us: number }[] =
+          await watch`
+          select a.pid, floor(extract(epoch from a.backend_start))::float8 as session_start_s,
+                 coalesce((select v.virtualxid from pg_locks v where v.pid = a.pid
+                           and v.locktype = 'virtualxid' and v.mode = 'ExclusiveLock' limit 1), '') as vxid,
+                 (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us
+          from pg_stat_activity a join pg_locks l on l.pid = a.pid
+          where not l.granted and l.locktype = 'relation'
+            and l.relation = 'public.meaning_vectors_default'::regclass
+            and a.xact_start is not null and a.application_name not like 'short-transactions%'`;
+        for (const row of rows) {
+          const key = sightingKey(row);
+          const known = waits.get(key);
+          if (known === undefined)
+            waits.set(key, {
+              pid: row.pid,
+              vxid: row.vxid,
+              first_us: row.at_us,
+              last_us: row.at_us,
+            });
+          else known.last_us = row.at_us;
+        }
+        refusals.push(
+          ...refusalsOf().filter(
+            (one) =>
+              one.at_us >= heldFromUs &&
+              (one.owner === `issue/${issue.key}` ||
+                one.owner === issue.key ||
+                one.owner === project)
+          )
+        );
+        if (round % 10 === 0 && landedUs === null && (await landedNow(watch, issue)))
+          landedUs = nowMicros();
+        if (reachedUs === null && (waits.size > 0 || refusals.length > 0)) reachedUs = nowMicros();
+        const until =
+          reachedUs === null
+            ? heldFromUs + MEANING_REACH_S * 1_000_000
+            : reachedUs + MEANING_HOLD_MS * 1000;
+        if (nowMicros() >= until) break;
+        await Bun.sleep(100);
+      }
+      await holder.unsafe("rollback");
+      const heldToUs = nowMicros();
+      landedUs ??= await landedSince(watch, issue, MEANING_WRITE_AFTER_S);
+      const patch = await patching.catch(() => ({ status: 0, end_us: nowMicros() }));
+      const probesOf = (transactions: ServerTransaction[]) =>
+        transactions.filter(
+          (tx) =>
+            tx.started_ms * 1000 >= heldFromUs &&
+            tx.started_ms * 1000 <= heldToUs &&
+            tx.statements.some((statement) => MEANING_DEFAULT_PROBE.test(statement.text))
+        );
+      const transactions = await readCaseLog(log, (all) =>
+        allEnded([...probesOf(all), ...all.filter((tx) => waits.has(tx.key))])
+      );
+      noteBuilds("meaning-attach-wait", transactions);
+      const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
+      const drive: AttachDrive = {
+        held_us: { from: heldFromUs, to: heldToUs },
+        reached_us: reachedUs,
+        waits: [...waits.entries()].map(([key, wait]) => {
+          const tx = byKey.get(key);
+          return {
+            pid: wait.pid,
+            vxid: wait.vxid,
+            seen_ms: (wait.last_us - wait.first_us) / 1000 + 100,
+            grade: defaultWaitGrade(tx),
+            length_ms:
+              tx === undefined || tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+            statements: (tx?.statements ?? []).map((statement) => statement.text.slice(0, 200)),
+          };
+        }),
+        probes: probesOf(transactions).map((tx) => ({
+          key: tx.key,
+          length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+        })),
+        refusals,
+        patch,
+        landed_us: landedUs,
+      };
+      cases.push(
+        attachWaitCase(
+          drive,
+          control,
+          invocation(
+            `the server's writers of issue ${issue.key} and its project ${project}`,
+            b4Started
+          )
+        )
+      );
+    } catch (error) {
+      await stage.unsafe("rollback").catch(() => undefined);
+      await holder.unsafe("rollback").catch(() => undefined);
+      await closeLogs();
+      cases.push(
+        unrun(
+          "meaning-attach-wait",
+          `project ${project}'s partition detached`,
+          invocation("the drive", b4Started),
+          error
+        )
+      );
+    }
+
+    // B3: the server's own attach of the project's partition, its rows to move from the default
+    // partition, cold: the case gives the attach key back after the cold reset, and the server's
+    // next attach pass runs.
+    const b3Started = nowMicros();
+    try {
+      if (!detached) {
+        await keyHolder`select pg_advisory_unlock_all()`;
+        throw new Error("B4's staging did not detach the project's partition");
+      }
+      const cold = await makeCold(
+        stage,
+        tools,
+        ["public.meaning_vectors_default", "public.meaning_vectors_owner_repairs"],
+        []
+      );
+      const refusalsOf = logRefusals(serverLogs);
+      const log = await openCaseLog(stage, cleanups);
+      const releasedUs = nowMicros();
+      await keyHolder`select pg_advisory_unlock_all()`;
+      const by = performance.now() + MEANING_ATTACH_SPAN_S * 1000;
+      let attachedUs: number | null = null;
+      const refusals: TryRefusal[] = [];
+      while (attachedUs === null && performance.now() < by) {
+        refusals.push(
+          ...refusalsOf().filter(
+            (one) => one.at_us >= releasedUs && one.site === "attach" && one.owner === project
+          )
+        );
+        const rows: { ok: boolean }[] = await watch.unsafe(
+          `select exists (select 1 from public.projects p where p.key = $1 and ${MEANING_PARTITION_OF}) as ok`,
+          [project]
+        );
+        if (rows[0]?.ok === true) attachedUs = nowMicros();
+        else await Bun.sleep(1000);
+      }
+      const attachesOf = (transactions: ServerTransaction[]) =>
+        transactions.filter(
+          (tx) =>
+            tx.started_ms * 1000 >= releasedUs &&
+            tx.statements.some(
+              (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
+            )
+        );
+      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)));
+      noteBuilds("meaning-attach-move", transactions);
+      const attaches = attachesOf(transactions);
+      const figures = attaches
+        .filter((tx) => tx.outcome === "committed")
+        .map((tx) =>
+          txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
+        );
+      const judged = meaningBoundedCase(
+        "meaning-attach-move",
+        `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
+        figures,
+        MEANING_ATTACH_BOUND_MS,
+        floorMs,
+        invocation(`the server's attach of ${project}'s partition`, b3Started),
+        {
+          rows_moved: staged,
+          attached_us: attachedUs,
+          refusals,
+          attaches: attaches.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
+          within_failover_window:
+            figures.length > 0 &&
+            figures.every((one) => one.length_ms !== null && one.length_ms < MEANING_COLD_BOUND_MS),
+          cold: cold.record,
+        }
+      );
+      cases.push(
+        unprovenWith(
+          judged,
+          attachedUs === null
+            ? [
+                `the server's attach pass did not attach ${part} within ${MEANING_ATTACH_SPAN_S} s of the key's release (${refusals.length} refusals)`,
+              ]
+            : []
+        )
+      );
+    } catch (error) {
+      await closeLogs();
+      cases.push(
+        unrun(
+          "meaning-attach-move",
+          `project ${project} with no partition`,
+          invocation("the attach", b3Started),
+          error
+        )
+      );
+    }
+
+    // B5: the liveness of every converted writer under the load: each owner refused within the
+    // span, watched until it is written or its bound has passed.
     const b5Started = nowMicros();
     try {
-      const person = { cookie: await signIn(url, fixture.person) };
-      const fresh = ownProjectKey();
-      const created = await call(url, "POST", "/api/v1/projects", person, {
-        key: fresh,
-        name: "Short transactions liveness",
-      });
-      if (created.status < 200 || created.status >= 300)
-        throw new Error(
-          `the project could not be made: ${created.status} ${created.text.slice(0, 200)}`
-        );
-      const newProject = {
-        key: fresh,
-        created_us: nowMicros(),
-        attached_us: null as number | null,
-        refusals: 0,
-        items: 0,
-      };
-      const refusals = logRefusals(serverLog.replace(/\/[^/]*$/, ""));
+      const refusalsOf = logRefusals(serverLogs);
       const owners = new Map<string, { owner: LivenessOwner; cursor: string }>();
       const until = performance.now() + MEANING_LIVENESS_SPAN_S * 1000;
-      let nextItem = 0;
-      while (performance.now() < until) {
-        if (newProject.attached_us === null && performance.now() >= nextItem) {
-          nextItem = performance.now() + MEANING_NEW_ITEM_EVERY_MS;
-          const item = await call(url, "POST", "/api/v1/issues", bearer, {
-            project: fresh,
-            title: `Liveness item ${newProject.items + 1}`,
-            spec: "# A liveness item\n\nWritten while its project has no partition.\n",
-            force: true,
-            actor: actor(LOCK_WAIT_SESSION),
-          });
-          if (item.status >= 200 && item.status < 300) newProject.items++;
-        }
-        for (const refusal of refusals().filter((one) => one.at_us >= b5Started)) {
+      const boundUs = MEANING_SUCCESS_BOUND_S * 1_000_000;
+      for (;;) {
+        const inSpan = performance.now() < until;
+        for (const refusal of refusalsOf().filter((one) => one.at_us >= b5Started)) {
           const key = `${refusal.site} ${refusal.owner}`;
           const known = owners.get(key);
-          if (refusal.site === "attach" && refusal.owner === fresh) newProject.refusals++;
           if (known !== undefined) {
             known.owner.refusals++;
             continue;
           }
+          if (!inSpan || NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
           const cursor: { cursor: string }[] = await watch`
             select kind || ' ' || id || ' ' || done as cursor
             from public.meaning_vectors_fill where singleton`;
@@ -27791,23 +28648,23 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           const rows: { ok: boolean }[] = await watch.unsafe(probe.sql, probe.params);
           if (rows[0]?.ok === true) owner.success_us = nowMicros();
         }
-        if (newProject.attached_us === null) {
-          const probe = livenessProbe("attach", fresh, "");
-          const rows: { ok: boolean }[] = await watch.unsafe(probe.sql, probe.params);
-          if (rows[0]?.ok === true) newProject.attached_us = nowMicros();
-        }
+        const open = [...owners.values()].some(
+          ({ owner }) => owner.success_us === null && owner.first_us + boundUs > nowMicros()
+        );
+        if (!inSpan && !open) break;
         await Bun.sleep(1000);
       }
+      const observedUs = nowMicros();
       const unattached: { key: string }[] = await watch.unsafe(
         `select p.key from public.projects p where not ${MEANING_PARTITION_OF} order by p.key`
       );
       cases.push(
         livenessCase(
           [...owners.values()].map((one) => one.owner),
-          newProject,
           unattached.map((row) => row.key),
+          observedUs,
           invocation(
-            `${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load`,
+            `${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load, and each refused owner's bound past it`,
             b5Started
           )
         )
@@ -27822,10 +28679,23 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         )
       );
     }
-    await stage`update public.meaning_vectors_fill set paused = true where singleton`;
+    await pause();
+    const graphsAtEnd = await graphIndexes();
     writeFileSync(
       out,
-      canonical({ cases, sessions, span: { started_us: spanStartUs, ended_us: nowMicros() } })
+      canonical({
+        cases,
+        sessions,
+        concurrent_index_builds: {
+          logged: indexBuilds,
+          // B4 drops the partition with B2's graph, so a graph of that name at the end is the server's.
+          new_graphs: graphsAtEnd.filter(
+            (name) => !graphsAtB1.includes(name) && (detached || name !== `${part}_hnsw`)
+          ),
+          note: "each CREATE or DROP INDEX CONCURRENTLY of a meaning vector partition the server ran from B1 on, from each case's statement log, and each partition graph that stood at the end and not at B1's start, other than B2's own: listed apart, as A2 lists them, and counted in no case",
+        },
+        span: { started_us: spanStartUs, ended_us: nowMicros() },
+      })
     );
     for (const one of cases)
       console.log(
@@ -27833,7 +28703,11 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     return 0;
   } finally {
-    await Promise.all([stage.close(), holder.close(), watch.close(), lease.close()]);
+    try {
+      await closeLogs();
+    } finally {
+      await Promise.all([stage.close(), holder.close(), watch.close(), keyHolder.close()]);
+    }
   }
 }
 
@@ -27897,73 +28771,92 @@ export const BACKLOG_FIGURES = [
 export type BacklogFigure = (typeof BACKLOG_FIGURES)[number];
 
 /**
- * Each backlog's read, which runs only where its table stands, else the figure is null: the base
- * has no meaning_vectors, no owed-issue table and no task-progress stamps. Pending embeddings are
- * embeddings_pending's predicate, so the count reads that partial index.
+ * Each backlog's read: its count and, where its rows carry when they began to wait, the oldest
+ * one's age in seconds. It runs only where its table stands, else both are null: the base has no
+ * meaning_vectors, no owed-issue table and no task-progress stamps. Pending embeddings are
+ * embeddings_pending's predicate, their age pending_since's (0118).
  */
 const BACKLOG_READS: Record<BacklogFigure, { table: string; sql: string }> = {
   pending_embeddings: {
     table: "public.embeddings",
-    sql: "select count(*)::float8 as n from public.embeddings where embedded_hash is distinct from content_hash and not dead",
+    sql: `select count(*)::float8 as n,
+            extract(epoch from clock_timestamp() - min(coalesce(pending_since, created_at)))::float8 as age_s
+          from public.embeddings where embedded_hash is distinct from content_hash and not dead`,
   },
   owed_issues: {
     table: "public.embeddings_issue_owed",
-    sql: "select count(*)::float8 as n from public.embeddings_issue_owed",
+    sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(owed_at))::float8 as age_s
+          from public.embeddings_issue_owed`,
   },
   owner_repairs: {
     table: "public.meaning_vectors_owner_repairs",
-    sql: "select count(*)::float8 as n from public.meaning_vectors_owner_repairs",
+    sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(queued_at))::float8 as age_s
+          from public.meaning_vectors_owner_repairs`,
   },
   unattached_projects: {
     table: "public.meaning_vectors",
-    sql: `select count(*)::float8 as n from public.projects p where not ${MEANING_PARTITION_OF}`,
+    sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(p.created_at))::float8 as age_s
+          from public.projects p where not ${MEANING_PARTITION_OF}`,
   },
   task_progress_drift: {
     table: "public.issue_task_progress_rules",
-    sql: `select count(*)::float8 as n from issues i where ${TASK_PROGRESS_DRIFT}`,
+    sql: `select count(*)::float8 as n, null::float8 as age_s from issues i where ${TASK_PROGRESS_DRIFT}`,
   },
 };
 
-/** How often the refusal sampler reads the backlogs. */
+/** How often the refusal sampler reads the backlogs and probes the refused owners. */
 const BACKLOG_EVERY_S = 60;
 /** The refusals of one row or owner past which, never written in the window, it is stuck. */
 export const STUCK_REFUSALS = 3;
 
-/** BacklogSample is one read of every backlog; errors names each figure whose read failed. */
+/**
+ * BacklogSample is one read of every backlog: each count, each oldest age where the rows carry
+ * one, and each figure whose read failed.
+ */
 export interface BacklogSample {
   at_us: number;
   figures: Record<BacklogFigure, number | null>;
+  ages_s: Record<BacklogFigure, number | null>;
   errors: Partial<Record<BacklogFigure, string>>;
 }
 
 /**
+ * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: each refusal
+ * line's time, and when a probe first found its work written after its latest refusal
+ * (livenessProbe, read at every sample from that refusal on), or null while it stayed owed.
+ */
+export interface RefusedOwner {
+  site: string;
+  owner: string;
+  refused_us: number[];
+  written_us: number | null;
+  probe_error?: string;
+}
+
+/**
  * RefusalBacklogRecord is refusal-backlog.json: the backlogs read at the sampler's start, every
- * every_s and at its stop; every refusal line the serving processes logged meanwhile; and, at its
- * stop, whether each row or owner refused STUCK_REFUSALS times or more was written since
- * (livenessProbe).
+ * every_s and at its stop; every refusal line the serving processes logged meanwhile; and each
+ * refused row or owner with its refusals and its transition to written.
  */
 export interface RefusalBacklogRecord {
-  schema: "short-transactions/refusal-backlog/v1";
+  schema: "short-transactions/refusal-backlog/v2";
   every_s: number;
   started_us: number;
   ended_us: number;
   samples: BacklogSample[];
   refusals: TryRefusal[];
-  probes: {
-    site: string;
-    owner: string;
-    read_us: number;
-    written: boolean | null;
-    error?: string;
-  }[];
+  owners: RefusedOwner[];
 }
 
 /** readBacklog reads each backlog that has its table, each read bounded by the session's timeout. */
 async function readBacklog(sql: SQL): Promise<BacklogSample> {
-  const figures = Object.fromEntries(BACKLOG_FIGURES.map((figure) => [figure, null])) as Record<
-    BacklogFigure,
-    number | null
-  >;
+  const none = () =>
+    Object.fromEntries(BACKLOG_FIGURES.map((figure) => [figure, null])) as Record<
+      BacklogFigure,
+      number | null
+    >;
+  const figures = none();
+  const ages = none();
   const errors: Partial<Record<BacklogFigure, string>> = {};
   for (const figure of BACKLOG_FIGURES) {
     const read = BACKLOG_READS[figure];
@@ -27971,23 +28864,32 @@ async function readBacklog(sql: SQL): Promise<BacklogSample> {
       const stands: { present: boolean }[] =
         await sql`select to_regclass(${read.table}) is not null as present`;
       if (stands[0]?.present !== true) continue;
-      const rows: { n: number }[] = await sql.unsafe(read.sql);
+      const rows: { n: number; age_s: number | null }[] = await sql.unsafe(read.sql);
       figures[figure] = Number(rows[0]?.n ?? 0);
+      ages[figure] = rows[0]?.age_s ?? null;
     } catch (error) {
       errors[figure] = messageOf(error);
     }
   }
-  return { at_us: nowMicros(), figures, errors };
+  return { at_us: nowMicros(), figures, ages_s: ages, errors };
+}
+
+/** fillCursor is the fill's progress as one text (kind, id, done), or "" where it has none. */
+async function fillCursor(sql: SQL): Promise<string> {
+  const rows: { cursor: string }[] = await sql`
+    select coalesce((select kind || ' ' || id || ' ' || done from public.meaning_vectors_fill
+                     where singleton), '') as cursor`.catch(() => [{ cursor: "" }]);
+  return rows[0]?.cursor ?? "";
 }
 
 /**
  * runRefusalBacklog samples the turned tries' backlogs through a measured window, for a counted
  * run and a diagnostic alike: at its start (--ready once read), every --every-s and at SIGTERM,
- * which the drive sends with its other samplers' at the window's close. Meanwhile it reads every
- * refusal line the serving processes' logs under --logs gain (logRefusals), and at its stop asks
- * of each row or owner refused STUCK_REFUSALS times or more whether it was written since
- * (livenessProbe; the fill's cursor taken at a refusal that names no owner). It writes
- * refusal-backlog.json (--out); the analysis judges it (refusalBacklogSection).
+ * which the drive sends with its other samplers' at the window's close. At each read it takes the
+ * refusal lines the serving processes' logs under --logs gained (logRefusals) and probes every
+ * refused row or owner still owed since its latest refusal (livenessProbe; the fill's cursor taken
+ * at a refusal that names no owner), so each one's transition to written is timed inside the
+ * window. It writes refusal-backlog.json (--out); the analysis judges it (refusalBacklogSection).
  */
 async function runRefusalBacklog(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--database-env", "--logs", "--every-s", "--ready", "--out"]);
@@ -28008,20 +28910,43 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
   const startedUs = nowMicros();
   const samples: BacklogSample[] = [];
   const refusals: TryRefusal[] = [];
-  const cursors = new Map<string, string>();
+  const owners = new Map<string, RefusedOwner & { cursor: string }>();
   try {
     await sql`select set_config('application_name', 'short-transactions-backlog', false)`;
     await sql.unsafe("set statement_timeout = '10s'");
     const read = async () => {
-      samples.push(await readBacklog(sql));
       for (const refusal of refusalsOf()) {
         refusals.push(refusal);
-        if (refusal.owner !== "" || cursors.has(refusal.site)) continue;
-        const cursor: { cursor: string }[] = await sql`
-          select coalesce((select kind || ' ' || id || ' ' || done from public.meaning_vectors_fill
-                           where singleton), '') as cursor`.catch(() => [{ cursor: "" }]);
-        cursors.set(refusal.site, cursor[0]?.cursor ?? "");
+        if (NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
+        const key = `${refusal.site}\u0000${refusal.owner}`;
+        const cursor = refusal.owner === "" ? await fillCursor(sql) : "";
+        const known = owners.get(key);
+        if (known === undefined)
+          owners.set(key, {
+            site: refusal.site,
+            owner: refusal.owner,
+            refused_us: [refusal.at_us],
+            written_us: null,
+            cursor,
+          });
+        else {
+          known.refused_us.push(refusal.at_us);
+          known.written_us = null;
+          known.cursor = cursor;
+        }
       }
+      for (const owner of owners.values()) {
+        if (owner.written_us !== null) continue;
+        const probe = livenessProbe(owner.site, owner.owner, owner.cursor);
+        try {
+          const rows: { ok: boolean }[] = await sql.unsafe(probe.sql, probe.params);
+          if (rows[0]?.ok === true) owner.written_us = nowMicros();
+          delete owner.probe_error;
+        } catch (error) {
+          owner.probe_error = messageOf(error);
+        }
+      }
+      samples.push(await readBacklog(sql));
     };
     await read();
     if (ready !== undefined) writeFileSync(ready, `${nowMicros()}\n`);
@@ -28034,32 +28959,14 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
       await Bun.sleep(200);
     }
     await read();
-    const refused = new Map<string, { site: string; owner: string; count: number }>();
-    for (const refusal of refusals) {
-      const key = `${refusal.site}\u0000${refusal.owner}`;
-      const known = refused.get(key) ?? { site: refusal.site, owner: refusal.owner, count: 0 };
-      known.count++;
-      refused.set(key, known);
-    }
-    const probes: RefusalBacklogRecord["probes"] = [];
-    for (const { site, owner, count } of refused.values()) {
-      if (count < STUCK_REFUSALS) continue;
-      const probe = livenessProbe(site, owner, cursors.get(site) ?? "");
-      try {
-        const rows: { ok: boolean }[] = await sql.unsafe(probe.sql, probe.params);
-        probes.push({ site, owner, read_us: nowMicros(), written: rows[0]?.ok === true });
-      } catch (error) {
-        probes.push({ site, owner, read_us: nowMicros(), written: null, error: messageOf(error) });
-      }
-    }
     const record: RefusalBacklogRecord = {
-      schema: "short-transactions/refusal-backlog/v1",
+      schema: "short-transactions/refusal-backlog/v2",
       every_s: everyS,
       started_us: startedUs,
       ended_us: nowMicros(),
       samples,
       refusals,
-      probes,
+      owners: [...owners.values()].map(({ cursor: _cursor, ...owner }) => owner),
     };
     writeFileSync(out, canonical(record));
     return 0;
@@ -28071,63 +28978,102 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
 /** RefusalBacklogSection is the analysis's and the summary's section on the turned tries' backlogs. */
 export interface RefusalBacklogSection {
   every_s: number | null;
-  refusals_by_site: Record<string, number>;
+  /** Each turned try's refusals and each NOWAIT writer's rewrites by site, null where unlogged. */
+  refusals_by_site: Record<string, number | null>;
+  rewrites_pending: string | null;
   backlog: Record<
     BacklogFigure,
-    { start: number | null; end: number | null; grew: boolean; samples: (number | null)[] }
+    {
+      start: number | null;
+      end: number | null;
+      grew: boolean;
+      start_age_s: number | null;
+      end_age_s: number | null;
+      oldest_drained: boolean | null;
+      samples: (number | null)[];
+      ages_s: (number | null)[];
+    }
   >;
-  stuck: { site: string; owner: string; refused_at: string[]; written: boolean | null }[];
+  refused: {
+    site: string;
+    owner: string;
+    refused_at: string[];
+    written_at: string | null;
+    age_s: number;
+  }[];
+  stuck: { site: string; owner: string; refused_at: string[]; written_at: string | null }[];
   failures: string[];
 }
 
 /**
- * refusalBacklogSection judges refusal-backlog.json over the window fromUs to toUs: each turned
- * try's refusal lines in it, by site; each backlog from the sampler's first read, at or before the
- * window's start, to its last, at or after its end; and every row or owner refused STUCK_REFUSALS
- * times or more in the window that its probe at the window's close did not find written, by id
- * with its refusal times. Its failures, which the head counts, are a missing record, a backlog not
- * read at both ends, a backlog that grew from the window's start to its end, and a stuck row, or
- * one whose writing could not be read.
+ * refusalBacklogSection judges refusal-backlog.json over the window fromUs to toUs. Each turned
+ * try's refusal lines in it count by site. Each backlog is followed from the sampler's first
+ * read, at or before the window's start, to its last, at or after its end: its counts, and its
+ * oldest row's age, so a cohort the window never drained shows, whatever the count did. Each row
+ * or owner refused in the window is listed with its refusals, its transition to written and how
+ * long it stayed owed. Its failures, which the head counts, are a missing record, a backlog not
+ * read at both ends, one that grew from start to end, one whose oldest row at the start still
+ * waited at the end, and a row or owner refused STUCK_REFUSALS times or more in the window whose
+ * work no probe found written after its latest refusal before the window's end, or whose probe
+ * failed.
  */
 export function refusalBacklogSection(
   record: RefusalBacklogRecord | null,
   fromUs: number,
   toUs: number
 ): RefusalBacklogSection {
-  const refusalsBySite: Record<string, number> = Object.fromEntries(
-    MAIN_WAITS_TRY_SITES.map((site) => [site, 0])
-  );
+  const refusalsBySite: Record<string, number | null> = Object.fromEntries([
+    ...MAIN_WAITS_TRY_SITES.map((site) => [site, 0]),
+    ...NOWAIT_REWRITE_WRITERS.map((writer) => [writer, NOWAIT_REWRITE_LINE === null ? null : 0]),
+  ]);
+  const rewritesPending =
+    NOWAIT_REWRITE_LINE === null
+      ? `PENDING: the server logs no line for a NOWAIT writer's write again on 55P03 (${NOWAIT_REWRITE_WRITERS.join(", ")}), so their counts are null (NOWAIT_REWRITE_LINE)`
+      : null;
   const nothing: RefusalBacklogSection["backlog"][BacklogFigure] = {
     start: null,
     end: null,
     grew: false,
+    start_age_s: null,
+    end_age_s: null,
+    oldest_drained: null,
     samples: [],
+    ages_s: [],
   };
   const empty = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => [figure, nothing])
   ) as RefusalBacklogSection["backlog"];
-  if (record === null)
+  if (record === null || record.schema !== "short-transactions/refusal-backlog/v2")
     return {
       every_s: null,
       refusals_by_site: refusalsBySite,
+      rewrites_pending: rewritesPending,
       backlog: empty,
+      refused: [],
       stuck: [],
-      failures: ["the run holds no refusal-backlog.json, so no turned try's backlog was read"],
+      failures: [
+        record === null
+          ? "the run holds no refusal-backlog.json, so no turned try's backlog was read"
+          : "refusal-backlog.json is not the sampler's record (schema)",
+      ],
     };
   const failures: string[] = [];
-  const inWindow = record.refusals.filter((one) => one.at_us >= fromUs && one.at_us <= toUs);
-  for (const refusal of inWindow)
-    refusalsBySite[refusal.site] = (refusalsBySite[refusal.site] ?? 0) + 1;
+  for (const refusal of record.refusals)
+    if (refusal.at_us >= fromUs && refusal.at_us <= toUs)
+      refusalsBySite[refusal.site] = (refusalsBySite[refusal.site] ?? 0) + 1;
   const first = record.samples[0];
   const last = record.samples[record.samples.length - 1];
   if (first === undefined || last === undefined || first.at_us > fromUs || last.at_us < toUs)
     failures.push(
       "the backlogs were not read both at or before the window's start and at or after its end (refusal-backlog.json)"
     );
+  const spanS = first === undefined || last === undefined ? 0 : (last.at_us - first.at_us) / 1e6;
   const backlog = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => {
       const start = first?.figures[figure] ?? null;
       const end = last?.figures[figure] ?? null;
+      const startAge = first?.ages_s[figure] ?? null;
+      const endAge = last?.ages_s[figure] ?? null;
       for (const [where, sample] of [
         ["start", first],
         ["end", last],
@@ -28143,39 +29089,65 @@ export function refusalBacklogSection(
         failures.push(
           `the ${figure} backlog grew from ${start} at the window's start to ${end} at its end`
         );
+      // The oldest row waiting at the start, still waiting at the end, is the whole span between
+      // the two reads older (a second's slack for the two clocks): the window drained none of the
+      // cohort it began with.
+      const oldestDrained =
+        start === null || start === 0 || startAge === null
+          ? null
+          : endAge === null || endAge < startAge + spanS - 1;
+      if (oldestDrained === false)
+        failures.push(
+          `the oldest ${figure} row at the window's start (${Math.round(startAge ?? 0)} s owed) still waited at its end (${Math.round(endAge ?? 0)} s owed): the window drained none of its cohort`
+        );
       return [
         figure,
-        { start, end, grew, samples: record.samples.map((sample) => sample.figures[figure]) },
+        {
+          start,
+          end,
+          grew,
+          start_age_s: startAge,
+          end_age_s: endAge,
+          oldest_drained: oldestDrained,
+          samples: record.samples.map((sample) => sample.figures[figure]),
+          ages_s: record.samples.map((sample) => sample.ages_s[figure]),
+        },
       ];
     })
   ) as RefusalBacklogSection["backlog"];
-  const refused = new Map<string, TryRefusal[]>();
-  for (const refusal of inWindow) {
-    const key = `${refusal.site}\u0000${refusal.owner}`;
-    refused.set(key, [...(refused.get(key) ?? []), refusal]);
-  }
+  const refused: RefusalBacklogSection["refused"] = [];
   const stuck: RefusalBacklogSection["stuck"] = [];
-  for (const list of refused.values()) {
-    const one = list[0];
-    if (one === undefined || list.length < STUCK_REFUSALS) continue;
-    const probe = record.probes.find(
-      (candidate) => candidate.site === one.site && candidate.owner === one.owner
-    );
-    const written = probe?.written ?? null;
-    if (written === true) continue;
-    const refusedAt = list.map((refusal) => isoOf(refusal.at_us));
-    stuck.push({ site: one.site, owner: one.owner, refused_at: refusedAt, written });
-    const named = `${one.site} ${one.owner === "" ? "(no owner)" : one.owner}`;
+  for (const owner of record.owners) {
+    const inWindow = owner.refused_us.filter((at) => at >= fromUs && at <= toUs);
+    if (inWindow.length === 0) continue;
+    const lastRefusal = Math.max(...owner.refused_us);
+    const written =
+      owner.written_us !== null && owner.written_us >= lastRefusal && owner.written_us <= toUs
+        ? owner.written_us
+        : null;
+    const refusedAt = inWindow.map((at) => isoOf(at));
+    refused.push({
+      site: owner.site,
+      owner: owner.owner,
+      refused_at: refusedAt,
+      written_at: written === null ? null : isoOf(written),
+      age_s: ((written ?? toUs) - Math.min(...inWindow)) / 1e6,
+    });
+    if (inWindow.length < STUCK_REFUSALS || written !== null) continue;
+    stuck.push({ site: owner.site, owner: owner.owner, refused_at: refusedAt, written_at: null });
+    const named = `${owner.site} ${owner.owner === "" ? "(no owner)" : owner.owner}`;
     failures.push(
-      written === false
-        ? `${named} was refused ${list.length} times in the window (${refusedAt.join(", ")}) and never written within it`
-        : `${named} was refused ${list.length} times in the window (${refusedAt.join(", ")}), and whether it was written could not be read: ${probe?.error ?? "no probe of it"}`
+      owner.probe_error !== undefined
+        ? `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and whether it was written could not be read: ${owner.probe_error}`
+        : `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found it written after its latest refusal before the window's end`
     );
   }
   return {
     every_s: record.every_s,
     refusals_by_site: refusalsBySite,
+    rewrites_pending: rewritesPending,
     backlog,
+    refused,
     stuck,
     failures,
   };
@@ -31900,17 +32872,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   // A long transaction R3 confirmed that no sample saw has only its opening stack to name its path.
-  // One whose stack names a concurrent index build's function (r3IndexBuild) is that build's,
-  // whose statement no sample read: it is listed apart as unresolved and fails nothing, in every
-  // window, as a sampled build is (concurrent_index_builds). Outside a cold case, whose window
-  // decides on every path, one whose stack names no function of an R1 group or a moved wait is
-  // the census's (r3CensusPath), listed here and failing nothing.
-  const r3IndexBuilds = new Set(r3Unmatched.filter((confirmed) => r3IndexBuild(confirmed.Path)));
+  // Outside a cold case, whose window decides on every path, one whose stack names no function of
+  // an R1 group or a moved wait is the census's (r3CensusPath), listed here and failing nothing.
+  // No stack excuses a concurrent index build: with no statement seen, nothing shows the
+  // transaction ran CREATE or DROP INDEX CONCURRENTLY, so an unresolved one fails.
   const r3CensusOnly = new Set(
     coldCase === null
-      ? r3Unmatched.filter(
-          (confirmed) => !r3IndexBuilds.has(confirmed) && r3CensusPath(confirmed.Path) !== null
-        )
+      ? r3Unmatched.filter((confirmed) => r3CensusPath(confirmed.Path) !== null)
       : []
   );
   for (const confirmed of r3CensusOnly) {
@@ -31984,20 +32952,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
   if (concurrentIndexBuilds.length > 0)
     notes.push(
       `${concurrentIndexBuilds.length} transactions of a concurrent index build (CREATE or DROP INDEX CONCURRENTLY) stood in the window, listed apart with their lengths (concurrent_index_builds); they pass and fail nothing, and the architect must hear of each`
-    );
-  const unresolvedIndexBuilds = [...r3IndexBuilds].map((confirmed) => ({
-    tx: confirmed.Tx,
-    pid: confirmed.PID,
-    vxid: confirmed.VXID,
-    r3_age_ms: confirmed.AgeMs,
-    path: confirmed.Path,
-    statement: null,
-    unresolved_because:
-      "R3 alone saw it, so its statement is unknown; its stack names a concurrent index build's function",
-  }));
-  if (unresolvedIndexBuilds.length > 0)
-    notes.push(
-      `${unresolvedIndexBuilds.length} long transactions R3 alone saw have a concurrent index build's stack and no known statement, listed apart as unresolved (unresolved_index_builds); they pass and fail nothing, and the architect must hear of each`
     );
 
   // The cold inventory: every transaction of the cold phase that the samples saw open past 5 s or
@@ -33098,7 +34052,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     for (const confirmed of r3Unmatched) {
-      if (r3CensusOnly.has(confirmed) || r3IndexBuilds.has(confirmed)) continue;
+      if (r3CensusOnly.has(confirmed)) continue;
       transactionLine(
         r3TargetLines,
         `R3 confirmed ${confirmed.Tx} long (${confirmed.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`,
@@ -33647,7 +34601,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
     lock_waits_not_driven: run.inputs.lock_waits.not_driven,
     census: { paths: censusPaths, transactions: census },
     concurrent_index_builds: concurrentIndexBuilds,
-    unresolved_index_builds: unresolvedIndexBuilds,
     refusal_backlog: refusalBacklog,
     cold_phase: {
       paths: coldPaths,

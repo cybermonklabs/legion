@@ -5585,40 +5585,54 @@ analysis's lists and its count not judged against 5 s.
 
 The meaning vector cases (`short-transactions.ts meaning-cases`, `meaning-cases.json`) run on the
 diagnostic's own copy under the post-window load, after `small-cases`, and count for no check
-but the summary's. Each records its transactions' rows, blocks read (its backend's own
-`pg_stat_get_backend_io` reads, shared and local) and time per block read, length from `BEGIN`
-to its end, backend, virtual transaction and statement, and is unproven where its reads were not
-cold at the storage floor (`--min-ms-per-block`, 0.687 ms) or the cache could not be made cold.
-A cold reset evicts every shared buffer (`pg_buffercache_evict_all`) and drops the database's
-files from the page cache in PostgreSQL's own container (`page-cache --running true`, through
-`postgres-act`). While its own batches and attach run, the case holds the fill's duty lease and
-the attach key, so no server pass runs beside them. `meaning-fill-batch` (B1) resumes the fill
-on this copy alone (`backup_ref` the diagnostic's) and runs the server's batch at the server's
-size (the fill's began line, else 200), 20 batches of each of the five kinds from the kind's
-start, each kind cold, with each kind's p50, p90 and max; past 2.5 s it tries 100, 50, 25 and 12
-cold, 10 batches each, and names the largest size whose max stayed under, all within a 900 s
-span. Three try drives each hold, past 5 s, what the fill's batch tries (an owner's key, the
-fill's row, an uncommitted copy) while the batch runs, then release; a batch that waits or
-answers after 1 s fails, one refused at once that writes after the release passes.
-`meaning-commit-graphs` (B2) copies the fixture project's vectors into its partition, builds its
-graph, makes the cache cold and runs the head's embedding commit of one issue, reporting to the
-architect past 2.5 s; a run on a project too large for its 1,800 s bounds is unproven with its
-time, never a pass. `meaning-attach-wait` (B4) moves that project's rows to the default partition
-and, while a holder takes `meaning_vectors_default` ACCESS EXCLUSIVE, PATCHes one of its issues'
-titles, so the server's queue re-embeds it and its commit's trigger writes the issue's copy
-there. The holder lets go 6 s after a server writer reaches the partition (a backend waiting on
-it, or a refusal line naming the issue or the project), or after 120 s. Every 100 ms it reads
-which server backends wait on the partition inside a transaction: at the head none may
-(MainWaitsFix2), and a refusal line or the copy written after the release passes it. Its control
-is main's commit run by the case under the same hold, which waits there; a control that does not
-wait proves nothing.
-`meaning-attach-move` (B3) runs the head's attach of those rows cold, bound 5 s (2.5 s inside a
-failover window). `meaning-repair-cold` (B6) queues a repair of the owner with the most windows
-with the cache cold and times each transaction of the server's repair, bound 2.5 s.
-`meaning-liveness` (B5) reads the serving logs' refusal lines for 240 s and gives each turned
-try's refusals and time to success, and fails where a project's partition, its own new one made
-under load among them, never attached. The whole run is bounded by `meaning_cases_s`
-(`meaningCasesLimitS`) in `post-window-bounds.json`.
+but the summary's. Each drives the server's own operation (its fill, its embedding commit, its
+owner repair, its partition attach, its request writers), which the case stages and lets run,
+and judges each transaction the database ran for it from a statement log opened for the case
+(every statement under the witness prefix `%m %p %c %v %x`, with its duration and auto_explain's
+plan at 0 ms), keyed by backend, session and virtual transaction: its start, its `COMMIT` or
+`ROLLBACK`, its rows and its pages. A bound is judged twice for each committed transaction: its
+elapsed length, and its upper estimate, every page its plans read or hit, shared or local,
+charged as one cold read at the storage floor (`--min-ms-per-block`, 0.687 ms). Both must stay
+under the bound; a transaction with no end the log proves, or no buffer count, leaves the case
+unproven. Before a measured operation the case makes the cache cold: it evicts every shared
+buffer (`pg_buffercache_evict_all`), drops the database's files from the page cache in
+PostgreSQL's own container (`postgres-act page-cache --running true`), and records each target
+relation's buffers and pages left right after; no verdict rests on that record, since the upper
+estimate charges a warm page as a cold one. The fill stays paused between the cases that resume
+it. In order: three try drives each hold, past 5 s, what the fill's batch tries (an owner's key,
+the fill's row, an uncommitted copy) while the server's fill resumes at a source row whose
+batch's copies the case removed; a waiting sighting fails unless its own transaction refused
+within 1 s (the 1 ms backstop), the batch in the hold must refuse within 1 s, and a later batch
+must insert copies within 180 s of the release. `meaning-fill-batch` (B1) resumes the server's
+fill on each kind from its start, after removing the copies of its first 22 batches at the
+server's batch size (`DISPATCH_MEANING_FILL_BATCH`, else the server's 200, in the record) and a
+cold reset, and pauses it after 20 cursor advances, the kind's end or 240 s, within 1,200 s; each
+kind needs 20 batches that inserted copies, each under 2.5 s both ways, with each kind's and each
+size's p50, p90 and max. `meaning-commit-graphs` (B2) copies the fixture project's vectors into
+its partition and builds its graph itself (the server builds a partition's graph only once the
+fill is done and unpaused), is unproven where that graph is not valid, makes the cache cold and
+PATCHes one issue's title, so the server's queue embeds it; it judges the server's commits that
+carried the issue and whose update wrote it, and needs the new vector and its copy written.
+`meaning-repair-cold` (B6) queues a repair of the owner with the most windows after a cold reset
+and judges each batch transaction of the server's repair, bound 2.5 s, their count tied to the
+server's committed-batch lines. `meaning-attach-wait` (B4) holds the attach key, moves that
+project's rows to the default partition and, while a holder takes `meaning_vectors_default`
+ACCESS EXCLUSIVE, PATCHes one of its issues' titles. The holder lets go 6 s after a server writer
+reaches the partition (a backend waiting on it, or a refusal line naming the issue or the
+project), or after 120 s. Each waiting backend is told by its own transaction: a probe try
+(`delete from only public.meaning_vectors_default where false` beside the row-try bound) that
+ended within its 2 s bound, or a refusal within 1 s, waits outside; any other transaction waited
+inside itself and fails it, as does a probe try past its bound; the issue's copy must be written
+within 180 s of the release. Its control is main's commit run by the case under the same hold,
+which waits there; a control that does not wait proves nothing. `meaning-attach-move` (B3) gives
+the attach key back after a cold reset and judges the server's own attach of that project's
+partition, bound 5 s (2.5 s inside a failover window). `meaning-liveness` (B5) reads the serving
+logs' refusal lines for 240 s and watches each refused owner until it is written or 180 s have
+passed since its first refusal: one written later, or not at all, fails it, as does a project
+whose partition never attached. The record lists apart, as A2 does, each `CREATE` or
+`DROP INDEX CONCURRENTLY` of a meaning vector partition the server ran from B1 on and each graph
+that stood at the end and not at B1's start (`concurrent_index_builds`); none is counted. The
+whole run is bounded by `meaning_cases_s` (`meaningCasesLimitS`) in `post-window-bounds.json`.
 
 The search-exclusion case (`short-transactions.ts search-exclusion`, `search-exclusion.json`) runs
 last of the cases after the measured window, once the post-window load has stopped, before the
@@ -7932,16 +7946,14 @@ writes `analysis.json` and `analysis.md`:
   backends' other than the `listen`
   sessions (a backend seen with a `listen` statement), the migration runner (a backend holding
   its advisory key in that sample), the lock-wait phase's two sessions, the three reads of
-  shared_buffers and a concurrent index build's (a sighting of `CREATE` or `DROP INDEX
-  CONCURRENTLY`, as main's partition graph build runs); the left-out ones are counted apart. The
-  spec's non-goals name concurrent index builds, so each such transaction is listed with its
-  length in `concurrent_index_builds` and a section of its own, passes and fails nothing, and the
-  analysis's notes say the architect must hear of it. A long transaction R3 alone saw has no
-  statement, only its stack: one whose stack names a concurrent index build's function
-  (`store.Store.BuildMeaningVectorIndexes`, `createMeaningVectorIndex`, `BuildSearchIndexes`,
-  `buildSearchIndexes`, `buildOutlivingContext`) is listed apart as unresolved
-  (`unresolved_index_builds`) and fails nothing, though `meaning-default-lock`'s frames name the
-  partition graph build too. A meaning vector partition attach is an
+  shared_buffers and a concurrent index build's (a sampled statement that opens with `CREATE` or
+  `DROP INDEX CONCURRENTLY`, as main's partition graph build runs; the words in a comment, a
+  string or a later clause are none); the left-out ones are counted apart. The spec's non-goals
+  name concurrent index builds, so each such transaction is listed with its length in
+  `concurrent_index_builds` and a section of its own, passes and fails nothing, and the analysis's
+  notes say the architect must hear of it. A long transaction R3 alone saw has no statement, only
+  its stack, and no stack excuses it as an index build: it stays the census's or its path's, and
+  fails as it would. A meaning vector partition attach is an
   ordinary transaction: one whose statements lock `meaning_vectors_default` or attach a partition
   of `meaning_vectors` takes the moved wait `meaning-default-lock`, so one open past 5 s in the
   measured window fails the head.
@@ -7951,16 +7963,22 @@ writes `analysis.json` and `analysis.md`:
   diagnostic alike: it reads, at the window's start, every 60 s and at its end, the pending
   embeddings (`embeddings_pending`'s predicate), the owed issues (`embeddings_issue_owed`), the
   owner repairs queued (`meaning_vectors_owner_repairs`), the projects with no meaning vector
-  partition and the issues whose task count drifts (`docs.TaskProgressDrift`), each null where its
-  table is absent, as at the base; it reads every refusal line the serving processes log; and at
-  its stop it asks of each row or owner refused 3 times or more whether it was written since
-  (`refusal-backlog.json`). The analysis's `refusal_backlog` section, which the diagnostic
-  summary keeps whole, gives the refusals in the window by site (commit, claim, coverage, owed,
-  owed-retry, window-write, project-key-fill, retry, renew, fill, repair, attach, task-progress),
-  each backlog's reads, and every row or owner refused 3 times or more in the window and not
-  written, by id with its refusal times. The head fails where the record is missing, a backlog was
-  not read at both ends of the window, one grew from the window's start to its end, or a row so
-  refused was never written or its writing could not be read.
+  partition and the issues whose task count drifts (`docs.TaskProgressDrift`), each with its count
+  and, where its rows carry when they began to wait, its oldest row's age, each null where its
+  table is absent, as at the base. At each read it takes every refusal line the serving processes
+  logged and probes each refused row or owner still owed since its latest refusal, so its
+  transition to written is timed inside the window (`refusal-backlog.json`, schema v2). The
+  analysis's `refusal_backlog` section, which the diagnostic summary keeps whole, gives the
+  refusals in the window by site (commit, claim, coverage, owed, owed-retry, window-write,
+  project-key-fill, retry, renew, fill, repair, attach, task-progress), with the writes again on
+  55P03 of the writers that take their rows NOWAIT (issue-title-patch, comment-delete,
+  message-delete) by writer, each null with `rewrites_pending` saying so while the server logs no
+  line for them; each backlog's reads; and each row or owner refused in the window with its
+  refusals, when it was written and how long it
+  stayed owed. The head fails where the record is missing, a backlog was not read at both ends of
+  the window, one grew from the window's start to its end, its oldest row at the start still
+  waited at the end, or a row refused 3 times or more in the window was not found written after
+  its latest refusal before the window's end, or its probe failed.
 - **The paths.** Each path is an R1 group, a moved lock wait or a path of the census. The R1
   groups are the coverage recount (its window statement, and at the head the recount of its
   window parts, `search_coverage_window_parts`), the block index's window write, the embedding
