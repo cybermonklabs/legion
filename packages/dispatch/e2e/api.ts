@@ -138,7 +138,7 @@ export function devSignInError(login: string, status: number, responseText: stri
 }
 
 /** The people the reset re-creates, each with a `user_sessions` row at generation 0
- *  (`resetDatabaseOnce`, e2e/seed.ts): the only logins whose session cookie outlives a reset. */
+ *  (`resetDatabaseOnce`, e2e/reset.ts): the only logins whose session cookie outlives a reset. */
 export const resetLogins: readonly string[] = ["alice", "bob"];
 
 /** One cached session cookie, of one login signed in at one process. */
@@ -148,7 +148,7 @@ interface CachedSession {
    *  is not a login. */
   login: string;
   /** Whether the cookie names generation 0, which is where the reset puts `user_sessions` back
-   *  (e2e/seed.ts). A cookie minted after a sign-out names a later generation, and the server
+   *  (e2e/reset.ts). A cookie minted after a sign-out names a later generation, and the server
    *  admits only the login's current one (identity.CookieIdentity.Login), so the reset would
    *  leave such a cookie refused rather than usable. */
   atGenerationZero: boolean;
@@ -221,7 +221,7 @@ export function reusableSessionCookie(login: string): Promise<Cookie> | undefine
  *  `resetDatabase` calls it after emptying the tables.
  *
  *  The cookies of `resetLogins`, alice and bob, are kept: the reset re-inserts their people rows
- *  and their `user_sessions` rows at generation 0 (e2e/seed.ts), the generation a cookie minted
+ *  and their `user_sessions` rows at generation 0 (e2e/reset.ts), the generation a cookie minted
  *  after the previous reset names, so those two cookies authenticate again and the next row pays
  *  no sign-in for them. Every other login's cookie is forgotten, since the reset re-creates no
  *  other person, and so is a kept login's cookie minted at a later generation, which a sign-out
