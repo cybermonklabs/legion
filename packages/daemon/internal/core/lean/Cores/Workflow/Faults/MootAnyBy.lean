@@ -6,8 +6,8 @@ import Cores.Workflow.C5
 `returnWork` here is the copy's `returnWork` with one change: where a failed step has no step to
 return to and its task stops, the owed tasks of the task are mooted by `Core.EntrySuperseded` instead
 of `Core.TaskStopped`. `settleRound`, `report` and `step` are the copy's, calling it. `refutes` shows
-that `MootOnlyAtWithdrawal` does not hold of this `step`: the moot names a withdrawal that did not
-happen, since the step owes no task at that place and role again and asks no task to rejoin.
+that `MootOnlyAtWithdrawal` does not hold of this `step`: no matching owe, join or take-merge is
+emitted, and the pull request is open.
 -/
 
 namespace Workflow.Faults.MootAnyBy
@@ -279,8 +279,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
     if row.record != "" then
-      st := (emit st { (default : Effect) with kind := EffectReportStep,
-        step := { (default : StepRecord) with task := entry.task, place := entry.place, role := r.role,
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
   let (ended, worked) := endingOf s t stands row entry
@@ -331,12 +333,20 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   have hno : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
       ¬ (g.kind = EffectOweTask ∨ g.kind = EffectJoin) := by
     decide
-  obtain ⟨-, o, -, -, ⟨hb, -⟩ | ⟨-, g, hg, hk⟩⟩ :=
+  have hnoTake : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
+      g.kind ≠ EffectTakeMerge := by decide
+  obtain ⟨-, o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩⟩ :=
     h (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)
       ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
       (by decide) (by decide)
   · exact absurd hb (by decide)
-  · exact hno g hg (hk.imp (fun h => h.1) (fun h => h.1))
+  · rcases hcause with ⟨g, hg, hk⟩ | ⟨g, hg, hk, _, _, _⟩ | hbase
+    · exact hno g hg (hk.imp (fun h => h.1) (fun h => h.1))
+    · exact hnoTake g hg hk
+    · have : ¬ MergeBaseCause (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail) o := by
+        simp [MergeBaseCause, EventPull, NewReport, EventReport, EventPullRequest, owing, auditing, at_,
+          PullRequestOpen, PullRequestMerged]
+      exact this hbase
 
 /-- info: 'Workflow.Faults.MootAnyBy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
