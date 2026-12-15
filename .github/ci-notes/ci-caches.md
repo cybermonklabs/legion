@@ -509,6 +509,14 @@ the entry holds build objects alone, which Go keys on the toolchain, so another 
 a download that serves nothing. A reader of an older entry never links an object of another
 closure (#the-envoy-race-lanes-family): each package that changed since compiles again.
 
+A warm vet can miss one fault a cold vet finds. Go 1.27.3 keys a package's vet result on the
+files the package compiles and leaves out its ignored files, the ones no tag set compiles. So a
+change that only breaks a build line in such a file, such as a `// +build` line that disagrees with
+its `//go:build` line, reuses the cached result and passes, where a vet on an empty build cache
+fails it (`+build lines do not match //go:build condition`): reproduced in a scratch module, exit 0
+warm and 1 cold. The fill restores the newest entry too, so it is warm as well; a cold vet runs
+only after a Go version change or when GitHub evicts the family.
+
 The family and its directory are those of the envoy-darwin-vet job that the graph-only CI deleted
 with its one reader, envoy-go-build. Main kept that job's last entry,
 `go-envoy-darwin-vet-Linux-X64-go1.27.3-4e54d8a5079f3d14d0cf0dcbce176686c1516e2f`, 1,012,960,314
