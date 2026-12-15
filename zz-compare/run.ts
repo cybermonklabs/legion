@@ -787,13 +787,16 @@ interface Reading {
 }
 
 /** Plan v248: c-list-continue judges the textarea's text against the editor's own document, not
- *  against its stored Markdown. A failing comparison is the textarea's (`textarea`) where its text
- *  reads otherwise than that document, or where both read alike and it still fails (a byte rule, a
- *  refused move, a key only one box took); and the writer's (`writer`) where the textarea reads as
- *  the document and only the stored Markdown reads otherwise, or the writer refused it.
- *  `difference` names what differs, from the textarea's side for `textarea` and the stored
- *  Markdown's for `writer`, by kind and not by position, so one cause groups its cases
- *  (`readingDifference`). `document` is the editor's own document as GFM reads it (`asGfm`). */
+ *  against its stored Markdown. A failing comparison is judged again with that document in the
+ *  stored Markdown's place where the two read otherwise: it is the textarea's (`textarea`) where
+ *  that judgment still fails, whether the textarea reads otherwise than the document or both read
+ *  alike and a byte rule, a refused move or a key only one box took fails it; and the writer's
+ *  (`writer`) where the judgment passes, as the same or as a named difference, so only the stored
+ *  Markdown reads otherwise, or where the writer refused the document. `difference` names what
+ *  differs, from the textarea's side for `textarea` and the stored Markdown's for `writer` (with
+ *  the class against the document where it is a named difference), by kind and not by position,
+ *  so one cause groups its cases (`readingDifference`). `document` is the editor's own document
+ *  as GFM reads it (`asGfm`). */
 interface Split {
   readonly side: "textarea" | "writer";
   readonly difference: string;
@@ -1304,10 +1307,10 @@ async function compare(args: Args) {
       shape: record.shape,
       textareaText,
     };
-    const classified = classify(
+    const classifiedOf = (editor: Parameters<typeof classify>[1], htmlReading = document.reading) => classify(
       {
         ...compared,
-        htmlReading: document.reading,
+        htmlReading,
         atKey: atKeyOf(record.at),
         read: readItems,
         readBlocks: readOwnBlocks,
@@ -1315,10 +1318,11 @@ async function compare(args: Args) {
         textareaItems,
         typing,
       },
-      { blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown },
+      editor,
       record.textarea.taken,
       record.editor.taken
     );
+    const classified = classifiedOf({ blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown });
     // Plan v248: a textarea that reads as the document whose stored Markdown read so only with
     // LINUX-3831 R1's loss undone is an editor defect, counted apart with that carrier.
     const restored = document.prefixesRestored > 0;
@@ -1393,13 +1397,23 @@ async function compare(args: Args) {
       const ownDocument = { items: normalize(own.items), blocks: own.blocks };
       const textarea = { items: normalize(textareaItems), blocks: textareaBlocks };
       const stored = items === null || blocks === null ? null : { items: normalize(items), blocks };
-      split = !sameReading(textarea, ownDocument)
-        ? { side: "textarea", difference: readingDifference(textarea, ownDocument), document: ownDocument }
+      // Where the stored Markdown reads otherwise than the document, the comparison is judged again
+      // with the document in its place, the HTML round trip being the writer's: the textarea's
+      // where that judgment still fails, else the writer's, with the class that judgment gives.
+      const againstDocument = stored === null || sameReading(stored, ownDocument)
+        ? current
+        : classifiedOf({ blocks: ownDocument.blocks, document: { blocks: docBlocks, items: docItems }, items: ownDocument.items, markdown: storedMarkdown }, { ...document.reading, roundTripDiffers: 0 });
+      const textareaSide = stored !== null && FAILING.includes(againstDocument);
+      const covered = againstDocument === "same" || stored === null ? "" : ` (the textarea against the document: ${againstDocument})`;
+      split = textareaSide
+        ? {
+            side: "textarea",
+            difference: sameReading(textarea, ownDocument) ? `${againstDocument} where both read as the document` : readingDifference(textarea, ownDocument),
+            document: ownDocument,
+          }
         : stored === null
           ? { side: "writer", difference: "the writer refused the document", document: ownDocument }
-          : !sameReading(stored, ownDocument)
-            ? { side: "writer", difference: readingDifference(stored, ownDocument), document: ownDocument }
-            : { side: "textarea", difference: `${current} where both read as the document`, document: ownDocument };
+          : { side: "writer", difference: `${readingDifference(stored, ownDocument)}${covered}`, document: ownDocument };
     }
     return {
       class: current,
