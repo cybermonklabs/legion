@@ -15,79 +15,371 @@
   "theorems": [
     { "name": "Workflow.step_good", "module": "Cores.Workflow.C5", "test": "TestLean_step_good" },
     { "name": "Workflow.Ok.enter", "module": "Cores.Workflow.C5", "test": "TestLean_Ok_enter" },
-    { "name": "Workflow.Ok.returnWork", "module": "Cores.Workflow.C5", "test": "TestLean_Ok_returnWork" },
-    { "name": "Workflow.ok_moot_owe_frame", "module": "Cores.Workflow.C5", "test": "TestLean_ok_moot_owe_frame" },
-    { "name": "Workflow.ok_moot_mergeBase", "module": "Cores.Workflow.C5", "test": "TestLean_ok_moot_mergeBase" },
-    { "name": "Workflow.ok_moot_takeMerge", "module": "Cores.Workflow.C5", "test": "TestLean_ok_moot_takeMerge" },
-    { "name": "Workflow.merge_take_cause_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_merge_take_cause_coverage" },
-    { "name": "Workflow.merge_base_cause_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_merge_base_cause_coverage" },
-    { "name": "Workflow.merged_with_owed_refutes_old_moot_contract", "module": "Cores.Workflow.C5", "test": "TestLean_merged_with_owed_refutes_old_moot_contract" },
-    { "name": "Workflow.workflow_moot_kind", "module": "Cores.Workflow.C5", "test": "TestLean_workflow_moot_kind" },
-    { "name": "Workflow.workflow_moot_reason", "module": "Cores.Workflow.C5", "test": "TestLean_workflow_moot_reason" },
-    { "name": "Workflow.C5Frames.lines_refl", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_lines_refl" },
-    { "name": "Workflow.C5Frames.linked_of_fields", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_of_fields" },
-    { "name": "Workflow.C5Frames.linked_getD", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_getD" },
-    { "name": "Workflow.C5Frames.lines_putTask", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_lines_putTask" },
-    { "name": "Workflow.C5Frames.linked_merging", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_merging" },
-    { "name": "Workflow.C5Frames.linked_forIn", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_forIn" },
-    { "name": "Workflow.C5Frames.countRound_fields", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_countRound_fields" },
-    { "name": "Workflow.C5Frames.linked_countRound", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_countRound" },
-    { "name": "Workflow.Faults.OpenOnResend.refutes_open_once", "module": "Cores.Workflow.Faults.OpenOnResend", "test": "TestLean_OpenOnResend_refutes_open_once" },
-    { "name": "Workflow.open_once_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_open_once_coverage" },
-    { "name": "Workflow.close_only_at_outcome_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_close_only_at_outcome_coverage" },
-    { "name": "Workflow.moot_only_at_withdrawal_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_moot_only_at_withdrawal_coverage" },
-    { "name": "Workflow.work_point_closes_nothing_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_work_point_closes_nothing_coverage" },
-    { "name": "Workflow.refused_again_opens_nothing_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_refused_again_opens_nothing_coverage" },
-    { "name": "Workflow.restart_changes_nothing_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_restart_changes_nothing_coverage" },
-    { "name": "Workflow.Faults.OpenOnResend.refutes_resend", "module": "Cores.Workflow.Faults.OpenOnResend", "test": "TestLean_Faults_OpenOnResend_refutes_resend" },
-    { "name": "Workflow.Faults.OpenOnResend.refutes", "module": "Cores.Workflow.Faults.OpenOnResend", "test": "TestLean_Faults_OpenOnResend_refutes" },
-    { "name": "Workflow.Faults.OpenTwice.refutes", "module": "Cores.Workflow.Faults.OpenTwice", "test": "TestLean_Faults_OpenTwice_refutes" },
-    { "name": "Workflow.Faults.CloseEarly.refutes", "module": "Cores.Workflow.Faults.CloseEarly", "test": "TestLean_Faults_CloseEarly_refutes" },
-    { "name": "Workflow.Faults.MootAnyBy.refutes", "module": "Cores.Workflow.Faults.MootAnyBy", "test": "TestLean_Faults_MootAnyBy_refutes" },
-    { "name": "Workflow.Faults.WorkPointCloses.refutes", "module": "Cores.Workflow.Faults.WorkPointCloses", "test": "TestLean_Faults_WorkPointCloses_refutes" },
-    { "name": "Workflow.Faults.OweAgain.refutes", "module": "Cores.Workflow.Faults.OweAgain", "test": "TestLean_Faults_OweAgain_refutes" },
-    { "name": "Workflow.Faults.RestartMoots.refutes", "module": "Cores.Workflow.Faults.RestartMoots", "test": "TestLean_Faults_RestartMoots_refutes" },
-    { "name": "Workflow.Faults.RestartMoots.refutes_moot", "module": "Cores.Workflow.Faults.RestartMoots", "test": "TestLean_Faults_RestartMoots_refutes_moot" },
-    { "name": "Workflow.state_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_state_get_put" },
-    { "name": "Workflow.pullRequest_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_pullRequest_get_put" },
-    { "name": "Workflow.task_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_task_get_put" },
-    { "name": "Workflow.lineStep_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_lineStep_get_put" },
-    { "name": "Workflow.run_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_run_get_put" },
-    { "name": "Workflow.row_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_row_get_put" },
-    { "name": "Workflow.applied_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_applied_get_put" },
-    { "name": "Workflow.owed_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_owed_get_put" },
-    { "name": "Workflow.event_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_event_get_put" },
-    { "name": "Workflow.report_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_report_get_put" },
-    { "name": "Workflow.effect_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_effect_get_put" },
-    { "name": "Workflow.owe_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_owe_get_put" },
-    { "name": "Workflow.handoff_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_handoff_get_put" },
-    { "name": "Workflow.notice_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_notice_get_put" },
-    { "name": "Workflow.refusal_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_refusal_get_put" },
-    { "name": "Workflow.workPoint_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_workPoint_get_put" },
-    { "name": "Workflow.mergerReceipt_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_mergerReceipt_get_put" },
-    { "name": "Workflow.attestation_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_attestation_get_put" },
-    { "name": "Workflow.told_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_told_get_put" },
-    { "name": "Workflow.mergeForward_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_mergeForward_get_put" },
-    { "name": "Workflow.landedMergeForward_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_landedMergeForward_get_put" },
-    { "name": "Workflow.push_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_push_get_put" },
-    { "name": "Workflow.reviewDecision_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_reviewDecision_get_put" },
-    { "name": "Workflow.deferredStuck_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_deferredStuck_get_put" },
-    { "name": "Workflow.stuckTold_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_stuckTold_get_put" },
-    { "name": "Workflow.childrenWait_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_childrenWait_get_put" },
-    { "name": "Workflow.openChild_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_openChild_get_put" },
-    { "name": "Workflow.restingRoot_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_restingRoot_get_put" },
-    { "name": "Workflow.input_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_input_get_put" },
-    { "name": "Workflow.reviewRead_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_reviewRead_get_put" },
-    { "name": "Workflow.attestationRead_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_attestationRead_get_put" },
-    { "name": "Workflow.pullRequestEvent_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_pullRequestEvent_get_put" },
-    { "name": "Workflow.stepRecord_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_stepRecord_get_put" },
-    { "name": "Workflow.pullRequestKey_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_pullRequestKey_get_put" },
-    { "name": "Workflow.tell_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_tell_get_put" },
-    { "name": "Workflow.lateReview_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_lateReview_get_put" },
-    { "name": "Workflow.readInputs_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_readInputs_get_put" },
-    { "name": "Workflow.join_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_join_get_put" },
-    { "name": "Workflow.message_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_message_get_put" },
-    { "name": "Workflow.failedInput_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_failedInput_get_put" },
+    {
+      "name": "Workflow.Ok.returnWork",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_returnWork"
+    },
+    {
+      "name": "Workflow.ok_moot_owe_frame",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_ok_moot_owe_frame"
+    },
+    {
+      "name": "Workflow.ok_moot_mergeBase",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_ok_moot_mergeBase"
+    },
+    {
+      "name": "Workflow.ok_moot_takeMerge",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_ok_moot_takeMerge"
+    },
+    {
+      "name": "Workflow.merge_take_cause_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_merge_take_cause_coverage"
+    },
+    {
+      "name": "Workflow.merge_base_cause_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_merge_base_cause_coverage"
+    },
+    {
+      "name": "Workflow.merged_with_owed_refutes_old_moot_contract",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_merged_with_owed_refutes_old_moot_contract"
+    },
+    {
+      "name": "Workflow.workflow_moot_kind",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_workflow_moot_kind"
+    },
+    {
+      "name": "Workflow.workflow_moot_reason",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_workflow_moot_reason"
+    },
+    {
+      "name": "Workflow.C5Frames.lines_refl",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_lines_refl"
+    },
+    {
+      "name": "Workflow.C5Frames.linked_of_fields",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_linked_of_fields"
+    },
+    {
+      "name": "Workflow.C5Frames.linked_getD",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_linked_getD"
+    },
+    {
+      "name": "Workflow.C5Frames.lines_putTask",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_lines_putTask"
+    },
+    {
+      "name": "Workflow.C5Frames.linked_merging",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_linked_merging"
+    },
+    {
+      "name": "Workflow.C5Frames.linked_forIn",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_linked_forIn"
+    },
+    {
+      "name": "Workflow.C5Frames.countRound_fields",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_countRound_fields"
+    },
+    {
+      "name": "Workflow.C5Frames.linked_countRound",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_linked_countRound"
+    },
+    {
+      "name": "Workflow.Faults.OpenOnResend.refutes_open_once",
+      "module": "Cores.Workflow.Faults.OpenOnResend",
+      "test": "TestLean_OpenOnResend_refutes_open_once"
+    },
+    {
+      "name": "Workflow.open_once_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_open_once_coverage"
+    },
+    {
+      "name": "Workflow.close_only_at_outcome_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_close_only_at_outcome_coverage"
+    },
+    {
+      "name": "Workflow.moot_only_at_withdrawal_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_moot_only_at_withdrawal_coverage"
+    },
+    {
+      "name": "Workflow.work_point_closes_nothing_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_work_point_closes_nothing_coverage"
+    },
+    {
+      "name": "Workflow.refused_again_opens_nothing_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_refused_again_opens_nothing_coverage"
+    },
+    {
+      "name": "Workflow.restart_changes_nothing_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_restart_changes_nothing_coverage"
+    },
+    {
+      "name": "Workflow.Faults.OpenOnResend.refutes_resend",
+      "module": "Cores.Workflow.Faults.OpenOnResend",
+      "test": "TestLean_Faults_OpenOnResend_refutes_resend"
+    },
+    {
+      "name": "Workflow.Faults.OpenOnResend.refutes",
+      "module": "Cores.Workflow.Faults.OpenOnResend",
+      "test": "TestLean_Faults_OpenOnResend_refutes"
+    },
+    {
+      "name": "Workflow.Faults.OpenTwice.refutes",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "test": "TestLean_Faults_OpenTwice_refutes"
+    },
+    {
+      "name": "Workflow.Faults.CloseEarly.refutes",
+      "module": "Cores.Workflow.Faults.CloseEarly",
+      "test": "TestLean_Faults_CloseEarly_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MootAnyBy.refutes",
+      "module": "Cores.Workflow.Faults.MootAnyBy",
+      "test": "TestLean_Faults_MootAnyBy_refutes"
+    },
+    {
+      "name": "Workflow.Faults.WorkPointCloses.refutes",
+      "module": "Cores.Workflow.Faults.WorkPointCloses",
+      "test": "TestLean_Faults_WorkPointCloses_refutes"
+    },
+    {
+      "name": "Workflow.Faults.OweAgain.refutes",
+      "module": "Cores.Workflow.Faults.OweAgain",
+      "test": "TestLean_Faults_OweAgain_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RestartMoots.refutes",
+      "module": "Cores.Workflow.Faults.RestartMoots",
+      "test": "TestLean_Faults_RestartMoots_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RestartMoots.refutes_moot",
+      "module": "Cores.Workflow.Faults.RestartMoots",
+      "test": "TestLean_Faults_RestartMoots_refutes_moot"
+    },
+    {
+      "name": "Workflow.state_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_state_get_put"
+    },
+    {
+      "name": "Workflow.pullRequest_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_pullRequest_get_put"
+    },
+    {
+      "name": "Workflow.task_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_task_get_put"
+    },
+    {
+      "name": "Workflow.lineStep_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_lineStep_get_put"
+    },
+    {
+      "name": "Workflow.run_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_run_get_put"
+    },
+    {
+      "name": "Workflow.row_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_row_get_put"
+    },
+    {
+      "name": "Workflow.applied_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_applied_get_put"
+    },
+    {
+      "name": "Workflow.owed_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_owed_get_put"
+    },
+    {
+      "name": "Workflow.event_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_event_get_put"
+    },
+    {
+      "name": "Workflow.report_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_report_get_put"
+    },
+    {
+      "name": "Workflow.effect_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_effect_get_put"
+    },
+    {
+      "name": "Workflow.owe_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_owe_get_put"
+    },
+    {
+      "name": "Workflow.handoff_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_handoff_get_put"
+    },
+    {
+      "name": "Workflow.notice_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_notice_get_put"
+    },
+    {
+      "name": "Workflow.refusal_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_refusal_get_put"
+    },
+    {
+      "name": "Workflow.workPoint_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_workPoint_get_put"
+    },
+    {
+      "name": "Workflow.mergerReceipt_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_mergerReceipt_get_put"
+    },
+    {
+      "name": "Workflow.attestation_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_attestation_get_put"
+    },
+    {
+      "name": "Workflow.told_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_told_get_put"
+    },
+    {
+      "name": "Workflow.mergeForward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_mergeForward_get_put"
+    },
+    {
+      "name": "Workflow.landedMergeForward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_landedMergeForward_get_put"
+    },
+    {
+      "name": "Workflow.push_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_push_get_put"
+    },
+    {
+      "name": "Workflow.reviewDecision_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_reviewDecision_get_put"
+    },
+    {
+      "name": "Workflow.deferredStuck_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_deferredStuck_get_put"
+    },
+    {
+      "name": "Workflow.stuckTold_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_stuckTold_get_put"
+    },
+    {
+      "name": "Workflow.childrenWait_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_childrenWait_get_put"
+    },
+    {
+      "name": "Workflow.openChild_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_openChild_get_put"
+    },
+    {
+      "name": "Workflow.restingRoot_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_restingRoot_get_put"
+    },
+    {
+      "name": "Workflow.input_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_input_get_put"
+    },
+    {
+      "name": "Workflow.reviewRead_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_reviewRead_get_put"
+    },
+    {
+      "name": "Workflow.attestationRead_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_attestationRead_get_put"
+    },
+    {
+      "name": "Workflow.pullRequestEvent_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_pullRequestEvent_get_put"
+    },
+    {
+      "name": "Workflow.stepRecord_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_stepRecord_get_put"
+    },
+    {
+      "name": "Workflow.pullRequestKey_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_pullRequestKey_get_put"
+    },
+    {
+      "name": "Workflow.tell_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_tell_get_put"
+    },
+    {
+      "name": "Workflow.lateReview_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_lateReview_get_put"
+    },
+    {
+      "name": "Workflow.readInputs_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_readInputs_get_put"
+    },
+    {
+      "name": "Workflow.join_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_join_get_put"
+    },
+    {
+      "name": "Workflow.message_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_message_get_put"
+    },
+    {
+      "name": "Workflow.failedInput_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_failedInput_get_put"
+    },
     {
       "name": "Workflow.valid_report_advances",
       "module": "Cores.Workflow.Proofs",
@@ -203,20 +495,76 @@
       "module": "Cores.Workflow.C5",
       "test": "TestLean_restart_changes_nothing"
     },
-    { "name": "Workflow.enters_from", "module": "Cores.Workflow.Proofs", "test": "TestLean_enters_from" },
-    { "name": "Workflow.busy_review_entry", "module": "Cores.Workflow.Proofs", "test": "TestLean_busy_review_entry" },
-    { "name": "Workflow.merge_entry_clears_retro_hold", "module": "Cores.Workflow.Proofs", "test": "TestLean_merge_entry_clears_retro_hold" },
-    { "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_live_hold_keeps_record_and_obligations" },
-    { "name": "Workflow.Witnesses.held_pass_ends_run", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_held_pass_ends_run" },
-    { "name": "Workflow.Witnesses.late_review_reports_step", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_late_review_reports_step" },
-    { "name": "Workflow.Witnesses.row_falls_back_to_latest_run", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_row_falls_back_to_latest_run" },
-    { "name": "Workflow.oweFailedFrom_none", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_oweFailedFrom_none" },
-    { "name": "Workflow.oweFailedFrom_last", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_oweFailedFrom_last" },
-    { "name": "Workflow.returnInputStep_effects", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_returnInputStep_effects" },
-    { "name": "Workflow.returnInputTrace_chain", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_returnInputTrace_chain" },
-    { "name": "Workflow.enter_attests", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_enter_attests" },
-    { "name": "Workflow.Faults.ReturnOweFailure.refutes_first", "module": "Cores.Workflow.Faults.ReturnOweFailure", "test": "TestLean_Faults_ReturnOweFailure_refutes_first" },
-    { "name": "Workflow.Faults.ReturnOweFailure.refutes_from", "module": "Cores.Workflow.Faults.ReturnOweFailure", "test": "TestLean_Faults_ReturnOweFailure_refutes_from" }
+    {
+      "name": "Workflow.enters_from",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_enters_from"
+    },
+    {
+      "name": "Workflow.busy_review_entry",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_busy_review_entry"
+    },
+    {
+      "name": "Workflow.merge_entry_clears_retro_hold",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_merge_entry_clears_retro_hold"
+    },
+    {
+      "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations",
+      "module": "Cores.Workflow.Witnesses.Restated",
+      "test": "TestLean_Witnesses_live_hold_keeps_record_and_obligations"
+    },
+    {
+      "name": "Workflow.Witnesses.held_pass_ends_run",
+      "module": "Cores.Workflow.Witnesses.Restated",
+      "test": "TestLean_Witnesses_held_pass_ends_run"
+    },
+    {
+      "name": "Workflow.Witnesses.late_review_reports_step",
+      "module": "Cores.Workflow.Witnesses.Restated",
+      "test": "TestLean_Witnesses_late_review_reports_step"
+    },
+    {
+      "name": "Workflow.Witnesses.row_falls_back_to_latest_run",
+      "module": "Cores.Workflow.Witnesses.Restated",
+      "test": "TestLean_Witnesses_row_falls_back_to_latest_run"
+    },
+    {
+      "name": "Workflow.oweFailedFrom_none",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_oweFailedFrom_none"
+    },
+    {
+      "name": "Workflow.oweFailedFrom_last",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_oweFailedFrom_last"
+    },
+    {
+      "name": "Workflow.returnInputStep_effects",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputStep_effects"
+    },
+    {
+      "name": "Workflow.returnInputTrace_chain",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputTrace_chain"
+    },
+    {
+      "name": "Workflow.enter_attests",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_enter_attests"
+    },
+    {
+      "name": "Workflow.Faults.ReturnOweFailure.refutes_first",
+      "module": "Cores.Workflow.Faults.ReturnOweFailure",
+      "test": "TestLean_Faults_ReturnOweFailure_refutes_first"
+    },
+    {
+      "name": "Workflow.Faults.ReturnOweFailure.refutes_from",
+      "module": "Cores.Workflow.Faults.ReturnOweFailure",
+      "test": "TestLean_Faults_ReturnOweFailure_refutes_from"
+    }
   ],
   "faults": [
     {
