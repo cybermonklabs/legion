@@ -106,6 +106,12 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // Each project's Legion outage (migration 20261215001015_core_outage_items), keyed by a project
+  // key and an item, which no foreign key reaches, so the closure below does not find it; the
+  // closure takes core_outage_effects, which references it, with it. A row a scenario left would
+  // answer the next scenario's outage join of the same project and item with an issue this reset
+  // deleted, and its open row would refuse that project's next outage.
+  "core_outage_items",
   "people",
   // The cross-project priority and its tuple log (migration 20261112024320_priority_nodes).
   // No foreign key reaches either table, so the closure below does not find them. A priority a
