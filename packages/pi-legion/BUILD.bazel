@@ -110,22 +110,47 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # complements of their first patterns, so a new test in either file is included without changing
 # these lists.
 _PHASE_STALL = "extensions/legion-phase-stall-omp.test.ts"
+
 _WATCHDOG = "extensions/legion-stall-watchdog-omp.test.ts"
+
 _PHASE_FIRST = "a.turn.that.ends.on|a.worker.the.daemon.says|a.WAITING.reply|a.run.of.unanswered|a.real.tool.call|a.daemon.that.answers|with.the.daemon.unreachable|a.role.whose.completion.was.refused|a.role.whose.completion.is.recorded|a.tester.the.daemon.moves|a.finished.role.woken.by.a.role-topic"
+
 _WATCHDOG_FIRST = "a.call.the.abort.does.not.end"
+
 _MAIN_TEST_FILES = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/score.test.ts", _PHASE_STALL, _WATCHDOG],
+    exclude = [
+        "scripts/skill-scenarios/score.test.ts",
+        _PHASE_STALL,
+        _WATCHDOG,
+    ],
 )
 
 _SPLIT_TESTS = [
-    ("phase_stall_first", _PHASE_STALL, "^(?:" + _PHASE_FIRST + ")"),
-    ("phase_stall_rest", _PHASE_STALL, "^(?!(?:" + _PHASE_FIRST + "))"),
-    ("watchdog_first", _WATCHDOG, "^(?:" + _WATCHDOG_FIRST + ")"),
-    ("watchdog_rest", _WATCHDOG, "^(?!(?:" + _WATCHDOG_FIRST + "))"),
+    (
+        "phase_stall_first",
+        _PHASE_STALL,
+        "^(?:" + _PHASE_FIRST + ")",
+    ),
+    (
+        "phase_stall_rest",
+        _PHASE_STALL,
+        "^(?!(?:" + _PHASE_FIRST + "))",
+    ),
+    (
+        "watchdog_first",
+        _WATCHDOG,
+        "^(?:" + _WATCHDOG_FIRST + ")",
+    ),
+    (
+        "watchdog_rest",
+        _WATCHDOG,
+        "^(?!(?:" + _WATCHDOG_FIRST + "))",
+    ),
 ]
 
 _RIG_FILE = "scripts/skill-scenarios/controller-p0-run.test.ts"
+
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -136,8 +161,14 @@ _RIG_BINARIES = {
 }
 
 _RIG_ENV = dict(
-    [(key, "$(rlocationpath %s)" % label) for key, label in _RIG_BINARIES.items()] +
-    [(key.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_"), "$(rlocationpath %s)" % label) for key, label in _RIG_BINARIES.items()],
+    [(
+        key,
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _RIG_BINARIES.items()] +
+    [(
+        key.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_"),
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _RIG_BINARIES.items()],
 )
 
 # This file's measured cold parser build exceeded 300 seconds; the long action guard gives it
@@ -151,7 +182,11 @@ _CAPTURED_ASKS = "scripts/skill-scenarios/captured-asks.test.ts"
         timeout = "long" if file == _CAPTURED_ASKS else "moderate",
         srcs = [file],
         before = _LANES_BEFORE + "\n" + GEN_API + "\n",
-        bun_args = ["./" + file, "--timeout", "300000"],
+        bun_args = [
+            "./" + file,
+            "--timeout",
+            "300000",
+        ],
         data = _LANE_DATA + (_RIG_BINARIES.values() if file == _RIG_FILE else []),
         env = _RIG_ENV if file == _RIG_FILE else {},
         git_index = True,
@@ -172,7 +207,13 @@ _CAPTURED_ASKS = "scripts/skill-scenarios/captured-asks.test.ts"
         size = "medium",
         srcs = [file],
         before = _LANES_BEFORE + "\n" + GEN_API + "\n",
-        bun_args = ["./" + file, "--timeout", "300000", "--test-name-pattern", pattern],
+        bun_args = [
+            "./" + file,
+            "--timeout",
+            "300000",
+            "--test-name-pattern",
+            pattern,
+        ],
         data = _LANE_DATA,
         git_index = True,
         script = "test:main",
