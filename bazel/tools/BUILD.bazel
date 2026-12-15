@@ -96,7 +96,7 @@ linux_tool(
 linux_tool(
     name = "pulumi",
     repository = "pulumi_cli",
-    target = "pulumi",
+    target = "cli",
 )
 
 linux_tool(

@@ -132,7 +132,7 @@ ci_tools_archive(
 # The Pulumi CLI's language hosts and plugins sit beside it, where it looks for them.
 ci_tools_archive(
     name = "pulumi_cli_linux_amd64",
-    build_file_content = 'filegroup(name = "pulumi", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
+    build_file_content = 'filegroup(name = "cli", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "pulumi-cli",
     strip_prefix = "pulumi",
@@ -140,7 +140,7 @@ ci_tools_archive(
 
 ci_tools_archive(
     name = "pulumi_cli_linux_arm64",
-    build_file_content = 'filegroup(name = "pulumi", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
+    build_file_content = 'filegroup(name = "cli", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "pulumi-cli-aarch64",
     strip_prefix = "pulumi",
