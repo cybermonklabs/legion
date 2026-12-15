@@ -29,10 +29,15 @@ type CloseFacts struct {
 	Merge Merge
 	// Stacked says the pull request Merge names went into another issue's branch
 	// (PullRequest.MergedIntoIssueBase), as a task's own merge into the branch of an issue above it
-	// does, so its change reaches the default branch only through a later merge. Carried is that
-	// later merge, zero while it is owed: the production term counts its check in place of Merge's.
+	// does, so its change reaches the default branch only through a later merge. Carried is a merge
+	// into a base that is no issue's branch that the newest read proved holds Merge's commit
+	// (CheckReadAnswer.Carriers), zero while none is proved: the close is Unread until one is,
+	// whether or not the project runs a production check, and the production term counts its check
+	// in place of Merge's.
 	Stacked bool
 	Carried Merge
+	// Uncarried lists merges in this run that have no proven route to the default branch.
+	Uncarried []string
 	// Merges are the merged pull requests of this issue's actual set, not another issue's.
 	// Scoped checks select their repository's newest merge independently of Merge.
 	Merges  []Merge
@@ -149,8 +154,10 @@ type CloseWait struct {
 	// approval. Its text, other attributes and each mark held at approval must stay unchanged.
 	Unapproved bool
 	// Unread says that the close has no usable answer: no read, a failed or undecodable answer,
-	// a read before the newest entry into verifying, or a check whose basis does not count for
-	// the recorded merge (checkAtNewestMerge).
+	// a read before the newest entry into verifying, a check whose basis does not count for the
+	// recorded merge (checkAtNewestMerge), or a merge of the issue into another issue's branch that
+	// no read has proved a later merge carries to the default branch (CloseFacts.Stacked without a
+	// Carried merge).
 	Unread bool
 	// Production is the first reason the production term holds, or "" when it does not hold.
 	Production string
@@ -246,6 +253,25 @@ type CheckReadAnswer struct {
 	Children      []dispatch.IssueChild  `json:"children,omitempty"`
 	Approval      *CheckApproval         `json:"approval,omitempty"`
 	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Carriers      []CarrierProof         `json:"carriers,omitempty"`
+}
+
+// CarrierProof proves that Carrier, the merge commit of pull request Number of Repo into a base
+// that is no issue's branch, holds Merge, the merge commit of the issue's own merge into another
+// issue's branch: GitHub's directed comparison of the two answered ahead or identical, which the
+// daemon's close read collected (readCarriers). A later merge time, or a pull request recorded on
+// the branch, proves nothing (R12, R28).
+type CarrierProof struct {
+	Repo    string `json:"repo"`
+	Merge   string `json:"merge"`
+	Number  int    `json:"number"`
+	Carrier string `json:"carrier"`
+}
+
+// Proves says whether p shows that carrier, a merged pull request, holds the merge commit merge.
+func (p CarrierProof) Proves(renames ghrepo.Renames, merge string, carrier PullRequest) bool {
+	return renames.Same(p.Repo, carrier.Repo) && p.Number == carrier.Number &&
+		sameCommit(p.Merge, merge) && sameCommit(p.Carrier, carrier.MergeSHA)
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -317,6 +343,9 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
 		}
+	}
+	if f.Stacked && !f.Carried.Merged() || len(f.Uncarried) > 0 {
+		wait.Unread = true
 	}
 	answer, counts := f.freshAnswer()
 	if !counts {

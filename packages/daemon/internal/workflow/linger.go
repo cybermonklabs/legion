@@ -569,10 +569,8 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.leave(ctx, tx, root, root.Status, "Legion's admission")
 }
 
-// checkPathsAtClose finds, for each merge of merges, merged pull requests of the issue's run
-// (mergesOfRun), what its check will use or wait for before the close retires claims: a merge into
-// a base that is not another issue's branch carries itself, and a merge into another issue's
-// branch follows the later merges of that branch (stackedMergePath).
+// checkPathsAtClose uses only a recorded containment proof for a stacked merge, because a later
+// pull request on the same branch may not contain the change.
 func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*record.PullRequest) ([]stackedCheckPath, error) {
 	paths := make([]stackedCheckPath, len(merges))
 	for at, pr := range merges {
@@ -580,11 +578,25 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 			paths[at].carrier = pr
 			continue
 		}
-		path, err := e.stackedMergePath(ctx, tx, pr)
+		issue, err := e.store.Issue(ctx, tx, pr.Issue)
 		if err != nil {
 			return nil, err
 		}
-		paths[at] = path
+		if issue == nil {
+			continue
+		}
+		proofs, err := e.carrierProofs(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, err
+		}
+		candidates, err := CarrierCandidates(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.MergeSnapshot(), issue.DefaultBranch)
+		if err != nil {
+			return nil, err
+		}
+		paths[at].carrier = provenCarrier(e.cfg.RepositoryRenames, pr.MergeSHA, candidates, proofs)
+		if paths[at].carrier == nil {
+			paths[at].waitFor, paths[at].after = pr.Base, pr.MergedAt
+		}
 	}
 	return paths, nil
 }
@@ -776,7 +788,15 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after); err != nil {
 				return err
 			}
+			if err := e.askCloseReadAt(ctx, tx, issue, e.now().Add(time.Minute)); err != nil {
+				return err
+			}
 		case path.carrier != nil:
+			if pr.MergedIntoIssueBase {
+				if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, "", time.Time{}); err != nil {
+					return err
+				}
+			}
 			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), pr.Task, wake); err != nil {
 				return err
 			}

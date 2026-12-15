@@ -676,6 +676,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 
 			apply("child-merged", intake.PullRequestMerged{Repo: repoName, Number: 43, HeadSHA: childHead, MergeSHA: childMerge,
 				Base: rootBranch, MergedAt: now})
+			read("before any carrier")
 			stands("before any merge carries its change to main", phase.Verifying)
 			noCheck("before any merge carries its change to main")
 

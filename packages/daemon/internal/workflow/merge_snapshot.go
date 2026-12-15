@@ -102,8 +102,8 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	}
 	if base != nil {
 		e.warnOnCommit(ctx, "workflow: GitHub answers the pull request of an incomplete merge snapshot merged into another issue's branch; the snapshot stays as it stands",
-			"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d merged into %s, the branch of %s's pull request #%d",
-				number, fact.Merge.Base, base.Issue, base.Number))
+			"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d merged into %s, a branch of %s",
+				number, fact.Merge.Base, base.Issue))
 		return intake.Result{}, nil
 	}
 	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, fact.Merge)

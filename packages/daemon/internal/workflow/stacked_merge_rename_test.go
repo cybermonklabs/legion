@@ -122,6 +122,11 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	if got := storedIssue(t, pool, child).Phase; got != phase.Done {
 		t.Fatalf("%s phase after its close = %s, want done", child, got)
 	}
+	if check := productionCheck(t, pool, child); check != nil {
+		t.Fatalf("production check before carrier proof = %+v, want none", check)
+	}
+	readStackedCarrier(t, pool, child, intake.PullRequestMerged{Repo: newName, Number: partner.Number, MergeSHA: "merge-102"},
+		func(fact intake.Fact) { apply("carrier-proof", fact) })
 	check := productionCheck(t, pool, child)
 	if check == nil || !check.Open() || check.Repo != newName || check.Number != partner.Number || check.MergeSHA != "merge-102" ||
 		check.OpenedGeneration != issue.Generation {

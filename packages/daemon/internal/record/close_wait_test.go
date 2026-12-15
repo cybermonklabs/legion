@@ -307,9 +307,9 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				f.Stacked, f.Carried = true, Merge{Number: 9, SHA: cwLaterSHA, Repo: cwRepo, Base: "main"}
 			}),
 			want: CloseWait{Production: ProductionOpening}},
-		{name: "row 8: a merge into an ancestor's branch whose carrying merge is owed waits for its check to open",
+		{name: "row 8: a merge into an ancestor's branch whose carrier no read has proved holds the close",
 			facts: with(passing(allPass), func(f *CloseFacts) { f.Stacked = true }),
-			want:  CloseWait{Production: ProductionOpening}},
+			want:  CloseWait{Unread: true, Production: ProductionOpening}},
 		{name: "row 9: no production check run and no Verification document",
 			facts: with(passing(CheckReadAnswer{Results: dispatch.IssueResults{Issue: "ACME-1"}}), func(f *CloseFacts) {
 				f.Production, f.ProductionOn = nil, false

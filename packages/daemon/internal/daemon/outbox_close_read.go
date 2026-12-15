@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // closeRead reads Dispatch's states of the row's issue's checks for the judge of its close
@@ -160,7 +161,101 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 		return record.CheckReadAnswer{}, err
 	}
 	answer.MergeAncestry = ancestry
+	carriers, err := r.readCarriers(ctx, issue)
+	if err != nil {
+		return record.CheckReadAnswer{}, err
+	}
+	answer.Carriers = carriers
 	return answer, nil
+}
+
+// A later merge on the same branch may omit the change, so a close read asks GitHub to compare
+// each candidate with the stacked merge. A failed comparison makes the outbox retry the read.
+func (r *outbox) readCarriers(ctx context.Context, issue record.Issue) ([]record.CarrierProof, error) {
+	var renames ghrepo.Renames
+	if r.repositories != nil {
+		renames = r.repositories.renames
+	}
+	type target struct {
+		mergeSHA   string
+		candidates []record.PullRequest
+	}
+	var targets []target
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var rows []record.PullRequest
+		own, err := r.records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if own != nil {
+			rows = append(rows, *own)
+		}
+		tasks, err := r.records.TaskPullRequestRows(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, tasks...)
+		seen := map[[3]string]bool{}
+		for _, pr := range rows {
+			if pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase || pr.MergeSHA == "" {
+				continue
+			}
+			key := [3]string{strings.ToLower(pr.Repo), pr.Base, strings.ToLower(pr.MergeSHA)}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			candidates, err := workflow.CarrierCandidates(ctx, r.records, renames, tx, pr.MergeSnapshot(), issue.DefaultBranch)
+			if err != nil {
+				return err
+			}
+			targets = append(targets, target{mergeSHA: pr.MergeSHA, candidates: candidates})
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var proofs []record.CarrierProof
+	var clients map[string]githubrest.Client
+	reading := ctx
+	for _, t := range targets {
+		for _, carrier := range t.candidates {
+			if carrier.MergeSHA == "" {
+				continue
+			}
+			if clients == nil {
+				if r.tokens == nil {
+					return nil, errors.New("the outbox has no GitHub App token manager")
+				}
+				var cancel context.CancelFunc
+				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
+				defer cancel()
+				clients = make(map[string]githubrest.Client)
+			}
+			recorded, err := ghrepo.Parse("the carrier's repository", carrier.Repo)
+			if err != nil {
+				return nil, err
+			}
+			repository := r.repositories.serving(recorded)
+			github, held := clients[strings.ToLower(carrier.Repo)]
+			if !held {
+				github, err = implementClient(reading, r.tokens, r.githubAPI, repository)
+				if err != nil {
+					return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+				}
+				clients[strings.ToLower(carrier.Repo)] = github
+			}
+			holds, err := ghbranch.Holds(reading, github, repository, carrier.MergeSHA, t.mergeSHA)
+			if err != nil {
+				return nil, err
+			}
+			if holds {
+				proofs = append(proofs, record.CarrierProof{Repo: carrier.Repo, Merge: t.mergeSHA, Number: carrier.Number, Carrier: carrier.MergeSHA})
+				break
+			}
+		}
+	}
+	return proofs, nil
 }
 
 // readMergeAncestry compares only each check's first selected after_merge basis.

@@ -95,10 +95,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue), Unmerged: unmerged,
 	}
-	if facts.Stacked, facts.Carried, err = e.stackedSnapshot(ctx, tx, issue); err != nil {
-		return closeView{}, err
-	}
-	view := closeView{facts: facts, members: members, holds: holds}
+	view := closeView{members: members, holds: holds}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
 		var answer record.CheckReadAnswer
 		if err := json.Unmarshal(read.Answer, &answer); err == nil {
@@ -107,32 +104,84 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			if err != nil {
 				return closeView{}, err
 			}
-			view.facts.Merges = scoped.Merges
-			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
+			facts.Merges = scoped.Merges
+			if facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}
 		}
 	}
+	var proofs []record.CarrierProof
+	if view.answer != nil && read.Generation == issue.Generation && read.ReadAt.After(entered) {
+		proofs = view.answer.Carriers
+	}
+	if facts.Stacked, facts.Carried, err = e.stackedSnapshot(ctx, tx, issue, proofs); err != nil {
+		return closeView{}, err
+	}
+	runs, snapshot, err := e.mergesOfRun(ctx, tx, issue, "the close")
+	if err != nil {
+		return closeView{}, err
+	}
+	if snapshot != nil && !slices.ContainsFunc(runs, func(pr *record.PullRequest) bool {
+		return e.samePullRequest(*pr, *snapshot)
+	}) {
+		runs = append(runs, snapshot)
+	}
+	for _, pr := range runs {
+		if !pr.MergedIntoIssueBase {
+			continue
+		}
+		candidates, err := CarrierCandidates(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.MergeSnapshot(), issue.DefaultBranch)
+		if err != nil {
+			return closeView{}, err
+		}
+		if provenCarrier(e.cfg.RepositoryRenames, pr.MergeSHA, candidates, proofs) == nil {
+			facts.Uncarried = append(facts.Uncarried, pr.MergeSHA)
+		}
+	}
+	view.facts = facts
 	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
 }
 
-// stackedSnapshot answers, for a project that checks production, whether the pull request issue's
-// merge snapshot names went into another issue's branch (record.CloseFacts.Stacked), and the merge
-// that carried it on (stackedMergePath), zero while that merge is owed.
-func (e *Engine) stackedSnapshot(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, record.Merge, error) {
-	if e.checkRole() == "" || !issue.Merge.Merged() {
+// stackedSnapshot answers whether the pull request issue's merge snapshot names went into another
+// issue's branch (record.CloseFacts.Stacked), whether or not the project checks production, and
+// the merge that carried its change to the default branch (record.CloseFacts.Carried), zero while
+// no read has proved one. The candidates are the merges that could carry it (CarrierCandidates);
+// a candidate is the carrier only once a proof of proofs, which the daemon's close read collected,
+// shows it holds the merge commit (provenCarrier). A later merge time proves nothing.
+func (e *Engine) stackedSnapshot(ctx context.Context, tx pgx.Tx, issue record.Issue, proofs []record.CarrierProof) (bool, record.Merge, error) {
+	if !issue.Merge.Merged() {
 		return false, record.Merge{}, nil
 	}
 	pr, err := e.pullRequest(ctx, tx, issue.Merge.Repo, issue.Merge.Number)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase {
 		return false, record.Merge{}, err
 	}
-	path, err := e.stackedMergePath(ctx, tx, pr)
-	if err != nil || path.carrier == nil {
+	candidates, err := CarrierCandidates(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.MergeSnapshot(), issue.DefaultBranch)
+	if err != nil {
 		return true, record.Merge{}, err
 	}
-	return true, e.carriedMerge(issue, *path.carrier), nil
+	carrier := provenCarrier(e.cfg.RepositoryRenames, pr.MergeSHA, candidates, proofs)
+	if carrier == nil {
+		return true, record.Merge{}, nil
+	}
+	return true, e.carriedMerge(issue, *carrier), nil
+}
+
+// carrierProofs is the carrier proofs the newest usable read of issue's checks holds
+// (record.CheckReadAnswer.Carriers), nil where no read, a failed one or an undecodable one stands:
+// the evidence a later merge holds a merge of the issue into another issue's branch, which the
+// daemon's close read collected from GitHub (readCarriers).
+func (e *Engine) carrierProofs(ctx context.Context, tx pgx.Tx, key string) ([]record.CarrierProof, error) {
+	read, err := e.store.NewestCheckRead(ctx, tx, key)
+	if err != nil || read == nil || read.Failure != "" || len(read.Answer) == 0 {
+		return nil, err
+	}
+	var answer record.CheckReadAnswer
+	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+		return nil, nil
+	}
+	return answer.Carriers, nil
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -406,6 +455,10 @@ func unreadCause(issue record.Issue, view closeView) string {
 		return "the read began before the entry into verifying"
 	case view.answer == nil:
 		return undecodedReadCause
+	}
+	if len(view.facts.Uncarried) > 0 || view.facts.Stacked && !view.facts.Carried.Merged() {
+		return fmt.Sprintf("no containing merge to the default branch `%s` has been proved for: %s",
+			issue.DefaultBranch, strings.Join(view.facts.Uncarried, ", "))
 	}
 	var said []string
 	for _, check := range view.answer.Results.Checks {
@@ -722,6 +775,17 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		}
 	}
 	if issue.Phase != phase.Verifying {
+		if issue.Phase == phase.Done && issue.Status == record.DoneStatus && answer != nil && e.checkRole() != "" {
+			merges, _, err := e.mergesOfRun(ctx, tx, *issue, "the carrier read")
+			if err != nil {
+				return intake.Result{}, err
+			}
+			paths, err := e.checkPathsAtClose(ctx, tx, merges)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			return intake.Result{}, e.openChecksIfMerged(ctx, tx, *issue, merges, paths, true)
+		}
 		if record.OnNextChange(*issue) {
 			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
 		}
@@ -864,23 +928,29 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 			merges = append(merges, opening{e.mergeOf(issue, *pr), pr.Task})
 		}
 	}
+	proofs, err := e.carrierProofs(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
 	for _, pr := range stacked {
-		path, err := e.stackedMergePath(ctx, tx, pr)
+		candidates, err := CarrierCandidates(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.MergeSnapshot(), issue.DefaultBranch)
 		if err != nil {
 			return err
 		}
-		check := stackedCheckStep(stackedAtOpening, path)
-		if check.SetWait {
-			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, check.WaitFor, check.After); err != nil {
+		carrier := provenCarrier(e.cfg.RepositoryRenames, pr.MergeSHA, candidates, proofs)
+		if carrier == nil {
+			// No read has proved a carrier for this merge yet. Record the wait on its base so a
+			// later merge of that branch asks a read again, and the backoff reads it in the
+			// meantime (readAgainSince). Open no check: the close waits on the proof (Uncarried).
+			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, pr.Base, pr.MergedAt); err != nil {
 				return err
 			}
-		} else {
-			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed, so no production check opened",
-				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
+			continue
 		}
-		if check.Open {
-			merges = append(merges, opening{e.carriedMerge(issue, *path.carrier), pr.Task})
+		if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, "", time.Time{}); err != nil {
+			return err
 		}
+		merges = append(merges, opening{e.carriedMerge(issue, *carrier), pr.Task})
 	}
 	merges = slices.DeleteFunc(merges, func(open opening) bool {
 		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, open.merge) })
@@ -1219,6 +1289,19 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
 		return err
+	}
+	if len(view.facts.Uncarried) > 0 {
+		runs, _, err := e.mergesOfRun(ctx, tx, issue, "the carrier wait")
+		if err != nil {
+			return err
+		}
+		for _, pr := range runs {
+			if pr.MergedIntoIssueBase && slices.Contains(view.facts.Uncarried, pr.MergeSHA) {
+				if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, pr.Base, pr.MergedAt); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if view.wait.Done() {
 		waits, err := e.awaitsBoot(ctx, tx)

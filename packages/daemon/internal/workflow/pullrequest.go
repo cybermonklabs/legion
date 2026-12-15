@@ -955,12 +955,15 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	return &recorded[0], nil
 }
 
-// OtherIssueBase returns the recorded pull request whose head is pr's non-default base and
-// whose issue differs from pr's in the same repository, regardless of pull request state and of
-// how the branch is spelled: the first recorded pull request of another issue on that branch in
-// every state, so a merged or closed one counts as an open one does. It returns nil if either
-// branch name is unknown or no such pull request is recorded. It is the one judge of whether a
-// merge went into another issue's branch: merged records its answer on the merged pull request
+// OtherIssueBase returns the pull request, or a stand-in for an issue, whose branch is pr's
+// non-default base and whose issue differs from pr's in the same repository: the first recorded
+// pull request of another issue on that branch in every state, so a merged or closed one counts as
+// an open one does, and otherwise an issue above pr's in its tree whose own branch
+// (claim.IssueBranch) the base names, for which the record holds no pull request yet (an
+// acceptance-only ancestor whose code lands in its children opens none). The stand-in carries that
+// issue's key and no pull request number. It returns nil if the base is the default branch or
+// unknown and no such pull request or ancestor is found. It is the one judge of whether a merge
+// went into another issue's branch: merged records its answer on the merged pull request
 // (record.PullRequest.MergedIntoIssueBase), which every later reader of that row reads, and the
 // daemon's merge read asks it of each merged candidate GitHub answers.
 func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*record.PullRequest, error) {
@@ -976,7 +979,36 @@ func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch st
 			return &recorded[at], nil
 		}
 	}
-	return nil, nil
+	ancestor, err := e.ancestorOfBase(ctx, tx, pr)
+	if err != nil || ancestor == "" {
+		return nil, err
+	}
+	return &record.PullRequest{Issue: ancestor, Repo: pr.Repo, Branch: pr.Base, Base: pr.Base}, nil
+}
+
+// ancestorOfBase is the key of the issue above pr's in its tree whose own branch
+// (claim.IssueBranch) pr's base names, "" for none: an ancestor whose code lands in its children
+// opens no pull request, so a merge of a child into its branch records no other issue's pull
+// request there, and the tree is the one witness that the base is that ancestor's branch.
+func (e *Engine) ancestorOfBase(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (string, error) {
+	key, named := claim.BranchIssue(pr.Base)
+	if !named || key == pr.Issue {
+		return "", nil
+	}
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, pr.Repo) {
+		return "", err
+	}
+	members, err := e.treeMembers(ctx, tx, *issue)
+	if err != nil {
+		return "", err
+	}
+	for _, above := range record.Above(*issue, members) {
+		if above.Key == key && e.sameRepository(above.GitHubRepo, pr.Repo) {
+			return key, nil
+		}
+	}
+	return "", nil
 }
 
 type stackedCheckPath struct {
@@ -1015,11 +1047,76 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 	return stackedCheckPath{}, nil
 }
 
-// openStackedChecks advances only closes waiting for the branch that merged. An intermediate
-// merge can move the wait to another branch; a merge with no other issue's branch as its base
-// spends it (stackedCheckStep). Each wait is moved or spent on the row that holds it
-// (StackedCheckWait.Branch), the issue's merged pull request, and on no other task's, and the
-// check it opens records that row's task.
+// rowsOnBranchInEveryState is pullRequestRowsOnBranchInEveryState without an Engine: the rows of
+// repo on branch under both names of a configured rename pair (ghrepo), newest merge first among
+// the merged. The carrier walk reads them, and a runner with no engine (the close read) calls it.
+func rowsOnBranchInEveryState(ctx context.Context, records record.Store, renames ghrepo.Renames, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
+	rows, err := records.PullRequestRowsOnBranch(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	if partner, paired := renames.Partner(repo); paired {
+		also, err := records.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, also...)
+	}
+	return rows, nil
+}
+
+// CarrierCandidates finds recorded merges on a path from merge's base to defaultBranch.
+// GitHub ancestry, not the order of these rows, decides which candidate carries the change.
+func CarrierCandidates(ctx context.Context, records record.Store, renames ghrepo.Renames, tx pgx.Tx, merge record.Merge, defaultBranch string) ([]record.PullRequest, error) {
+	if merge.Repo == "" || merge.Base == "" || defaultBranch == "" {
+		return nil, nil
+	}
+	queue := []string{merge.Base}
+	seen := map[string]bool{}
+	var candidates []record.PullRequest
+	for len(queue) > 0 {
+		branch := queue[0]
+		queue = queue[1:]
+		if seen[branch] {
+			continue
+		}
+		seen[branch] = true
+		rows, err := rowsOnBranchInEveryState(ctx, records, renames, tx, merge.Repo, branch)
+		if err != nil {
+			return nil, err
+		}
+		for at := range rows {
+			row := rows[at]
+			if row.State != record.PullRequestMerged || row.MergeSHA == "" {
+				continue
+			}
+			if row.Base == defaultBranch {
+				candidates = append(candidates, row)
+			} else if row.MergedIntoIssueBase && row.Base != "" {
+				queue = append(queue, row.Base)
+			}
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b record.PullRequest) int {
+		return cmp.Or(a.MergedAt.Compare(b.MergedAt), cmp.Compare(a.Number, b.Number))
+	})
+	return candidates, nil
+}
+
+// provenCarrier is the earliest of candidates (CarrierCandidates) that a proof of proofs shows
+// holds mergeSHA, nil for none. A candidate with no proof is no carrier, whatever its merge time.
+func provenCarrier(renames ghrepo.Renames, mergeSHA string, candidates []record.PullRequest, proofs []record.CarrierProof) *record.PullRequest {
+	for at := range candidates {
+		for _, proof := range proofs {
+			if proof.Proves(renames, mergeSHA, candidates[at]) {
+				return &candidates[at]
+			}
+		}
+	}
+	return nil
+}
+
+// A merge only requests a fresh read: its timestamp cannot establish that it contains the change.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
@@ -1036,9 +1133,6 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		waits = append(waits, also...)
 	}
 	for _, wait := range waits {
-		if !merged.MergedAt.After(wait.After) {
-			continue
-		}
 		issue, err := e.store.Issue(ctx, tx, wait.Issue)
 		if err != nil {
 			return err
@@ -1046,49 +1140,10 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		if issue == nil || issue.Project != project || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
 			continue
 		}
-		var standing stackedStanding
-		switch {
-		case issue.Phase == phase.Verifying:
-			standing = stackedInVerifying
-		case issue.Phase == phase.Done && issue.Status == record.DoneStatus:
-			standing = stackedDone
-		default:
+		if issue.Phase != phase.Verifying && (issue.Phase != phase.Done || issue.Status != record.DoneStatus) {
 			continue
 		}
-		path, err := e.stackedMergePath(ctx, tx, merged)
-		if err != nil {
-			return err
-		}
-		check := stackedCheckStep(standing, path)
-		if check.SetWait {
-			if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, check.WaitFor, check.After); err != nil {
-				return err
-			}
-		}
-		if check.Read {
-			if err := e.askCloseRead(ctx, tx, *issue); err != nil {
-				return err
-			}
-		}
-		if !check.Open {
-			continue
-		}
-		wake := false
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			wake, err = record.TreeLeft(ctx, e.store, tx, issue.Tree)
-			if err != nil {
-				return err
-			}
-		}
-		row, err := e.store.PullRequestRowOnBranch(ctx, tx, wait.Issue, wait.Branch)
-		if err != nil {
-			return err
-		}
-		var task string
-		if row != nil {
-			task = row.Task
-		}
-		if err := e.openCheck(ctx, tx, *issue, e.carriedMerge(*issue, *path.carrier), task, wake); err != nil {
+		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
 		}
 	}
