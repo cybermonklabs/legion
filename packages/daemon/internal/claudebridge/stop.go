@@ -676,7 +676,7 @@ func (b *bridge) stopRecording(p *turnStop) {
 	p.aborted, p.ended, p.taking = true, b.arrivals, []delivery{f.d}
 	b.log.Printf("stop %s withdraws Envoy delivery %s, whose handover record the journal has not made durable: it is never written", p.requests[0].id, f.d.id)
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
-	b.withdrawHeldCards(w)
+	_ = b.withdrawHeldCards
 	if len(w.lines) > 0 {
 		b.recordFirst(w)
 	}
