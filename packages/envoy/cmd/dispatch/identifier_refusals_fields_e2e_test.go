@@ -29,7 +29,7 @@ func init() {
 		{"r03-put-api-v1-comments-id-followers-session-id-path-session-id", http.MethodPut, "/api/v1/comments/{id}/followers/{session_id}"},
 		{"r03-delete-api-v1-comments-id-followers-session-id-path-session-id", http.MethodDelete, "/api/v1/comments/{id}/followers/{session_id}"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: "path:session_id", Branch: "default"},
 			fieldRowStandardForms,
@@ -38,7 +38,7 @@ func init() {
 	}
 
 	// issue-labels-create-v1 is registered by the core reference builder.
-	registerIdentifierEntryBuilder(
+	registerIdentifierWritingBuilder(
 		"issue-labels-create-v2",
 		identifierEntryKey{Method: http.MethodPost, Pattern: "/api/v2/issues", Field: "labels[]", Branch: "default"},
 		fieldRowStandardForms,
@@ -56,7 +56,7 @@ func init() {
 		{"r05-patch-api-v2-issues-key-labels-plain", "/api/v2/issues/{key}", "labels[]", "plain"},
 		{"r05-patch-api-v2-issues-key-labels-add-plain", "/api/v2/issues/{key}", "labels_add[]", "plain"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPatch, Pattern: spec.pattern, Field: spec.field, Branch: spec.branch},
 			fieldRowStandardForms,
@@ -76,7 +76,7 @@ func init() {
 		{"r06-get-api-v2-projects-key-issues-q-label", http.MethodGet, "/api/v2/projects/{key}/issues"},
 		{"r06-head-api-v2-projects-key-issues-q-label", http.MethodHead, "/api/v2/projects/{key}/issues"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: "?label", Branch: "default"},
 			fieldRowReadForms,
@@ -92,7 +92,7 @@ func init() {
 		{"r07-patch-api-v1-issues-key-external-links-url", "/api/v1/issues/{key}", "default"},
 		{"r07-patch-api-v2-issues-key-external-links-url-plain", "/api/v2/issues/{key}", "plain"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPatch, Pattern: spec.pattern, Field: "external_links[].url", Branch: spec.branch},
 			fieldRowStandardForms,
@@ -107,7 +107,7 @@ func init() {
 		{"r08-put-api-v1-issues-key-steps-id-commit-set-fix-check-daemon", "/api/v1/issues/{key}/steps/{id}/commit-set"},
 		{"r08-put-api-v2-issues-key-steps-id-commit-set-fix-check-daemon", "/api/v2/issues/{key}/steps/{id}/commit-set"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPut, Pattern: spec.pattern, Field: "fix_check", Branch: "daemon"},
 			fieldRowStandardForms,
@@ -137,7 +137,7 @@ func init() {
 		{"r09-post-api-v2-agents-session-id-artifacts-name-agent-json-document", "/api/v2/agents/{session_id}/artifacts", "name", "agent-json-document"},
 		{"r09-post-api-v2-agents-session-id-artifacts-form-name-multipart-form", "/api/v2/agents/{session_id}/artifacts", "form:name", "multipart-form"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: spec.field, Branch: spec.branch},
 			fieldRowStandardForms,
@@ -152,7 +152,7 @@ func init() {
 		{"r10-patch-api-v1-artifacts-id-name", "/api/v1/artifacts/{id}"},
 		{"r10-patch-api-v2-artifacts-id-name", "/api/v2/artifacts/{id}"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPatch, Pattern: spec.pattern, Field: "name", Branch: "default"},
 			fieldRowStandardForms,
@@ -301,7 +301,7 @@ func fieldRowBuildIssueLabelsCreateV2(t *testing.T, env *identifierCaseEnv, entr
 		Credential:           credPersonalPerson,
 		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
 		SideTokens:           fieldRowSideTokens("labels[]", form, left, right),
-		ExtraTables:          append([]string{"issues", "artifacts", "near_copy_checks"}, identifierIssueCreateTables...),
+		ExtraTables:          []string{"issues", "artifacts", "near_copy_checks"},
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "POST /api/v2/issues",
 		ExpectedWarningField: "labels",

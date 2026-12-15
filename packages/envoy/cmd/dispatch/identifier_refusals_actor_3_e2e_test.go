@@ -390,7 +390,6 @@ func (c *actorRowCase) buildIssueClaimRelease(prefix string) identifierBuiltRequ
 		path:    prefix + "/issues/" + issue.Key + "/claim",
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowIssueSources,
-		tables:  []string{"issue_sessions"},
 	})
 }
 
@@ -404,7 +403,6 @@ func (c *actorRowCase) buildIssueCreate(path string) identifierBuiltRequest {
 			"actor":   c.actorMap(),
 		},
 		sources: actorRowIssueSources,
-		tables:  identifierIssueCreateTables,
 	})
 }
 

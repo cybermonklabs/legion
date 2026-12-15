@@ -31,7 +31,7 @@ func init() {
 		{"r11-post-api-v2-session-groups-name", http.MethodPost, "/api/v2/session-groups"},
 		{"r11-patch-api-v2-session-groups-id-name", http.MethodPatch, "/api/v2/session-groups/{id}"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: "name", Branch: "default"},
 			fieldRowStandardForms,
@@ -52,7 +52,7 @@ func init() {
 		{"r12-patch-api-v2-session-groups-id-add", http.MethodPatch, "/api/v2/session-groups/{id}", "add[]"},
 		{"r12-patch-api-v2-session-groups-id-remove", http.MethodPatch, "/api/v2/session-groups/{id}", "remove[]"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: spec.field, Branch: "default"},
 			fieldRowStandardForms,
@@ -70,7 +70,7 @@ func init() {
 		{"r13-post-api-v2-deploys-url", "/api/v2/deploys", "url"},
 		{"r13-post-api-v2-deploys-config-fingerprint", "/api/v2/deploys", "config_fingerprint"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: spec.field, Branch: "default"},
 			fieldRowStandardForms,
@@ -101,7 +101,7 @@ func init() {
 			{"excluded-repos", "excluded_repos[]"},
 		} {
 			id := fmt.Sprintf("r14-put-api-%s-settings-delivery-%s", ver.prefix, field.slug)
-			registerIdentifierEntryBuilder(
+			registerIdentifierWritingBuilder(
 				id,
 				identifierEntryKey{Method: http.MethodPut, Pattern: ver.pattern, Field: field.field, Branch: "default"},
 				fieldRowStandardForms,
@@ -118,7 +118,7 @@ func init() {
 		{"r15-post-api-v1-broadcasts-session-ids", "/api/v1/broadcasts"},
 		{"r15-post-api-v2-broadcasts-session-ids", "/api/v2/broadcasts"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: "session_ids[]", Branch: "default"},
 			fieldRowStandardForms,
@@ -126,20 +126,20 @@ func init() {
 		)
 	}
 
-	registerIdentifierEntryBuilder(
+	registerIdentifierWritingBuilder(
 		"r16-put-api-v1-me-issues-key-state-dismissed",
 		identifierEntryKey{Method: http.MethodPut, Pattern: "/api/v1/me/issues/{key}/state", Field: "dismissed[]", Branch: "default"},
 		fieldRowStandardForms,
 		fieldRowBuildDismissed,
 	)
 
-	registerIdentifierEntryBuilder(
+	registerIdentifierWritingBuilder(
 		"r17-patch-api-v2-me-marks-kind-id-pinned-items-kind-issue",
 		identifierEntryKey{Method: http.MethodPatch, Pattern: "/api/v2/me/marks/{kind}/{id}", Field: "pinned_items[]", Branch: "kind:issue"},
 		fieldRowStandardForms,
 		fieldRowBuildPinnedItems,
 	)
-	registerIdentifierEntryBuilder(
+	registerIdentifierWritingBuilder(
 		"r17-patch-api-v2-me-marks-items-pinned-items-items-issue",
 		identifierEntryKey{Method: http.MethodPatch, Pattern: "/api/v2/me/marks", Field: "items[].pinned_items[]", Branch: "items:issue"},
 		fieldRowStandardForms,
@@ -153,7 +153,7 @@ func init() {
 		{"r18-post-api-v1-agents-session-id-interrupts-turn-id", "/api/v1/agents/{session_id}/interrupts"},
 		{"r18-post-api-v2-agents-session-id-interrupts-turn-id", "/api/v2/agents/{session_id}/interrupts"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: "turn_id", Branch: "default"},
 			fieldRowStandardForms,
@@ -161,13 +161,13 @@ func init() {
 		)
 	}
 
-	registerIdentifierEntryBuilder(
+	registerIdentifierWritingBuilder(
 		"r19-put-api-v1-issues-key-design-gates-gates-artifact-id",
 		identifierEntryKey{Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/design-gates", Field: "gates[].artifact_id", Branch: "default"},
 		fieldRowStandardForms,
 		fieldRowBuildDesignGates,
 	)
-	registerIdentifierEntryBuilder(
+	registerIdentifierWritingBuilder(
 		"r19-patch-api-v2-issues-key-design-gates-artifact-id-plain",
 		identifierEntryKey{Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}", Field: "design_gates[].artifact_id", Branch: "plain"},
 		fieldRowStandardForms,
@@ -184,7 +184,7 @@ func init() {
 		{"r20-put-api-v2-projects-key-controller-session-daemon", "/api/v2/projects/{key}/controller", "daemon"},
 		{"r20-put-api-v2-projects-key-controller-session-non-daemon", "/api/v2/projects/{key}/controller", "non-daemon"},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPut, Pattern: spec.pattern, Field: "session", Branch: spec.branch},
 			fieldRowStandardForms,
@@ -203,7 +203,7 @@ func init() {
 		{"r21-post-api-v1-issues-key-results-dry-run-screenshots-dry-run", "/api/v1/issues/{key}/results/dry-run", "dry-run", fieldRowStandardForms},
 		{"r21-post-api-v2-issues-key-results-dry-run-screenshots-dry-run", "/api/v2/issues/{key}/results/dry-run", "dry-run", fieldRowStandardForms},
 	} {
-		registerIdentifierEntryBuilder(
+		registerIdentifierWritingBuilder(
 			spec.id,
 			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: "screenshots[]", Branch: spec.branch},
 			spec.forms,
