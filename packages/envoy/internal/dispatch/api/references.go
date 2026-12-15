@@ -119,9 +119,8 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
 // mentions a document wrote, as getReferences describes them, each as who may see it and as the
 // caller sees it (readsHeldToCaller): a node of a project or a conversation the caller does not see
-// answers as an address nobody holds, an edge whose far end is one is not listed, and a writer of a
-// node it answers that is a session the caller does not see answers blank (graphReadWritersSeen).
-// It writes a refusal itself and answers false, so each route writes only what it answers.
+// answers as an address nobody holds, and an edge whose far end is one is not listed. It writes a
+// refusal itself and answers false, so each route writes only what it answers.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
@@ -164,12 +163,8 @@ func (s *server) readReferences(
 				return graphReferencesRead{}, false
 			}
 			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
-			if err := s.graphReadWritersSeen(r.Context(), sees, &answer); err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
 			reader := s.readDisplayTrees(r.Context(), trees)
+			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
 			reader.resolve()
 			return answer, true
@@ -254,60 +249,15 @@ func (s *server) readReferences(
 		return graphReferencesRead{}, false
 	}
 	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
 		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
 		UnknownKinds: unknownKinds,
 	}
-	if err := s.graphReadWritersSeen(r.Context(), sees, &answer); err != nil {
-		s.writeHandlerError(w, r, err)
-		return graphReferencesRead{}, false
-	}
-	reader := s.readDisplayTrees(r.Context(), trees)
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
-}
-
-// graphReadWritersSeen holds the writers of every node answer names - the queried node, each
-// edge's far end and the block at its near end - to the sessions sees sees (graphWritersSeenBy),
-// and reads nothing for a caller who sees every row, sees nil.
-func (s *server) graphReadWritersSeen(ctx context.Context, sees *model.Viewer, answer *graphReferencesRead) error {
-	if sees == nil {
-		return nil
-	}
-	nodes := []*model.GraphNode{&answer.Node.GraphNode}
-	for index := range answer.Edges {
-		nodes = append(nodes, &answer.Edges[index].Node, answer.Edges[index].Block)
-	}
-	return graphWritersSeenBy(ctx, s.deps.Store.Pool, *sees, nodes)
-}
-
-// graphWritersSeenBy blanks each writer of nodes - who made each, who last changed it and who
-// deleted it - that names a session viewer does not see (actorsSeenBy), in one read for all of
-// them: the node stays, and that writer answers blank. A nil node is skipped. Each node's writers
-// are copied first, since a read's nodes share the slices and the marks of the rows they were
-// read from, so a blank one changes no other answer.
-func graphWritersSeenBy(ctx context.Context, q queryer, viewer model.Viewer, nodes []*model.GraphNode) error {
-	var writers []*model.Actor
-	for _, node := range nodes {
-		if node == nil {
-			continue
-		}
-		node.MadeBy, node.ChangedBy = slices.Clone(node.MadeBy), slices.Clone(node.ChangedBy)
-		for index := range node.MadeBy {
-			writers = append(writers, &node.MadeBy[index])
-		}
-		for index := range node.ChangedBy {
-			writers = append(writers, &node.ChangedBy[index])
-		}
-		if node.DeletedBy != nil {
-			deleter := *node.DeletedBy
-			node.DeletedBy = &deleter
-			writers = append(writers, node.DeletedBy)
-		}
-	}
-	return actorsSeenBy(ctx, q, viewer, writers)
 }
 
 // readsHeldToCaller is r holding every read of the graph made under it to what its caller sees now

@@ -119,7 +119,7 @@ type issueRoleHolder struct {
 // z.strictObject takes it; those live on the /api/v2 set alone (issueRoleHolderSetRecord).
 type issueRoleHolderRecord struct {
 	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session    string    `json:"session"`
+	Session    string    `json:"session" sight:"session"`
 	RecordedAt time.Time `json:"recorded_at"`
 }
 
@@ -169,7 +169,7 @@ type issueRoleHolderSetEntry struct {
 // its claim and works_step, and the time Dispatch first stored it.
 type issueRoleHolderSetRecord struct {
 	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session    string    `json:"session"`
+	Session    string    `json:"session" sight:"session"`
 	Claim      string    `json:"claim"`
 	WorksStep  bool      `json:"works_step"`
 	RecordedAt time.Time `json:"recorded_at"`

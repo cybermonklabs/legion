@@ -241,7 +241,7 @@ func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 
 // commentThreadFollower is one session GET /comments/{id}/followers lists.
 type commentThreadFollower struct {
-	SessionID string `json:"session_id"`
+	SessionID string `json:"session_id" sight:"session"`
 	// Title is the newest title the session stamped on anything it wrote
 	// (delivery.ResolveSessionTitles), and empty for a session that stamped none.
 	Title string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`

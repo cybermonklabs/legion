@@ -274,7 +274,7 @@ func sessionsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, ids []s
 // registration time when unresponsive. open_asks and last_activity change with work; tmux_place
 // rides every registration. Those fields belong only to the full agents list.
 type agentStateRow struct {
-	SessionID    string   `json:"session_id"`
+	SessionID    string   `json:"session_id" sight:"-"`
 	Title        string   `json:"title"`
 	Dir          string   `json:"dir"`
 	MachineID    string   `json:"machine_id"`

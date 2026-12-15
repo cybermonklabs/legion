@@ -64,60 +64,70 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 
 // admissionBlocksSeen holds the issue keys of blocks to viewer by the board's rule
 // (issueKeysHiddenFrom), in one read for every block: a block of a project the caller sees can
-// name an issue of another project, a child or a blocker. A hidden key is dropped from active,
-// waiting, trees, the rank's order and each blocked entry's blockers, and a blocked entry whose
-// issue is hidden goes whole. Each admission, and its rank, is copied before it is changed, so
-// the read's own values are not written through. A viewer that sees every row reads nothing.
+// name an issue of another project, a child or a blocker (admissionSeen). A viewer that sees every
+// row reads nothing.
 func admissionBlocksSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, blocks []legion.AdmissionBlock) error {
 	if viewerSeesEveryRow(viewer) {
 		return nil
 	}
 	named := []string{}
 	for _, block := range blocks {
-		admission := block.Admission
-		if admission == nil {
-			continue
-		}
-		named = slices.Concat(named, admission.Active, admission.Waiting, admission.Trees)
-		for _, entry := range admission.Blocked {
-			named = append(append(named, entry.Issue), entry.BlockedBy...)
-		}
-		if admission.Rank != nil {
-			named = append(named, admission.Rank.Order...)
+		if block.Admission != nil {
+			named = append(named, admissionKeys(*block.Admission)...)
 		}
 	}
 	hidden, err := issueKeysHiddenFrom(ctx, q, viewer, named)
 	if err != nil {
 		return err
 	}
+	for index := range blocks {
+		if blocks[index].Admission != nil {
+			admission := admissionSeen(*blocks[index].Admission, hidden)
+			blocks[index].Admission = &admission
+		}
+	}
+	return nil
+}
+
+// admissionKeys is every issue key admission names: active, waiting, trees, each blocked entry's
+// issue and blockers, and the rank's order.
+func admissionKeys(admission legion.Admission) []string {
+	named := slices.Concat(admission.Active, admission.Waiting, admission.Trees)
+	for _, entry := range admission.Blocked {
+		named = append(append(named, entry.Issue), entry.BlockedBy...)
+	}
+	if admission.Rank != nil {
+		named = append(named, admission.Rank.Order...)
+	}
+	return named
+}
+
+// admissionSeen is admission without the keys hidden holds (issueKeysHiddenFrom): a hidden key is
+// dropped from active, waiting, trees, the rank's order and each blocked entry's blockers, and a
+// blocked entry whose issue is hidden goes whole. It changes copies of each list and of the rank,
+// so the admission it was given is not written through.
+func admissionSeen(admission legion.Admission, hidden map[string]bool) legion.Admission {
 	seen := func(keys []string) []string {
 		if keys == nil {
 			return nil
 		}
 		return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return hidden[key] })
 	}
-	for index := range blocks {
-		if blocks[index].Admission == nil {
-			continue
-		}
-		admission := *blocks[index].Admission
-		admission.Active, admission.Waiting, admission.Trees = seen(admission.Active), seen(admission.Waiting), seen(admission.Trees)
-		if admission.Blocked != nil {
-			blocked := make([]legion.BlockedIssue, 0, len(admission.Blocked))
-			for _, entry := range admission.Blocked {
-				if !hidden[entry.Issue] {
-					entry.BlockedBy = seen(entry.BlockedBy)
-					blocked = append(blocked, entry)
-				}
+	admission.Active, admission.Waiting, admission.Trees = seen(admission.Active), seen(admission.Waiting), seen(admission.Trees)
+	if admission.Blocked != nil {
+		blocked := make([]legion.BlockedIssue, 0, len(admission.Blocked))
+		for _, entry := range admission.Blocked {
+			if !hidden[entry.Issue] {
+				entry.BlockedBy = seen(entry.BlockedBy)
+				blocked = append(blocked, entry)
 			}
-			admission.Blocked = blocked
 		}
-		if admission.Rank != nil {
-			rank := *admission.Rank
-			rank.Order = seen(rank.Order)
-			admission.Rank = &rank
-		}
-		blocks[index].Admission = &admission
+		admission.Blocked = blocked
 	}
-	return nil
+	if admission.Rank != nil {
+		rank := *admission.Rank
+		rank.Order = seen(rank.Order)
+		admission.Rank = &rank
+	}
+	return admission
 }
