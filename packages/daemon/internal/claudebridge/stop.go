@@ -606,10 +606,11 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 // of a person's Send is withdrawn, and p names it, only once its withdrawal is durable
 // (recordsFirst); any other delivery is answered not taken. A withdrawal p's answer cannot name
 // reaches Dispatch as one made after a stop's bound does: through the line's own answer, or for a
-// claude-envoy 7.3.0 Send through the bridge's reply (withdrawRecorded). Where p's bound passed
-// with no result (released), p did not take, so each such line goes back to the queue instead, to
-// be handed over again in its order (giveBack). Where the frame was the last of p's step and no
-// turn of Claude Code's ran on that step, p ends it (endUnrunStep).
+// claude-envoy 7.3.0 Send through the bridge's reply (withdrawRecorded). Where p did not take
+// (released), each such line goes back to the queue instead, to be handed over again in its order
+// (giveBack); until its released record is durable the line is withheld, as a withdrawal waiting
+// for its record is, so no later delivery is handed over first (sendable). Where the frame was the
+// last of p's step and no turn of Claude Code's ran on that step, p ends it (endUnrunStep).
 func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	if b.handed[uuid] == nil {
 		return
@@ -628,7 +629,8 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	switch {
 	case len(pending.lines) == 0:
 	case p.released:
-		b.giveBack(p, pending.lines, nil, func() {})
+		b.withdrawing = append(b.withdrawing, pending)
+		pending.op = b.giveBack(p, pending.lines, nil, func() { b.dropPending(pending) })
 	default:
 		b.recordFirst(pending)
 	}
@@ -863,9 +865,11 @@ func (b *bridge) stopResulted(p *turnStop) {
 // Code still holds by its own evidence. Nothing of p is withdrawn late.
 func (b *bridge) releaseStop(p *turnStop) {
 	p.released = true
+	var given []*pendingWithdrawal
 	var lines []withheldLine
 	for _, w := range b.withdrawing {
 		if w.p == p {
+			given = append(given, w)
 			lines = append(lines, w.lines...)
 		}
 	}
@@ -874,7 +878,7 @@ func (b *bridge) releaseStop(p *turnStop) {
 	}
 	b.log.Printf("stop %s did not take: it gives back the %d lines it took out of the queue and drops its %d intents once the journal holds that durable", p.requests[0].id, len(lines), len(p.intents))
 	b.giveBack(p, lines, p.intents, func() {
-		b.withdrawing = slices.DeleteFunc(b.withdrawing, func(w *pendingWithdrawal) bool { return w.p == p })
+		b.withdrawing = slices.DeleteFunc(b.withdrawing, func(w *pendingWithdrawal) bool { return slices.Contains(given, w) })
 	})
 }
 
@@ -886,8 +890,9 @@ func (b *bridge) releaseStop(p *turnStop) {
 // other line goes back into the queue in its order, before any delivery that came after it. A
 // crash before that record is durable leaves the withdrawal standing, so a restart withdraws those
 // lines late, with the withdrawal reply, and none runs twice. A target whose intent is another
-// stop's (holdIntents) keeps it, with no released record: that stop may have taken.
-func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) {
+// stop's (holdIntents) keeps it, with no released record: that stop may have taken. It answers the
+// op of the released records, nil where there are none.
+func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) *journalOp {
 	var records []JournalRecord
 	release := func(a JournalAttempt, message string) {
 		records = append(records, JournalRecord{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, Message: message, Reason: stopReason(p)})
@@ -920,9 +925,11 @@ func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRe
 	}
 	if len(records) == 0 {
 		put()
-		return
+		return nil
 	}
-	b.record(&journalOp{records: records, unwritable: keepTrying, durable: put})
+	op := &journalOp{records: records, unwritable: keepTrying, durable: put}
+	b.record(op)
+	return op
 }
 
 // settleOrWait settles p now, or, where what it withdraws waits for the native transcript's read
