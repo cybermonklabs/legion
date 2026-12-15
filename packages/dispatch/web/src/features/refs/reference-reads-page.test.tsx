@@ -1,5 +1,5 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
@@ -7,6 +7,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { referenceTargetsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
@@ -29,6 +30,7 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   MarginReadTogether,
   PageReadTogether,
@@ -36,7 +38,7 @@ import {
   useHoldReadsTogether,
   usePageReadsPending,
 } from "./reference-reads-together";
-import { commentQuery, useReferenceQuery } from "./reference-target";
+import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
 import type { TextSource } from "./text-references";
 
 /** A record read by a link, with its result exposed without another renderer or any reads. */
@@ -1459,5 +1461,155 @@ test("a document link whose summary fails holds the page's reads no longer, and 
     view.unmount();
     client.clear();
     reads.mockRestore();
+  }
+});
+
+/** An ask as a reference reads it, drawn under `label`. */
+function AskRecord({ id, label }: { id: string; label: string }): ReactNode {
+  const read = useReferenceQuery(askQuery(id));
+  return <output aria-label={label}>{read?.data?.ask.question ?? "waiting"}</output>;
+}
+
+/** An ask read under its key with no single read named, as a document landed on an ask reads it
+ *  (`ArtifactDocument`). */
+function BareAskRecord({ id }: { id: string }): ReactNode {
+  useQuery({ queryFn: () => api.getAsk(id), queryKey: ["ask", id] });
+  return null;
+}
+
+/** A margin card's reference to an ask, which the page gathers, and `late`, another reader of the
+ *  same ask drawn after it, whose render sets the query's options last. */
+function sharedAskPage(client: QueryClient, late: ReactNode) {
+  return (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/conversation">
+        <MarginReadTogether gathered>
+          <AskRecord id={Q2_ASK.id} label="card" />
+        </MarginReadTogether>
+        {late}
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+}
+
+/** The card's read of several fails once, and its retry, run after `late` wrote the query's options
+ *  (`wroteLast` checks it did), goes in the page's next read of several, with no single read. */
+async function gatheredRetry(late: ReactNode, wroteLast: (query: Query) => void): Promise<void> {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: 1, retryDelay: 300 } },
+  });
+  const key = ["ask", Q2_ASK.id];
+  const reads = refuseFirstRead(Q2_ASK_READ, { [Q2_ASK_READ]: askRead(Q2_ASK) });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(Q2_ASK));
+  const view = render(sharedAskPage(client, late));
+  try {
+    await waitFor(() => expect(client.getQueryState(key)?.fetchFailureCount).toBe(1));
+    const query = client.getQueryCache().find({ queryKey: key });
+    if (query === undefined) throw new Error("the card's read made no query");
+    wroteLast(query);
+    await waitFor(() => expect(view.getByLabelText("card").textContent).toBe(Q2_ASK.question));
+    expect(reads.mock.calls).toEqual([[[Q2_ASK_READ]], [[Q2_ASK_READ]]]);
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    await afterLoaderTurn();
+    reads.mockRestore();
+    getAsk.mockRestore();
+  }
+}
+
+// The retry of a card's read keeps the page's reads (`firstAttemptFunction`) though the
+// Conversation's reference of the same ask, held until it comes near, wrote the query's options
+// last.
+test("a gathered read's retry after its read of several fails goes through the page's reads, whoever rendered last", async () => {
+  await gatheredRetry(
+    <ReferenceReadsHeld.Provider value={true}>
+      <AskRecord id={Q2_ASK.id} label="conversation" />
+    </ReferenceReadsHeld.Provider>,
+    // The card's options carry a `staleTime`, the Conversation's none.
+    (query) => expect(query.options).not.toHaveProperty("staleTime")
+  );
+});
+
+// A reader whose options name no single read, drawn after the card, leaves the query no meta for
+// the retry to read; the retry keeps the page's reads all the same.
+test("a gathered read's retry goes through the page's reads after a reader that names no single read wrote the query's options", async () => {
+  await gatheredRetry(<BareAskRecord id={Q2_ASK.id} />, (query) =>
+    expect(query.meta).toBeUndefined()
+  );
+});
+
+// The Conversation, drawn before the card, starts the fetch of the ask they share as a single read
+// of its own. Its retry keeps that read (`firstAttemptFunction`) though the card, which gathers the
+// ask, wrote the query's options last.
+test("the Conversation's own fetch keeps its single read for its retry, whoever rendered last", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: 1, retryDelay: 300 } },
+  });
+  const key = ["ask", Q2_ASK.id];
+  const reads = spyOn(api, "getReferenceReads");
+  const getAsk = spyOn(api, "getAsk")
+    .mockRejectedValueOnce(new Error("refused"))
+    .mockResolvedValue(askRead(Q2_ASK));
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/conversation">
+        <AskRecord id={Q2_ASK.id} label="conversation" />
+        <MarginReadTogether gathered>
+          <AskRecord id={Q2_ASK.id} label="card" />
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(client.getQueryState(key)?.fetchFailureCount).toBe(1));
+    // The card's options carry a `staleTime`, the Conversation's none.
+    expect(client.getQueryCache().find({ queryKey: key })?.options).toHaveProperty("staleTime");
+    await waitFor(() =>
+      expect(view.getByLabelText("conversation").textContent).toBe(Q2_ASK.question)
+    );
+    await afterLoaderTurn();
+    expect(getAsk.mock.calls).toEqual([[Q2_ASK.id], [Q2_ASK.id]]);
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    await afterLoaderTurn();
+    reads.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+// The Conversation keeps its own reads (c-doc-links step (8)): once the card's read of several has
+// failed, the Conversation's reference, coming near, fetches the ask it shares with the card as a
+// single read of its own, not with the function the card's fetch ran.
+test("the Conversation's own fetch of an ask a card gathers reads it alone after the card's read fails", async () => {
+  const client = appClient();
+  const key = ["ask", Q2_ASK.id];
+  const reads = refuseFirstRead(Q2_ASK_READ, { [Q2_ASK_READ]: askRead(Q2_ASK) });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(Q2_ASK));
+  const conversation = (held: boolean) => (
+    <ReferenceReadsHeld.Provider value={held}>
+      <AskRecord id={Q2_ASK.id} label="conversation" />
+    </ReferenceReadsHeld.Provider>
+  );
+  const view = render(sharedAskPage(client, conversation(true)));
+  try {
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    expect(reads.mock.calls).toEqual([[[Q2_ASK_READ]]]);
+    view.rerender(sharedAskPage(client, conversation(false)));
+    await waitFor(() =>
+      expect(view.getByLabelText("conversation").textContent).toBe(Q2_ASK.question)
+    );
+    await afterLoaderTurn();
+    expect(getAsk.mock.calls).toEqual([[Q2_ASK.id]]);
+    expect(reads.mock.calls).toEqual([[[Q2_ASK_READ]]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    await afterLoaderTurn();
+    reads.mockRestore();
+    getAsk.mockRestore();
   }
 });
