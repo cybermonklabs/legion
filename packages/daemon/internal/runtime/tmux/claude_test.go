@@ -48,6 +48,29 @@ func TestClaudeInnerCommand(t *testing.T) {
 	}
 }
 
+func TestClaudeSubOwnerUsesDeclaredRolePlugins(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner, want string
+		role claim.Role
+	}{
+		{"owner uses architect skills", "architect", "/legion/roles/architect/legion", claim.RoleSubOwner},
+		{"deployment owner uses deployment fallback", "builder", "/legion/roles/implementer/legion", claim.RoleSubOwner},
+		{"ordinary tester ignores owner variable", "architect", "/legion/roles/tester/legion", claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := runtime.SpawnSpec{Role: tc.role, Env: map[string]string{"LEGION_OWNER_ROLE": tc.owner}}
+			host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}
+			command, _, err := (claudeLauncher{launch: testClaude}).Launch(spec, host, "/prompt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(command, tc.want) || strings.Contains(command, "/legion/roles/sub-owner/") {
+				t.Errorf("Claude command = %q; want plugins under %s and none under sub-owner", command, tc.want)
+			}
+		})
+	}
+}
+
 // A resumed claim continues the session its recorded transcript names, and only a transcript of the
 // claim's own Claude Code directory: a recorded Oh My Pi session is refused by name.
 func TestClaudeResumeSession(t *testing.T) {

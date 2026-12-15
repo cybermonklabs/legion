@@ -82,14 +82,26 @@ func PluginFiles() []string {
 // the worker's MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with
 // Resume the one ResumeSession read — the file PromptFile the runtime wrote the system prompt to,
 // and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
-// Code runs its own default.
+// Code runs its own default. OwnerRole is the declared owner role a sub-owner's loop runs as
+// (runtime.OwnerRoleVariable): a claim of claim.RoleSubOwner has no generated plugin row of its
+// own, so its skills, agents and hooks are the declared role's (PluginRole).
 type Args struct {
 	Role       claim.Role
+	OwnerRole  claim.Role
 	MCPConfig  string
 	Session    string
 	Resume     bool
 	PromptFile string
 	Model      string
+}
+
+// PluginRole is the role whose generated plugin row a launch loads: a sub-owner loads its declared
+// owner role's row (OwnerRole), and every other launch its own Role.
+func (a Args) PluginRole() claim.Role {
+	if a.Role == claim.RoleSubOwner {
+		return a.OwnerRole
+	}
+	return a.Role
 }
 
 // Argv is the current-layout agent command a Legion phase worker's Claude Code runs under.
@@ -150,17 +162,18 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 		"--plugin-dir", paths.PluginDir,
 	}
 	var legionDir string
+	pluginRole := args.PluginRole()
 	if legacy {
 		legionDir = filepath.Join(paths.PluginDir, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
-	} else if claim.IsDeploymentRole(args.Role) {
+	} else if claim.IsDeploymentRole(pluginRole) {
 		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
 		// phase hooks and task agents without loading another role's community skills.
 		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
 	} else {
 		for _, plugin := range rolePlugins {
-			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
+			dir := rolePluginDir(paths.PluginDir, pluginRole, plugin)
 			if plugin == "legion" {
 				legionDir = dir
 			}
