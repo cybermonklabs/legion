@@ -2,12 +2,12 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
-
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -73,6 +73,7 @@ interface PaintProps {
   markdown: string;
   onRendered: () => void;
   preservePaintedNodes?: boolean;
+  taskComments: TaskCommentScope;
 }
 
 type PaintBody = (props: PaintProps) => ReactNode;
@@ -86,7 +87,7 @@ function mountPaint(
   const onRendered = (): void => {
     completed += 1;
   };
-  const props = { onRendered, ...paint };
+  const props = { onRendered, taskComments: WHOLE_TEXT, ...paint };
   const view = renderWithQueries(<Body markdown={markdown} {...props} />);
   const body = view.container.querySelector(".dispatch-markdown");
   if (!(body instanceof HTMLElement)) {
@@ -275,7 +276,7 @@ for (const [name, steps] of cases) {
 }
 
 /** A synthetic post-paint pass: drop directive lines and link WRAPME in painted text. */
-function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode {
+function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintProps): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const mutate = useCallback(() => {
     const element = box.current;
@@ -306,6 +307,7 @@ function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode
   return (
     <div ref={box}>
       <MarkdownBody
+        taskComments={taskComments}
         markdown={markdown}
         onRendered={() => {
           mutate();

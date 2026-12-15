@@ -320,9 +320,8 @@ filegroup(
 # (_BUILT). with_tools_test activates the declared Bun, its exact checkout install and PostgreSQL
 # clients. The workflow keys the browser image, its server and tools, the contracts it builds and
 # the effective settings through the shared runtime-input contract.
-# Reports and diagnostics are cached test outputs. Every target here stays `external` until the
-# daily uncached run on main exists; whether one may then be served from the cache is decided in a
-# later change, once that run has compared it.
+# The full and pull-request shards own their stores and key the job-supplied browser runtime, so
+# Bazel may reuse their results and reports.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -429,12 +428,15 @@ sh_binary(
             lane,
             str(_SHARDS),
         ]],
+        cacheable = lane in [
+            "full",
+            "pull-request",
+        ],
         data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         tags = [
             "browser",
             "cpu:4",
             "daily-compare",
-            "external",
             "no-sandbox",
         ],
         test = ":e2e_shard_command",
@@ -503,6 +505,35 @@ step_test(
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
         "NODE_OPTIONS=\"$${NODE_OPTIONS:+$$NODE_OPTIONS }--require \\\"$$PWD/e2e/tools/module-timing-preload.cjs\\\"\" " +
         "bunx playwright test --config e2e/playwright.config.ts",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The multiprocess-witness job (the full lane), against the harness's Postgres in Docker: the
+# two-process witness file's rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts),
+# with both processes serving this tree's web app (:web_dist, which _BUILT exports).
+# e2e/playwright.config.ts runs that file only in a run that names it
+# (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so :e2e_multiprocess leaves it out.
+# "eternal", not "long": the rows take about 48 s each, so their run can pass Bazel's 900 s, and
+# the job's browser step bounds it by its own timeout-minutes
+# (.github/ci-notes/dispatch-browser.md#two-process-witness-job).
+step_test(
+    name = "e2e_multiprocess_witness",
+    timeout = "eternal",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_TWO_PROCESS_WITNESS=1 " +
+        "bun run e2e:multiprocess:run -- concurrent-witness.multiprocess",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
