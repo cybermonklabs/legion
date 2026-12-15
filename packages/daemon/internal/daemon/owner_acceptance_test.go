@@ -151,7 +151,7 @@ func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 // historical issues and runs with that schema's columns, then migrate before any current reader.
 func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *store.Store) {
 	t.Helper()
-	st, _ := storeBefore(t, stepRunsMigrationSuffix)
+	st, _ := storeBefore(t, migrationsFrom(t, stepRunsMigrationSuffix)...)
 	b := ownerBase{t: t, ctx: context.Background(), pool: st.Pool(), records: record.NewStore(),
 		at: time.Now().UTC().Truncate(time.Second)}
 	for _, issue := range issues {
