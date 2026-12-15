@@ -91,17 +91,19 @@ func (class sightClass) String() string {
 // viewerKey carries the viewer of a request's caller on its context (viewerFrom).
 type viewerKey struct{}
 
-// viewerCellKey carries the promise of that viewer, which the gate of a sightFiltered row makes
-// and the first reader keeps (viewerCell).
+// viewerCellKey carries the promise of that viewer, which the gate of a row viewerOnFirstRead names
+// makes and the first reader keeps (viewerCell).
 type viewerCellKey struct{}
 
 // viewerCell is the viewer of a request's caller, resolved at the first read of it and not before.
-// The gate of a sightFiltered row carries one in place of a resolved viewer (holdToSight), because
-// such a row's handler judges every row it answers itself and the gate refuses nothing: a request
-// the handler answers without reading what its caller sees - a 304 of a validator the request
-// sent, which is most polls of the question map - then reads no row for a viewer nobody asks for.
-// Every other class resolves eagerly, since its refusal stands ahead of the handler and may not
-// depend on whether a handler reads a viewer.
+// The gate of a row viewerOnFirstRead names carries one in place of a resolved viewer
+// (holdToSight): such a row's handler judges every row it answers itself and the gate refuses
+// nothing, so a request the handler answers without reading what its caller sees - a 304 of a
+// validator the request sent, which is most polls of the question map - then reads no row for a
+// viewer nobody asks for. Every other row resolves eagerly: a class whose refusal stands ahead of
+// the handler may not depend on whether a handler reads a viewer, and any other sightFiltered
+// handler may first read its viewer inside a transaction or under an open cursor, where a resolve
+// would ask the pool for a second connection, which the pool refuses (store.ErrNestedAcquire).
 //
 // Its answer is one request's: resolved once under the Once, and the same for every reader after.
 // A resolve that fails leaves the empty viewer, which sees nothing, so a reader that asks only for
@@ -471,8 +473,8 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 // requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
-// the one its promise resolves (viewerCell, which the gate of a sightFiltered row carries), else
-// access.Resolve over the caller optionalActor resolves, carried beside that caller
+// the one its promise resolves (viewerCell, which the gate of a row viewerOnFirstRead names
+// carries), else access.Resolve over the caller optionalActor resolves, carried beside that caller
 // (resolvedCallerKey) so no layer behind resolves either again. resolved is false, with r carrying
 // its caller's refusal, for a caller that did not authenticate, whose refusal a layer behind it
 // writes, and for a server with no store, which reads no row at all. A promise whose resolve
@@ -532,6 +534,20 @@ func (s *server) promiseViewer(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), viewerCellKey{}, cell))
 }
 
+// viewerOnFirstRead is every sightFiltered row whose gate carries the promise of its caller's
+// viewer (viewerCell) rather than resolving it ahead of the handler: the question map, which
+// answers most polls 304 from its validator and the viewer this process remembers
+// (questionMapSightAAD), and so reads no viewer for them. A row is named here only where its
+// handler reads its caller's viewer before it holds any connection of the pool, as the question
+// map's does (readsHeldToCaller, ahead of its transaction). A promise first read inside a
+// transaction or under an open cursor asks the pool for a second connection, which the pool
+// refuses (store.ErrNestedAcquire): the promise then answers the empty viewer and that error, so
+// a read held to it answers nothing of what its caller sees, its JSON answer is the server's error
+// (answerHoldWriter.decide), and a write that answers no body changes nothing.
+var viewerOnFirstRead = map[string]bool{
+	http.MethodGet + " " + questionMapRoute: true,
+}
+
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
 // every route inside it (routeHandler), and refuses a table whose classes it cannot hold
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
@@ -552,13 +568,26 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	case sightOwn, sightDeployment:
 		return next
 	case sightFiltered:
-		// The promise alone: such a row's handler judges every row it answers itself, and this
-		// gate refuses nothing, so a request it answers without reading what its caller sees -
-		// the 304 of a validator the request sent - resolves no viewer and reads no row. A
-		// resolve that fails is answered by the first reader of the viewer, which is the handler
-		// or the answer hold, each of which writes it (viewerCell).
+		if viewerOnFirstRead[name] {
+			// The promise alone: such a row's handler judges every row it answers itself, and
+			// this gate refuses nothing, so a request it answers without reading what its caller
+			// sees - the 304 of a validator the request sent - resolves no viewer and reads no
+			// row. A resolve that fails is answered by the first reader of the viewer, which is
+			// the handler or the answer hold, each of which writes it (viewerCell).
+			return func(w http.ResponseWriter, r *http.Request) {
+				next(w, s.promiseViewer(r))
+			}
+		}
+		// Resolved here, ahead of the handler, which may first read the viewer inside a
+		// transaction it holds, where no resolve may take a connection of its own
+		// (viewerOnFirstRead).
 		return func(w http.ResponseWriter, r *http.Request) {
-			next(w, s.promiseViewer(r))
+			r, _, _, err := s.requestViewer(r)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			next(w, r)
 		}
 	case sightUntilPrivate:
 		return s.holdUntilPrivate(name, s.requestViewer, next)
