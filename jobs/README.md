@@ -119,7 +119,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    - `pre-same-line-quote`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, before the same-line quote kept its preceding block.
    - `pre-reader-operation`: all non-test `textarea-list-*.ts` helper modules from `85c61a7c9833495eb41e67d04e479c1321df1c30`, before the newline key read the whole candidate for an empty marker after a definition and kept the space after each quote.
    - `pre-raw-baseline`: all non-test `textarea-list-*.ts` helper modules from `e8f39140b364326075a801a3c4406358cf9fbea8`, whose newline check compares the raw reader's depth with the box reader's depth under a chain-held item.
-   - `pre-chain-lift`: all non-test `textarea-list-*.ts` helper modules from `3b38c0733bad81450ac7569ea781d99db5e4c17a`, whose newline key refuses the empty chain-held ancestor instead of lifting it with its descendants.
+   - `pre-chain-lift`: all non-test `textarea-list-*.ts` helper modules from `3b38c0733bad81450ac7569ea781d99db5e4c17a`, whose newline key refuses the empty chain-held ancestor, which the key now splits as intent table v44's O3 says.
    - `pre-intent-contract`: all non-test `textarea-list-*.ts` helper modules from `f3a772b6c0cd2e134b48e6dfd58373627e10c05b`, whose split, lift and later-paragraph paths fail the intent rows.
    - `overbroad-indented-code`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, with its indented-code read-back replaced by a refusal of every emptied first marker after parser-identified indented code, so Dispatch's reading is never asked.
    - `prior-absorption`: the checkout's current helper modules, with only the validated prior-absorption acceptance disabled.
@@ -135,7 +135,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    The five `newline preserves a chain-held raw sublist: H-chain-*` rows drive the comment textarea with the exact end, numbered-end, quoted-end, blank-separated-end and start inputs.
    Each checks the actual text, focus, collapsed selection, the raw GFM sublist held by Bravo and one native Undo restoring the original text.
    The start case requires a blank line before the new empty marker; Alpha already reads as a heading before the key, so the rows assert Bravo's sublist rather than the absence of headings throughout the text.
-   The eight `newline lifts a chain-held ancestor with its descendants: H-lift-*` rows cover Enter at the marker and end of the empty ancestor line, with bullet, numbered, quoted and internally blank-separated descendants.
+   The eight `newline splits a chain-held empty ancestor before its descendants: H-lift-*` rows cover Enter at the marker and end of the empty ancestor line, with bullet, numbered, quoted and internally blank-separated descendants: a new empty item goes right before the ancestor, which keeps them.
    Each asserts the initial input and offset, observes the real keydown's `isTrusted`, and immediately reads the actual text, both selection ends and focus after Enter.
    The raw GFM item tree must contain Alpha and the lifted empty item at depth 1, Bravo under the empty item at depth 2 and Charlie under Bravo at depth 3.
    Real keyboard typing of `Zed` at the returned caret must give exactly the v40 `typedItems` reading: Alpha and Zed at depth 1, Bravo at depth 2 and Charlie at depth 3, with the same parent links.

@@ -453,49 +453,49 @@
   },
   {
     "label": "control-chain-lift-h-lift-bullet-marker",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-bullet-marker$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-bullet-marker$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-bullet-end",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-bullet-end$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-bullet-end$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-num-marker",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-num-marker$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-num-marker$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-num-end",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-num-end$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-num-end$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-quote-marker",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-quote-marker$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-quote-marker$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-quote-end",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-quote-end$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-quote-end$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-blank-marker",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-blank-marker$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-blank-marker$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },
   {
     "label": "control-chain-lift-h-lift-blank-end",
-    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-blank-end$",
+    "entry": "e2e/container-boundaries.e2e.ts::newline splits a chain-held empty ancestor before its descendants: H-lift-blank-end$",
     "dist": "dist-pre-chain-lift",
     "expect": 1
   },

@@ -663,17 +663,19 @@ for (const [id, before, at, after, placed, words] of [
 }
 
 for (const [id, before, at, after, placed] of [
-  ["H-lift-bullet-marker", "- Alpha\n  - \n    - Bravo\n      - Charlie", 10, "- Alpha\n- \n  - Bravo\n    - Charlie", 10],
-  ["H-lift-bullet-end", "- Alpha\n  - \n    - Bravo\n      - Charlie", 12, "- Alpha\n- \n  - Bravo\n    - Charlie", 10],
-  ["H-lift-num-marker", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 10, "- Alpha\n- \n  1. Bravo\n     1. Charlie", 10],
-  ["H-lift-num-end", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 12, "- Alpha\n- \n  1. Bravo\n     1. Charlie", 10],
-  ["H-lift-quote-marker", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 14, "> - Alpha\n> - \n>   - Bravo\n>     - Charlie", 14],
-  ["H-lift-quote-end", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 16, "> - Alpha\n> - \n>   - Bravo\n>     - Charlie", 14],
-  ["H-lift-blank-marker", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 10, "- Alpha\n- \n  - Bravo\n\n    - Charlie", 10],
-  ["H-lift-blank-end", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 12, "- Alpha\n- \n  - Bravo\n\n    - Charlie", 10],
+  ["H-lift-bullet-marker", "- Alpha\n  - \n    - Bravo\n      - Charlie", 10, "- Alpha\n\n  - \n  - \n    - Bravo\n      - Charlie", 18],
+  ["H-lift-bullet-end", "- Alpha\n  - \n    - Bravo\n      - Charlie", 12, "- Alpha\n\n  - \n  - \n    - Bravo\n      - Charlie", 18],
+  ["H-lift-num-marker", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 10, "- Alpha\n\n  - \n  - \n    1. Bravo\n       1. Charlie", 18],
+  ["H-lift-num-end", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 12, "- Alpha\n\n  - \n  - \n    1. Bravo\n       1. Charlie", 18],
+  ["H-lift-quote-marker", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 14, "> - Alpha\n>\n>   - \n>   - \n>     - Bravo\n>       - Charlie", 25],
+  ["H-lift-quote-end", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 16, "> - Alpha\n>\n>   - \n>   - \n>     - Bravo\n>       - Charlie", 25],
+  ["H-lift-blank-marker", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 10, "- Alpha\n\n  - \n  - \n    - Bravo\n\n      - Charlie", 18],
+  ["H-lift-blank-end", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 12, "- Alpha\n\n  - \n  - \n    - Bravo\n\n      - Charlie", 18],
 ] as const) {
   // SLOW(>=2s): Only the real textarea owns the trusted key, returned caret and native undo steps.
-  test(`newline lifts a chain-held ancestor with its descendants: ${id}`, async ({ page }) => {
+  // Intent table v44, O4's rows: the empty chain-held ancestor splits as O3 says, a new empty item
+  // right before it, and it keeps its descendants.
+  test(`newline splits a chain-held empty ancestor before its descendants: ${id}`, async ({ page }) => {
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
     await field.fill(before);
@@ -702,9 +704,10 @@ for (const [id, before, at, after, placed] of [
     const items = gfmItems(reading.actual);
     expect(items).toEqual([
       ["Alpha", null, 1, null],
-      ["", null, 1, null],
-      ["Bravo", "", 2, null],
-      ["Charlie", "Bravo", 3, null],
+      ["", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "Bravo", 4, null],
     ]);
     await page.keyboard.type("Zed");
     const typed = await field.inputValue();
@@ -714,11 +717,12 @@ for (const [id, before, at, after, placed] of [
     const typedItems = gfmItems(typed).map(([words, , depth]) => [words, depth]);
     expect(typedItems).toEqual([
       ["Alpha", 1],
-      ["Zed", 1],
-      ["Bravo", 2],
-      ["Charlie", 3],
+      ["", 2],
+      ["Zed", 2],
+      ["Bravo", 3],
+      ["Charlie", 4],
     ]);
-    console.log("H_CHAIN_LIFT " + JSON.stringify({ id, before, at, ...reading, items, typed, typedItems }));
+    console.log("H_CHAIN_SPLIT " + JSON.stringify({ id, before, at, ...reading, items, typed, typedItems }));
     // React's write of the controlled box's defaultValue ends each run of typing, so every typed
     // character is a native undo step of its own, before the Enter's one step.
     for (const left of ["Ze", "Z", ""]) {
@@ -1029,17 +1033,17 @@ const intentRows: readonly (readonly [id: string, before: string, after: string,
     [bullets(item(paragraph("A"), bullets(item(bullets(item()), ["code", "code"], bullets(item(), item(paragraph("C")))))))],
     [bullets(item(paragraph("A"), bullets(item(bullets(item()), ["code", "code"], bullets(item(), item(paragraph("ZedC")))))))],
   ],
-  ["O4-dash", "- Alpha\n  - - ‸\n      - Bravo", "- Alpha\n\n  -\n  - ‸\n    - Bravo",
-    [bullets(item(paragraph("Alpha"), bullets(item(), item(bullets(item(paragraph("Bravo")))))))],
-    [bullets(item(paragraph("Alpha"), bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))],
+  ["O4-dash", "- Alpha\n  - - ‸\n      - Bravo", "- Alpha\n\n  - - \n    - ‸\n      - Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(bullets(item(paragraph("Bravo")))))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))))],
   ],
-  ["O4-star", "* Alpha\n  * * ‸\n      * Bravo", "* Alpha\n\n  *\n  * ‸\n    * Bravo",
-    [bullets(item(paragraph("Alpha"), bullets(item(), item(bullets(item(paragraph("Bravo")))))))],
-    [bullets(item(paragraph("Alpha"), bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))],
+  ["O4-star", "* Alpha\n  * * ‸\n      * Bravo", "* Alpha\n\n  * * \n    * ‸\n      * Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(bullets(item(paragraph("Bravo")))))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))))],
   ],
-  ["O4-numbered", "1. Alpha\n   1. 1. ‸\n         1. Bravo", "1. Alpha\n\n   1.\n   1. ‸\n      1. Bravo",
-    [numbers(1, item(paragraph("Alpha"), numbers(1, item(), item(numbers(1, item(paragraph("Bravo")))))))],
-    [numbers(1, item(paragraph("Alpha"), numbers(1, item(), item(paragraph("Zed"), numbers(1, item(paragraph("Bravo")))))))],
+  ["O4-numbered", "1. Alpha\n   1. 1. ‸\n         1. Bravo", "1. Alpha\n\n   1. 1. \n      2. ‸\n         1. Bravo",
+    [numbers(1, item(paragraph("Alpha"), numbers(1, item(numbers(1, item(), item(numbers(1, item(paragraph("Bravo")))))))))],
+    [numbers(1, item(paragraph("Alpha"), numbers(1, item(numbers(1, item(), item(paragraph("Zed"), numbers(1, item(paragraph("Bravo")))))))))],
   ],
   ["F4-quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸",
     [quoted(bullets(item(paragraph("b"), numbers(1, item()), bullets(item()))))],
