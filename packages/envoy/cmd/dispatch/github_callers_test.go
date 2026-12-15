@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -110,9 +111,9 @@ import (
 //   - merge_bot: delivery/merge_bot_reads.go and mergebot/mergebotgithub's reads.go,
 //     completed_attempts.go and removal_event.go, from the merge bot's reads
 //     (mergebotgithub.Reads, as newMergeBot builds them), each of which tags its own context
-//     merge_bot; and api/gate_results.go, the contents-token mint of the merge bot's results read
+//     merge_bot; and api/gate_results.go and api/results_ci.go, the merge bot's results read
 //     (api.GateReader.ResultsAt), on the context mergebot.Bot tags merge_bot before it calls
-//     Results. The row's pull request read and removal-event read stand for them.
+//     Results. The merge_bot_results row drives that read.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -495,6 +496,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			reads := mergebotgithub.New(appCtx.GitHub())
 			_, _ = reads.PullRequest(t.Context(), "acme/widgets", 1)
 			_, _, _ = reads.RemovalEvent(t.Context(), "acme/widgets", 1, fmt.Sprintf("%040d", 1))
+		}},
+		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
+			reader := api.NewGateReader(appCtx.APIDeps(), nil)
+			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
+			if _, err := reader.ResultsAt(ctx, issue.Key, fmt.Sprintf("%040d", 3), "acme/results", ""); err != nil {
+				t.Fatalf("read the merge bot's results: %v", err)
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
