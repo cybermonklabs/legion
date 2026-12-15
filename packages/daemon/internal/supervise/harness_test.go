@@ -306,13 +306,16 @@ type memStore struct {
 	// stopIn names one store call the daemon's own stop cuts short (harness.stopIn): the first
 	// such call runs stop, the harness's shutdown, as it begins, and answers its context's error,
 	// as a query of Postgres does whose context the stop cancelled while it ran. Empty cuts none.
+	// The calls that honour it are HoldSessions, PutClaim, PutClaimAndDelivery (named "PutClaim")
+	// and ReadClaim (stopIfNamed).
 	stopIn string
 	stop   func()
 }
 
-// cutByStop is the stop's cut of the call method (memStore.stopIn): it stops the daemon and
-// answers ctx's error, the stop's cancellation for a context the stop ends; nil for any other call.
-func (s *memStore) cutByStop(ctx context.Context, method string) error {
+// stopIfNamed stops the daemon and answers ctx's error, the stop's cancellation for a context the
+// stop ends, where method is the call stopIn names (memStore.stopIn); it answers nil for any other
+// call.
+func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
 	s.mu.Lock()
 	cut, stop := s.stopIn != "" && s.stopIn == method, s.stop
 	if cut {
@@ -340,7 +343,7 @@ func newMemStore() *memStore {
 // answer about a name never changes after. Every claim of a harness is of one project. A call on a
 // context already cancelled answers its error and holds nothing, as a query of Postgres does.
 func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token, holds []Hold) ([]claim.Token, error) {
-	if err := s.cutByStop(ctx, "HoldSessions"); err != nil {
+	if err := s.stopIfNamed(ctx, "HoldSessions"); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -459,7 +462,7 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 
 func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
-	if err := s.cutByStop(ctx, "PutClaim"); err != nil {
+	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -535,7 +538,7 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 // PutClaimAndDelivery is the store's one transaction: a failure injected on either write leaves
 // both unwritten, which is what the machine relies on.
 func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
-	if err := s.cutByStop(ctx, "PutClaim"); err != nil {
+	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -733,7 +736,7 @@ func (s *memStore) loadLocked(token claim.Token) Claim {
 // ReadClaim is the store's read of one claim (Store.ReadClaim): the row and its delivery, as load
 // reads them, false for a token no row holds, and the error a test injected (fail("ReadClaim")).
 func (s *memStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
-	if err := s.cutByStop(ctx, "ReadClaim"); err != nil {
+	if err := s.stopIfNamed(ctx, "ReadClaim"); err != nil {
 		return Claim{}, false, err
 	}
 	s.mu.Lock()

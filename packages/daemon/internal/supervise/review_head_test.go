@@ -439,9 +439,12 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 // (reviewTurnHeadUnread). The stop, where there is one, comes while the read runs.
 func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
 	for _, path := range []struct {
-		name  string
-		read  func(t *testing.T, h *harness)
-		lines storeFailureLines
+		name string
+		// before brings the reviewer, idle, to where the path reads its head; nil reads it from
+		// idle.
+		before func(h *harness)
+		read   func(t *testing.T, h *harness)
+		lines  storeFailureLines
 	}{
 		{
 			name: "a task's send",
@@ -452,6 +455,10 @@ func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
 		},
 		{
 			name: "a turn's end",
+			before: func(h *harness) {
+				h.must(StreamTurnStart{Claim: h.token})
+				h.reportActivity()
+			},
 			read: func(t *testing.T, h *harness) {
 				_ = h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token})
 			},
@@ -466,9 +473,8 @@ func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				h, recorded := newReviewerHarness(t, "head-1")
 				h.reach(StateIdle)
-				if path.lines == reviewTurnHeadUnread {
-					h.must(StreamTurnStart{Claim: h.token})
-					h.reportActivity()
+				if path.before != nil {
+					path.before(h)
 				}
 				h.m.Wait()
 				if stopped {

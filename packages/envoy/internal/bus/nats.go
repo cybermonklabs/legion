@@ -4337,10 +4337,13 @@ func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
 }
 
-// MsgIDKey is the key a Nats-Msg-Id of item is made from where item's key names it (ForwardMsgID,
-// KeptMsgID), and the key the listener's records of what a session took hold item under: item's
-// dedupe key, and for a Legion daemon outbox key (contracts.IsLegionOutboxKey) that key, '#' and
-// the hex SHA-256 of the content its sender chose, its payload_summary and payload.
+// MsgIDKey is the key a Nats-Msg-Id of item is made from where the id is made from item's key, not
+// its event id (ForwardMsgID, KeptMsgID), except a takeover's kept copy of a role forward and the
+// withdrawal mark of a late forward, whose id is made from the forward's dedupe key without its
+// forward mark and the forward's stream sequence (takenFrameMsgID in cmd/listener); and it is the
+// key the listener's records of what a session took hold item under: item's dedupe key, and for a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey) that key, '#' and the hex SHA-256 of the
+// content its sender chose, its payload_summary and payload.
 //
 // An outbox key alone does not name one message: a new daemon store numbers its rows from 1 again,
 // and any caller of the publish route may choose such a key, so the key alone would have the

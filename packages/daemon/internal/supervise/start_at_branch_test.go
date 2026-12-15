@@ -493,6 +493,9 @@ func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 			h.wantPrompts(0)
 			h.wantBudgets(Budgets{})
 			wantStoreFailureLine(t, h, markUnavailable, slog.LevelWarn, tc.stopped)
+			if !tc.stopped {
+				h.wantMarkUnavailable()
+			}
 			if kept := h.pending().StartAt; kept.Started != nil {
 				t.Fatalf("the delivery keeps the start as %+v, want it still owed", kept)
 			}

@@ -6026,15 +6026,16 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 // outboxUnleasedDue is a row due at $1 that no live lease holds.
 const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
 
-// outboxInOrder is the six rules that hold a due row back behind something else of its issue. An
-// issue's Dispatch status writes run one at a time in the order they were made: a status row waits
-// while an older one for the same issue is unfinished, because each carries the status its
-// predecessor leaves, and a newer write run first would find the board short of it and finish
-// unwritten as though a human had moved it. A status row also waits while an older
-// close_wait_publish row of the issue is unfinished: the close on the checks queues close-wait.md's
-// last version before the done (CloseWaitPublish), and Dispatch refuses an upload to a closed
-// issue, so a done run while the publish backs off for its retry would leave the document saying
-// the closed issue still waits. A start of an issue's role waits while an older
+// outboxInOrder is the seven rules that hold a due row back: six behind another row of its issue,
+// and one until its issue holds an admission slot. An issue's Dispatch status writes run one at a
+// time in the order they were made: a status row waits while an older one for the same issue is
+// unfinished, because each carries the status its predecessor leaves, and a newer write run first
+// would find the board short of it and finish unwritten as though a human had moved it. A status
+// row also waits while an older close_wait_publish row of the issue is unfinished: the close on
+// the checks queues close-wait.md's last version before the done (CloseWaitPublish), and Dispatch
+// refuses an upload to a closed issue, so a done run while the publish backs off for its retry
+// would leave the document saying the closed issue still waits. A start of an issue's role waits
+// while an older
 // issue_branch row of the issue is unfinished, so no role starts before its issue's branch exists
 // on GitHub (IssueBranch), and a create GitHub keeps failing holds the issue's roles back while
 // the row retries, until it passes or a refusal for good ends it (internal/daemon's
@@ -6092,7 +6093,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // finishes, the teardown of a release that is over finishes at once (store.ReleaseOver), and a
 // committed release is never cancelled (store.CancelIssueRelease refuses it).
 //
-// None of the six holds back any row but the ones it names. A row that is merely unclaimable
+// None of the seven holds back any row but the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
 // worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.

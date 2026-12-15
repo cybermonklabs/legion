@@ -1330,9 +1330,9 @@ func TestIsSessionHeldElsewhereMatchesTheHeldRefusalAlone(t *testing.T) {
 // unsent, and the enrollment and the registration wait for a later decision (after a stop, the
 // shim's next hello at the latest). Its line names the store's failure at Warn, or, where the
 // daemon's own stop cut the hold short (cutByStop), the stop's cut at Info (storeFailureLine), on
-// each path that asks the hold of the store: a send (sendPending), a hello's enrollment, before a
-// claim's first enrollment and of one it holds already (ensureEnrolled), and a hello's registration
-// of the session for its pod to trade (ensureRegistered, a pod's claim alone). Each row restarts the
+// each of these four paths: a send (sendPending), a hello's enrollment, before a claim's first
+// enrollment and of one it holds already (ensureEnrolled), and a hello's registration of the
+// session for its pod to trade (ensureRegistered, a pod's claim alone). Each row restarts the
 // daemon first, so the new machine holds no name and asks the store; the stop, where there is one,
 // comes while the hold runs.
 func TestASessionHoldTheStoreDidNotAnswerSaysWhy(t *testing.T) {

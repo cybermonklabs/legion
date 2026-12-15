@@ -296,11 +296,11 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 // enrollHoldUnanswered, handOverHoldUnanswered and registerHoldUnanswered are the lines of a hold
 // of the claim's session (holdRecorded) that the store did not answer: before a first enrollment
 // and before the hand-over of the enrollment the claim holds (ensureEnrolled), and before a
-// registration of the session for its pod to trade (ensureRegistered). Each does nothing more
-// until the decision named. Once the daemon's stop cut the hold short, no observation reaches this
-// machine (supervisor.halt in internal/daemon), and the identity the enrollment needs is memory
-// only, so the enrollment waits for a decision that still enrolls during the drain, or the shim's
-// hello at the latest.
+// registration of the session for its pod to trade (ensureRegistered). Each is tried again at the
+// claim's next decision that enrolls: an observation, a hello or a registration. Once the daemon's
+// stop cut the hold short, no observation reaches this machine (supervisor.halt in
+// internal/daemon), and the identity the enrollment needs is memory only, so the enrollment waits
+// for a decision that still enrolls during the drain, or the shim's hello at the latest.
 var (
 	enrollHoldUnanswered = storeFailureLines{
 		failed:  "supervise: agent-secrets: the store did not hold the session; retrying on the next observation",

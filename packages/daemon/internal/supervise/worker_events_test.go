@@ -1131,8 +1131,8 @@ func TestARefusalWhoseWriteFailsIsRecordedByTheNextOne(t *testing.T) {
 	}
 }
 
-// recordedRefusal fails t unless the lane holds a refusal of send, whatever the decision that
-// read it made of it.
+// recordedRefusal fails t unless the lane holds the agent's busy refusal of send (prompt_refused,
+// agent_busy), whatever the decision that read it made of it.
 func recordedRefusal(t *testing.T, events []WorkerEvent, send fake.Prompt) {
 	t.Helper()
 	if facts := factsOf(events, send.SendID); !slices.Contains(facts, "prompt_refused:agent_busy") {

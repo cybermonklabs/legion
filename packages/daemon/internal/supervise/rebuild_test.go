@@ -411,7 +411,7 @@ var rebuildFields = map[string]string{
 	"outstanding":            built,
 	"answeredBusy":           built,
 	"resulted":               built,
-	"sends":                  "kept: what this machine knows of each send it began that records its prompt on the worker lane (recordsPrompt) and of each send of an earlier daemon that a confirmation or a refusal named, once that confirmation or refusal is recorded (Machine.sends), which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
+	"sends":                  "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"ranTask":                built,
 	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",

@@ -359,11 +359,8 @@ func (m *Machine) giveBackHeld() {
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
 //   - launchProfiles: a launch this machine started may still send its final totals, whose row
 //     names the profile it ran.
-//   - sends: what this machine knows of each send it began that records its prompt on the worker
-//     lane (recordsPrompt) and of each send of an earlier daemon that a confirmation or a refusal
-//     named, once that confirmation or refusal is recorded (Machine.sends), which the row does not
-//     hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed,
-//     recordPromptRefused).
+//   - sends: Machine.sends, which the row does not hold; a confirmation or refusal after the
+//     rebuild still reads it (recordPromptConfirmed, recordPromptRefused).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
