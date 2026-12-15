@@ -213,11 +213,13 @@ type Runtime struct {
 	podShapes map[podShapeKey]string
 	// cacheConfig is how each repository's cache is made, cacheRepositories the repositories the
 	// caches follow, those of the project's live issue records and of the launches since the
-	// daemon last read them (Options.RepositoryCache, Options.CacheRepositories), and cacheDial
-	// opens every connection the health read makes (net.Dialer's own; a test routes the Service's
-	// name itself).
+	// daemon last read them, paused the project's pause flag, under which the sweep keeps no cache
+	// (Options.RepositoryCache, Options.CacheRepositories, Options.Paused), and cacheDial opens
+	// every connection the health read makes (net.Dialer's own; a test routes the Service's name
+	// itself).
 	cacheConfig       RepositoryCache
 	cacheRepositories func() []ghrepo.Repository
+	paused            func() (int64, bool)
 	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
 	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
 	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,
@@ -585,7 +587,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
+		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
