@@ -71,22 +71,14 @@
 # data holds its package's test_files (bazel/go/defs.bzl): every file but the BUILD file and the
 # top-level documents, so a test that lists the directory it runs in would see fewer files than the
 # package holds and could pass having read less. //tools/bazelci/cmd/own-listings, which it runs
-# with `bazel run`, reads every Go file git tracks, under testdata too, as Go source (go/parser).
-# A listing is a call of os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir of the
-# directory, of fs.WalkDir or fs.ReadDir of it in an os.DirFS of it, of ReadDir, Readdir or
-# Readdirnames on the file os.Open of it returned, or a glob there (filepath.Glob, or fs.Glob in an
-# os.DirFS of it) whose pattern, as filepath.Match reads it, names one of the package's files that
-# bazel/go/defs.bzl's TEST_EXCLUDED leaves out ("*.go" names none); or a call of a function of the
-# same Go package that lists the directory it is given, given it. The directory is "." or "./" as a
-# literal, a constant of the package, a name bound once, os.Getwd, or filepath.Join, Abs or Clean
-# of those. It cannot see a helper of another package (testparallel.Require, startwalk.Walk), a
-# method or a function value, os.OpenRoot, parser.ParseDir, build.ImportDir or packages.Load, a
-# root built at run time from anything else, a listing in a library that tests of another package
-# import, or a read in a test that runs in the checkout (tools/internal/testcheckout). For each file
-# with a listing, one query names the go_tests of its package that compile it (their srcs hold it,
-# or they depend on the go_library whose srcs do) and reach no //<package>:all_files, directly or
-# through a tree; each fails, naming the file, the line and the test. It fails as UNKNOWN where the
-# tool read no Go file, and names the tool's failure where it could not run.
+# with `bazel run`, reads every Go file git tracks, under testdata too, as Go source (go/parser),
+# and names each listing of a test's own directory that could see fewer files than the package
+# holds, by bazel/go/defs.bzl's TEST_EXCLUDED. The listings it sees and those it does not are
+# written in docs/testing/running-tests-with-bazel.md and in its listings.go, and nowhere else. For
+# each file with a listing, one query names the go_tests of its package that compile it (their srcs
+# hold it, or they depend on the go_library whose srcs do) and reach no //<package>:all_files,
+# directly or through a tree; each fails, naming the file, the line and the test. It fails as
+# UNKNOWN where the tool read no Go file, and names the tool's failure where it could not run.
 #
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).

@@ -24,8 +24,15 @@ import (
 // The directory is a string constant "." or "./": a literal, a name the file binds to one and
 // never writes again (a constant, a variable, a :=, the first result of a call), a constant of
 // another file of its Go package, os.Getwd's first result, or filepath.Join, filepath.Abs or
-// filepath.Clean of such values. A root computed when the test runs from anything else, a helper
-// of another package, a method or a function value is not seen.
+// filepath.Clean of such values.
+//
+// Not seen: a helper of another package (testparallel.Require, startwalk.Walk) or one that is a
+// method or a function value, a variable of another file of the package, os.OpenRoot,
+// parser.ParseDir, build.ImportDir, packages.Load, a root computed when the test runs from anything
+// else, a listing in a library that tests of another package import, or a read in a test that runs
+// in the checkout (tools/internal/testcheckout). This list and the one in
+// docs/testing/running-tests-with-bazel.md are the only two places it is written; change both
+// together.
 
 // sourceListings is the line of each listing in the Go source, read as a package of its own with
 // packageConstants, the constants of its package's other files.

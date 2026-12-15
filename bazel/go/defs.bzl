@@ -31,15 +31,10 @@ finds it there only through data. An edit to the package's BUILD file or to a to
 changes the key of no Go test of the package that does not name it in its data (the file, or
 :all_files); an external test still runs on every route that requests it. bazel/test-inventory.sh
 refuses a test whose Go source lists its own directory and that holds no :all_files, since with
-fewer files there it could pass and read less: os.ReadDir, ioutil.ReadDir, filepath.Walk, WalkDir
-or Glob, fs.WalkDir, ReadDir or Glob in an os.DirFS, or a read of the names of the file os.Open
-returned, of a root that is "." as a literal, a constant, a name bound once, os.Getwd, or
-filepath.Join, Abs or Clean of those, directly or through a helper of the same Go package. It does
-not see a helper of another package (testparallel.Require, startwalk.Walk), os.OpenRoot,
-parser.ParseDir, build.ImportDir, packages.Load, a root built otherwise when the test runs, a
-listing in a library that tests of another package import, or a read in a test that runs in the
-checkout (tools/internal/testcheckout); a test that reads its package's top level one of those
-ways names what it reads. Bazel reads the pin as no label, so this is how a change to it reaches
+fewer files there it could pass and read less. The listings it sees and those it does not are
+written in docs/testing/running-tests-with-bazel.md and in tools/bazelci/cmd/own-listings
+(listings.go), and nowhere else; a test that reads its package's top level a way the check does not
+see names what it reads. Bazel reads the pin as no label, so this is how a change to it reaches
 every Go test, and its runfile is where a test that runs in the checkout finds the checkout
 (packages/envoy/testcheckout).
 
