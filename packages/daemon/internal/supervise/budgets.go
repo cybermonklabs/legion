@@ -138,6 +138,14 @@ const (
 	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
 	// 20261125174608, cyber-policy), which plugins of that contract read.
 	CauseCyberPolicy FailureCause = "cyber_policy"
+	// CauseAssignedHeadMoved: a reviewer's launch was refused because GitHub answers the pull
+	// request its architect assigned at another head than the one assigned, past the bound of the
+	// launch's wait for a new assignment (the daemon's readReviewBase), until the launch budget ran
+	// out. failLaunch chooses it from the refusal's type (AssignedHeadMoved), never from its text,
+	// and over any cause pending for the relaunch. It is the one failure an architect's assignment
+	// of the head GitHub answers retries (internal/api's retryFailedReviewer). It arrived at
+	// contract entry 20261213110235, review-assignment.
+	CauseAssignedHeadMoved FailureCause = "assigned_head_moved"
 	// CauseUnrecorded: the claim failed before the daemon recorded a cause. No live path writes
 	// it; the migration that adds the column writes it for every stored failure whose sentence
 	// does not say which event wrote it.
@@ -162,6 +170,7 @@ var FailureCauses = []FailureCause{
 	CausePromptRetiresExhausted,
 	CauseProviderError,
 	CauseCyberPolicy,
+	CauseAssignedHeadMoved,
 	CauseUnrecorded,
 }
 
@@ -610,18 +619,20 @@ func (m *Machine) endLaunchFailureHold() {
 }
 
 // ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
-// for a retry a person or the controller asks that reaches the machine as the workflow's own: the
-// API's retry of a failed or retired phase worker starts the issue's phase again (internal/api's
-// retryStart), and the start that restart writes reaches the claim as a RequestRetry, which leaves
-// the window, so without this the retry a person asked would wait out the hour of the claim's
-// failed launches. The caller runs it before the restart, so the
-// start finds the window empty whenever it comes. by is who asked, which the line names.
+// for a retry asked outside the workflow that reaches the machine as the workflow's own: the API's
+// retry of a failed or retired phase worker by a person or the controller starts the issue's phase
+// again (internal/api's retryStart), and an architect's assignment of a review retries its failed
+// reviewer (internal/api's reviewAssign); each reaches the claim as a RequestRetry, which leaves
+// the window, so without this the retry asked would wait out the hour of the claim's failed
+// launches. The caller runs it before the retry, so the start finds the window empty whenever it
+// comes. by is who asked, the source of a person's or the controller's retry or the architect's
+// claim, which the line names.
 //
 // A claim that counts no failed launch is left as it stands and written nowhere. Where the
 // workflow's retry has held the claim's launch for the window since the caller read the claim
 // failed (waitOutLaunchFailures), the hold ends with the window (endLaunchFailureHold). It is a
 // locked section of its own and ends in unlock, as Retree is.
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) error {
+func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "ForgetLaunchFailures"
@@ -631,8 +642,8 @@ func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) er
 	if len(m.claim.LaunchFailureTimes) == 0 {
 		return nil
 	}
-	m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
-		"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+	m.log.Info("supervise: a retry asked outside the workflow starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+		"by", by, "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
 	m.clearLaunchFailures()
 	m.endLaunchFailureHold()
 	return m.persist(ctx)

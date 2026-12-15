@@ -135,15 +135,15 @@ def part_services(services, tags, of_services):
 _JOB_SERVICE_TAG = "job-service="
 
 def service_test_tags(tags, job_services):
-    """The tags of an owner's service_test: tags less the sandbox exits, which the owner runs without.
+    """The tags of an owner's service_test.
 
     An owner that reads no job's server runs under block-network, so its tests reach nothing but
-    the servers it starts. One that also reads a job's server (job_services) needs the runner's
-    network to reach it, and that server's state is an input of no key, so it stays external:
-    cacheable does not lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
+    the servers it starts. One that also reads a job's server (job_services) needs requires-network
+    to reach it, and that server's state is an input of no key, so it stays external: cacheable
+    does not lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
     kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
     if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + [_JOB_SERVICE_TAG + service for service in job_services]
+        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [_JOB_SERVICE_TAG + service for service in job_services]
     return kept + ["block-network"]
 
 def job_services_error(name, services, job_services, tags):

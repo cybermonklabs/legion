@@ -18,6 +18,7 @@ import { capabilityLabel } from "../conversation/delivery";
 import { ownEntry } from "../delivery/lib/facets";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 
@@ -89,7 +90,7 @@ export function pullRequestCloseLine(
   const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
   return [
     `${verb} pull request `,
-    { prose: `[${label}](${url})`, source: undefined, tree: undefined },
+    { prose: `[${label}](${url})`, source: undefined, taskComments: WHOLE_TEXT, tree: undefined },
     `: ${reason}`,
   ];
 }

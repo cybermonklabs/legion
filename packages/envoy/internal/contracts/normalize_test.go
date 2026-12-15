@@ -4184,3 +4184,52 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
 	}
 }
+
+// GitHub's pull_request `dequeued` names why the pull request left the merge queue in a top-level
+// reason. The fixture has the shape of a delivery apache/kafka-merge-queue-sandbox recorded
+// (webhook-payloads/pull_request_dequeued.json at 7ca3a755), whose names are example ones here;
+// TestGithubEnvelopeGoldens holds its whole envelope, reason MERGE included. Here the envelope's
+// reason is capped as every envelope text is, one of auto_merge_disabled, one of the auto-merge
+// actions GitHub also sends a reason with, carries it too, and a payload whose reason is absent,
+// null, empty or no string carries no key, not one a reader would take for a reason.
+func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
+	t.Parallel()
+	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
+		t.Helper()
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Body: body}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.example-org.example-repo.pr.42" {
+			t.Fatalf("a %v pull request published %+v, want one envelope on notifications.github.example-org.example-repo.pr.42", body["action"], envelopes)
+		}
+		p := decodePayload(t, envelopes[0].Payload)
+		if p["kind"] != "pr" || p["action"] != body["action"] {
+			t.Fatalf("a %v pull request's kind %q, action %q; want pr and %v", body["action"], p["kind"], p["action"], body["action"])
+		}
+		reason, ok := p["reason"]
+		return reason, ok
+	}
+	long := strings.Repeat("界", maxEnvelopeTextRunes+1)
+	body := githubFixture(t, "pull-request-dequeued")
+	body["reason"] = long
+	if reason, _ := reasonOf(t, body); reason != strings.Repeat("界", maxEnvelopeTextRunes)+"…" {
+		t.Errorf("a reason of %d runes is published as %d runes, want the %d-rune cap and its ellipsis",
+			maxEnvelopeTextRunes+1, utf8.RuneCountInString(reason), maxEnvelopeTextRunes)
+	}
+	autoMerge := githubFixture(t, "pull-request-dequeued")
+	autoMerge["action"], autoMerge["reason"] = "auto_merge_disabled", "the reason auto-merge stopped"
+	if reason, _ := reasonOf(t, autoMerge); reason != "the reason auto-merge stopped" {
+		t.Errorf("an auto_merge_disabled's reason = %q, want the payload's", reason)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"no reason":    func(body map[string]any) { delete(body, "reason") },
+		"a null one":   func(body map[string]any) { body["reason"] = nil },
+		"an empty one": func(body map[string]any) { body["reason"] = "" },
+		"a number":     func(body map[string]any) { body["reason"] = float64(42) },
+		"an object":    func(body map[string]any) { body["reason"] = map[string]any{"code": "MERGE"} },
+	} {
+		body := githubFixture(t, "pull-request-dequeued")
+		change(body)
+		if reason, ok := reasonOf(t, body); ok {
+			t.Errorf("a dequeued with %s carries reason %q, want no key", name, reason)
+		}
+	}
+}

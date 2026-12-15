@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -94,9 +96,25 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	sessions := sessionsHandler(d.registry, d.sessions, nil)
 	const seed = 8474
 	t.Logf("filtered query seed: PCG(%d, 12)", seed)
+	// A session write and a raw bucket write are setup for the property, not tests of the JetStream
+	// request timeout or the nats.go KV's default 5 s. Give both the shared wait even under
+	// -timeout 0, when testwait.Context has no deadline. The raw bucket is opened through a
+	// JetStream context whose default wait is the same give-up, so the walk's Put on it also
+	// waits to it (the walk uses only Put on that handle).
+	giveUp := untilGiveUp(t)
+	writeCtx, cancelWrite := context.WithTimeout(testwait.Context(t), giveUp)
+	defer cancelWrite()
+	js, err := d.client.Conn.JetStream(nats.MaxWait(giveUp))
+	if err != nil {
+		t.Fatalf("open the JetStream context with the give-up wait: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket with the give-up wait: %v", err)
+	}
 	walk := &filteredQueryWalk{
-		t: t, rng: rand.New(rand.NewPCG(seed, 12)), d: d, bucket: rawInterestBucket(t, d.client), clock: sessionClock,
-		rows: map[string]listenerwire.Interest{}, stamp: time.Now().UnixMilli(),
+		t: t, rng: rand.New(rand.NewPCG(seed, 12)), d: d, bucket: bucket, clock: sessionClock,
+		writeCtx: writeCtx, rows: map[string]listenerwire.Interest{}, stamp: time.Now().UnixMilli(),
 	}
 	crowdFrom := filteredQueryCases / 5
 	crowdUntil := crowdFrom + filteredQueryCrowdCases
@@ -195,6 +213,7 @@ type filteredQueryWalk struct {
 	d        *listenerDeps
 	bucket   nats.KeyValue
 	clock    *stateClock
+	writeCtx context.Context
 	advanced time.Duration
 	rows     map[string]listenerwire.Interest
 	stamp    int64
@@ -302,7 +321,7 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
-	if err := w.d.sessions.Put(sessionID, entry); err != nil {
+	if err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
 }

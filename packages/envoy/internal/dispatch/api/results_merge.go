@@ -79,8 +79,8 @@ func (c *comparisonReader) oweMerge(ctx context.Context, repo string, number int
 	c.owe(delivery.OwedRead{Kind: delivery.OwedMergedPullRequest, Repo: repo, Number: number, Freshness: delivery.AnswerMissing})
 }
 
-// inMergeOrder reports whether pulls, already listed newest merge first by delivery, can be
-// ordered by their stored times.
+// inMergeOrder reports whether pulls, already listed newest merge first by delivery
+// (delivery.NewestMergeFirst), can be ordered by their stored times.
 func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.MergedPullRequest) bool {
 	times := make([]delivery.MergeTime, len(pulls))
 	for index, pull := range pulls {
