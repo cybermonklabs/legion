@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt lists the plan-tested claims readers recognized by the trace
-
 import (
 	"bufio"
 	"context"
