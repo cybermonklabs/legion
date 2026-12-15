@@ -12,6 +12,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,6 +25,9 @@ import (
 // already registered one, at the next generation. A claim in a turn is the one state this is not
 // true of — its relaunch waits for that turn
 // (TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds) — so it is not in this list.
+// The fake refuses a Resume over a process nothing stopped, as the tmux runtime does once its stop
+// grace is spent (fake.Runtime.RefuseRunningPrevious), so the relaunch's one resume comes up only
+// because the relaunch stopped the stale process first.
 func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
@@ -31,6 +35,7 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			h.reach(state)
 			stale := h.locator()
 			h.m.deps.PluginContract = 25
+			h.rt.RefuseRunningPrevious = true
 
 			if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 				t.Fatalf("StalePlugin while %s = %v, want nil", state, err)
@@ -44,6 +49,12 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			resume := h.wantCalls("Resume", 1)[0]
 			if resume.Previous == nil || *resume.Previous != stale || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
 				t.Fatalf("resumed %+v from %+v, want the recorded session after the stale incarnation, at generation 2", resume.Spec, resume.Previous)
+			}
+			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {
+				t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, stale)
+			}
+			if methods := h.rt.Methods(); slices.Index(methods, "Suspend") > slices.Index(methods, "Resume") {
+				t.Fatalf("the runtime saw %v, want the stale process suspended before the resume", methods)
 			}
 		})
 	}
@@ -259,6 +270,10 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
 	h.m.deps.Limits.LaunchFailures = 2
+	// Each relaunch replaces a process that still runs, which the fake waits out as the tmux runtime
+	// does (fake.Runtime.RefuseRunningPrevious): a relaunch that did not stop it first would charge a
+	// launch failure of its own on top of the one the second registration is charged.
+	h.rt.RefuseRunningPrevious = true
 
 	register := func() error {
 		return h.handle(RequestRegister{
