@@ -137,7 +137,7 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 		t.Fatalf("seed sources: %v", err)
 	}
 
-	if err := importer.Pushed(ctx, "Legion/ARCH", "main"); err != nil {
+	if err := importer.Pushed(ctx, "Legion/ARCH", "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -172,33 +172,46 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 	}
 }
 
-// A push that reaches an importer whose Close has begun starts nothing: Pushed answers nil before
-// it reads a source, no worker is left to run, and the fake GitHub sees no request. The push comes
-// with a context that is already cancelled, so a read of the sources would fail and Pushed would
-// answer that error: the nil answer shows that Pushed checked Close before it read. The lookups
-// alone cannot show that check, because the count that refuses a worker once Close has begun
-// (Importer.running, whose Begin Close's stop refuses) keeps every worker out without it. The
-// push is not dropped silently: Pushed logs one WARN line naming its repository and branch, and
-// no project, since it read no source.
+// A push that reaches an importer whose Close has begun starts nothing, but is recorded: Pushed
+// clears the cover an earlier push's import gave the source, so the source is back in the import
+// pass's work list (ListEnabled) for whichever process runs the next pass, starts no worker,
+// answers nil, and logs one WARN line naming its repository and branch and no project. The fake
+// GitHub sees no request. A push whose record fails, here on a context already cancelled, answers
+// the error and logs no line, so the delivery intake hands it back rather than acknowledge a push
+// no row records (delivery's errPushNotRecorded). It fails where a push dropped at Close leaves the
+// earlier push's cover standing.
 func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
 	// capturePushLogs).
+	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, _ := newImporterFixture(t, fake)
+	pushMain(t, importer, commitOne)
+	if sources, err := importer.ListEnabled(ctx); err != nil || len(sources) != 0 {
+		t.Fatalf("the pass's work list after a push's import of the head it named = %v (err %v); want none, the source covered", sources, err)
+	}
 	logged := capturePushLogs(t)
 	importer.Close()
+	installations, heads := fake.lookups()
 
-	cancelled, cancel := context.WithCancel(context.Background())
+	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
-		t.Fatalf("Pushed after Close answered %v; want nil, with no read of the sources", err)
+	if err := importer.Pushed(cancelled, archRepo, "main", commitTwo); err == nil {
+		t.Fatal("Pushed after Close on a context already cancelled answered nil; want the error of the record it could not write")
+	}
+	if err := importer.Pushed(ctx, archRepo, "main", commitTwo); err != nil {
+		t.Fatalf("Pushed after Close answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after Close; want none", left)
 	}
-	if installations, heads := fake.lookups(); installations != 0 || heads != 0 {
-		t.Fatalf("a push after Close cost %d installation lookups and %d head lookups; want none", installations, heads)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+		t.Fatalf("a push after Close cost %d installation lookups and %d head lookups; want none", moreInstallations-installations, moreHeads-heads)
+	}
+	want := []EnabledSource{{"CORE", archRepo}}
+	if sources, err := importer.ListEnabled(ctx); err != nil || !reflect.DeepEqual(sources, want) {
+		t.Fatalf("the pass's work list after a push the closing importer dropped = %v (err %v); want %v", sources, err, want)
 	}
 	pushWarning(t, logged, pushAfterCloseMessage, map[string]any{"repo": archRepo, "branch": "main"})
 }
@@ -221,7 +234,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	fake, importer, database, before := movedSource(t)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	fake.blobs.waitHeld(t)
@@ -271,7 +284,7 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -398,7 +411,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 			group.Go(func() {
 				for range pushesEach {
 					asked[p] = time.Now()
-					if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+					if err := importer.Pushed(ctx, archRepo, "main", ""); err != nil {
 						t.Errorf("round %d: Pushed answered %v; want nil", round, err)
 						return
 					}
@@ -692,11 +705,11 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	})
 }
 
-// pushMain hands importer a push of legion/arch's main, as the delivery intake hands it one, and
-// returns once the import that push started has returned.
-func pushMain(t *testing.T, importer *Importer) {
+// pushMain hands importer a push of legion/arch's main that left the branch at after, as the
+// delivery intake hands it one, and returns once the import that push started has returned.
+func pushMain(t *testing.T, importer *Importer, after string) {
 	t.Helper()
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", after); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -712,7 +725,7 @@ func TestARefreshRightAfterAPushStillAsksGitHub(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, _ := newImporterFixture(t, fake)
-	pushMain(t, importer)
+	pushMain(t, importer, commitOne)
 	installations, heads := fake.lookups()
 
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {

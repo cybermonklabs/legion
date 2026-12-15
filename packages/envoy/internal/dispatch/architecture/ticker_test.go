@@ -407,7 +407,7 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 			}
 			leases := architectureLeases(t, database)
 			syncAllLeased(ctx, timer, leases, clock.Now().Add(-SyncInterval))
-			pushMain(t, importer)
+			pushMain(t, importer, commitOne)
 			// Once the push's import has returned, no request to the fake is in flight, so its
 			// fields change under no reader.
 			fake.commit = commitTwo
@@ -448,15 +448,17 @@ func saveOnRelease(database *store.Store) error {
 	return err
 }
 
-// A push covers its source only while its own successful import of the branch it named is the
-// source's newest write, so the import pass right after a push still imports a source that push
+// A push covers its source only while its own successful import of the branch and head it named is
+// the source's newest write, so the import pass right after a push still imports a source that push
 // leaves uncovered: one whose push import failed, here on a branch GitHub did not have as the
-// import ran; one a refresh found failing after its push import; one saved again on another branch
-// after its push import (saveOnRelease); and one saved on another branch as its push's import
-// began, before the import read the source, so that import read the configured branch, which the
-// push did not name. Each pass looks the source's head up once, and the source then records that
-// head with no error. It fails where a push keeps the pass off a source whose newest write is not
-// that push's successful import of the source's configured branch.
+// import ran; one whose push import read another head than the push named, as GitHub can answer a
+// head lookup made just after a push with the head before it; one a refresh found failing after its
+// push import; one saved again on another branch after its push import (saveOnRelease); and one
+// saved on another branch as its push's import began, before the import read the source, so that
+// import read the configured branch, which the push did not name. Each pass looks the source's head
+// up once, and the source then records that head with no error. It fails where a push keeps the
+// pass off a source whose newest write is not that push's successful import of the source's
+// configured branch at the head the push named.
 func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -468,13 +470,18 @@ func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *tes
 		name: "a source whose push import failed",
 		arrange: func(t *testing.T, importer *Importer, _ *store.Store, fake *fakeSource) {
 			fake.branchMissing = true
-			pushMain(t, importer)
+			pushMain(t, importer, commitOne)
 			fake.branchMissing = false
+		},
+	}, {
+		name: "a source whose push import read a head the push did not name",
+		arrange: func(t *testing.T, importer *Importer, _ *store.Store, _ *fakeSource) {
+			pushMain(t, importer, commitTwo)
 		},
 	}, {
 		name: "a source a refresh found failing after its push import",
 		arrange: func(t *testing.T, importer *Importer, _ *store.Store, fake *fakeSource) {
-			pushMain(t, importer)
+			pushMain(t, importer, commitOne)
 			fake.branchMissing = true
 			if _, err := importer.Sync(context.Background(), "CORE", archRepo); err == nil {
 				t.Fatal("the refresh over a missing branch answered nil; want the failure it records")
@@ -484,7 +491,7 @@ func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *tes
 	}, {
 		name: "a source saved again on another branch after its push import",
 		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
-			pushMain(t, importer)
+			pushMain(t, importer, commitOne)
 			if err := saveOnRelease(database); err != nil {
 				t.Fatalf("save the source on release: %v", err)
 			}
@@ -500,7 +507,7 @@ func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *tes
 					t.Errorf("save the source on release: %v", err)
 				}
 			}
-			pushMain(t, importer)
+			pushMain(t, importer, commitOne)
 			importer.afterCalledAt = nil
 		},
 	}} {
