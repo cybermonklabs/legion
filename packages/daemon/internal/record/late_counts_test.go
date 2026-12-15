@@ -74,6 +74,13 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 			LateCountKept.Seconds()+1, first); err != nil {
 			t.Fatalf("age the late count: %v", err)
 		}
+		other := count("8c1f9a7e-7a1b-5c2d-9e3f-4a5b6c7d8e9f", 2)
+		other.Project = "OTHER"
+		must(t, store.KeepLateCount(t.Context(), tx, other))
+		if _, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1) where id = $2`,
+			LateCountKept.Seconds()+1, other.Record.ID); err != nil {
+			t.Fatalf("age the other project's late count: %v", err)
+		}
 		must(t, store.KeepLateCount(t.Context(), tx, count(second, 2)))
 		dropped, err := store.DropStaleLateCounts(t.Context(), tx, "LEGION")
 		must(t, err)
@@ -82,6 +89,13 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 		}
 		if got := awaiting(t, tx, LaunchKey{Claim: agent, Generation: 2}); !reflect.DeepEqual(got, []string{second}) {
 			t.Fatalf("after the drop of a count older than %s, the counts awaiting launch 2 are %v, want the younger one alone", LateCountKept, got)
+		}
+		var others int
+		if err := tx.QueryRow(t.Context(), `select count(*) from step_late_counts where project = 'OTHER'`).Scan(&others); err != nil {
+			t.Fatalf("read the other project's late counts: %v", err)
+		}
+		if others != 1 {
+			t.Fatalf("the LEGION drop left %d OTHER-project counts, want the one it aged untouched", others)
 		}
 	})
 }
