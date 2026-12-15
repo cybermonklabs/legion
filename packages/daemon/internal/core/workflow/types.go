@@ -288,6 +288,9 @@ const (
 
 	EventAgentAvailable      EventKind = "agent_available"
 	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
+	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
+	// the core holds the one wait for that agent: the engine writes no wait of its own.
+	EventAwaitAgent EventKind = "await_agent"
 )
 
 type Event struct {
@@ -301,6 +304,7 @@ type Event struct {
 
 	AgentGeneration int64
 	AgentWithdrawal core.Withdrawal
+	AgentStart      Owe
 }
 
 // WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
@@ -379,6 +383,13 @@ func NewAgentAvailable(at core.Time, generation int64) Event {
 // NewAgentWaitsWithdrawn withdraws a generation's waits when its lifecycle ends.
 func NewAgentWaitsWithdrawn(at core.Time, generation int64, by core.Withdrawal) Event {
 	return Event{Kind: EventAgentWaitsWithdrawn, At: at, AgentGeneration: generation, AgentWithdrawal: by}
+}
+
+// NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy
+// for: its Claim, Role, Task, Place and Phase, MovedBack, the Report it carries, its Reason and the
+// input it is Failed for, as an await_agent's Owe names them.
+func NewAwaitAgent(at core.Time, start Owe) Event {
+	return Event{Kind: EventAwaitAgent, At: at, AgentStart: start}
 }
 
 const EventPullRequest EventKind = "pull_request"

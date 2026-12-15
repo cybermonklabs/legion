@@ -223,6 +223,10 @@
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
 //   - AgentWaitsWithdrawn (NewAgentWaitsWithdrawn): a lifecycle fact withdraws the retained waits
 //     of AgentGeneration, with AgentWithdrawal RunEnd, Backlog or ProjectPause.
+//   - AwaitAgent (NewAwaitAgent): the engine's start found a step's agent busy, and hands the core
+//     the start it was about to make, AgentStart, an Owe: its Claim, Role, Task, Place and Phase,
+//     MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
+//     Resent and FromAgentWait are not read). The engine writes no wait of its own.
 //   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
 //     handler reaches the task's implementing step (workflow's pullRequestOpened and
 //     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
@@ -262,11 +266,11 @@
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
-//     MovedBack, Report and Reason, Entry 0). AgentWait keeps its Generation, Since, logical Agent
-//     and actual ClaimAgent even if the task row later disappears or clears its wait. The runner
-//     keeps the original start, including its pull selection and readmission, and the core opens a
-//     bounded start obligation. A later owe_task with FromAgentWait starts that same kept work, not
-//     a reconstruction of it.
+//     MovedBack, Report, Reason and Failed, Entry 0), at a move's entry or at an AwaitAgent's
+//     hand-off. AgentWait keeps its Generation, Since, logical Agent and actual ClaimAgent even if
+//     the task row later disappears or clears its wait. The runner keeps the original start,
+//     including its pull selection and readmission, and the core opens a bounded start obligation.
+//     A later owe_task with FromAgentWait starts that same kept work, not a reconstruction of it.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
 //     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
 //     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
@@ -367,6 +371,17 @@
 // core waiter sharing either the logical agent or claim agent blocks it; a start held by children
 // does not. AgentWaitsWithdrawn moots the named generation's core-owned starts on an actual run
 // end, backlog or project pause. Duplicate events cannot start or withdraw an ended wait again.
+//
+// AwaitAgent at time t takes AgentStart where its Task runs at its Place and the task's step there
+// is its Role and Phase on its Claim (claimOf); otherwise it changes nothing. Where AgentWaiters
+// holds a core-owned wait (Episode above 0) of that task, place and Generation that is still
+// valid, nothing changes: a start found busy again opens no second wait, and its one start
+// obligation stays open under its kind, subject and episode. Otherwise each task Owed still holds
+// at that place and role is mooted as entry superseded (the start the busy agent kept from being
+// made), the task leaves RunningAgents, and the start waits for its agent as a move's busy entry
+// waits (await_agent with its open, the task's Wait "agent", its earlier waits withdrawn), from
+// the Since of a wait of no episode the engine kept for that task, place and Generation, which
+// keeps its place in the queue and leaves, and from t where none is.
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
