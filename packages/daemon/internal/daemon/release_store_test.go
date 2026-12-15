@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -126,4 +127,85 @@ func migrationStatementsDigest(text string) string {
 		}
 	}
 	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// An old release's store holds no migration added after the release, so the upgrade gives the
+// record seeded on it what a deployment's upgrade gives an old row. LEGION-208 stands as the
+// release before the task attestations left it at its owner's acceptance: the default plan's one
+// task running at step 5, acceptance:owner, with the row of run_retros that release's start of the
+// run wrote. A migration the test plants after every embedded one, as a later commit would add it,
+// adds a column to run_retros that gives an existing row false and a new row true, as
+// 20261206214137_task_attestations does to task_attestations. Neither column is in the seeded
+// schema, and after the upgrade the seeded run reads false in both. The control is a run written
+// after the upgrade, which reads true in both: a seed that landed on either column would read true.
+func TestAnOldReleasesRunTakesTheUpgradesValueOfEachColumnAddedSince(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	head, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	version := head[len(head)-1].Version + 1
+	planted := migrations.Migration{Version: version, Name: fmt.Sprintf("%d_planted_run_column.up.sql", version), SQL: `
+alter table run_retros add column planted boolean not null default false;
+alter table run_retros alter column planted set default true;`}
+	st, _ := storeOfReleaseOver(t, releaseBeforeTheStepRuns, append(slices.Clone(head), planted))
+	pool := st.Pool()
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write %s: %v", what, err)
+		}
+	}
+	const key = "LEGION-208"
+	exec("the issue in the release's columns", `insert into issues (key, tree, project, title, phase, generation, status, rank,
+		last_dispatch_seq, repo, default_branch, github_repo)
+		values ($1, $1, 'LEGION', 'root', 'accepting', 1, 'needs_review', 'U', 1, 'acme/widgets', 'main', 'acme/widgets')`, key)
+	exec("the default plan in the release's columns", `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, 1, 0, 'default', '', '', now() - interval '1 day')`, key)
+	exec("its task in the release's columns", `insert into plan_tasks (issue, generation, task, plan_version, block_text,
+		steps_by_default, state, running_kind, position, pass, branch)
+		values ($1, 1, 'default', 0, 'The project''s default steps.', true, 'running', 'step', 5, 0, $2)`, key, "legion/"+key)
+	exec("its branch in the release's columns", `insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, true)`,
+		key, "legion/"+key)
+	exec("its steps in the release's columns", `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
+		($1, 1, 'default', 1, 'planner', 'planning', '', 'planner'),
+		($1, 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'),
+		($1, 1, 'default', 3, 'tester', 'testing', '', 'tester'),
+		($1, 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'),
+		($1, 1, 'default', 5, 'acceptance', 'review', 'owner', '')`, key)
+	exec("the run's retro row in the release's columns", `insert into run_retros (issue, generation, tree, started_at)
+		values ($1, 1, $1, now() - interval '1 day')`, key)
+	var seeded []string
+	rows, err := pool.Query(ctx, `select column_name from information_schema.columns
+		where table_name = 'run_retros' and column_name in ('task_attestations', 'planted') order by 1`)
+	if err != nil {
+		t.Fatalf("read the columns of the seeded run_retros: %v", err)
+	}
+	for rows.Next() {
+		var column string
+		if err := rows.Scan(&column); err != nil {
+			t.Fatalf("read a column of the seeded run_retros: %v", err)
+		}
+		seeded = append(seeded, column)
+	}
+	if rows.Close(); rows.Err() != nil || len(seeded) != 0 {
+		t.Fatalf("the seeded run_retros holds the columns %v (%v), want neither task_attestations nor planted", seeded, rows.Err())
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade the store %s left: %v", releaseBeforeTheStepRuns, err)
+	}
+	applyMigrationsByHand(t, st, []migrations.Migration{planted})
+	exec("a run after the upgrade", `insert into run_retros (issue, generation, tree, started_at) values ($1, 2, $1, now())`, key)
+	for generation, want := range map[int]bool{1: false, 2: true} {
+		var attestations, plantedValue bool
+		if err := pool.QueryRow(ctx, `select task_attestations, planted from run_retros where issue = $1 and generation = $2`,
+			key, generation).Scan(&attestations, &plantedValue); err != nil {
+			t.Fatalf("read run %d of %s: %v", generation, key, err)
+		}
+		if attestations != want || plantedValue != want {
+			t.Fatalf("run %d of %s reads task_attestations %t and planted %t after the upgrade, want %t in both",
+				generation, key, attestations, plantedValue, want)
+		}
+	}
 }
