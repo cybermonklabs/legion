@@ -3639,13 +3639,73 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 	}
 }
 
-// effectConfig is how the W-to-B comparison of req's case binds its request effects: by the keys
-// that sign each credential a stack sends, the secret each stack signs its blob calls with, and,
-// for a broadcast, the listener reads the route makes at once (identifierBroadcastLookups).
+// identifierRefusalBuildBToH is refusal-build's B-to-H comparison of a form: B's answer to baseReq
+// with H's answer to req, each with the request effects its own request's capture collected, bound
+// by the case's binder, req's declared paths and the case's R4 permissions, and by no compatibility
+// rule, since H incorporates B's main.
+func identifierRefusalBuildBToH(baseObs, headObs identifierObservedAnswer, baseReq, req identifierBuiltRequest, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
+	baseObs.RequestEffects, headObs.RequestEffects = baseReq.inventoryEffects, req.inventoryEffects
+	return compareIdentifierAnswers(baseObs, headObs, identifierComparisonConfig{
+		Mode: compareBToH, IDBinder: binder, IDPaths: req.IDPaths, TimestampPaths: req.TimestampPaths,
+		R4Permissions: req.R4Permissions, DeriveETag: req.DeriveETag, Effects: effects,
+	})
+}
+
+// TestIdentifierRefusalBuildBToHComparesEachSidesEffects holds refusal-build's B-to-H comparison to
+// the request effects each side's own capture collected: B's and H's equal answers compare equal
+// while their effects agree, and fail, naming the row or the call, where the effects differ in one
+// changed row or one listener call.
+func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	baseWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	headWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	sent := func(win identifierTimeWindow, title, interest string) identifierBuiltRequest {
+		return identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/issues/K-1", inventoryEffects: &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"issues": {{Key: "key=K-1", Columns: map[string]any{
+				"operation": "changed",
+				"before":    map[string]any{"key": "K-1", "title": "Before"},
+				"after":     map[string]any{"key": "K-1", "title": title},
+			}}}},
+			Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"listener": {identifierProbeCall(http.MethodGet, interest, http.StatusOK,
+				&identifierCapturedRequest{EscapedPath: interest, RequestURI: interest, Header: map[string]any{}})}},
+			Window: win,
+		}}
+	}
+	answer := func(win identifierTimeWindow) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodPatch, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win}
+	}
+	compare := func(head identifierBuiltRequest) identifierComparisonResult {
+		base := sent(baseWin, "After", "/v1/interests/K-1")
+		return identifierRefusalBuildBToH(answer(baseWin), answer(headWin), base, head, newIdentifierIDBinder(), identifierEffectConfig{})
+	}
+	if res := compare(sent(headWin, "After", "/v1/interests/K-1")); !res.Equal {
+		t.Fatalf("equal answers whose effects agree must compare equal: %v", res.Differences)
+	}
+	for _, c := range []struct {
+		name, at string
+		head     identifierBuiltRequest
+	}{
+		{"one-row", "table:issues[", sent(headWin, "Changed", "/v1/interests/K-1")},
+		{"one-call", "effect:listener-calls[", sent(headWin, "After", "/v1/interests/K-2")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(c.head)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, c.at) }) {
+				t.Fatalf("equal answers whose effects differ must fail at %s: %v", c.at, res.Differences)
+			}
+		})
+	}
+}
+
+// effectConfig is how a refusal-build comparison of req's case binds its request effects: by the
+// keys that sign each credential a stack sends, the secret each stack signs its blob calls with,
+// and, for a broadcast, the listener reads the route makes at once (identifierBroadcastLookups).
 func (h *identifierRefusalsHarness) effectConfig(t *testing.T, req identifierBuiltRequest) identifierEffectConfig {
 	keys, err := h.signingKeys()
 	if err != nil {
-		t.Logf("W-to-B signed credentials stay unverified: %v", err)
+		t.Logf("signed credentials of request effects stay unverified: %v", err)
 	}
 	return identifierEffectConfig{
 		TokenKeys:       keys,
@@ -3799,12 +3859,12 @@ func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder
 	}
 	lRows, err := rows(left)
 	if err != nil {
-		t.Logf("W-to-B fixture tokens stay unbound: read %s's: %v", left.Role, err)
+		t.Logf("%s-to-%s fixture tokens stay unbound: read %s's: %v", left.Role, right.Role, left.Role, err)
 		return
 	}
 	rRows, err := rows(right)
 	if err != nil {
-		t.Logf("W-to-B fixture tokens stay unbound: read %s's: %v", right.Role, err)
+		t.Logf("%s-to-%s fixture tokens stay unbound: read %s's: %v", left.Role, right.Role, right.Role, err)
 		return
 	}
 	identifierBindFixtureTokens(lRows, rRows, binder)
@@ -4443,19 +4503,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
+									bindFixtureTokenRows(t, targetBase, targetHead, binder)
 									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
-									cmpRes := compareIdentifierAnswers(
-										baseObs,
-										headObs,
-										identifierComparisonConfig{
-											Mode:           compareBToH,
-											IDBinder:       binder,
-											IDPaths:        req.IDPaths,
-											TimestampPaths: req.TimestampPaths,
-											R4Permissions:  req.R4Permissions,
-											DeriveETag:     req.DeriveETag,
-										},
-									)
+									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
@@ -4506,19 +4556,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
+									bindFixtureTokenRows(t, targetBase, targetHead, binder)
 									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
-									cmpRes := compareIdentifierAnswers(
-										baseObs,
-										headObs,
-										identifierComparisonConfig{
-											Mode:           compareBToH,
-											IDBinder:       binder,
-											IDPaths:        req.IDPaths,
-											TimestampPaths: req.TimestampPaths,
-											R4Permissions:  req.R4Permissions,
-											DeriveETag:     req.DeriveETag,
-										},
-									)
+									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
