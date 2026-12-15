@@ -1336,10 +1336,168 @@ function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest):
   return defaultAnswerProblems(answer, manifest);
 }
 
-/** The differences of two answers once both are normalized (normalizeAnswer), `limit` of them at
- *  most. */
+// The baseline orders an issue's pull request bases, and names their learned time, by when its
+// server last read each pull request: the later of GitHub's update time and the read time. The
+// head orders them by GitHub's update time alone, and the read time only for a row holding none
+// (delivery.HeadsAttributedTo), and names that time. Read times follow the order in which one
+// server happened to read the rows, which differs between the two builds and from run to run;
+// GitHub's times are the fixture's on every server. So a head read is compared with the baseline's
+// with its pull request bases taken as a set, each in the place a pull request basis holds, and
+// their learned times named alike, and the head's own order is held to GitHub's times
+// (headBaseOrderProblems). Every other field, and the place of each branch basis, compares as is.
+
+/** A pull request basis's key in a set of bases: its repository as the answer names it, its
+ *  number and its commit. */
+const basisKey = (basis: JsonObject): string =>
+  `${textOf(basis.repo)}#${textOf(basis.pull_request).padStart(6, "0")}@${textOf(basis.commit)}`;
+
+/** `entries` with the ones `basisOf` finds a pull request basis in sorted by that basis's key,
+ *  each in a place such an entry held, and every other entry where it was. */
+function pullBasesSorted(
+  entries: JsonValue[],
+  basisOf: (entry: JsonObject) => JsonObject | undefined
+): JsonValue[] {
+  const places: number[] = [];
+  const pulls: JsonObject[] = [];
+  entries.forEach((entry, index) => {
+    const basis = basisOf(objectOf(entry));
+    if (basis !== undefined && textOf(basis.kind) === "pull_request") {
+      places.push(index);
+      pulls.push(objectOf(entry));
+    }
+  });
+  const sorted = [...pulls].sort((a, b) => {
+    const left = basisKey(basisOf(a) ?? {});
+    const right = basisKey(basisOf(b) ?? {});
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  const out = [...entries];
+  places.forEach((place, index) => {
+    out[place] = sorted[index] ?? null;
+  });
+  return out;
+}
+
+/** An answer as a head read and the baseline's are compared: each `compared_with` and each
+ *  `subjects` list with its pull request bases taken as a set (pullBasesSorted), and each basis's
+ *  `learned_at` named alike. */
+function withBasesAsSets(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(withBasesAsSets);
+  if (typeof value !== "object" || value === null) return value;
+  const out: JsonObject = {};
+  for (const [key, field] of Object.entries(value)) {
+    if (key === "learned_at" && field !== null) out[key] = "<learned>";
+    else if (key === "compared_with" && Array.isArray(field))
+      out[key] = pullBasesSorted(field.map(withBasesAsSets), (entry) => entry);
+    else if (key === "subjects" && Array.isArray(field))
+      out[key] = pullBasesSorted(field.map(withBasesAsSets), (entry) => objectOf(entry.basis));
+    else out[key] = withBasesAsSets(field);
+  }
+  return out;
+}
+
+/** One line a client prints for a pull request basis: `- #<n> at <commit> (<learned>): …`, or
+ *  with `<owner>/<repo>#<n>`, at its indent. */
+const basisLine = /^(\s*)- (?:[\w.-]+\/[\w.-]+)?#\d+(?: \(merged\))? at [0-9a-f]{7,40}/;
+
+/** Printed text as a head read's and the baseline's are compared: each run of pull request basis
+ *  lines at one indent in sorted order, and the learned time each names (`Dispatch read it <time>`
+ *  or `GitHub updated it <time>`) named alike. */
+function textWithBasesAsSets(text: string): string {
+  const lines = text
+    .split("\n")
+    .map((line) => line.replace(/\((?:Dispatch read it|GitHub updated it)[^)]*\)/g, "(<learned>)"));
+  const out: string[] = [];
+  for (let index = 0; index < lines.length; ) {
+    const indent = basisLine.exec(lines[index] ?? "")?.[1];
+    if (indent === undefined) {
+      out.push(lines[index] ?? "");
+      index++;
+      continue;
+    }
+    const run: string[] = [];
+    while (index < lines.length && basisLine.exec(lines[index] ?? "")?.[1] === indent) {
+      run.push(lines[index] ?? "");
+      index++;
+    }
+    out.push(...run.sort());
+  }
+  return out.join("\n");
+}
+
+/** Where a head read's pull request bases leave GitHub's order: in each `compared_with` list, the
+ *  pull request bases newest GitHub update first (the fixture's `updated_at`), then by number,
+ *  highest first, then by repository, and each naming GitHub's time as its learned time. */
+function headBaseOrderProblems(answer: JsonValue, manifest: Manifest): string[] {
+  const updated = new Map<string, string>();
+  for (const pull of pullsOf(manifest.issue, manifest.merged_only_issue)) {
+    updated.set(`${pull.repo.toLowerCase()}#${pull.number}`, pull.updated_at);
+  }
+  const keyOf = (basis: JsonObject) =>
+    `${(textOf(basis.repo) || own).toLowerCase()}#${textOf(basis.pull_request)}`;
+  const problems: string[] = [];
+  const walk = (value: JsonValue, path: string) => {
+    if (Array.isArray(value)) {
+      for (const [index, each] of value.entries()) walk(each, `${path}[${index}]`);
+      return;
+    }
+    if (typeof value !== "object" || value === null) return;
+    for (const [key, field] of Object.entries(value)) {
+      if (key !== "compared_with" || !Array.isArray(field)) {
+        walk(field, `${path}.${key}`);
+        continue;
+      }
+      const pulls = objectsOf(field).filter((basis) => textOf(basis.kind) === "pull_request");
+      const want = [...pulls].sort((a, b) => {
+        const left = updated.get(keyOf(a)) ?? "";
+        const right = updated.get(keyOf(b)) ?? "";
+        if (left !== right) return left < right ? 1 : -1;
+        const byNumber = (numberOf(b.pull_request) ?? 0) - (numberOf(a.pull_request) ?? 0);
+        if (byNumber !== 0) return byNumber;
+        return textOf(a.repo) < textOf(b.repo) ? -1 : textOf(a.repo) > textOf(b.repo) ? 1 : 0;
+      });
+      const got = pulls.map(keyOf).join(" ");
+      if (got !== want.map(keyOf).join(" ")) {
+        problems.push(
+          `${path}.${key} lists ${got.slice(0, 200)}, want GitHub's order ${want.map(keyOf).join(" ").slice(0, 200)}`
+        );
+      }
+      for (const basis of pulls) {
+        const time = updated.get(keyOf(basis));
+        const learned = objectOf(basis.learned_at);
+        if (
+          time !== undefined &&
+          (textOf(learned.kind) !== "updated_at" ||
+            Date.parse(textOf(learned.at)) !== Date.parse(time))
+        ) {
+          problems.push(
+            `${path}.${key}: ${keyOf(basis)} names ${JSON.stringify(learned)}, want GitHub's update time ${time}`
+          );
+        }
+      }
+    }
+  };
+  walk(answer, "$");
+  return problems.slice(0, 5);
+}
+
+/** The differences of two answers once both are normalized (normalizeAnswer), with their pull
+ *  request bases as sets (withBasesAsSets), `limit` of them at most. */
 function answerDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
-  return jsonDiff(normalizeAnswer(got).value, normalizeAnswer(want).value, limit);
+  return jsonDiff(
+    normalizeAnswer(withBasesAsSets(got)).value,
+    normalizeAnswer(withBasesAsSets(want)).value,
+    limit
+  );
+}
+
+/** The first lines where two printed texts differ once both are normalized (normalizeText), with
+ *  their pull request basis lines as sets (textWithBasesAsSets). */
+function printedDiff(got: string, want: string): string[] {
+  return textDiff(
+    textWithBasesAsSets(normalizeText(got).value),
+    textWithBasesAsSets(normalizeText(want).value)
+  );
 }
 
 /** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
@@ -1363,7 +1521,7 @@ function equalityProblems(
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
-    const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+    const diff = printedDiff(read.stdout, want.stdout);
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
     lines.push(...diff.map((line) => `text ${line}`));
@@ -1643,6 +1801,9 @@ function judge(
       );
       notes.push(`passes: ${passes.slice(0, 13).join(" ")}${passes.length > 13 ? " …" : ""}`);
     }
+    if (answer !== undefined && settle !== null) {
+      problems.push(...headBaseOrderProblems(answer, manifest));
+    }
   }
   if (j.kind === "oracle" || j.kind === "client-oracle") {
     for (const read of loaded) {
@@ -1744,7 +1905,7 @@ function judge(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
-        const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+        const diff = printedDiff(read.stdout, want.stdout);
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -1959,6 +2120,12 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     answerOfCell("c1-at-open"),
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => / bases, want \d+$/.test(problem)
+  );
+  plant(
+    "the baseline's answer, ordered by its server's read times, held to GitHub's order",
+    oracle,
+    (value) => headBaseOrderProblems(value, manifest),
+    (problem) => problem.includes("want GitHub's order")
   );
   // The base's own table where it holds the unknown bearer's refusal, else the table every row
   // must answer; the head's is the same table with that one row answered 200.
