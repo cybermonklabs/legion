@@ -561,6 +561,10 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// which waits for the resume as each task, notice and wake of such a role does, so the wait
 		// stands through the pause and its time reaches the worker at the resume.
 		OutboxKindWaitDue: "every row",
+		// A core_outage opens or closes the project's one outage issue on Dispatch for an obligation
+		// that stayed open; it starts no worker turn and is not in pauseHolds (outbox.go), so the
+		// pause holds none of its rows and the escalation reaches Dispatch through the pause.
+		OutboxKindCoreOutage: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -1661,6 +1665,13 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
+		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
+		// issue's project, as the validation requires (outbox.go NewOutboxRow, the Notice case's
+		// CoreObligationOwnerNotice branch); the adapter's carryTable enqueues it to the issue's
+		// architect when an obligation stays open past its work point.
+		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
+			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
