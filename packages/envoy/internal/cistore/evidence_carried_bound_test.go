@@ -43,6 +43,7 @@ func testCarriedRowsWithinBound(t *testing.T) {
 			value.Record.CheckRuns = append(value.Record.CheckRuns, run)
 			value.LowerBounds[run.ID] = 1
 		}
+		fillCarriedConflicts(&value)
 		return value
 	}
 	fits := func(n int) bool {

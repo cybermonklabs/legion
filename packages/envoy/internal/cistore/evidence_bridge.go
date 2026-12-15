@@ -53,8 +53,10 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 //  1. It reads each pull request's record of the head the bucket holds (headRecords).
 //  2. In one change of the head's evidence record (changeEvidence) it folds those records' checks,
 //     suites and statuses into it by check-run id first (the bridge, bridge), which seeds the
-//     evidence record where the store holds none, never made or gone, and then fold's observation;
-//     the change renews the head's read request where the head it leaves owes a read.
+//     evidence record where the store holds none, never made or gone, then fold's observation,
+//     and then the concluded runs those records carry, met with the runs as fold left them
+//     (takeCarriedFrom); the change renews the head's read request where the head it leaves owes a
+//     read.
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
@@ -92,7 +94,8 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
-			return bridged || folded
+			carried := value.takeCarriedFrom(records, seq)
+			return bridged || folded || carried
 		})
 		if err != nil {
 			return evidenceValue{}, changed, err
@@ -120,8 +123,9 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 
 // writeAnswer is the write of a read answer of head (recordAnswer, RecordUnreadable), within ctx and
 // RecordWait: writeHead's first two steps -- the bridge of each pull request's record of the head,
-// then fold -- in one change of the head's evidence record (changeSource). It names no pull request,
-// so it writes no pull request's record, and it renews no read request: an answer renews one only
+// then fold, then the concluded runs those records carry (takeCarriedFrom) -- in one change of the
+// head's evidence record (changeSource). It names no pull request, so it writes no pull request's
+// record, and it renews no read request: an answer renews one only
 // for a cause newer than its boundary, which its caller does. fold takes the value, the change's
 // sequence and whether such a cause stands in the attempt deciding the change: the snapshot's source
 // sequence (headSnapshot.sourceSeq, an expiry receipt's among them) past boundary, or input that
@@ -148,7 +152,9 @@ func (s *Store) writeAnswer(ctx context.Context, head cievidence.Head, boundary 
 		bridged := value.bridge(records, seq)
 		newer = bridged || before > boundary
 		folded := fold(value, seq, newer)
-		return bridged || folded
+		carried := value.takeCarriedFrom(records, seq)
+		newer = newer || carried
+		return bridged || folded || carried
 	})
 	if err != nil {
 		return evidenceValue{}, false, err
@@ -314,22 +320,23 @@ func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 	return changed
 }
 
-// bridgeRecord folds one pull request's record st into value (bridge): each check entry and its
-// concluded run, each of its Ext's OtherRuns with a check-run id, each suite, and each status of its
-// statuses and of its Ext's AllStatuses, each in the order of its key. An entry in progress with
-// no conclusion is a display (displayed), folded by bridgeDisplay; every other entry is a source
-// fact, folded by bridgeRun. It seeds a guard at seq of each entry's run where the series holds no
-// proof of it (seedGuard): a run st's marker names (RecordExt.UnresolvedRuns), and, where the
-// build before wrote st last (derivedExt nil), every run of st (Option X) where value is no active
-// evidence (Seq 0, a series this change makes) or the series knows st from no bridge or write of
-// its own (knowsPull), since such a record may predate the series. A proof counts only from a read
-// at or above the version of the constraint the bridge imports: S1 (FirstSeq) for a marker, which an
-// earlier series may have set, and for a record the series' first change bridges; seq for a record
-// of the build before bridged later, which may hold a stale completion it saw at any time. A display
-// seeds nothing by itself. Where st predates the series -- the series' first change bridges it, or
-// this build derived it from an earlier series (its EvidenceSeq below FirstSeq) -- and the series
-// took no whole read yet, it anchors the whole-read hold at S1 (BridgedAt), once: a change of its
-// own where nothing else changes.
+// bridgeRecord folds one pull request's record st into value (bridge): each check entry, each of its
+// Ext's OtherRuns with a check-run id, each suite, and each status of its statuses and of its Ext's
+// AllStatuses, each in the order of its key, and last each concluded run its checks carry, which is
+// no run of its own (takeCarriedOf). An entry in progress with no conclusion is a display
+// (displayed), folded by bridgeDisplay; every other entry is a source fact, folded by bridgeRun. It
+// seeds a guard at seq of each entry's run where the series holds no proof of it (seedGuard): a run
+// st's marker names (RecordExt.UnresolvedRuns), and, where the build before wrote st last
+// (derivedExt nil), every run of st (Option X) where value is no active evidence (Seq 0, a series
+// this change makes) or the series knows st from no bridge or write of its own (knowsPull), since
+// such a record may predate the series. A proof counts only from a read at or above the version of
+// the constraint the bridge imports: S1 (FirstSeq) for a marker, which an earlier series may have
+// set, and for a record the series' first change bridges; seq for a record of the build before
+// bridged later, which may hold a stale completion it saw at any time. A display seeds nothing by
+// itself. Where st predates the series -- the series' first change bridges it, or this build derived
+// it from an earlier series (its EvidenceSeq below FirstSeq) -- and the series took no whole read
+// yet, it anchors the whole-read hold at S1 (BridgedAt), once: a change of its own where nothing else
+// changes.
 func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	changed := false
 	ext := derivedExt(st.Ext)
@@ -376,11 +383,6 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	for _, name := range slices.Sorted(maps.Keys(st.Checks)) {
 		check := st.Checks[name]
 		takeCheck(name, check)
-		if check.Concluded != (ConcludedRun{}) {
-			// Concluded keeps no App identity; only a source observation or a read can supply it.
-			takeCheck(name, Check{Name: name, CheckRunID: check.Concluded.CheckRunID, Status: "completed",
-				Conclusion: check.Concluded.Conclusion, URL: check.Concluded.URL, ObservedAt: check.Concluded.ObservedAt})
-		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(st.Suites)) {
 		if value.bridgeSuite(st.Suites[id]) {
@@ -401,6 +403,9 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 				changed = true
 			}
 		}
+	}
+	if value.takeCarriedOf(st, seq) {
+		changed = true
 	}
 	return changed
 }
@@ -610,10 +615,10 @@ type pullFields struct {
 //     while the run's id is current's, else the mark firstMark gives a run new to the record
 //     (Store.mergeWindowRun), as applyCheckRun marks one; and current's entry of a name no run
 //     holds that has no check-run id, which the evidence record cannot key and the build before
-//     keeps as it is. An entry that completed skipped keeps the highest readable run of its name
-//     below it that concludes as its concluded run (Check.Concluded, readableConcludedBelow). No
-//     other entry keeps one: the ci-fold model's snapshot (modelreplay's frozenSnapshot) has no
-//     concluded entry, and a skipped run is no state of the model's;
+//     keeps as it is. An entry whose run has not concluded, or that the record projects in
+//     progress, keeps as its concluded run the higher id of the run current carries and the highest
+//     readable run of its name below it that concludes (Check.Concluded, concludedFor); an entry
+//     that concluded keeps none;
 //   - Ext's OtherRuns: for a name two or more Apps' runs share, each App's newest run of it other
 //     than that one;
 //   - each run value holds unresolved or guarded (hidden), in checks and in OtherRuns, in progress
@@ -648,10 +653,9 @@ func (value evidenceValue) pullFields(current State, now int64, firstMark func(n
 				fields.ext.UnresolvedRuns = append(fields.ext.UnresolvedRuns, checkRunID(run.ID))
 			}
 		}
-		check := projectedCheck(newest, value.heldPrimary(name, runs, newest))
-		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() {
-			check.Concluded = value.readableConcludedBelow(runs, check.CheckRunID)
-		}
+		masked := value.heldPrimary(name, runs, newest)
+		check := projectedCheck(newest, masked)
+		check.Concluded = value.concludedFor(current.Checks[name].Concluded, runs, newest, masked)
 		if held, ok := current.Checks[name]; ok && held.CheckRunID == check.CheckRunID {
 			check.MergeWindow = held.MergeWindow
 		} else {

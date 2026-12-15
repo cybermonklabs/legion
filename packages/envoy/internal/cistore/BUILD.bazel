@@ -12,6 +12,7 @@ go_library(
         "combine.go",
         "evidence.go",
         "evidence_bridge.go",
+        "evidence_concluded.go",
         "evidence_expiry.go",
         "evidence_fold.go",
         "evidence_guard.go",

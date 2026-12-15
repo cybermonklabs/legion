@@ -136,6 +136,11 @@ type evidenceValue struct {
 	// series' end ends all of it. One entry per run, within the value's stored bounds: a change
 	// that keeps one past them is refused, never kept by dropping the row (encodeEvidence).
 	LastFull map[int64]cievidence.CheckRun `json:"last_full,omitempty"`
+	// CarriedConflicts names each concluded run a pull request's record carried that the series
+	// took as a second completed observation of its run (takeCarried), by run id and exact
+	// conclusion, sorted: a record that carries one again changes nothing, also after a read settled
+	// the run. Entries stay for the series' life, within the value's stored bounds, and go with it.
+	CarriedConflicts []carriedConflict `json:"carried_conflicts,omitempty"`
 	// Kept is the one revision the head owes besides the current one: its range and its text,
 	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
 	// until a change finds it acknowledged.

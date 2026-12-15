@@ -5,14 +5,39 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// fillCarriedConflicts keeps, for every completed run of value, two carried conclusions of one
+// class, failure and timed_out, as a series at its largest keeps them (takeCarried): the bound tests
+// count them in a value at the bound.
+func fillCarriedConflicts(value *evidenceValue) {
+	for _, run := range value.Record.CheckRuns {
+		if run.Status == cievidence.RunCompleted {
+			value.CarriedConflicts = append(value.CarriedConflicts, carriedConflict{ID: run.ID, Conclusion: "failure"}, carriedConflict{ID: run.ID, Conclusion: "timed_out"})
+		}
+	}
+	slices.SortFunc(value.CarriedConflicts, compareCarriedConflicts)
+}
+
+// concludedObservation is run id of lint, App 57789's, as testdata/main-build's concluded-run files
+// hold it (capture.txt, captureLint): the capture and this build map the same object.
 func concludedObservation(t *testing.T, id uint64, status, conclusion string) contracts.CIObservation {
+	t.Helper()
+	return concludedObservationOf(t, sharedAppB, id, status, conclusion)
+}
+
+// concludedObservationOf is concludedObservation of the App app.
+func concludedObservationOf(t *testing.T, app [2]string, id uint64, status, conclusion string) contracts.CIObservation {
 	t.Helper()
 	completed := ""
 	if status == "completed" {
@@ -20,106 +45,251 @@ func concludedObservation(t *testing.T, id uint64, status, conclusion string) co
 	}
 	return mainBuildRun(t, "check_run", fmt.Sprintf(`{"id": %d, "name": "lint", "head_sha": %q,
 		"status": %q, "conclusion": %q, "started_at": "2026-12-01T09:51:00Z", "completed_at": %q,
-		"html_url": "https://github.com/acme/widgets/runs/%d", "check_suite": {"id": 9001}, "app": {"id": 57789, "slug": "other-app"}}`,
-		id, mainBuildHead.sha, status, conclusion, completed, id))
+		"html_url": "https://github.com/acme/widgets/runs/%d", "check_suite": {"id": 9001}, "app": {"id": %s, "slug": %q}}`,
+		id, mainBuildHead.sha, status, conclusion, completed, id, app[0], app[1]))
+}
+
+// mainConcludedRecords is testdata/main-build/<name>.records.jsonl: the record main's writer stored
+// after each write of the case, decoded with this build's State.
+func mainConcludedRecords(t *testing.T, name string) []State {
+	t.Helper()
+	lines := bytes.Split(mainBuildFile(t, name+".records.jsonl"), []byte("\n"))
+	records := make([]State, len(lines))
+	for i, line := range lines {
+		if err := json.Unmarshal(line, &records[i]); err != nil {
+			t.Fatalf("%s line %d: %v", name, i+1, err)
+		}
+	}
+	return records
+}
+
+// mainConcludedSettlement is the settlement main published in testdata/main-build/<file>.
+func mainConcludedSettlement(t *testing.T, file string) Summary {
+	t.Helper()
+	var env contracts.Envelope
+	if err := json.Unmarshal(mainBuildFile(t, file), &env); err != nil {
+		t.Fatal(err)
+	}
+	var sum Summary
+	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+// assertChecksOfMain fails t unless derived holds main's checks byte for byte, its concluded runs
+// among them, and, where hashed, main's snapshot.
+func assertChecksOfMain(t *testing.T, what string, derived, main State, hashed bool) {
+	t.Helper()
+	got, err := json.Marshal(derived.Checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(main.Checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) || (hashed && derived.Hash() != main.Hash()) {
+		t.Fatalf("%s: this build's checks %s hash %s; main's %s hash %s", what, got, derived.Hash(), want, main.Hash())
+	}
+}
+
+// assertSettledAsMain fails t unless want, main's settlement of the same runs, is got whole, or,
+// where this build settled the head before or counts its generation by its own changes of the
+// snapshot (fresh false), whole but for the generation and whether it supersedes a settlement.
+func assertSettledAsMain(t *testing.T, what string, got, want Summary, fresh bool) {
+	t.Helper()
+	if !fresh {
+		want.Generation, want.SupersededSettlement = got.Generation, got.SupersededSettlement
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: this build settled %+v; main %+v", what, got, want)
+	}
 }
 
 // Run 200 decides below the skipped run even when either lower run arrives last.
 func TestTheEvidenceConcludedRunMatchesTheFoldInEveryArrivalOrder(t *testing.T) {
-	failed := concludedObservation(t, 100, "completed", "failure")
-	passed := concludedObservation(t, 200, "completed", "success")
-	skipped := concludedObservation(t, 300, "completed", "skipped")
-	for _, order := range [][3]contracts.CIObservation{
-		{failed, passed, skipped}, {failed, skipped, passed},
-		{passed, failed, skipped}, {passed, skipped, failed},
-		{skipped, failed, passed}, {skipped, passed, failed},
-	} {
-		t.Run(fmt.Sprintf("%d-%d-%d", order[0].CheckRunID, order[1].CheckRunID, order[2].CheckRunID), func(t *testing.T) {
-			compareConcludedPaths(t, order[:])
+	runs := map[uint64]contracts.CIObservation{
+		100: concludedObservation(t, 100, "completed", "failure"),
+		200: concludedObservation(t, 200, "completed", "success"),
+		300: concludedObservation(t, 300, "completed", "skipped"),
+	}
+	for _, order := range [][3]uint64{{100, 200, 300}, {100, 300, 200}, {200, 100, 300}, {200, 300, 100}, {300, 100, 200}, {300, 200, 100}} {
+		name := fmt.Sprintf("concluded-order-%d-%d-%d", order[0], order[1], order[2])
+		t.Run(name, func(t *testing.T) {
+			compareConcludedPaths(t, name, runs[order[0]], runs[order[1]], runs[order[2]])
 		})
 	}
 }
 
-// Neutral runs and completed reruns still decide alone; non-concluding older runs decide nothing.
+// Neutral runs and completed reruns still decide alone; non-concluding older runs decide nothing;
+// a primary that has not concluded, whether queued, in progress or projected in progress, keeps the
+// highest readable lower run that concluded.
 func TestTheEvidenceConcludedRunFollowsTheFoldThroughReruns(t *testing.T) {
 	failed := concludedObservation(t, 200, "completed", "failure")
 	skipped := concludedObservation(t, 300, "completed", "skipped")
+	queued := concludedObservation(t, 300, "queued", "")
 	for _, tc := range []struct {
-		name string
-		runs []contracts.CIObservation
+		name, main string
+		runs       []contracts.CIObservation
 	}{
-		{"a failed run below a skipped run", []contracts.CIObservation{skipped, failed, failed}},
-		{"a skipped run above a failed run", []contracts.CIObservation{failed, skipped, failed}},
-		{"a rerun passes", []contracts.CIObservation{skipped, failed, concludedObservation(t, 400, "completed", "success")}},
-		{"a neutral run decides alone", []contracts.CIObservation{failed, concludedObservation(t, 300, "completed", "neutral"), failed}},
-		{"a neutral run arrives first", []contracts.CIObservation{concludedObservation(t, 300, "completed", "neutral"), failed}},
-		{"older runs that did not conclude", []contracts.CIObservation{skipped,
+		{"a failed run below a skipped run", "concluded-rerun-failed-below-skipped", []contracts.CIObservation{skipped, failed, failed}},
+		{"a skipped run above a failed run", "concluded-rerun-skipped-above-failed", []contracts.CIObservation{failed, skipped, failed}},
+		{"a rerun that concludes keeps no concluded run", "concluded-rerun-passes", []contracts.CIObservation{skipped, failed, concludedObservation(t, 400, "completed", "success")}},
+		{"a neutral run decides alone", "concluded-rerun-neutral-decides-alone", []contracts.CIObservation{failed, concludedObservation(t, 300, "completed", "neutral"), failed}},
+		{"a neutral run arrives first", "concluded-rerun-neutral-first", []contracts.CIObservation{concludedObservation(t, 300, "completed", "neutral"), failed}},
+		{"older runs that did not conclude", "concluded-rerun-older-not-concluding", []contracts.CIObservation{skipped,
 			concludedObservation(t, 100, "queued", ""), concludedObservation(t, 150, "in_progress", ""),
 			concludedObservation(t, 200, "completed", ""), concludedObservation(t, 250, "completed", "skipped")}},
+		{"a queued primary above a concluding run", "concluded-queued-primary", []contracts.CIObservation{failed, queued, concludedObservation(t, 300, "in_progress", ""), skipped}},
+		{"an older run arriving last below a queued primary", "concluded-older-last-under-queued", []contracts.CIObservation{queued, failed, skipped}},
 	} {
-		t.Run(tc.name, func(t *testing.T) { compareConcludedPaths(t, tc.runs) })
+		t.Run(tc.name, func(t *testing.T) { compareConcludedPaths(t, tc.main, tc.runs...) })
 	}
+
+	// An unresolved rerun projects in progress, as main's record of the readable runs holds an
+	// in-progress primary, and so concludes nothing.
+	t.Run("a masked primary", func(t *testing.T) {
+		r := newBridgeRig(t)
+		passed, rerun := concludedObservation(t, 100, "completed", "success"), concludedObservation(t, 300, "completed", "success")
+		late := rerun
+		late.Conclusion = "failure"
+		derived := observeConcludedSteps(t, r, passed, failed, rerun, late)
+		if !runIn(t, evidenceOf(t, r.store, late), late).Unresolved {
+			t.Fatal("the two completions left run 300 resolved")
+		}
+		main := mainConcludedRecords(t, "concluded-masked-primary")
+		assertChecksOfMain(t, "the masked primary", derived, main[len(main)-1], true)
+	})
+
+	// Another App's unresolved newest run of the name masks a readable primary that concluded;
+	// main's record cannot hold that run (other_runs), so the snapshot differs from main's.
+	t.Run("a shared name masked by another App's unresolved run", func(t *testing.T) {
+		r := newBridgeRig(t)
+		other := concludedObservationOf(t, sharedAppA, 200, "completed", "success")
+		otherLate := other
+		otherLate.Conclusion = "failure"
+		derived := observeConcludedSteps(t, r, concludedObservation(t, 100, "completed", "failure"), other,
+			concludedObservation(t, 300, "completed", "success"), otherLate)
+		main := mainConcludedRecords(t, "concluded-shared-name-masked")
+		assertChecksOfMain(t, "the masked shared name", derived, main[len(main)-1], false)
+		if derived.Ext == nil || len(derived.Ext.OtherRuns) != 1 || derived.Ext.OtherRuns[0].CheckRunID != 200 {
+			t.Fatalf("the record does not hold App %s's run in other_runs: %+v", sharedAppA[0], derived.Ext)
+		}
+	})
+
+	// A completed entry the build before wrote is a sparse source fact the bridge takes held; it
+	// stays a candidate below the rerun.
+	t.Run("a sparse fact of the build before stays a candidate", func(t *testing.T) {
+		r := newBridgeRig(t)
+		observeEvidence(t, r.store, concludedObservation(t, 100, "completed", "success"))
+		if err := r.mainFold(t).Record(t.Context(), failed); err != nil {
+			t.Fatal(err)
+		}
+		_, wire, _ := storedRaw(t, r.store, keyOf(failed))
+		if string(wire["schema"]) != "1" || wire["ext"] != nil {
+			t.Fatalf("the build before's write is not a legacy record: schema %s, ext %s", wire["schema"], wire["ext"])
+		}
+		observeEvidence(t, r.store, skipped)
+		if run := runIn(t, evidenceOf(t, r.store, failed), failed); !run.Held || run.Status != "completed" {
+			t.Fatalf("the bridge did not take run 200 as a held sparse fact: %+v", run)
+		}
+		derived := getState(t, r.store, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha)
+		main := mainConcludedRecords(t, "concluded-sparse-candidate")
+		assertChecksOfMain(t, "the sparse candidate", derived, main[len(main)-1], true)
+		got := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), keyOf(skipped)), "the sparse candidate")
+		assertSettledAsMain(t, "the sparse candidate", got, mainConcludedSettlement(t, "concluded-sparse-candidate.envelope.json"), false)
+	})
 }
 
-func compareConcludedPaths(t *testing.T, runs []contracts.CIObservation) {
+// compareConcludedPaths writes runs through this build, a second apart as main's capture wrote
+// them, and compares each record with main's of the same step (testdata/main-build/<name>), then the
+// settlement of the last with main's.
+func compareConcludedPaths(t *testing.T, name string, runs ...contracts.CIObservation) {
 	t.Helper()
 	r := newBridgeRig(t)
-	fold := r.mainFold(t)
-	other := mainBuildHead
-	other.number, other.sha = "9", "89abcdef0123456789abcdef0123456789abcdef"
+	main := mainConcludedRecords(t, name)
+	if len(main) != len(runs) {
+		t.Fatalf("%s holds %d records, the row writes %d runs", name, len(main), len(runs))
+	}
 	for step, run := range runs {
 		r.fake.Advance(time.Second)
 		observeEvidence(t, r.store, run)
-		mainRun := run
-		mainRun.Number, mainRun.SHA = other.number, other.sha
-		if err := fold.Record(t.Context(), mainRun); err != nil {
-			t.Fatal(err)
-		}
 		derived := getState(t, r.store, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha)
-		main := getState(t, fold, other.owner, other.repo, other.number, other.sha)
-		got, err := json.Marshal(derived.Checks)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err := json.Marshal(main.Checks)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) || derived.Hash() != main.Hash() || derived.Generation != main.Generation || derived.LastEventAt != main.LastEventAt {
-			t.Fatalf("step %d run %d: evidence checks %s hash %s generation %d last-event %d; fold checks %s hash %s generation %d last-event %d",
-				step, run.CheckRunID, got, derived.Hash(), derived.Generation, derived.LastEventAt, want, main.Hash(), main.Generation, main.LastEventAt)
-		}
-		if got, want := SummaryOf(derived).ConcludedRuns, SummaryOf(main).ConcludedRuns; !slices.Equal(got, want) {
-			t.Fatalf("step %d: evidence concluded_runs %+v; fold %+v", step, got, want)
+		what := fmt.Sprintf("%s step %d run %d", name, step+1, run.CheckRunID)
+		assertChecksOfMain(t, what, derived, main[step], true)
+		if derived.Generation != main[step].Generation || derived.LastEventAt != main[step].LastEventAt {
+			t.Fatalf("%s: generation %d last-event %d; main's %d %d", what, derived.Generation, derived.LastEventAt, main[step].Generation, main[step].LastEventAt)
 		}
 	}
+	got := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), keyOf(runs[0])), name)
+	assertSettledAsMain(t, name, got, mainConcludedSettlement(t, name+".envelope.json"), true)
 }
 
-// A late concluded run changes a settled skipped check even though its primary run did not move.
+// observeConcludedSteps writes runs through this build, a second apart, failing t unless the
+// generation moves by exactly one at each change of the record's snapshot, and answers the last
+// record.
+func observeConcludedSteps(t *testing.T, r *bridgeRig, runs ...contracts.CIObservation) State {
+	t.Helper()
+	var last State
+	for step, run := range runs {
+		r.fake.Advance(time.Second)
+		observeEvidence(t, r.store, run)
+		derived := getState(t, r.store, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha)
+		if step > 0 {
+			want := last.Generation
+			if derived.Hash() != last.Hash() {
+				want++
+			}
+			if derived.Generation != want {
+				t.Fatalf("step %d run %d: generation %d, want %d", step+1, run.CheckRunID, derived.Generation, want)
+			}
+		}
+		last = derived
+	}
+	return last
+}
+
+// A late concluded run changes a settled skipped check even though its primary run did not move,
+// as main's capture of the same writes and passes does.
 func TestAConcludedChangeRearmsLikeTheFold(t *testing.T) {
 	forWindowPaths(t, func(t *testing.T, evidence bool) {
 		conn, closeConn := connectNATS(t)
 		defer closeConn()
-		fake := verifyFake()
+		fake := clocktest.New(mainBuildStart)
 		options, _ := windowEvidence(t, conn, evidence)
-		options = append(options, WithClock(stampsOn(t, fake)))
-		s := openStore(t, conn, options...)
+		s := openStore(t, conn, append(options, WithClock(stampsOn(t, fake)))...)
+		main := mainConcludedRecords(t, "concluded-rearm")
 		skipped := concludedObservation(t, 300, "completed", "skipped")
-		failed := concludedObservation(t, 200, "completed", "failure")
-		recordAll(t, s, skipped)
-		before := getState(t, s, skipped.Owner, skipped.Repo, skipped.Number, skipped.SHA)
-		before.SettledEmitted, before.EmittedCount, before.SettledHash = true, 1, before.Hash()
-		raw, err := json.Marshal(before)
-		if err != nil {
-			t.Fatal(err)
+		pub := &recPub{}
+		step := func(what string, want State, o ...contracts.CIObservation) {
+			t.Helper()
+			fake.Advance(time.Second)
+			recordAll(t, s, o...)
+			got := getState(t, s, skipped.Owner, skipped.Repo, skipped.Number, skipped.SHA)
+			assertChecksOfMain(t, what, got, want, true)
+			if got.Generation != want.Generation || got.SettledEmitted != want.SettledEmitted || got.SettledHash != want.SettledHash || got.LastEventAt != want.LastEventAt {
+				t.Fatalf("%s: generation %d settled %t %q last-event %d; main's %d %t %q %d", what, got.Generation, got.SettledEmitted, got.SettledHash, got.LastEventAt,
+					want.Generation, want.SettledEmitted, want.SettledHash, want.LastEventAt)
+			}
 		}
-		putRaw(t, s, keyOf(skipped), raw)
-		fake.Advance(time.Second)
-		recordAll(t, s, failed)
-		after := getState(t, s, skipped.Owner, skipped.Repo, skipped.Number, skipped.SHA)
-		if after.Checks[skipped.CheckName].Concluded.CheckRunID != 200 || after.Hash() == before.Hash() || after.Generation != before.Generation+1 || after.SettledEmitted || after.SettledHash != "" || after.LastEventAt != fake.Now().UnixMilli() {
-			t.Fatalf("the concluded-only change did not rearm: before %+v; after %+v", before, after)
+		settle := func(what, file string, marked State) {
+			t.Helper()
+			fake.Advance(5 * time.Second)
+			_, _, revision := storedRaw(t, s, keyOf(skipped))
+			cachedAt(t, s, keyOf(skipped), revision)
+			before := pub.count()
+			runSummaryTick(s, pub, 0, logging.New("test"))
+			got := onlySettlement(t, settlementsOf(t, pub.all()[before:]), what)
+			assertSettledAsMain(t, what, got, mainConcludedSettlement(t, file), true)
+			if after := getState(t, s, skipped.Owner, skipped.Repo, skipped.Number, skipped.SHA); after.Generation != marked.Generation || after.SettledEmitted != marked.SettledEmitted || after.Hash() != marked.Hash() {
+				t.Fatalf("%s: marked at generation %d settled %t; main's %d %t", what, after.Generation, after.SettledEmitted, marked.Generation, marked.SettledEmitted)
+			}
 		}
+		step("the skipped run", main[0], skipped)
+		settle("its settlement", "concluded-rearm.envelope.json", main[1])
+		step("the concluded run below it", main[2], concludedObservation(t, 200, "completed", "failure"))
+		settle("the settlement it re-armed", "concluded-rearm.rearmed.envelope.json", main[3])
 	})
 }
 
@@ -206,33 +376,347 @@ func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 	t.Run("(l) overlapping writes", testOverlappingWrites)
 }
 
-// After expiry the bridge learns a concluded run's App from the other runs, never from the skipped
-// run above it: given App A's id, App B's failure would stop being App B's newest run.
-func TestAConcludedRunOfAnotherAppKeepsItsAppAcrossExpiry(t *testing.T) {
-	r := newBridgeRig(t)
-	failed := sharedRun(t, sharedAppB, 250, "failure")
-	skipped := sharedRun(t, sharedAppA, 300, "skipped")
-	observeEvidence(t, r.store, failed)
-	observeEvidence(t, r.store, skipped)
-	before := getState(t, r.store, skipped.Owner, skipped.Repo, skipped.Number, skipped.SHA)
-	if before.Checks[skipped.CheckName].Concluded.CheckRunID != 250 || before.Ext == nil || len(before.Ext.OtherRuns) != 1 || before.Ext.OtherRuns[0].CheckRunID != 250 {
-		t.Fatalf("the record does not keep App B's failure as both concluded and other run: %+v", before)
+// A pull request's record carries its concluded run (Check.Concluded) across a bridge as a field of
+// its own, never as a run: it names no App and no source order, so no series imports it, guards it or
+// gives it an App. A carried value whose run the series holds unresolved or guarded never becomes the
+// record's concluded run; one of a readable run's id with another conclusion is that run's second
+// completed observation, taken once for the series' life.
+func TestACarriedConcludedSurvivesExpiryUnchanged(t *testing.T) {
+	failed, passed := concludedObservation(t, 200, "completed", "failure"), concludedObservation(t, 100, "completed", "success")
+	skipped := concludedObservation(t, 300, "completed", "skipped")
+	for _, status := range []string{"queued", "in_progress"} {
+		for _, path := range expiryPaths {
+			t.Run("a derived record whose primary is "+status+" across "+path.name, func(t *testing.T) {
+				g := newGuardRig(t)
+				primary := concludedObservation(t, 300, status, "")
+				observeEvidence(t, g.store, failed)
+				observeEvidence(t, g.store, primary)
+				before := g.record(t, primary)
+				if got := before.Checks["lint"].Concluded; got.CheckRunID != 200 || got.Conclusion != "failure" {
+					t.Fatalf("the %s primary keeps no concluded run of the failure below it: %+v", status, before.Checks)
+				}
+				g.expire(t, path, primary)
+				g.fake.Advance(time.Second)
+				observeEvidence(t, g.store, primary)
+				after := g.record(t, primary)
+				assertChecksOfMain(t, "the record after expiry and redelivery", after, before, true)
+				if after.Generation != before.Generation {
+					t.Fatalf("expiry and redelivery moved the generation from %d to %d", before.Generation, after.Generation)
+				}
+				assertCarriedNotImported(t, evidenceOf(t, g.store, primary), after, failed)
+			})
+		}
 	}
-	r.expireEvidence(t)
-	observeEvidence(t, r.store, skipped)
-	if run := runIn(t, evidenceOf(t, r.store, failed), failed); run.AppID != 57789 {
-		t.Fatalf("the bridged concluded run has App %d, want App B's 57789: %+v", run.AppID, run)
+
+	t.Run("a record main wrote keeps its concluded run and drops ext", func(t *testing.T) {
+		g := newGuardRig(t)
+		queued := concludedObservation(t, 300, "queued", "")
+		recordAll(t, g.mainFold(t), failed, queued)
+		_, wire, _ := storedRaw(t, g.store, keyOf(queued))
+		if string(wire["schema"]) != "1" || wire["ext"] != nil || !bytes.Contains(wire["checks"], []byte(`"concluded"`)) {
+			t.Fatalf("main's write is not a legacy record with a concluded run: %s", wire["checks"])
+		}
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, queued)
+		value := evidenceOf(t, g.store, queued)
+		liveGuard(t, value, queued)
+		after := g.record(t, queued)
+		if got := after.Checks["lint"].Concluded; got.CheckRunID != 200 || got.Conclusion != "failure" {
+			t.Fatalf("this build dropped the concluded run main's record carries: %+v", after.Checks)
+		}
+		assertCarriedNotImported(t, value, after, failed)
+	})
+
+	t.Run("a record the frozen 843acbaa writer wrote carries none", func(t *testing.T) {
+		g := newGuardRig(t)
+		queued := concludedObservation(t, 300, "queued", "")
+		recordAll(t, g.mainFold(t), failed, queued)
+		frozenStrip(t, g.store, keyOf(queued))
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, queued)
+		after := g.record(t, queued)
+		if got := after.Checks["lint"].Concluded; got != (ConcludedRun{}) {
+			t.Fatalf("a concluded run came from no record and no evidence: %+v", got)
+		}
+		assertCarriedNotImported(t, evidenceOf(t, g.store, queued), after, failed)
+	})
+
+	// The whole-read hold projects the completed skipped primary in progress after the bridge and
+	// releases it at the read; the carried concluded run stands throughout.
+	t.Run("a derived record whose primary completed skipped", func(t *testing.T) {
+		g := newGuardRig(t)
+		observeEvidence(t, g.store, passed)
+		observeEvidence(t, g.store, skipped)
+		onlySettlement(t, g.settle(t, skipped), "the skipped check")
+		before := g.record(t, skipped)
+		g.expire(t, expiryPaths[0], skipped)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		held := g.record(t, skipped)
+		if check := held.Checks["lint"]; check.Status != "in_progress" || held.Generation != before.Generation+1 || check.Concluded != before.Checks["lint"].Concluded {
+			t.Fatalf("the bridge's hold is not generation %d with the carried concluded run: before %+v, after %+v", before.Generation+1, before.Checks, held)
+		}
+		g.settleNothing(t, skipped, "the held skipped primary")
+		head := evidenceHeadOf(skipped)
+		g.answer(t, head, boundaryOf(t, g.writer, head), passed, skipped)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		released := g.record(t, skipped)
+		main := mainConcludedRecords(t, "concluded-read-100s-300k")
+		assertChecksOfMain(t, "the released record", released, main[0], true)
+		if released.Generation != before.Generation+2 {
+			t.Fatalf("the write after the read is generation %d, want %d", released.Generation, before.Generation+2)
+		}
+		got := onlySettlement(t, g.settle(t, skipped), "the released check")
+		assertSettledAsMain(t, "the released check", got, mainConcludedSettlement(t, "concluded-read-100s-300k.envelope.json"), false)
+	})
+
+	t.Run("two Apps' runs of a name", func(t *testing.T) {
+		g := newGuardRig(t)
+		other := concludedObservationOf(t, sharedAppA, 250, "completed", "failure")
+		observeEvidence(t, g.store, other)
+		observeEvidence(t, g.store, skipped)
+		before := g.record(t, skipped)
+		if before.Checks["lint"].Concluded.CheckRunID != 250 || before.Ext == nil || len(before.Ext.OtherRuns) != 1 {
+			t.Fatalf("the record does not keep App %s's failure as both concluded and other run: %+v", sharedAppA[0], before)
+		}
+		g.expire(t, expiryPaths[1], skipped)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		if run := runIn(t, evidenceOf(t, g.store, other), other); run.AppID != 15368 {
+			t.Fatalf("run 250 has App %d, want App %s's from other_runs: %+v", run.AppID, sharedAppA[0], run)
+		}
+		g.settleNothing(t, skipped, "the held skipped primary")
+		head := evidenceHeadOf(skipped)
+		g.answer(t, head, boundaryOf(t, g.writer, head), other, skipped)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		main := mainConcludedRecords(t, "concluded-read-two-apps")
+		assertChecksOfMain(t, "the released record", g.record(t, skipped), main[0], false)
+		got := onlySettlement(t, g.settle(t, skipped), "the released check")
+		want := mainConcludedSettlement(t, "concluded-read-two-apps.envelope.json")
+		if !slices.Equal(got.ConcludedRuns, want.ConcludedRuns) || !slices.Equal(got.CheckRuns, want.CheckRuns) {
+			t.Fatalf("the settlement names %+v %+v; main's %+v %+v", got.CheckRuns, got.ConcludedRuns, want.CheckRuns, want.ConcludedRuns)
+		}
+	})
+
+	t.Run("a carried run the series holds unresolved", func(t *testing.T) {
+		g := newGuardRig(t)
+		queued := concludedObservation(t, 300, "queued", "")
+		recordAll(t, g.store, passed, failed, queued)
+		saved, _, _ := storedRaw(t, g.store, keyOf(queued))
+		if err := g.store.watcher.KV().WatchHandle().Purge(testnats.Context(t), keyOf(queued)); err != nil {
+			t.Fatal(err)
+		}
+		g.expire(t, expiryPaths[1], queued)
+		late := failed
+		late.Conclusion = "success"
+		recordAll(t, g.store, passed, late, failed, queued)
+		if !runIn(t, evidenceOf(t, g.store, failed), failed).Unresolved {
+			t.Fatal("the two completions left run 200 resolved")
+		}
+		putRaw(t, g.store, keyOf(queued), saved)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, queued)
+		value := evidenceOf(t, g.store, failed)
+		if !runIn(t, value, failed).Unresolved || !slices.Contains(value.CarriedConflicts, carriedConflict{ID: 200, Conclusion: "failure"}) {
+			t.Fatalf("the carried failure of the unresolved run is not kept beside it: %+v", value.CarriedConflicts)
+		}
+		if got := g.record(t, queued).Checks["lint"].Concluded; got.CheckRunID != 100 || got.Conclusion != "success" {
+			t.Fatalf("the record took %+v, want the readable run 100 alone", got)
+		}
+	})
+
+	t.Run("a carried run of a readable id with another conclusion", func(t *testing.T) {
+		g := newGuardRig(t)
+		succeeded := failed
+		succeeded.Conclusion = "success"
+		closed := func(o contracts.CIObservation) contracts.CIObservation { o.Number = "8"; return o }
+		recordAll(t, g.store, succeeded, skipped, closed(succeeded), closed(skipped))
+		g.expire(t, expiryPaths[1], skipped)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, failed)
+		value := evidenceOf(t, g.store, failed)
+		if !runIn(t, value, failed).Unresolved || !slices.Equal(value.CarriedConflicts, []carriedConflict{{ID: 200, Conclusion: "success"}}) {
+			t.Fatalf("the carried success of run 200 did not leave it unresolved and kept: %+v", value.CarriedConflicts)
+		}
+		assertEvidenceAsk(t, g.store, failed, true)
+		if got := g.record(t, skipped).Checks["lint"].Concluded; got != (ConcludedRun{}) {
+			t.Fatalf("the record took %+v, want neither value of run 200", got)
+		}
+
+		// Pull request 7's record no longer carries the value; 8's, closed, still does.
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		again := evidenceOf(t, g.store, failed)
+		if !runIn(t, again, failed).Unresolved || again.Seq != value.Seq {
+			t.Fatalf("re-bridging the kept conflict committed %d versions or left run 200 resolved", again.Seq-value.Seq)
+		}
+
+		head := evidenceHeadOf(skipped)
+		g.answer(t, head, boundaryOf(t, g.writer, head), failed, skipped)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		main := mainConcludedRecords(t, "concluded-read-200f-300k")
+		assertChecksOfMain(t, "the record after the read", g.record(t, skipped), main[0], true)
+		got := onlySettlement(t, g.settle(t, skipped), "the read's runs")
+		assertSettledAsMain(t, "the read's runs", got, mainConcludedSettlement(t, "concluded-read-200f-300k.envelope.json"), false)
+		settled := evidenceOf(t, g.store, failed)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		if after := evidenceOf(t, g.store, failed); runIn(t, after, failed).Unresolved || after.Seq != settled.Seq || after.AskReason != "" {
+			t.Fatalf("re-bridging the closed record's success after the read: unresolved %t, %d versions, ask %q",
+				runIn(t, after, failed).Unresolved, after.Seq-settled.Seq, after.AskReason)
+		}
+	})
+
+	// failure and timed_out share a class; each is its own observation of run 200.
+	t.Run("two closed records carrying failure and timed_out", func(t *testing.T) {
+		g := newGuardRig(t)
+		succeeded := failed
+		succeeded.Conclusion = "success"
+		numbered := func(o contracts.CIObservation, number string) contracts.CIObservation { o.Number = number; return o }
+		recordAll(t, g.store, succeeded, skipped, numbered(succeeded, "8"), numbered(skipped, "8"), numbered(succeeded, "9"), numbered(skipped, "9"))
+		carry(t, g.store, keyOf(numbered(skipped, "8")), "failure")
+		carry(t, g.store, keyOf(numbered(skipped, "9")), "timed_out")
+		before := evidenceOf(t, g.store, failed)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		value := evidenceOf(t, g.store, failed)
+		// Pull request 7's own record carries success, the run's first completion; beside the
+		// unresolved run it is kept too, so no record that still carries it unresolves the run again.
+		want := []carriedConflict{{ID: 200, Conclusion: "failure"}, {ID: 200, Conclusion: "success"}, {ID: 200, Conclusion: "timed_out"}}
+		if !runIn(t, value, failed).Unresolved || !slices.Equal(value.CarriedConflicts, want) || value.Seq == before.Seq {
+			t.Fatalf("the two carried conclusions kept %+v, unresolved %t", value.CarriedConflicts, runIn(t, value, failed).Unresolved)
+		}
+		head := evidenceHeadOf(skipped)
+		g.answer(t, head, boundaryOf(t, g.writer, head), failed, skipped)
+		settled := evidenceOf(t, g.store, failed)
+		g.fake.Advance(time.Second)
+		observeEvidence(t, g.store, skipped)
+		if after := evidenceOf(t, g.store, failed); runIn(t, after, failed).Unresolved || after.Seq != settled.Seq || after.AskReason != "" ||
+			!slices.Equal(after.CarriedConflicts, want) {
+			t.Fatalf("re-bridging after the read: unresolved %t, %d versions, ask %q, kept %+v",
+				runIn(t, after, failed).Unresolved, after.Seq-settled.Seq, after.AskReason, after.CarriedConflicts)
+		}
+	})
+
+	// The run's own completion arrives in a read answer: the same change meets the carried value.
+	t.Run("a read answer of a run a record carries with another conclusion", func(t *testing.T) {
+		g := newGuardRig(t)
+		queued := concludedObservation(t, 300, "queued", "")
+		other := queued
+		other.Number = "8"
+		recordAll(t, g.store, queued, other)
+		carry(t, g.store, keyOf(other), "success")
+		g.discharge(t, queued)
+		head := evidenceHeadOf(queued)
+		g.answer(t, head, boundaryOf(t, g.writer, head), failed, queued)
+		value := evidenceOf(t, g.store, failed)
+		if !runIn(t, value, failed).Unresolved || !slices.Equal(value.CarriedConflicts, []carriedConflict{{ID: 200, Conclusion: "success"}}) {
+			t.Fatalf("the answer of run 200 failure beside a carried success: unresolved %t, kept %+v", runIn(t, value, failed).Unresolved, value.CarriedConflicts)
+		}
+		assertEvidenceAsk(t, g.store, failed, true)
+	})
+
+	// Option X guards the run of a record main wrote with no active evidence.
+	t.Run("a carried run the series holds guarded", func(t *testing.T) {
+		g := newGuardRig(t)
+		queued := concludedObservation(t, 300, "queued", "")
+		recordAll(t, g.mainFold(t), failed)
+		observeEvidence(t, g.store, queued)
+		liveGuard(t, evidenceOf(t, g.store, failed), failed)
+		other := queued
+		other.Number = "8"
+		observeEvidence(t, g.store, other)
+		for _, tc := range []struct {
+			conclusion string
+			unresolved bool
+		}{{"failure", false}, {"success", true}} {
+			carry(t, g.store, keyOf(other), tc.conclusion)
+			before := evidenceOf(t, g.store, failed)
+			g.fake.Advance(time.Second)
+			observeEvidence(t, g.store, queued)
+			after := evidenceOf(t, g.store, failed)
+			committed := after.Seq != before.Seq
+			if runIn(t, after, failed).Unresolved != tc.unresolved || committed != tc.unresolved {
+				t.Fatalf("a carried %s of the guarded failure: unresolved %t, committed %t; want %t", tc.conclusion, runIn(t, after, failed).Unresolved, committed, tc.unresolved)
+			}
+		}
+		assertEvidenceAsk(t, g.store, failed, true)
+	})
+}
+
+// assertCarriedNotImported fails t unless value, the evidence after a bridge of st, holds no run,
+// guard or App of carried's run, which st carries only as its concluded run, and st holds no other
+// run of its name.
+func assertCarriedNotImported(t *testing.T, value evidenceValue, st State, carried contracts.CIObservation) {
+	t.Helper()
+	if value.runIndex(int64(carried.CheckRunID)) >= 0 {
+		t.Fatalf("the bridge imported the carried concluded run %d as a run: %+v", carried.CheckRunID, value.Record.CheckRuns)
 	}
-	after := getState(t, r.store, skipped.Owner, skipped.Repo, skipped.Number, skipped.SHA)
-	got, err := json.Marshal([]any{after.Checks, after.Ext.OtherRuns})
+	if _, guarded := value.Guards[int64(carried.CheckRunID)]; guarded {
+		t.Fatalf("the bridge guarded the carried concluded run %d", carried.CheckRunID)
+	}
+	if st.Ext != nil && len(st.Ext.OtherRuns) != 0 {
+		t.Fatalf("the carried concluded run added other runs: %+v", st.Ext.OtherRuns)
+	}
+}
+
+// carry writes key's record again with its check lint's concluded run concluded conclusion, as a
+// record carries a concluded run another series derived.
+func carry(t *testing.T, s *Store, key, conclusion string) {
+	t.Helper()
+	raw, _, _ := storedRaw(t, s, key)
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	check := st.Checks["lint"]
+	check.Concluded = ConcludedRun{CheckRunID: 200, Conclusion: conclusion, URL: "https://github.com/acme/widgets/runs/200", ObservedAt: "2026-12-01T09:56:00Z"}
+	st.Checks["lint"] = check
+	written, err := json.Marshal(st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := json.Marshal([]any{before.Checks, before.Ext.OtherRuns})
+	putRaw(t, s, key, written)
+}
+
+// frozenStrip rewrites key's record in the shape the frozen 843acbaa writer stores it, as the
+// replay's frozenMainState builds it: every field 843acbaa's State knows (each check's app_id and
+// merge_window, the claim and settled_hash among them) kept, each check's concluded and ext dropped,
+// schema 1. It is a conditional write at the revision it read, and answers the revision written.
+func frozenStrip(t *testing.T, s *Store, key string) uint64 {
+	t.Helper()
+	kv := s.watcher.KV().WatchHandle()
+	entry, err := kv.Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) || after.Hash() != before.Hash() {
-		t.Fatalf("expiry changed the record: before %s hash %s; after %s hash %s", want, before.Hash(), got, after.Hash())
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
+		t.Fatal(err)
 	}
+	var checks map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(wire["checks"], &checks); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		delete(check, "concluded")
+	}
+	if wire["checks"], err = json.Marshal(checks); err != nil {
+		t.Fatal(err)
+	}
+	delete(wire, "ext")
+	wire["schema"] = json.RawMessage("1")
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := kv.Update(testnats.Context(t), key, raw, entry.Revision())
+	if err != nil {
+		t.Fatalf("the frozen 843acbaa rewrite: %v", err)
+	}
+	cachedAt(t, s, key, revision)
+	return revision
 }

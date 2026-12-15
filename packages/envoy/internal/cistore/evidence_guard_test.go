@@ -1395,6 +1395,7 @@ func TestTheMarkerAndTheGuardsStayWithinTheRecordBounds(t *testing.T) {
 			value.Guards[run.ID] = runGuard{Seq: math.MaxUint64, Covered: math.MaxUint64, At: math.MaxInt64, Why: guardByLateRecord}
 			value.UnresolvedAt[run.ID] = math.MaxInt64
 		}
+		fillCarriedConflicts(&value)
 		data, err := s.encodeEvidence(&value)
 		if err != nil {
 			t.Fatalf("the evidence record at its bound with a guard of every run was refused: %v", err)
@@ -1413,6 +1414,9 @@ func TestTheMarkerAndTheGuardsStayWithinTheRecordBounds(t *testing.T) {
 		if !reflect.DeepEqual(read.Guards, value.Guards) || !reflect.DeepEqual(read.UnresolvedAt, value.UnresolvedAt) || len(read.Guards) != len(read.Record.CheckRuns) ||
 			read.LegacyGuardAt != value.LegacyGuardAt || !read.LegacyGuardUnreadable || read.HoldAt != value.HoldAt {
 			t.Fatalf("the stored value read back %d guards and %d unresolved starts of %d runs, at %d unreadable %t", len(read.Guards), len(read.UnresolvedAt), len(read.Record.CheckRuns), read.LegacyGuardAt, read.LegacyGuardUnreadable)
+		}
+		if len(value.CarriedConflicts) != 2*len(value.Record.CheckRuns) || !reflect.DeepEqual(read.CarriedConflicts, value.CarriedConflicts) {
+			t.Fatalf("the stored value read back %d of %d kept carried conclusions", len(read.CarriedConflicts), len(value.CarriedConflicts))
 		}
 		t.Logf("compressed: the record of %d guarded runs %d bytes, the stored value %d", len(value.Record.CheckRuns), len(frame.record), len(data))
 	})
