@@ -248,8 +248,9 @@ func socketRoom(r *http.Request) string {
 // (recheckSocketsHeldToRows); a room they no longer see closes the socket with
 // contracts.DocumentAdmissionRevokedCloseCode (recheckOnAccessChange). The admission reads the
 // count of access changes before it reads what the person sees and again once the socket is held,
-// and a count that moved asks the socket again at once, since that change's ask found it not yet
-// held.
+// and a count that moved reads what the person sees again there, before the schema switch's and
+// the retirement's answers and before ygo sends anything of the room, since that change's ask found
+// the socket not yet held: a room they no longer see is answered 404 as a room nobody holds.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -309,14 +310,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	changes := s.accessChanges.Load()
-	seen, seesEveryRow, err := s.personSeesDocument(r.Context(), actor.ID, room)
-	if err != nil {
-		s.log().Warn("dispatch: refuse a document socket: read whether its person sees the document", "room", room, "error", err)
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	if !seen {
-		http.Error(w, "document not found", http.StatusNotFound)
+	seesEveryRow, refused := s.refuseUnseen(w, r, actor.ID, room)
+	if refused {
 		return
 	}
 	// A document its delete marked reads as one whose row has gone (issueOpen), so no room of it
@@ -422,7 +417,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	socket.seesEveryRow.Store(seesEveryRow)
 	defer s.holdDocumentSocket(socket)()
 	if s.accessChanges.Load() != changes {
-		socket.ask()
+		if seesEveryRow, refused = s.refuseUnseen(w, r, actor.ID, room); refused {
+			return
+		}
+		socket.seesEveryRow.Store(seesEveryRow)
 	}
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
@@ -454,6 +452,23 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
 	// directions (socket_end.go).
 	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
+}
+
+// refuseUnseen answers a socket whose person does not see room (personSeesDocument) exactly as a
+// room nobody holds, 404, and one whose read fails 503, and answers whether it refused it and
+// whether the person's viewer sees every row.
+func (s *Service) refuseUnseen(w http.ResponseWriter, r *http.Request, person, room string) (seesEveryRow, refused bool) {
+	seen, seesEveryRow, err := s.personSeesDocument(r.Context(), person, room)
+	if err != nil {
+		s.log().Warn("dispatch: refuse a document socket: read whether its person sees the document", "room", room, "error", err)
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return false, true
+	}
+	if !seen {
+		http.Error(w, "document not found", http.StatusNotFound)
+		return false, true
+	}
+	return seesEveryRow, false
 }
 
 // refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired

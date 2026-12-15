@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +100,43 @@ func TestTheDocumentSocketAnswersAHiddenRoomAsMissing(t *testing.T) {
 	requireAccessRevoked(t, onList, "the listed person's second socket once the list no longer names them, unannounced")
 	if resolved := countHolding(recorder.Statements()[tickFrom:], resolve); resolved != 1 {
 		t.Fatalf("a live window's rechecks of one person's 2 sockets resolved what that person sees %d times, want once", resolved)
+	}
+}
+
+// An access change that takes a room from its person while their socket's admission runs - after
+// the admission read what they see, before the socket is held where the change would ask it - is
+// read again before anything of the room is sent: the socket is answered exactly as a room nobody
+// holds, and nothing is upgraded. The change is made in that gap, once, through the service's hook
+// (afterSocketAdmitted).
+func TestASocketWhoseRoomTurnsHiddenDuringItsAdmissionIsAnsweredAsMissing(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	hidden := createDocuments(t, database, 1)[0]
+	service, server := newTestServiceInstance(t, database)
+	var hid atomic.Bool
+	service.afterSocketAdmitted = func(room string) {
+		if room != hidden || hid.Swap(true) {
+			return
+		}
+		if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+			t.Errorf("make the document's project private inside the socket's admission: %v", err)
+			return
+		}
+		service.AccessChanged()
+	}
+
+	hiddenStatus, hiddenBody := refusalAs(t, server.URL, hidden, outsider, "the outsider's socket whose room turned hidden during its admission")
+	if !hid.Load() {
+		t.Fatalf("the socket's admission never reached the hook that hides its room (refused %d %q before it), so nothing here is tested", hiddenStatus, hiddenBody)
+	}
+	missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
+	if missingStatus != http.StatusNotFound {
+		t.Fatalf("a room no document holds was refused %d %q, want 404", missingStatus, missingBody)
+	}
+	if hiddenStatus != missingStatus || hiddenBody != missingBody {
+		t.Fatalf("the socket whose room turned hidden during its admission was refused %d %q, want %d %q, as a room no document holds is",
+			hiddenStatus, hiddenBody, missingStatus, missingBody)
 	}
 }
 

@@ -687,8 +687,9 @@ type Service struct {
 	// recheck closes it (recheckOnAccessChange).
 	documentSockets sync.Map
 	// accessChanges counts AccessChanged's calls. A socket's admission reads it before it reads what
-	// its person sees and again once the socket is held, so a call between the two, which found no
-	// socket to ask, reaches the socket all the same (ServeHTTP).
+	// its person sees and again once the socket is held, and reads what the person sees again before
+	// anything of the room is sent when a call between the two moved it, since that call found no
+	// socket to ask (ServeHTTP).
 	accessChanges atomic.Uint64
 	// recheckRounds counts the rounds of rechecks asked, AccessChanged's and each live window's
 	// (recheckSocketsHeldToRows); a recheck reads it as it takes its ask.
