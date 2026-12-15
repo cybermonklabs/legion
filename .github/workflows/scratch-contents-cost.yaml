@@ -4,8 +4,12 @@ name: scratch contents cost
 # setup-bazel, then `bazel build --nobuild` over a leg's part from the group run 49580616480
 # (arm64) and 49580625142 (x86_64). The pairs differ in setup-bazel's repo-contents input alone.
 # Not for main: this workflow lives on the scratch branch only.
+# A push to its own branch runs it: a workflow_dispatch of a file that is not on the default
+# branch is refused, and this file is never meant to reach main.
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - scratch/contents-cost
 
 permissions:
   contents: read
