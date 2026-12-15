@@ -1844,8 +1844,9 @@ func main() {
 	//
 	// Beside it the route opens the CI evidence bucket, which it never creates, and the revision
 	// loop over it (openCIWebhookStore). A bucket that is absent, whose lookup the grant refuses or
-	// whose settings differ from its row ends nothing: the GitHub route alone stays closed
-	// (ciWebhookStore.routes) and /healthz names why (listenerDeps.ciEvidence).
+	// whose settings differ from its row ends nothing: the GitHub route stays closed
+	// (ciWebhookStore.routes), no summary loop starts (Phase 6b2), and /healthz names why
+	// (listenerDeps.ciEvidence).
 	var ci *ciWebhookStore
 	var renames ghrename.Renames
 	if webhookCfg.GitHub != nil {
@@ -2535,8 +2536,14 @@ func main() {
 	// record changed or fell due. It publishes through the same publisher the webhook routes do: a
 	// settlement is a GitHub envelope like any other, and a subscriber of a renamed repository's
 	// former name waits on its checks as much as on its comments.
+	//
+	// A listener whose evidence bucket is not ready (ciWebhookStore.refusal) starts no loop and so
+	// publishes no settlement: its store holds no evidence, and a pull request's record alone can
+	// pass a head whose evidence fails. A writer of the release before drops the record's Ext, which
+	// leaves of each check name only the run of highest id, so another App's failure of that name is
+	// gone from the record while the evidence keeps it.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
-	if ciStore != nil {
+	if ciStore != nil && ci.refusal() == nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
 	}

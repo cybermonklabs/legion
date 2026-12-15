@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -401,6 +404,264 @@ func withoutEvidenceAccess(grant natsgrant.Permissions) natsgrant.Permissions {
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), evidence)
 	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), evidence)
 	return grant
+}
+
+// retainedFailureSHA is the head of acme/widgets#7 that seedRetainedFailureUnderALegacyPass leaves;
+// its settlements go to ciChecksSubject.
+const retainedFailureSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// seedRetainedFailureUnderALegacyPass leaves on admin's server, over the CI evidence bucket the
+// caller provisioned, a head of acme/widgets#7 whose checks would settle and whose evidence fails:
+// its lint check ran under two Apps, App 1's run failing and App 2's passing. A store of this build
+// records both (Store.Record), so the evidence keeps App 1's failure beside App 2's pass; then a
+// writer of the release before writes the pull request's record last, as such a writer does, with
+// only the primary run, App 2's pass, no Ext and schema 1, its last event a minute old, so that a
+// summary loop holding the record settles it at its next pass. Read alone that record passes; read
+// with the evidence the head fails. It returns the CI bucket, the record's key and the revision of
+// that last write.
+func seedRetainedFailureUnderALegacyPass(t *testing.T, admin *bus.Client) (natsgo.KeyValue, string, uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	evidence, err := cistore.OpenEvidenceBucket(ctx, admin.Conn, admin.JS())
+	if err != nil {
+		t.Fatalf("open the CI evidence bucket: %v", err)
+	}
+	store, err := cistore.Open(ctx, admin.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithEvidenceBucket(evidence))
+	if err != nil {
+		t.Fatalf("open the CI store: %v", err)
+	}
+	defer store.EndWatch(ctx)
+	for _, run := range []struct {
+		id              uint64
+		app, conclusion string
+	}{{100, "1", "failure"}, {200, "2", "success"}} {
+		if err := store.Record(ctx, contracts.CIObservation{
+			Owner: "acme", Repo: "widgets", Number: "7", SHA: retainedFailureSHA, CheckName: "lint", CheckRunID: run.id,
+			AppID: run.app, AppSlug: "app" + run.app, CheckSuiteID: "9001", WorkflowEvent: "pull_request",
+			Status: "completed", Conclusion: run.conclusion, URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", run.id),
+			StartedAt: "2026-12-01T09:51:00Z", CompletedAt: "2026-12-01T09:56:00Z", ObservedAt: "2026-12-01T09:56:00Z",
+		}); err != nil {
+			t.Fatalf("record App %s's lint run: %v", run.app, err)
+		}
+	}
+	kv, err := admin.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	key := cistore.Key("acme", "widgets", "7", retainedFailureSHA)
+	entry, err := kv.Get(key)
+	if err != nil {
+		t.Fatalf("read the head's CI record: %v", err)
+	}
+	var record cistore.State
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		t.Fatalf("decode the head's CI record: %v", err)
+	}
+	if record.Ext == nil || len(record.Ext.OtherRuns) != 1 || cistore.SummaryOf(record).Failed.Count != 1 {
+		t.Fatalf("this build's record of the head does not keep App 1's failure beside App 2's pass: %s", entry.Value())
+	}
+	record.Ext, record.Schema, record.LastEventAt = nil, 1, time.Now().Add(-time.Minute).UnixMilli()
+	if summary := cistore.SummaryOf(record); summary.Passed.Count != 1 || summary.Failed.Count != 0 {
+		t.Fatalf("the older writer's record of the head reads %d passed and %d failed alone, want one pass and no failure", summary.Passed.Count, summary.Failed.Count)
+	}
+	legacy, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := kv.Update(key, legacy, entry.Revision())
+	if err != nil {
+		t.Fatalf("write the older writer's record of the head: %v", err)
+	}
+	return kv, key, revision
+}
+
+// ciSettlementServer starts a NATS server of the test's own for a listener started as machineID,
+// provisioned with every bucket a listener copies (provisionListenerServer), and answers an admin
+// client on it that holds every permission, owns the notification stream and makes buckets
+// (bustest.Fixture). With grant the listener's user is held to natsgrant.WebhookListener less the
+// evidence bucket's entries (withoutEvidenceAccess), and env carries that user's seed; without it
+// every client connects with no credential and env is empty.
+func ciSettlementServer(t *testing.T, machineID string, grant bool) (admin *bus.Client, uri string, env []string) {
+	t.Helper()
+	if !grant {
+		admin = setupTestNATS(t)
+		uri = admin.Conn.ConnectedUrl()
+		provisionListenerServer(t, uri, nil)
+		return admin, uri, nil
+	}
+	listenerSeed, listenerPublic := testnats.User(t)
+	adminSeed, adminPublic := testnats.User(t)
+	permissions := withoutEvidenceAccess(natsgrant.WebhookListener(machineID))
+	_, uri = testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: listenerPublic, Publish: permissions.Publish, Subscribe: permissions.Subscribe},
+		testnats.StaticUser{NKey: adminPublic, Publish: []string{">"}, Subscribe: []string{">"}},
+	), []string{"-js"}, false)
+	ready, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
+	if err != nil {
+		t.Fatalf("connect as the admin: %v", err)
+	}
+	ready.Close()
+	admin, err = bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
+	if err != nil {
+		t.Fatalf("connect the admin's bus client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, admin) })
+	bustest.Fixture(admin.Conn)
+	provisionListenerServer(t, uri, []string{bus.NkeySeedEnvVar + "=" + adminSeed})
+	return admin, uri, []string{bus.NkeySeedEnvVar + "=" + listenerSeed}
+}
+
+// deleteEvidenceBucket takes the CI evidence bucket off admin's server, which then holds none, as a
+// server never provisioned with it.
+func deleteEvidenceBucket(t *testing.T, admin *bus.Client) {
+	t.Helper()
+	js, err := jetstream.New(admin.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteKeyValue(testwait.Context(t), cievidence.EvidenceBucketName); err != nil {
+		t.Fatalf("delete the CI evidence bucket: %v", err)
+	}
+}
+
+// shortenEvidenceMaxAge takes an hour off the MaxAge of the CI evidence bucket's stream on admin's
+// server, one of the settings its row decides (cistore.EvidenceBucketReady).
+func shortenEvidenceMaxAge(t *testing.T, admin *bus.Client) {
+	t.Helper()
+	js, err := jetstream.New(admin.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(testwait.Context(t), "KV_"+cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatalf("read the CI evidence bucket's stream: %v", err)
+	}
+	config := stream.CachedInfo().Config
+	config.MaxAge -= time.Hour
+	if _, err := js.UpdateStream(testwait.Context(t), config); err != nil {
+		t.Fatalf("shorten the CI evidence bucket's MaxAge: %v", err)
+	}
+}
+
+// subscribeSettlements subscribes conn to ciChecksSubject and answers each envelope published
+// there, as published. The subscription is in place on the server before it returns.
+func subscribeSettlements(t *testing.T, conn *natsgo.Conn) <-chan string {
+	t.Helper()
+	settlements := make(chan string, 16)
+	subscription, err := conn.Subscribe(ciChecksSubject, func(msg *natsgo.Msg) {
+		select {
+		case settlements <- string(msg.Data):
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", ciChecksSubject, err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", ciChecksSubject, err)
+	}
+	return settlements
+}
+
+// awaitCIEvidenceDegraded waits for listener's /healthz to answer 200 degraded naming the CI
+// evidence bucket and words, the reason its start found the bucket not ready.
+func awaitCIEvidenceDegraded(t *testing.T, listener *listenerProcess, words string) {
+	t.Helper()
+	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/healthz"
+	testwait.Until(t, "/healthz to answer degraded naming the CI evidence bucket and "+words, func() (string, bool) {
+		status, answer := do(t, mustRequest(t, http.MethodGet, url))
+		var health listenerwire.Health
+		if err := json.Unmarshal([]byte(answer), &health); err != nil {
+			return fmt.Sprintf("%d %s", status, answer), false
+		}
+		return fmt.Sprintf("%d %s", status, answer), status == http.StatusOK && health.Status == listenerwire.HealthDegraded &&
+			strings.Contains(health.Error, "CI evidence bucket") && strings.Contains(health.Error, words)
+	})
+}
+
+// A listener whose CI evidence bucket is not ready publishes no CI settlement: it runs no summary
+// loop, so its CI store, which holds no evidence, settles no head from the pull request's record
+// alone. The head seedRetainedFailureUnderALegacyPass leaves is why: its record, which the release
+// before wrote last, passes, while the evidence holds another App's failure. Each reason the start
+// refuses the bucket for (openCIWebhookStore), an absent bucket, a lookup the listener's grant
+// refuses and a bucket that differs from its row (its MaxAge an hour short), is planted on a real
+// NATS server under a built listener of the GitHub webhook route whose summary loop ticks every
+// 10 ms (promptListenerBinary). That listener names the reason on /healthz, passes the point of its
+// start where the loop would start (Phase 6b2, then its legacy-subjects line), warms its CI cache
+// with the record, and then publishes nothing on the head's checks topic and leaves the record as
+// the older writer wrote it. The ready bucket is the positive control: the same head under the same
+// build settles, failed, as the evidence says.
+func TestAListenerWhoseEvidenceBucketIsNotReadyPublishesNoSettlement(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, machine string
+		// grant holds the listener's user to its grant less the evidence bucket's entries.
+		grant bool
+		// plant makes the provisioned bucket not ready once the head is seeded.
+		plant func(t *testing.T, admin *bus.Client)
+		// words name the refusal the start reports; empty for the ready bucket.
+		words string
+	}{
+		{name: "a ready bucket", machine: "ci-settles-ready"},
+		{name: "an absent bucket", machine: "ci-unready-absent", plant: deleteEvidenceBucket, words: "envoy_ci_evidence does not exist"},
+		{name: "a missing grant", machine: "ci-unready-grant", grant: true, words: "$JS.API.STREAM.INFO.KV_envoy_ci_evidence"},
+		{name: "a MaxAge an hour short", machine: "ci-unready-max-age", plant: shortenEvidenceMaxAge, words: "MaxAge 191h0m0s, want 192h0m0s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			admin, uri, env := ciSettlementServer(t, row.machine, row.grant)
+			provisionCIEvidence(t, admin.Conn)
+			kv, key, seeded := seedRetainedFailureUnderALegacyPass(t, admin)
+			if row.plant != nil {
+				row.plant(t, admin)
+			}
+			settlements := subscribeSettlements(t, admin.Conn)
+			listener := startListenerProcessAsIs(t, promptListenerBinary(t), uri, row.machine, append(env, githubWebhookEnv...)...)
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("the listener's output:\n%s", listener.Output.String())
+				}
+			})
+
+			if row.words == "" {
+				listener.waitHealthy(t)
+				published := testwait.Receive(t, "the listener over a ready bucket to settle the head on "+ciChecksSubject, settlements)
+				var envelope contracts.Envelope
+				if err := json.Unmarshal([]byte(published), &envelope); err != nil {
+					t.Fatalf("decode the settlement %s: %v", published, err)
+				}
+				var summary cistore.Summary
+				if err := json.Unmarshal([]byte(envelope.Payload), &summary); err != nil {
+					t.Fatalf("decode the settlement's summary %s: %v", envelope.Payload, err)
+				}
+				if summary.Failed.Count != 1 || summary.Passed.Count != 0 {
+					t.Fatalf("the listener over a ready bucket settled the head %d passed and %d failed, want App 1's failure the evidence keeps: %s",
+						summary.Passed.Count, summary.Failed.Count, envelope.Payload)
+				}
+				return
+			}
+
+			awaitCIEvidenceDegraded(t, listener, row.words)
+			listener.WaitForOutput(t, `"msg":"`+legacySubjectsLogLine+`"`, `"msg":"cistore cache warm-up"`)
+			if warmUp := listenerJSONRecord(t, listener, "cistore cache warm-up"); warmUp == nil || warmUp["entries"] == float64(0) {
+				t.Fatalf("the listener's CI cache warmed up as %v, want it holding the head's record a summary loop would settle", warmUp)
+			}
+			testwait.Quiet(t, "a settlement on "+ciChecksSubject, settlements, 5*time.Second,
+				"a listener that runs no summary loop leaves no state to wait on, and none of its later actions is ordered after a pass that never comes; a loop of this build passes every 10 ms and settles a due record at its first pass once its cache holds it")
+			if message, settled := ciSettlement(t, admin); settled {
+				t.Fatalf("a listener whose CI evidence bucket is not ready (%s) stored a settlement on %s: %s", row.words, ciChecksSubject, message.Data)
+			}
+			entry, err := kv.Get(key)
+			if err != nil {
+				t.Fatalf("read the head's CI record: %v", err)
+			}
+			if entry.Revision() != seeded {
+				t.Fatalf("the head's CI record is at revision %d, want %d as the older writer left it: a listener whose CI evidence bucket is not ready (%s) wrote it: %s",
+					entry.Revision(), seeded, row.words, entry.Value())
+			}
+		})
+	}
 }
 
 // The revision loop reads the bucket's existing values through its leader lookups and watch.

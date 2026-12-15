@@ -8,7 +8,8 @@ body: |-
   listener starts. A listener that finds it absent, finds its NATS user may not look it up, or finds
   it set otherwise than its row keeps `/webhook/github` answering `503`, logs `github webhook route
   closed: the CI evidence bucket is not ready` at ERROR, answers `/healthz` `degraded` naming `CI
-  evidence bucket`, and serves the rest; a restart after the bucket is provisioned opens the route.
+  evidence bucket`, runs no CI summary loop and so publishes no `pr.<n>.checks` settlement, and
+  serves the rest; a restart after the bucket is provisioned opens the route and starts the loop.
   A run that a listener of the release before recorded on a head with no evidence record is held
   in progress until Dispatch's read answer of the head returns it. Dispatch's CI writer binds the
   same bucket by name, on a connection of its own under `_INBOX_envoy._dispatch_ci_evidence`, logs

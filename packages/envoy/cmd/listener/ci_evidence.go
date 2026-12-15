@@ -3,7 +3,7 @@ package main
 // ci_evidence.go opens what a listener with the GitHub webhook route records checks in: the CI
 // store, the CI evidence bucket it hands the store, and the revision loop over that bucket
 // (openCIWebhookStore). While the bucket is not ready the GitHub route stays closed
-// (ciWebhookStore.routes) and /healthz names why (listenerHealth).
+// (ciWebhookStore.routes), main starts no CI summary loop, and /healthz names why (listenerHealth).
 
 import (
 	"context"
@@ -24,7 +24,8 @@ import (
 )
 
 // ciEvidenceNotReadyLine is the ERROR a listener with the GitHub webhook route logs at its start,
-// with the reason, when the CI evidence bucket is not ready: its GitHub route stays closed.
+// with the reason, when the CI evidence bucket is not ready: its GitHub route stays closed, and it
+// runs no CI summary loop.
 const ciEvidenceNotReadyLine = "github webhook route closed: the CI evidence bucket is not ready"
 
 // ciWebhookStore is what a listener with the GitHub webhook route records checks in, as its start
@@ -80,7 +81,9 @@ func registerCILegacyGuardGauges(met *metrics.Registry, loop *atomic.Pointer[cis
 // from its row is not ready: the start goes on, it does not exit, the store opens without the
 // bucket as the build before opened it, no revision loop runs, and the answer's refusal says why,
 // which the start logs at ERROR (ciEvidenceNotReadyLine). That refusal keeps the GitHub route closed
-// (routes), so no delivery is taken in before the bucket is ready, and /healthz reports it
+// (routes), so no delivery is taken in before the bucket is ready; keeps main from starting the CI
+// summary loop over that store (its Phase 6b2), so the listener publishes no CI settlement, where
+// the build before settled each head from its record alone; and /healthz reports it
 // (listenerDeps.ciEvidence). A revision loop whose first write the grant refuses is not ready for
 // the same reason. The start decides this once: a bucket provisioned or granted after it is taken
 // up by the next start. A lookup or a start of the loop that fails otherwise, a request left
