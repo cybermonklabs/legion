@@ -1,8 +1,12 @@
 import Cores.Daemon.WorkflowRun
+import Cores.Daemon.WorkflowFrame
 
-/-! Independent review at 4426a10b6bae. The route below computes the unchanged table and
-all unchanged effects, but discards every workflow-state write. No code under review changes. -/
-namespace ReviewCoreRouteState
+/-! The independent review at 4426a10b6bae: the route `forgetIssues` computes the same table and the
+same effects as `stepWorkflow`, and discards every workflow-state write. The seven per-step routed
+statements and `workflow_deadline_met` hold of it (`created` … `deadline`), since none of them reads
+the issues a step writes. R8's state frame `workflow_state_frame` refuses it (`forgetIssues_rejected`);
+`control` shows the copy advances the issue on the same event. -/
+namespace AcceptDaemon.RouteStateForgotten
 open Daemon Core
 
 def forgetIssues (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
@@ -134,13 +138,37 @@ theorem control :
       (stepWorkflow defaultLimits WorkflowWitness.opening WorkflowWitness.passed).1.table := by
   decide +kernel
 
-#print axioms created
-#print axioms kept
-#print axioms owner
-#print axioms controller
-#print axioms outage
-#print axioms noNotice
-#print axioms forwards
-#print axioms control
-#print axioms deadline
-end ReviewCoreRouteState
+/-- R8's state frame refuses the route that discards the state writes: on the planner's pass of the
+one issue at planning, the frame asks for the issue's next state, which `control` shows differs from
+the state the route keeps. -/
+theorem forgetIssues_rejected : ¬ WorkflowStateFrame forgetIssues := by
+  intro h
+  have hsorted : IssuesSorted WorkflowWitness.opening.issues := by
+    simp [IssuesSorted, WorkflowWitness.opening]
+  have hforget := h defaultLimits WorkflowWitness.opening WorkflowWitness.passed hsorted
+  have hstep := workflow_state_frame defaultLimits WorkflowWitness.opening WorkflowWitness.passed hsorted
+  obtain ⟨hmoves, hkeeps, -, -⟩ := control
+  exact hmoves (hstep.trans (hforget.symm.trans hkeeps))
+
+/-- info: 'AcceptDaemon.RouteStateForgotten.created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms created
+/-- info: 'AcceptDaemon.RouteStateForgotten.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms kept
+/-- info: 'AcceptDaemon.RouteStateForgotten.owner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owner
+/-- info: 'AcceptDaemon.RouteStateForgotten.controller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms controller
+/-- info: 'AcceptDaemon.RouteStateForgotten.outage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms outage
+/-- info: 'AcceptDaemon.RouteStateForgotten.noNotice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noNotice
+/-- info: 'AcceptDaemon.RouteStateForgotten.forwards' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms forwards
+/-- info: 'AcceptDaemon.RouteStateForgotten.deadline' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms deadline
+/-- info: 'AcceptDaemon.RouteStateForgotten.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control
+/-- info: 'AcceptDaemon.RouteStateForgotten.forgetIssues_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms forgetIssues_rejected
+
+end AcceptDaemon.RouteStateForgotten

@@ -9,6 +9,11 @@ allowance r, comes by the deadline the obligation was made with, and from that e
 obligation has ended or is in an outage item. `workflow_deadline_met` proves it for `stepWorkflow`.
 `WorkflowWitness.latest_delays_reach_outage_by_deadline` is a run at R10's largest delays, and
 `WorkflowWitness.past_allowance_breaks_deadline` a run past the allowance.
+
+`WorkflowDeadlineMet` reads the table and the effects of a run, not the workflow cores' states: a
+route that keeps both and drops every state write meets it
+(`Cores/Acceptance/Daemon/RouteStateForgotten.lean`, `deadline`). R8's state frame,
+`workflow_state_frame` (`WorkflowFrame.lean`), carries the states, and refuses that route.
 -/
 
 namespace Daemon
@@ -46,7 +51,8 @@ Hypotheses: the runner allowance (`a ≤ ev.at_ ≤ a + r`), R9's one assumption
 passed while it was down") keeps while downtime is at most r; `past_allowance_breaks_deadline` is a
 run past it. `s0.table = Table.empty`: a run starts from the empty table, as the table's statements
 do (`TableSpec.lean:22-24`, `stateAt`), and Go's zero `Table` is empty (`workflow_test.go:56-57`,
-`wfOpened`, test `TestStepWorkflow`); the issue states are any. -/
+`wfOpened`, test `TestStepWorkflow`); the issue states are any. The states a step writes are
+`workflow_state_frame`'s, not this statement's. -/
 def WorkflowDeadlineMet (R : RouteFn) : Prop :=
   ∀ l s0 evs i j a ev, s0.table = Table.empty →
     a ∈ wfEffectsAt R l s0 evs i → a.part = partTable → a.table.kind = "ask_point" →
@@ -171,6 +177,8 @@ theorem route_outage_lands (l : Limits) (s : WorkflowState) (e : WorkflowEvent) 
   rw [(plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))).1]
   exact outage_point_lands l s.table e.table y hk hpo hy hat
 
+/-- R9's `deadline_met` for `stepWorkflow`, over the table and the effects of its runs. The workflow
+cores' states the runs write are `workflow_state_frame`'s (`WorkflowFrame.lean`). -/
 theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
   intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
   unfold wfEffectsAt at ha
