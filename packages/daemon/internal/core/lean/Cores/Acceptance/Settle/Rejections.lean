@@ -35,7 +35,7 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hA0 := (hr rfl rfl 0 (by decide)).1 rfl (by decide +kernel)
+  have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have hlen : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this
@@ -84,7 +84,7 @@ def wrongPlace : Stepping :=
 
 theorem wrongPlace_rejected : ¬ AttestationsSettled completeCase wrongPlace := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have h := congrArg Task.«at» ((hr rfl rfl 0 (by decide)).1 rfl (by decide +kernel))
+  have h := congrArg Task.«at» (((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel))
   exact absurd h (by decide +kernel)
 
 theorem complete_copy_accepted : AttestationsSettled completeCase (settleAttestations completeCase) :=
@@ -103,7 +103,7 @@ theorem noSecond_rejected : ¬ AttestationsSettled twoCase noSecondOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noSecondOut.effects = m := hm
   subst hm'
-  have h3 := (hr rfl rfl 1 (by decide)).2.2.1 (by decide +kernel) (by decide +kernel)
+  have h3 := (((hr rfl rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd h3 (by decide +kernel)
 
 theorem two_copy_accepted : AttestationsSettled twoCase (settleAttestations twoCase) :=
@@ -117,7 +117,8 @@ theorem noEffect_rejected : ¬ AttestationsSettled enterCase noEffectOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noEffectOut.effects = m := hm
   subst hm'
-  exact absurd ((hr rfl rfl 0 (by decide)).2.2.1 (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+  exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+    (by decide +kernel)
 
 theorem enter_copy_accepted : AttestationsSettled enterCase (settleAttestations enterCase) :=
   copy_settled enterCase (by decide)
@@ -128,30 +129,36 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noJoinOut.effects = m := hm
   subst hm'
-  have h2 := (hr rfl rfl 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
+  have h2 := ((hr rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
   exact absurd h2.2 (by decide +kernel)
 
 theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=
   copy_settled rejoinCase (by decide)
 
-/-! ## `WorkStands` is the copy's guard, not doc.go:653's words
+/-! ## Work that stands, and the old guard
 
-doc.go:653: "a step's work stands once its row completed, or on a reviewer's own approval". `WorkStands`
-(SettleAttest.lean:687-689) holds for every row whose role is not the reviewer, completed or not. In `soloCase` (the
-commit's own coverage fixture) `x` has no row at its place, so no completed row; the statement still demands its
-move, and a pass that leaves it waiting, as doc.go's words would, is rejected. -/
+doc.go:653: "a step's work stands once its row completed, or on a reviewer's own approval". Before LEGION's
+`81211bb4` the copy's guard (`WorkStands`) held for every row whose role is not the reviewer's, completed or not, so a
+task with no row at its place was moved on. `old_guard_moved_without_row` keeps that record on `noRowCase`, `soloCase`
+without its row: the old guard held, doc.go:653 does not, and the rule now leaves the task waiting. In `soloCase`,
+whose row is completed, the work stands and the task moves on, so a pass that leaves it waiting is rejected. -/
 
-theorem solo_row_not_completed :
-    (stepRow soloCase.s (soloCase.s.tasks.getD 0 default)).completed = 0 ∧
-    WorkStands soloCase.s (soloCase.s.tasks.getD 0 default) ∧
-    SettleAttest.MovesOn soloCase.s (soloCase.s.tasks.getD 0 default) := by
+def noRowCase : Stepping := { soloCase with s.rows := [] }
+
+theorem old_guard_moved_without_row :
+    (stepRow noRowCase.s (noRowCase.s.tasks.getD 0 default)).completed = 0 ∧
+    WorkStands noRowCase.s (noRowCase.s.tasks.getD 0 default) ∧
+    ¬ WorkStandsDoc noRowCase.s (noRowCase.s.tasks.getD 0 default) ∧
+    ¬ SettleAttest.MovesOn noRowCase.s (noRowCase.s.tasks.getD 0 default) ∧
+    (settleAttestations noRowCase).s.tasks = noRowCase.s.tasks := by
   decide +kernel
 
 theorem solo_wait_rejected : ¬ AttestationsSettled soloCase soloCase := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : soloCase.effects = m := hm
   subst hm'
-  exact absurd ((hr rfl rfl 0 (by decide)).2.2.1 (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+  exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+    (by decide +kernel)
 
 /-! ## The planted fault `SettleLeavesComplete` -/
 
@@ -161,7 +168,7 @@ theorem fault_negates_registered : ¬ SettleMovesFor Faults.SettleLeavesComplete
   apply Faults.SettleLeavesComplete.refutes
   intro st hN ha hl
   obtain ⟨-, -, -, -, m, hm, -, hr⟩ := h st hN
-  exact ⟨m, hm, hr ha hl⟩
+  exact ⟨m, hm, (hr ha hl).1⟩
 
 /-- On `completeCase` the faulted pass is the identity, which the old frame accepts. -/
 theorem fault_identity_at_complete :
@@ -169,7 +176,7 @@ theorem fault_identity_at_complete :
     (Faults.SettleLeavesComplete.settleAttestations completeCase).effects = completeCase.effects := by
   decide +kernel
 
-#print axioms solo_row_not_completed
+#print axioms old_guard_moved_without_row
 #print axioms solo_wait_rejected
 #print axioms identity_not_settle_moves
 #print axioms identity_not_settle_passes
