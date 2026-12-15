@@ -11,7 +11,12 @@ import {
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
 
-import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
+import type {
+  AgentToken,
+  BlockSchema,
+  LiveClientFrame,
+  LiveServerFrame,
+} from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
@@ -601,6 +606,67 @@ for (const pageProcess of dispatchProcesses) {
     }
   });
 }
+
+// A page of B saves a personal token's whole set of scopes on every change, each word of it that
+// its build knows: a word it does not know is left out of the set it sends, and the token loses it.
+// So the server of A grants no scope a page of B cannot draw. The context's API is A's: alice asks
+// A for a token holding person, approve, p0 and issue-create, as a page of A could, and A refuses
+// it, 400. She then mints the token without issue-create (or keeps the one A gave, where A granted
+// it), and on a page of B unticks the token's Approve. A must store every scope the token held but
+// approve: a token holding issue-create would come back without it.
+test(`a token's scope change on a page of ${builds.b} against the server of ${builds.a} keeps every scope the token holds, since ${builds.a} grants no issue-create`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const label = "Issue filer";
+  const path = "/api/v1/me/agent-tokens";
+  const headers = { Origin: baseUrl };
+  const context = await splitContext(browser, "b", "a");
+  try {
+    const withIssueCreate = ["person", "approve", "p0", "issue-create"];
+    const granted = await context.request.post(path, {
+      data: { name: label, scopes: withIssueCreate },
+      headers,
+    });
+    expect
+      .soft(granted.status(), `POST ${path} naming issue-create, to the server of ${builds.a}`)
+      .toBe(400);
+    let held = withIssueCreate;
+    let minted = granted;
+    if (granted.status() !== 201) {
+      held = ["person", "approve", "p0"];
+      minted = await context.request.post(path, { data: { name: label, scopes: held }, headers });
+      expect(minted.status(), `POST ${path} naming person, approve and p0`).toBe(201);
+    }
+    const { id }: Pick<AgentToken, "id"> = await minted.json();
+
+    const page = await context.newPage();
+    await page.goto("/settings");
+    const approve = page.getByRole("checkbox", {
+      exact: true,
+      name: `Approve and control credentials (${label})`,
+    });
+    await expect(approve).toBeChecked();
+    // Set P0 is drawn once the page has read whoami naming p0, so the change starts from a row
+    // whose boxes are settled.
+    await expect(
+      page.getByRole("checkbox", { exact: true, name: `Set P0 (${label})` })
+    ).toBeChecked();
+    const saving = answerTo(page, "PATCH", `${path}/${id}`);
+    await approve.click();
+    expect((await saving).status(), `PATCH ${path}/${id} from a page of ${builds.b}`).toBe(200);
+
+    const listed = await context.request.get(path);
+    expect(listed.status(), `GET ${path}`).toBe(200);
+    const tokens: AgentToken[] = await listed.json();
+    expect(
+      tokens.find((token) => token.id === id)?.scopes,
+      `the scopes ${builds.a} stores after the change a page of ${builds.b} made`
+    ).toEqual(held.filter((scope) => scope !== "approve"));
+  } finally {
+    await context.close();
+  }
+});
 
 // R1: a write a page of one build keeps in its tab while Dispatch is unreachable lands once from a
 // page of the other build, which a reload in the same tab brings while a rolling release serves
