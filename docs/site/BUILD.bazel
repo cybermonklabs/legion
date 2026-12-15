@@ -31,11 +31,13 @@ bun_script_test(
 # the site's build (`bun run docs:build`, whose generator runs the six commands of
 # :reference_binaries, docs/site/scripts/build-binaries.sh), then the listing of the notices it
 # writes and the public-only private-name scan of dist/. Its data are what those commands read,
-# each as a label: this directory (its own outputs left out: dist, .astro, media/.work), the
-# install, those builds, and the files of other packages the generators and the screenshot harness
-# read. What it reads outside them is what the leg's preparation made from declared inputs: the
-# install of //:bun_install_inputs, and the Chromium of docs/site's @playwright/test, which the
-# screenshots launch on the host (leg-prepare:docs-chromium, the leg's docs_chromium fact), each by
+# each as a label: this directory, less what a run writes there (dist, .astro, media/.work, the
+# commands' .bin, the generated reference pages and the screenshots, which .gitignore leaves out
+# too, so a run's output is no input of the next), the install, those builds, and the files of
+# other packages the generators and the screenshot harness read. What it reads outside them is
+# what the leg's preparation made from declared inputs: the install of //:bun_install_inputs, and
+# the Chromium of docs/site's @playwright/test, which the screenshots launch on the host
+# (leg-prepare:docs-chromium, the leg's docs_chromium fact), each by
 # //.github/scripts:dispatch-e2e-prepare.sh. So it is cacheable, and the daily pair checks that a
 # cached result matches a fresh one.
 step_test(
@@ -62,10 +64,17 @@ step_test(
         ["**"],
         exclude = [
             ".astro/**",
+            ".bin/**",
             "dist/**",
             "media/.work/**",
+            "public/media/**",
+            "src/content/docs/*/reference/**",
         ],
-    ) + [
+    ) + glob([
+        # The media the repository keeps, which no run writes (.gitignore's exceptions).
+        "public/media/broker/**",
+        "public/media/videos/**",
+    ]) + [
         ":reference_binaries",
         "//:bun_install_inputs",
         "//:deploy_kubernetes",

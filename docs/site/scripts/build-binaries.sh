@@ -26,7 +26,8 @@ names=(legion envoy-dispatch envoy-broker agent-secrets agent-secrets-helper bro
 mkdir -p "$bin"
 if [[ -n "${DOCS_SITE_BINARIES:-}" ]]; then
   for name in "${names[@]}"; do
-    cp "$DOCS_SITE_BINARIES/$name" "$bin/$name"
+    # install, not cp: Bazel's outputs are read-only, and so is the copy an earlier run left.
+    install -m 0755 "$DOCS_SITE_BINARIES/$name" "$bin/$name"
   done
   echo "copied ${names[*]} from $DOCS_SITE_BINARIES into $bin"
   exit 0
