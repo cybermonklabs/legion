@@ -530,6 +530,9 @@ func (g *resultsReadsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if page := r.URL.Query().Get("page"); body != nil && page != "" && page != "1" {
 			body = []byte(`{"total_count":0,"check_runs":[]}`)
 		}
+	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "commits":
+		// A pull request's commits carry no trailer here, so its attribution rests on its title.
+		body = []byte("[]")
 	case len(rest) == 2 && rest[0] == "pulls":
 		if number, err := strconv.Atoi(rest[1]); err == nil {
 			body = answers.pull[number]
@@ -1489,13 +1492,18 @@ func (rig *resultsReadsRig) onePass(t *testing.T, states []resultsReadsState, se
 	}
 
 	// Each request of the window is the read of an owed row, the installation of an owed row's
-	// repository or the token mint those reads need, a head refresh, or none of these.
-	keys, repos := map[string]string{}, map[string]bool{}
+	// repository or the token mint those reads need, the commits of a pull request an owed read
+	// attributes (a commit's pull requests, or a merged pull request), a head refresh, or none of
+	// these.
+	keys, repos, pullsRepos := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for _, row := range owed {
 		keys[row.route()] = row.key()
 		repos[row.repo] = true
+		if row.kind == string(delivery.OwedCommitPulls) || row.kind == string(delivery.OwedMergedPullRequest) {
+			pullsRepos[row.repo] = true
+		}
 	}
-	reads, setup := map[string]int{}, map[string]int{}
+	reads, setup, attribution := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, request := range sent {
 		route := request.route()
 		if key, owes := keys[route]; owes {
@@ -1503,6 +1511,10 @@ func (rig *resultsReadsRig) onePass(t *testing.T, states []resultsReadsState, se
 			continue
 		}
 		switch {
+		case request.method == http.MethodGet && resultsReadsPullCommits(request.path, pullsRepos):
+			// An owed read attributes each pull request it reads, and reads its commits where their
+			// trailers can still decide (delivery's attributeHead).
+			attribution[route]++
 		case request.method == http.MethodPost && request.path == resultsReadsTokenMint:
 			setup[route]++
 		case request.method == http.MethodGet && resultsReadsInstallationOf(request.path, repos):
@@ -1524,6 +1536,23 @@ func (rig *resultsReadsRig) onePass(t *testing.T, states []resultsReadsState, se
 			t.Errorf("the pass sent GitHub %s %d times; the App's client keeps an installation and its token once read", route, count)
 		}
 	}
+	for route, count := range attribution {
+		if count > 1 {
+			t.Errorf("the pass sent GitHub %s %d times, want the one page of commits the pull request holds", route, count)
+		}
+	}
+}
+
+// resultsReadsPullCommits is whether path is GET /repos/{owner}/{repo}/pulls/{number}/commits of
+// one of repos: the commit page an attribution of that pull request reads.
+func resultsReadsPullCommits(path string, repos map[string]bool) bool {
+	path, _, _ = strings.Cut(path, "?")
+	parts := strings.Split(strings.TrimPrefix(path, "/repos/"), "/")
+	if len(parts) != 5 || parts[2] != "pulls" || parts[4] != "commits" {
+		return false
+	}
+	_, err := strconv.Atoi(parts[3])
+	return err == nil && repos[parts[0]+"/"+parts[1]]
 }
 
 // resultsReadsInstallationOf is whether path is GET /repos/{owner}/{repo}/installation of one of
