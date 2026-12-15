@@ -104,10 +104,8 @@ abbrev startCases (route : Route) : Prop := startChecks route = true
 
 def ownerFirstWorkPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (id : ID) : WorkflowRouting :=
   let st := give l st (ownerCheckEvent at_ id)
-  if id.kind = ObligationStep ∨ id.kind = ObligationNotice ∨ id.kind = "start" then
-    let subject := if id.kind = ObligationNotice then
-      (id.subject.dropPrefix ("workflow:" : String)).toString else id.subject
-    let (issue, found) := cut subject
+  if id.kind = ObligationStep ∨ id.kind = "start" then
+    let (issue, found) := cut id.subject
     if found then core l st issue (NewWorkPoint at_ id.kind id.subject id.episode) else st
   else st
 

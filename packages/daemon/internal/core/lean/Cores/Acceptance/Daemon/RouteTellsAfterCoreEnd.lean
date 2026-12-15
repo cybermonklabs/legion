@@ -92,8 +92,7 @@ theorem tellAnyway_eq : tellAnyway = Daemon.Faults.RouteTellAnyway.tellAnyway :=
 
 theorem tellAnyway_rejected :
     ¬ (WorkflowCreated tellAnyway ∧ WorkflowKept tellAnyway ∧ WorkflowOwnerTold tellAnyway ∧
-      WorkflowOutageHolds tellAnyway ∧ WorkflowNoticeKept tellAnyway ∧
-      WorkflowNoticeCarried tellAnyway) := by
+      WorkflowOutageHolds tellAnyway ∧ WorkflowNoNotice tellAnyway) := by
   rintro ⟨-, -, h, -⟩
   rw [tellAnyway_eq] at h
   exact Daemon.Faults.RouteTellAnyway.tell_anyway_breaks_workflow_owner_told_at_check h

@@ -27,7 +27,9 @@ Each claim that the strengthened statements no longer accept is restated as its 
 `routed_effects_not_free`, `ownerOnly_rejected` (by `WorkflowCreated`'s point requests),
 `laterRoute_rejected` (by `WorkflowCreated`) and `laterRoute_breaks_deadline` (by
 `WorkflowDeadlineMet`, `Cores.Daemon.WorkflowRun`). Each route is the registered planted fault of
-`Faults/RouteOwnerOnly.lean` and `Faults/RouteLater.lean` (`ownerOnly_eq`, `laterRoute_eq`).
+`Faults/RouteOwnerOnly.lean` and `Faults/RouteLater.lean` (`ownerOnly_eq`, `laterRoute_eq`). Since
+the decision of 2026-12-15 the route opens no notice obligation, and `WorkflowNoNotice` stands where
+`WorkflowNoticeKept` and `WorkflowNoticeCarried` stood in each conjunction below.
 -/
 
 namespace AcceptDaemon.RouteEffects
@@ -68,7 +70,7 @@ theorem ownerOnly_eq : ownerOnly = Daemon.Faults.RouteOwnerOnly.ownerOnly := rfl
 
 theorem ownerOnly_rejected :
     ¬ (WorkflowCreated ownerOnly ∧ WorkflowKept ownerOnly ∧ WorkflowOwnerTold ownerOnly ∧
-      WorkflowOutageHolds ownerOnly ∧ WorkflowNoticeKept ownerOnly ∧ WorkflowNoticeCarried ownerOnly) := by
+      WorkflowOutageHolds ownerOnly ∧ WorkflowNoNotice ownerOnly) := by
   rintro ⟨h, -⟩
   rw [ownerOnly_eq] at h
   exact Daemon.Faults.RouteOwnerOnly.owner_only_breaks_workflow_obligation_created h
@@ -78,7 +80,7 @@ no `refuse_open` no longer satisfies the routed statements. -/
 theorem routed_effects_not_free :
     ¬ ∀ R : RouteFn, SameButEffects R →
       WorkflowCreated R ∧ WorkflowKept R ∧ WorkflowOwnerTold R ∧ WorkflowOutageHolds R ∧
-        WorkflowNoticeKept R ∧ WorkflowNoticeCarried R :=
+        WorkflowNoNotice R :=
   fun h => ownerOnly_rejected (h ownerOnly ownerOnly_same)
 
 /-- The controller point event of the delivering obligation (deadline 3890100 minus s/2 + n + 3r). -/
@@ -144,8 +146,7 @@ theorem laterRoute_eq : laterRoute = Daemon.Faults.RouteLater.laterRoute := rfl
 
 theorem laterRoute_rejected :
     ¬ (WorkflowCreated laterRoute ∧ WorkflowKept laterRoute ∧ WorkflowOwnerTold laterRoute ∧
-      WorkflowOutageHolds laterRoute ∧ WorkflowNoticeKept laterRoute ∧
-      WorkflowNoticeCarried laterRoute) := by
+      WorkflowOutageHolds laterRoute ∧ WorkflowNoNotice laterRoute) := by
   rintro ⟨h, -⟩
   rw [laterRoute_eq] at h
   exact Daemon.Faults.RouteLater.later_route_breaks_workflow_obligation_created h
