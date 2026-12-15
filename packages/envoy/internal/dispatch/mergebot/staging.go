@@ -228,13 +228,13 @@ const workflowsPath = ".github/workflows/"
 // A push request's token holds Workflows write too where a member may touch a workflow file
 // (stagingChangesWorkflows): GitHub refuses the push of such a merge without it.
 func (b *Bot) stagingRequest(ctx context.Context, s Staging, push bool, cache *causeCache) (conflicts.StageRequest, bool) {
-	mint := b.Tokens.ContentsWriteToken
+	mint, permission := b.Tokens.ContentsWriteToken, "Contents: write"
 	if push && b.stagingChangesWorkflows(ctx, s, cache) {
-		mint = b.Tokens.WorkflowsWriteToken
+		mint, permission = b.Tokens.WorkflowsWriteToken, "Workflows: write"
 	}
 	token, err := mint(ctx, s.Repo)
 	if err != nil {
-		b.logTokenRefusal(s.Repo, "Contents: write", err)
+		b.logTokenRefusal(s.Repo, permission, err)
 		return conflicts.StageRequest{}, false
 	}
 	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Push: push, Members: make([]conflicts.StageMember, 0, len(s.Members))}

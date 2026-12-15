@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -76,6 +78,27 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), "Actions: write"); got != 1 {
 		t.Fatalf("actions permission logs = %d: %s", got, logs.String())
+	}
+}
+
+// workflowsRefusedTokens refuses only the Workflows write mint, as an installation without that
+// grant does.
+type workflowsRefusedTokens struct{ stagingRequestTestTokens }
+
+func (workflowsRefusedTokens) WorkflowsWriteToken(context.Context, string) (string, error) {
+	return "", fmt.Errorf("mint: %w", githubapp.ErrNoWorkflowsWrite)
+}
+
+// A push of a workflow change refused for want of Workflows write logs that permission, not
+// Contents write, which the App holds.
+func TestMergeBotStagingAWorkflowsRefusalNamesWorkflowsWrite(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	reads := &stagingChangeReads{changes: map[int]MemberChange{1: {Number: 1, Files: []string{".github/workflows/ci.yaml"}}}}
+	b := Bot{Tokens: workflowsRefusedTokens{}, StagingGitHub: reads, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	_, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: []Member{{Number: 1, Head: "one"}}}, true, &causeCache{})
+	if ok || !strings.Contains(logs.String(), "staging needs Workflows: write") || strings.Contains(logs.String(), "Contents: write") {
+		t.Fatalf("a refused Workflows write push: accepted=%t, logs: %s", ok, logs.String())
 	}
 }
 
