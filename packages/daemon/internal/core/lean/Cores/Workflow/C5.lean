@@ -171,6 +171,14 @@ structure Ok (s : State) (e : Event) (A : List Applied) (st : Stepping) : Prop w
   lines : C5Frames.LinesFrom s st.s.tasks
   pull : st.s.pullRequest = EventPull s e
   waiters : ∀ w ∈ st.s.agentWaiters, w.episode = 0 ∨ StartOpen s st.effects w
+  generation : st.s.generation = s.generation
+
+/-- The generation of a stepping built from `st` that kept the state's generation. -/
+macro "ok_gen" : tactic => `(tactic| first
+  | rfl
+  | (refine Eq.trans ?_ (Ok.generation (by assumption)); rfl)
+  | (refine Eq.trans ?_ (Ok.generation (by assumption));
+     simp only [emit_eq, owe_eq, mootOwed_eq, closeOwed_eq]))
 
 /-! ## Effect lists -/
 
@@ -399,7 +407,7 @@ theorem good_append {s : State} {e : Event} {effs l : List Effect} (h1 : Good s 
 theorem ok_emit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : Effect} (h : Ok s e A st)
     (hq : Quiet f) : Ok s e A (emit st f).2 := by
   have hq' : Quiet { f with id := st.s.lastEffect + 1 } := hq
-  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _⟩
+  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _, h.generation⟩
   · refine good_append h.good (paired_cons_plain hq'.1 (expects_quiet hq') trivial) ?_ ?_
     · intro g hg hk
       simp only [List.mem_singleton] at hg
@@ -415,7 +423,7 @@ theorem ok_emit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : 
 theorem ok_resend {s : State} {e : Event} {A : List Applied} {st : Stepping} {o : Owe}
     (h : Ok s e A st) (hr : o.resent = true) :
     Ok s e A (emit st { (default : Effect) with kind := EffectOweEntry, owe := o }).2 := by
-  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _⟩
+  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _, h.generation⟩
   · refine good_append h.good (paired_cons_plain (by change EffectOweEntry ≠ EffectOpen; decide)
       (by simp [expects, hr, EffectOweEntry, EffectStop, EffectAwaitAgent]) trivial) ?_ ?_
     · intro f hf hk
@@ -436,7 +444,7 @@ theorem ok_owe {s : State} {e : Event} {A : List Applied} {st : Stepping} {k : E
   have hne : k ≠ EffectOpen := by rcases hk with rfl | rfl <;> decide
   have hc : k ≠ EffectClose := by rcases hk with rfl | rfl <;> decide
   have hmo : k ≠ EffectMoot := by rcases hk with rfl | rfl <;> decide
-  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _⟩
+  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _, h.generation⟩
   · refine good_append h.good (paired_pair hne (o := ?_) ?_ rfl ?_ trivial) ?_ ?_
     · exact { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
               episode := st.s.lastEffect + 1, owner := s.owner, workLimit := Core.DeliverBound, «until» := 0 }
@@ -475,7 +483,7 @@ theorem ok_ite {s : State} {e : Event} {A : List Applied} {a b : Stepping} {c : 
   · exact ha
   · exact hb
 
-theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree : String} {generation : Int64}
+theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree : String}
     {lingers mergerOwed : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
@@ -485,11 +493,11 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
-    Ok s e A ⟨⟨x.s.issue, tree, generation, x.s.owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, lingers, mergerOwed, receipts, attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries,
       x.s.agentWaiters, runningAgentsKnown, runningAgents⟩, x.effects, at'⟩ :=
-  ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters⟩
+  ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation⟩
 
 theorem ok_bind {s : State} {e : Event} {A : List Applied} {m : Id Stepping} {k : Stepping → Id Stepping}
     (hm : Ok s e A m) (hk : ∀ y, Ok s e A y → Ok s e A (k y)) : Ok s e A (m >>= k) := hk _ hm
@@ -669,17 +677,19 @@ structure Keeps (a b : Stepping) : Prop where
   tasks : b.s.tasks = a.s.tasks
   pull : b.s.pullRequest = a.s.pullRequest
   effects : b.effects = a.effects
+  generation : b.s.generation = a.s.generation
   waiters : WaitersFrom a.s.agentWaiters [] b.s.agentWaiters
 
-theorem Keeps.refl (a : Stepping) : Keeps a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _⟩
+theorem Keeps.refl (a : Stepping) : Keeps a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _⟩
 
 theorem Keeps.trans {a b c : Stepping} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c :=
   ⟨h2.issue.trans h1.issue, h2.owner.trans h1.owner, h2.applied.trans h1.applied, h2.owed.trans h1.owed,
-   h2.tasks.trans h1.tasks, h2.pull.trans h1.pull, h2.effects.trans h1.effects, h1.waiters.trans h2.waiters⟩
+   h2.tasks.trans h1.tasks, h2.pull.trans h1.pull, h2.effects.trans h1.effects, h2.generation.trans h1.generation,
+   h1.waiters.trans h2.waiters⟩
 
 theorem Ok.keeps {a b : Stepping} (h : Ok s e A a) (hk : Keeps a b) : Ok s e A b := by
   refine ⟨hk.issue.trans h.issue, hk.owner.trans h.owner, hk.applied.trans h.applied, ?_, ?_, ?_,
-    hk.pull.trans h.pull, fun w hw => ?_⟩
+    hk.pull.trans h.pull, fun w hw => ?_, hk.generation.trans h.generation⟩
   · rw [hk.effects]; exact h.good
   · intro o ho
     rw [hk.effects]
@@ -698,7 +708,7 @@ theorem waiters_removeAgentWait (st : Stepping) (i : Nat) {tail : List Effect} :
 theorem keeps_forgetRunningAgent (st : Stepping) (task : String) : Keeps st (forgetRunningAgent st task) := by
   unfold forgetRunningAgent
   repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _⟩
+  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _⟩
 
 theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
     (forgetRunningAgent st task).s.tasks = st.s.tasks := (keeps_forgetRunningAgent st task).tasks
@@ -707,7 +717,7 @@ theorem keeps_rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) 
     Keeps st (rememberRunningAgent st t step claim) := by
   unfold rememberRunningAgent
   repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _⟩
+  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _⟩
 
 theorem keeps_rememberHeldRetroAgent (st : Stepping) (task : String) :
     Keeps st (rememberHeldRetroAgent st task) := by
@@ -716,7 +726,7 @@ theorem keeps_rememberHeldRetroAgent (st : Stepping) (task : String) :
   all_goals first | exact Keeps.refl _ | exact keeps_rememberRunningAgent _ _ _ _
 
 theorem keeps_removeAgentWait (st : Stepping) (i : Nat) : Keeps st (removeAgentWait st i) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, waiters_removeAgentWait st i⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, waiters_removeAgentWait st i⟩
 
 theorem keeps_setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) :
     Keeps st (setAgentWaitFailure st episode failed) := by
@@ -730,7 +740,7 @@ theorem keeps_setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (fai
     split
     · intro r hr
       cases hr
-      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun x hx => Or.inl ?_⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun x hx => Or.inl ?_⟩
       rcases List.mem_or_eq_of_mem_set hx with hx | rfl
       · exact ⟨x, hx, SameStart.refl x⟩
       · exact ⟨w, hwm, rfl, rfl, rfl, rfl⟩
@@ -761,6 +771,7 @@ structure StartMoots (a b : Stepping) : Prop where
   owed : b.s.owed = a.s.owed
   tasks : b.s.tasks = a.s.tasks
   pull : b.s.pullRequest = a.s.pullRequest
+  generation : b.s.generation = a.s.generation
   waiters : WaitersFrom a.s.agentWaiters [] b.s.agentWaiters
   effects : ∃ l, b.effects = a.effects ++ l ∧ ∀ f ∈ l, f.kind = EffectMoot ∧ StartMootOK f
 
@@ -768,7 +779,8 @@ theorem StartMoots.trans {a b c : Stepping} (h1 : StartMoots a b) (h2 : StartMoo
   obtain ⟨l1, hl1, hm1⟩ := h1.effects
   obtain ⟨l2, hl2, hm2⟩ := h2.effects
   refine ⟨h2.issue.trans h1.issue, h2.owner.trans h1.owner, h2.applied.trans h1.applied, h2.owed.trans h1.owed,
-    h2.tasks.trans h1.tasks, h2.pull.trans h1.pull, h1.waiters.trans h2.waiters, l1 ++ l2,
+    h2.tasks.trans h1.tasks, h2.pull.trans h1.pull, h2.generation.trans h1.generation, h1.waiters.trans h2.waiters,
+    l1 ++ l2,
     by rw [hl2, hl1, List.append_assoc], ?_⟩
   intro f hf
   rcases List.mem_append.mp hf with hf | hf
@@ -776,7 +788,8 @@ theorem StartMoots.trans {a b c : Stepping} (h1 : StartMoots a b) (h2 : StartMoo
   · exact hm2 f hf
 
 theorem StartMoots.of_keeps {a b : Stepping} (h : Keeps a b) : StartMoots a b :=
-  ⟨h.issue, h.owner, h.applied, h.owed, h.tasks, h.pull, h.waiters, [], by rw [h.effects, List.append_nil],
+  ⟨h.issue, h.owner, h.applied, h.owed, h.tasks, h.pull, h.generation, h.waiters, [],
+    by rw [h.effects, List.append_nil],
     by simp⟩
 
 theorem paired_moots {s : State} : ∀ {l : List Effect}, (∀ f ∈ l, f.kind = EffectMoot) → Paired s l
@@ -789,7 +802,7 @@ theorem paired_moots {s : State} : ∀ {l : List Effect}, (∀ f ∈ l, f.kind =
 theorem Ok.startMoots {a b : Stepping} (h : Ok s e A a) (hm : StartMoots a b) : Ok s e A b := by
   obtain ⟨l, hl, hk⟩ := hm.effects
   refine ⟨hm.issue.trans h.issue, hm.owner.trans h.owner, hm.applied.trans h.applied, ?_, ?_, ?_,
-    hm.pull.trans h.pull, fun w hw => ?_⟩
+    hm.pull.trans h.pull, fun w hw => ?_, hm.generation.trans h.generation⟩
   · rw [hl]
     refine good_append h.good (paired_moots fun f hf => (hk f hf).1) ?_ ?_
     · intro f hf hc
@@ -806,7 +819,7 @@ theorem Ok.startMoots {a b : Stepping} (h : Ok s e A a) (hm : StartMoots a b) : 
 
 theorem startMoots_mootAgentWait (st : Stepping) (i : Nat) {by_ : Core.Withdrawal} (hw : StartWithdrawalWord by_) :
     StartMoots st (mootAgentWait st i by_) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, waiters_removeAgentWait _ i, _, rfl, by
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, waiters_removeAgentWait _ i, _, rfl, by
     intro f hf
     simp only [List.mem_singleton] at hf
     subst hf
@@ -1119,8 +1132,9 @@ theorem ok_of_block' {st st' : Stepping} {m : Owed → Bool} {by_ : Core.Withdra
     (hc : ∀ f ∈ tail, f.kind ≠ EffectClose) (hmt : ∀ f ∈ tail, f.kind = EffectMoot → StartMootOK f)
     (hw : ∀ o ∈ st.s.owed, m o = true → Answered s e by_ tail o)
     (hlines : C5Frames.LinesFrom s st'.s.tasks) (hpull : st'.s.pullRequest = EventPull s e)
-    (hwait : WaitersFrom st.s.agentWaiters tail st'.s.agentWaiters) : Ok s e A st' := by
-  refine ⟨hi, ho, ha, ?_, ?_, hlines, hpull, fun w hw' => ?_⟩
+    (hwait : WaitersFrom st.s.agentWaiters tail st'.s.agentWaiters)
+    (hgen : st'.s.generation = s.generation := by ok_gen) : Ok s e A st' := by
+  refine ⟨hi, ho, ha, ?_, ?_, hlines, hpull, fun w hw' => ?_, hgen⟩
   · rw [heff]
     refine good_append h.good (paired_of_moots hp) ?_ ?_
     · intro f hf hk
@@ -1162,9 +1176,10 @@ theorem ok_of_block {st st' : Stepping} {m : Owed → Bool} {by_ : Core.Withdraw
     (hk : ∀ f ∈ tail, f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot)
     (hw : ∀ o ∈ st.s.owed, m o = true → Answered s e by_ tail o)
     (hlines : C5Frames.LinesFrom s st'.s.tasks) (hpull : st'.s.pullRequest = EventPull s e)
-    (hwait : WaitersFrom st.s.agentWaiters tail st'.s.agentWaiters) : Ok s e A st' :=
+    (hwait : WaitersFrom st.s.agentWaiters tail st'.s.agentWaiters)
+    (hgen : st'.s.generation = s.generation := by ok_gen) : Ok s e A st' :=
   ok_of_block' h hi ho ha heff howed hp (fun f hf => (hk f hf).1) (fun f hf hm => absurd hm (hk f hf).2) hw
-    hlines hpull hwait
+    hlines hpull hwait hgen
 
 theorem mem_put {α : Type} [Inhabited α] {l : List α} {v x : α} {cmp : α → α → Ordering}
     (h : x ∈ put l v cmp) : x ∈ l ∨ x = v := by
@@ -1203,7 +1218,7 @@ theorem ok_moot_waitAgent {st : Stepping} {m : Owed → Bool} {t : Task} {step :
     «open» := { kind := "start", subject := startSubject s.issue t.id t.«at» step.role,
                 episode := mid.s.lastEffect + 1, owner := s.owner, workLimit := Core.StartBound, «until» := 0 } }
   refine ok_of_block' (st := st) (m := m) (by_ := Core.EntrySuperseded) (tail := l ++ [held, opened]) h
-    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · simpa only [emit_eq] using hmidi
   · simpa only [emit_eq] using hmido
   · simp only [emit_eq, hsm.applied, mootOwed_eq]; exact h.applied
@@ -1248,6 +1263,9 @@ theorem ok_moot_waitAgent {st : Stepping} {m : Owed → Bool} {t : Task} {step :
       · cases hg
     · subst hx
       exact Or.inr ⟨held, List.mem_append_right _ List.mem_cons_self, rfl, rfl, rfl, rfl, rfl⟩
+  · simp only [emit_eq]
+    rw [hsm.generation, mootOwed_eq]
+    exact h.generation
 
 theorem ok_moot_owe {st : Stepping} {m : Owed → Bool} {ow : Owe} (h : Ok s e A st)
     (hm : ∀ o, m o = true → o.task = ow.task ∧ o.place = ow.place ∧ o.role = ow.role) (hr : ow.resent = false) :
@@ -1293,7 +1311,7 @@ theorem ok_moot_owe_frame {st mid : Stepping} {m : Owed → Bool} {ow : Owe}
     (hl : mid.s.lastEffect = (mootOwed st m Core.EntrySuperseded).s.lastEffect)
     (he : mid.effects = (mootOwed st m Core.EntrySuperseded).effects)
     (hln : mid.s.tasks = st.s.tasks) (hpull : mid.s.pullRequest = st.s.pullRequest)
-    (hwt : mid.s.agentWaiters = st.s.agentWaiters) :
+    (hwt : mid.s.agentWaiters = st.s.agentWaiters) (hg : mid.s.generation = st.s.generation) :
     Ok s e A (owe mid EffectOweTask ow) := by
   have base := ok_moot_owe h hm hr
   have heff : (owe mid EffectOweTask ow).effects =
@@ -1302,7 +1320,7 @@ theorem ok_moot_owe_frame {st mid : Stepping} {m : Owed → Bool} {ow : Owe}
   have owed : (owe mid EffectOweTask ow).s.owed =
       (owe (mootOwed st m Core.EntrySuperseded) EffectOweTask ow).s.owed := by
     simp only [owe_eq, hd, hl]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simpa only [owe_eq, hi, mootOwed_eq] using h.issue
   · simpa only [owe_eq, ho, mootOwed_eq] using h.owner
   · simpa only [owe_eq, ha, mootOwed_eq] using h.applied
@@ -1318,6 +1336,7 @@ theorem ok_moot_owe_frame {st mid : Stepping} {m : Owed → Bool} {ow : Owe}
       simpa only [owe_eq, hwt, mootOwed_eq] using hw
     rw [heff]
     exact base.waiters w hw'
+  · simpa only [owe_eq, hg] using h.generation
 
 theorem ok_moot_mergeBase {st : Stepping} {t : Task} {m : Owed → Bool}
     (h : Ok s e A st) (ht : C5Frames.Linked s t)
@@ -1364,6 +1383,7 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
     else [{ merge with id := pre.s.lastEffect + 1 }]
   refine ok_of_block (m := m) (by_ := Core.EntrySuperseded) (tail := tail) h ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     (WaitersFrom.of_eq (by by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn]))
+    (by by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.generation])
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.issue]
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.owner]
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.applied]
@@ -1554,7 +1574,7 @@ theorem HeldIn.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {w :
 theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Ok s e A x) :
     Ok s e A { x with effects := oweFailedFrom x.effects «from» id why } := by
   have hm := (oweFailedFrom_strip x.effects «from» id why).symm
-  refine ⟨h.issue, h.owner, h.applied, ⟨?_, ?_, ?_⟩, ?_, h.lines, h.pull, fun w hw => ?_⟩
+  refine ⟨h.issue, h.owner, h.applied, ⟨?_, ?_, ?_⟩, ?_, h.lines, h.pull, fun w hw => ?_, h.generation⟩
   · exact (paired_strip s _).mp (hm ▸ (paired_strip s _).mpr h.good.1)
   · intro f hf hk
     obtain ⟨g, hg, he⟩ := mem_strip hm.symm hf
@@ -1619,7 +1639,8 @@ elab "ok_step2" : tactic => withMainContext do
               simp only [Bool.and_eq_true, beq_iff_eq] at hmo
               exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl
             rfl rfl rfl rfl rfl rfl
-            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]))))
+            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq])
+            (by simp only [mootOwed_eq]))))
           return
   if x.isAppOfArity ``Workflow.owe 3 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
     evalTactic (← `(tactic| (refine ok_moot_owe ?_ (fun o hmo => by
@@ -1817,16 +1838,16 @@ theorem report_cases (s : State) (r : Report) :
 
 theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied { s, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-    by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s []⟩
+    by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl⟩
 
 theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest) (ho : e.pullRequest.own = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-    by simp [EventPull, he, ho], waiters_init s []⟩
+    by simp [EventPull, he, ho], waiters_init s [], rfl⟩
 
 theorem ok_spend {st : Stepping} {r : Report} (h : Ok s e A st) :
     Ok s e (putApplied st.s.applied { key := r.key, report := r.body }) (spend st r) :=
-  ⟨h.issue, h.owner, rfl, h.good, h.owed, h.lines, h.pull, h.waiters⟩
+  ⟨h.issue, h.owner, rfl, h.good, h.owed, h.lines, h.pull, h.waiters, h.generation⟩
 
 theorem good_refuse {st : Stepping} {status : Int64} {code w : String} (h : Ok s e A st) :
     Good s e (refuse st status code w).2 := (ok_emit' h rfl).good
@@ -1854,7 +1875,7 @@ theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (takenWith s t e.report row) := by
   unfold takenWith
   rw [closeOwed_eq]
-  refine ⟨rfl, rfl, rfl, ⟨?_, ?_, ?_⟩, ?_, C5Frames.lines_refl s, ?_, waiters_init s _⟩
+  refine ⟨rfl, rfl, rfl, ⟨?_, ?_, ?_⟩, ?_, C5Frames.lines_refl s, ?_, waiters_init s _, rfl⟩
   · simp only [List.nil_append]
     exact paired_closes
   · intro f hf _
@@ -1937,7 +1958,7 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
 theorem ok_initAt (t : Core.Time) (he : e.kind ≠ EventPullRequest) :
     Ok s e s.applied { s, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s, by simp [EventPull, he],
-    waiters_init s []⟩
+    waiters_init s [], rfl⟩
 
 theorem startWord_withdrawn {by_ : Core.Withdrawal}
     (h : ¬ (by_ != Core.RunEnd && by_ != Core.Backlog && by_ != Core.ProjectPause) = true) :
@@ -1974,7 +1995,7 @@ theorem ok_startClose {st : Stepping} {f : Effect} (h : Ok s e A st) (hk : f.kin
     (hc : StartCloseOK s e f) : Ok s e A (emit st f).2 := by
   have hk' : ({ f with id := st.s.lastEffect + 1 } : Effect).kind = EffectClose := hk
   refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_plain ?_ ?_ trivial) ?_ ?_, ?_, h.lines,
-    h.pull, h.waitersAppend _⟩
+    h.pull, h.waitersAppend _, h.generation⟩
   · rw [hk']; decide
   · exact expects_none (by rw [hk']; decide) (by rw [hk']; decide) (by rw [hk']; decide)
   · intro g hg _
