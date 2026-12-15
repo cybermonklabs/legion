@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -199,6 +200,9 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 			return legionIssueResponse{}, err
 		}
 		answer.State = legionIssueStateOf(key, current)
+		if err := holdLegionIssueToSight(ctx, tx, answer.State); err != nil {
+			return legionIssueResponse{}, err
+		}
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
 		return legionIssueResponse{}, err
@@ -227,6 +231,32 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 		state.WaitingLine = &legionIssueWaitingLine{Place: place, Length: length}
 	}
 	return state
+}
+
+// holdLegionIssueToSight holds state, read from the daemon's admission block and wait, to what
+// ctx's viewer sees: a blocker key of an issue of a project the viewer does not see, or of no
+// issue, is dropped from blocked_by and needs (seenIssueKeys), and a wait on an ask the viewer does
+// not see is none, since a daemon runs issues of more than one project and names them alike. A
+// viewer that sees every row, and a nil state, are left as they are.
+func holdLegionIssueToSight(ctx context.Context, q store.Queryer, state *legionIssueState) error {
+	if state == nil || !viewerHidesRows(ctx) {
+		return nil
+	}
+	seen, err := seenIssueKeys(ctx, q, state.BlockedBy)
+	if err != nil {
+		return err
+	}
+	state.BlockedBy, state.Needs = seen, seen
+	if state.WaitingOn != nil && state.WaitingOn.Ask != "" {
+		sees, err := askSeen(ctx, q, state.WaitingOn.Ask)
+		if err != nil {
+			return err
+		}
+		if !sees {
+			state.WaitingOn = nil
+		}
+	}
+	return nil
 }
 
 // legionIssueWaitOf is the answer's wait of key from the daemon's stored waitingOn, nil where the

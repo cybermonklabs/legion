@@ -126,6 +126,83 @@ func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 	return projectSeen(ctx)(node.Project)
 }
 
+// seenIssueKeys is keys, in their order, without each key ctx's viewer may not read: an issue the
+// database holds in a project the viewer does not see (access.IssueProjectClause), or, where no
+// issue holds the key, a project the database holds and the viewer does not see that the key's
+// prefix names (access.ProjectClause). Any other key no issue holds is kept. This is the rule E2b's
+// board holds the same daemon's blocker keys to (issueKeyHiddenSQL there). keys as they stand for a
+// viewer that sees every row.
+func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
+		return keys, nil
+	}
+	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
+		where case when exists (select 1 from issues held_issue where held_issue.key = k.key)
+			then `+access.IssueProjectClause("k.key", "$2")+`
+			else not exists (select 1 from projects named
+				where named.key = substring(k.key from '^(.*)-[^-]*$') and not `+access.ProjectClause("named.key", "$2")+`) end
+		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	if seen == nil {
+		seen = []string{}
+	}
+	return seen, nil
+}
+
+// askSeen reports whether ctx's viewer sees the ask id names, by its issue or its document
+// (access.ItemOwnerClause); false for an id no ask has, and true for a viewer that sees every row.
+func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return true, nil
+	}
+	var sees bool
+	err := q.QueryRow(ctx, `select `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")+` from asks a where a.id::text = $1`,
+		id, access.VisibilityArgument(viewer)).Scan(&sees)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
+	}
+	return sees, nil
+}
+
+// seenDescendants is descendants, the issues below root as refs.IssueDescendants read them, in
+// their order, without each issue of a project ctx's viewer does not see and each issue below one,
+// since such an issue is not reached through a hidden one (access.IssueProjectClause on every step
+// of the walk, which refs.IssueDepthCap bounds as IssueDescendants is bounded); descendants as they
+// stand for a viewer that sees every row.
+func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) || len(descendants) == 0 {
+		return descendants, nil
+	}
+	rows, err := q.Query(ctx, `
+		with recursive seen as (
+			select c.key, 1 as depth from issues c where c.parent_key = $1 and `+access.IssueProjectClause("c.key", "$3")+`
+			union
+			select c.key, s.depth + 1 from issues c join seen s on c.parent_key = s.key
+			where s.depth < $4 and `+access.IssueProjectClause("c.key", "$3")+`
+		)
+		select key from seen where key = any($2)`, root, descendants, access.VisibilityArgument(viewer), refs.IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
+	}
+	reached, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
+	}
+	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !slices.Contains(reached, key) }), nil
+}
+
 // farEndUnseen reports whether a block a write's body names, of kind at address
 // (`<ref_key>#<block id>`), stands on a document that ctx's viewer does not see or that nobody
 // holds, read by access.DocumentClause before any read that answers for the document itself, as an
