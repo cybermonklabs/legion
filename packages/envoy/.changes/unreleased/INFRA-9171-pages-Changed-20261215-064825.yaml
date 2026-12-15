@@ -11,9 +11,10 @@ body: |-
   no text to copy. **Discard** is the only way an edit goes, and signing in or out removes none.
   A document's page shows the same line beside its connection, and where its document is gone it
   shows the edits in its place.
-  A page saves its edits under a key a page of `legion-envoy-v36.7.0` never reads, in the same
-  browser store, and reads both: such a page's 404 or restore deletes none of them. An edit that no
-  longer fits, saved by such a page, moves to the new key as the page marks it. Each saved edit
+  A page saves its edits under a key a page of `legion-envoy-v36.7.0` or `legion-envoy-v37.0.0`
+  never reads, in the same browser store, and reads both: such a page's 404 or restore deletes none
+  of them. An edit that no longer fits, saved by such a page, moves to the new key as the page marks
+  it. Each saved edit
   records the signed-in login and shows only to that login, also when that login may not read its
   document; an edit an earlier build saved names none and shows to whoever signs in, once that
   person may read the document or the document is gone.

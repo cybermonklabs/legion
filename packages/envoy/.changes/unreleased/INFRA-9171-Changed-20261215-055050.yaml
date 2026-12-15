@@ -1,10 +1,11 @@
 kind: Changed
 body: |-
   Dispatch withholds the marked delete and the restore of a document, so a page or a server of
-  `legion-envoy-v36.7.0` keeps working through a rollout and after a rollback, and no typing a
+  `legion-envoy-v37.0.0` keeps working through a rollout and after a rollback, and no typing a
   browser saved is lost. `DELETE /api/v1/artifacts/{id}` and `DELETE /api/v2/artifacts/{id}` answer
-  as `legion-envoy-v36.7.0` does: only a person (the person scope; any other credential is
-  `403 OAUTH_SCOPE_REQUIRED`) removes a document, and only an untouched document of an open issue,
+  as `legion-envoy-v36.7.0` and `legion-envoy-v37.0.0` do: only a person (the person scope; any
+  other credential is `403 OAUTH_SCOPE_REQUIRED`) removes a document, and only an untouched
+  document of an open issue,
   which goes for good with its derived rows - every embedding row a document can have among them
   (its windows, its whole-text row and its window state, with their meaning-search copies), though
   an untouched document has no block windows - and frees its name; nothing is written to
@@ -14,8 +15,9 @@ body: |-
   `POST /api/v1/artifacts/{id}/restores` and `POST /api/v2/artifacts/{id}/restores` refuse every
   restore `409 RESTORE_NOT_AVAILABLE` and write nothing. `GET /api/v1/artifacts/{id}/text` answers a
   document Dispatch does not hold `404 ARTIFACT_TEXT_NOT_FOUND`, which a page of
-  `legion-envoy-v36.7.0` does not read as an order to delete its saved typing; every other read
-  keeps `404 ARTIFACT_NOT_FOUND`. The `410 ARTIFACT_DELETED` text no longer names
+  `legion-envoy-v36.7.0` or `legion-envoy-v37.0.0` does not read as an order to delete its saved
+  typing; every other read keeps `404 ARTIFACT_NOT_FOUND`. The `410 ARTIFACT_DELETED` text no
+  longer names
   `dispatch artifact-restore`.
 time: 2026-12-15T05:50:50.576338430Z
 custom:
