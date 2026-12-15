@@ -69,6 +69,9 @@ type turnStop struct {
 	readFrom         uint64
 	withdrawn        []string
 	targetRecords    int
+	// unnamed is the withdrawal of each claude-envoy 7.3.0 line made before p answered, which a
+	// not_taken answer leaves Dispatch to hear of through the bridge's reply (expireStop).
+	unnamed []JournalRecord
 
 	held    bool
 	answer  *InboxAnswer
@@ -616,7 +619,11 @@ func (b *bridge) expireStopIfReady() {
 // its answer says the interrupt had no answer (unanswered); one that names none is answered
 // not_taken (answerStop). One that stopped a turn ahead of its step's frame, which waits only on
 // the stop's cancel, settles as at that turn's result (stoppedAnotherTurn), answered at once
-// (settleAtBound). Otherwise it is answered not_taken, withdrawing nothing.
+// (settleAtBound). Otherwise it is answered not_taken, naming nothing: only the result that ends
+// its turn interrupted shows the stop stopped it, not Claude Code's acknowledgement of the
+// interrupt. A withdrawal of it already made reaches Dispatch late through the withdrawal reply,
+// the bridge's for a claude-envoy 7.3.0 line (unnamed) and its own client's for any other, and one
+// still waiting for its record is made once that record is durable, unnamed (expireRecords).
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
@@ -628,7 +635,13 @@ func (b *bridge) expireStop() {
 		return
 	}
 	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
+		var unnamed []JournalRecord
+		if p != nil && !p.held {
+			b.expireRecords(p)
+			unnamed = p.unnamed
+		}
 		b.dropStop("not_taken", nil)
+		b.replyWithdrawals(unnamed)
 		return
 	}
 	b.pendingStop = nil
@@ -1151,15 +1164,18 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	if p := w.p; p.outcome != "" && p.answer == nil && !b.awaitsWithdrawal(p) {
 		b.answerStop(p, p.outcome, p.withdrawn, nil)
 	}
-	if w.expired {
-		// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 keeps none.
-		var unmarked []JournalRecord
-		for _, l := range w.lines {
-			if !l.d.receipts {
-				unmarked = append(unmarked, JournalRecord{Kind: JournalWithdrawn, Message: l.send.message})
-			}
+	// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 keeps none.
+	var unmarked []JournalRecord
+	for _, l := range w.lines {
+		if !l.d.receipts {
+			unmarked = append(unmarked, JournalRecord{Kind: JournalWithdrawn, Message: l.send.message})
 		}
+	}
+	switch p := w.p; {
+	case w.expired:
 		b.replyWithdrawals(unmarked)
+	case p.answer == nil:
+		p.unnamed = append(p.unnamed, unmarked...)
 	}
 	b.startQueued()
 }
