@@ -34,6 +34,11 @@ import (
 // that sweep's transactions on a loaded machine.
 const obligationSweepWait = time.Minute + 30*time.Second
 
+// bootOnlySweepPeriod is the entry sweep's period (overrides.entrySweep) in the boots of the
+// restart's case: far past the test's own run, so no sweep the daemon makes on that tick can write
+// the owner notice the case reads, and only the boot's sweep can.
+const bootOnlySweepPeriod = 24 * time.Hour
+
 // obligationSweepRig is the walk of stepRecordsRig up to the planner's completion, on a clock the
 // test moves, with the implementer's starts held and every outbox row the database writes recorded
 // (recordOutboxWrites), so a notice the outbox has run and deleted is still read.
@@ -48,7 +53,9 @@ type obligationWorkPoint struct {
 	due time.Time
 }
 
-func newObligationSweepRig(t *testing.T) *obligationSweepRig {
+// newObligationSweepRig walks the rig's issue to the planner's completion on a daemon whose entry
+// sweep runs every entrySweep, the production period where entrySweep is 0.
+func newObligationSweepRig(t *testing.T, entrySweep time.Duration) *obligationSweepRig {
 	t.Helper()
 	clock := &hourClock{}
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
@@ -57,6 +64,7 @@ func newObligationSweepRig(t *testing.T) *obligationSweepRig {
 			r.clock = clock
 			r.tune = func(o *overrides) {
 				o.holdOutbox = func(row record.OutboxRow) bool { return implementerStartOf(row, key) }
+				o.entrySweep = entrySweep
 			}
 			r.seed(created.Rank, created.LastSeq, spec)
 			return true
@@ -178,7 +186,7 @@ func (r *obligationSweepRig) bootsApplied() int {
 // still open. The daemon sweeps the points itself, at most a minute apart.
 func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t)
+	r := newObligationSweepRig(t, 0)
 	point := implementerWorkPoint(r.stepRecordsRig)
 	r.passTo(point.due.Add(time.Second))
 
@@ -191,10 +199,11 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 
 // A work point that comes due while the daemon is stopped is delivered by the next daemon's boot,
 // before the boot's fact applies: the boot sweeps right after it restarts the workflow core, so by
-// the time its fact is recorded the owner has been told.
+// the time its fact is recorded the owner has been told. The entry sweep's tick waits a day
+// (bootOnlySweepPeriod), so the notice is the boot's own.
 func TestAWorkPointDueAcrossARestartTellsTheOwnerAtBoot(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t)
+	r := newObligationSweepRig(t, bootOnlySweepPeriod)
 	point := implementerWorkPoint(r.stepRecordsRig)
 	if booted := r.bootsApplied(); booted != 1 {
 		t.Fatalf("boot facts applied before the restart = %d, want the first boot's: the case's own premise", booted)
@@ -217,7 +226,7 @@ func TestAWorkPointDueAcrossARestartTellsTheOwnerAtBoot(t *testing.T) {
 // one a sweep writes, and the work point is the moment it comes due.
 func TestTheCoresSweepTellsTheOwnerAtTheWorkPointAndNotBefore(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t)
+	r := newObligationSweepRig(t, 0)
 	point := implementerWorkPoint(r.stepRecordsRig)
 
 	r.passTo(point.due.Add(-30 * time.Second))
