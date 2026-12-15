@@ -61,9 +61,9 @@ export const STORED_DELIVERY = storedDelivery(
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`, R7 of
-// dispatch://INFRA-3589): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
-// refuse an HTTP caller of a listener whose own user holds one, every Legion wake subject, and the
+// The listener's publish route refuses these topics by name (`publishHandler`): the agent topics,
+// Dispatch's and GitHub's lanes, which no NATS grant can refuse an HTTP caller of a listener whose
+// own user holds one, every Legion wake subject, and the
 // listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
@@ -98,7 +98,9 @@ const TOPIC_GUIDE =
   "acme/site.io is github.acme.site_io), and a topic spelled with the dot receives nothing. " +
   "Default PR subscription: " +
   "github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: " +
-  "opened/synchronize/closed; closed carries merged, merge_commit_sha, merged_by, head_sha), " +
+  "opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; " +
+  "dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled " +
+  "and auto_merge_disabled carry GitHub's reason too), " +
   "pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: " +
   "passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as " +
   "{name, id, conclusion} with conclusion GitHub's own word for that run where one is recorded (for example " +
