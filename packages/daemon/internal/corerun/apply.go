@@ -47,10 +47,13 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its transaction's commit scope (store.Transact)")
 
 // ApplyIn is Apply in tx, the transaction the caller holds open on ctx, for a caller that holds a
-// transaction but not the pool it was opened on, such as a fact's settle (intake.Settler): it takes
-// the project lock and the subject lock Apply takes, in tx, so two applies of one subject serialize
-// as Apply's do, and it applies e under key as Apply does, or answers the result stored for key. ctx
-// must carry tx's commit scope (store.Transact), so the hooks its carriers register wait on that
+// transaction but not the pool it was opened on, such as a fact's handler or its settle
+// (intake.Settler): it takes the project lock and the subject lock Apply takes, in tx, so two
+// applies of one subject serialize as Apply's do, and it applies e under key as Apply does, or
+// answers the result stored for key. It settles as Apply does (Settler), in the caller's fact where
+// ctx holds one. A carrier of subject may apply to subject again in tx: the subject's minted id is
+// recorded before the carriers run, so the inner apply mints after the outer one. ctx must carry
+// tx's commit scope (store.Transact), so the hooks its carriers register wait on that
 // transaction's commit. A failed apply leaves tx to its caller, whose transaction it fails.
 func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e E) (Result[F], error) {
 	if subject == "" || key == "" {
@@ -280,6 +283,9 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 	return h, nil
 }
 
+// apply applies e under key to subject in tx, holding h. The subject's time and minted id are
+// recorded before the effects are carried, so a carrier's apply to the same subject in tx mints
+// after this apply's ids rather than over them.
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
@@ -336,6 +342,10 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `update core_subjects set now = $3, minted = $4 where core = $1 and subject = $2`,
+		name, subject, at, minted); err != nil {
+		return Result[F]{}, fmt.Errorf("record the subject's time and minted id: %w", err)
+	}
 	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
 		return Result[F]{}, err
 	}
@@ -359,10 +369,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 				return Result[F]{}, fmt.Errorf("keep effect %d (%s): %w", view.ID, view.Kind, err)
 			}
 		}
-	}
-	if _, err := tx.Exec(ctx, `update core_subjects set now = $3, minted = $4 where core = $1 and subject = $2`,
-		name, subject, at, minted); err != nil {
-		return Result[F]{}, fmt.Errorf("record the subject's time and minted id: %w", err)
 	}
 	spent := r.core.Spent(e, was, next)
 	if spent {

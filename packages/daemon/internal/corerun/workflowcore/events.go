@@ -75,6 +75,33 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	return nil
 }
 
+// SettleStart has the core end the issue's own runs that are over before a start of task's step at
+// place (place a record.TaskPlace, the step the start begins at), in the fact's transaction
+// (workflow.NewSettleStart): the run of that place among them, whatever its generation and its open
+// retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before the
+// start. place is mapped to the core's place on the task's line of the issue's plan in force (0 for a
+// place that line does not hold), as the loader maps a run's place. An issue the record does not
+// hold ends nothing. key names the start; the event spends no key (Core.Spent).
+func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error {
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return err
+	}
+	l, ok := lineOfRun(linesOf(stored), task)
+	at, name := int64(0), task
+	if ok {
+		at, name = l.place(place), l.task.Task
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStart(0, name, at))); err != nil {
+		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
+	}
+	return nil
+}
+
 // adoptWaits hands the core each step of issue that waits for its agent at the issue's generation
 // on no wait the core opened (record.RunningStep.AgentWaitEffect 0), with the start its row keeps
 // (record.PlanTask.WaitedStart) as its begun start: the core takes it onto its one wait for that

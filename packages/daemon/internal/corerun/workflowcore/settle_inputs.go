@@ -47,21 +47,23 @@ func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 }
 
 // openRunOf is run, an open run of issue, as the core reads it (workflow.OpenRun): its generation,
-// its task and place on the line of its own generation's plan (linesOf; the task of a run with no
-// plan rows on today's line, a place that line does not hold 0, and a task that plan does not hold
-// named as the run names it), its role, claim and entry, and RetroOpen where it is a run of a retro
-// whose generation's retro of no phase is open. The end_step carrier of the settle reads the open
-// runs the same way, so the run it ends is the one the core found over.
+// its task as the run names it, and its place mapped through the line of the plan in force
+// (issue.Generation), whatever the run's own generation, so a run's place and a place starting
+// again compare as the engine compares the record's places (linesOf; the task of a run with no
+// plan rows on today's line, a place that line does not hold 0, a task that plan does not hold named
+// as the run names it and its place 0); its role, claim and entry; and RetroOpen where it is a run
+// of a retro whose own generation's retro of no phase is open. The end_step carrier of the settle
+// reads the open runs the same way, so the run it ends is the one the core found over.
 func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, reads openRunReads) (workflow.OpenRun, error) {
 	generation := run.Ref.Generation()
-	lines, ok := reads.lines[generation]
+	lines, ok := reads.lines[issue.Generation]
 	if !ok {
-		stored, err := c.store.Plan(ctx, tx, issue.Key, generation)
+		stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return workflow.OpenRun{}, err
 		}
 		lines = linesOf(stored)
-		reads.lines[generation] = lines
+		reads.lines[issue.Generation] = lines
 	}
 	read := workflow.OpenRun{Generation: int64(generation), Task: run.Ref.Task().String(), Role: string(run.Role), Claim: string(run.Claim),
 		Entry: run.Entry.Entry}

@@ -24,6 +24,9 @@ type CoreEvents interface {
 	// for an agent the core does not hold yet, its attestations, its own runs that are over, its own
 	// retro held for its children, its own carried join waits, and the agents the fact freed.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// SettleStart has the core end issue's own runs that are over before a start of task's step at
+	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
+	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error
 	// AwaitAgent hands the core the start of task's step at place of issue that the engine's start
 	// found the step's agent busy for (waitForAgent), with begun, the start whole: the core holds
 	// the one wait for that agent, and the engine writes no wait of its own.

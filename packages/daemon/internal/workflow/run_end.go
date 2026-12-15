@@ -185,10 +185,9 @@ func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
 //     settles in this fact: the core releases its own held retro (its settle's releaseHeldRetro).
 //     The parent it releases is written, so the core settles its runs, agents and joins next.
 //   - Each run of a member of a tree whose root among own lingers, or whose linger the fact closed,
-//     ends where the end rule holds it over (settleRuns), where the member is no issue the core
-//     settles in this fact; and each run of an issue among own ends where its tree's root lingers
-//     and it is no merge that can still land there (the linger clause alone), which the core's end
-//     rule does not read (core/workflow's runOver).
+//     ends where the end rule holds it over (settleRuns, the whole rule), where the member is no
+//     issue the core settles in this fact. The runs of an issue among own, the linger clause among
+//     their rule, are the workflow core's (its settle's endOverRuns, with State.MergeCannotLand).
 func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, lingered map[string]bool) error {
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
 	unrested := runs.unrested
@@ -240,10 +239,7 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 			}
 		}
 	}
-	if err := e.settleRuns(ctx, tx, runs, beside, nil, false); err != nil {
-		return err
-	}
-	return e.settleRuns(ctx, tx, runs, own, nil, true)
+	return e.settleRuns(ctx, tx, runs, beside, false)
 }
 
 // treesOf is the tree of each issue of keys the record holds, once each, in the order of keys.
@@ -372,28 +368,27 @@ func (e *Engine) restEnded(ctx context.Context, ancestor string) {
 	}
 }
 
-// settleStart ends, before a start of place on issue, each of the issue's runs that is over, the
-// run of that place among them: so the end of the run the issue leaves, and of the run its place
-// held, comes before the start that follows them.
-func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace) error {
-	runs, err := factRunsOf(ctx)
-	if err != nil {
-		return err
-	}
-	return e.settleRuns(ctx, tx, runs, []string{issue}, &runAt{issue: issue, place: place}, false)
+// settleStart has the workflow core end, before a start of task's step at place on issue, each of
+// the issue's own runs that is over, the run of that place among them (CoreEvents.SettleStart): so
+// the end of the run the issue leaves, or that its place held, comes before the start that follows
+// them. key names the start, from the fact's own key and the place; the event spends no key.
+func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) error {
+	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
+	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place)
 }
 
 // settleRuns ends each open run of keys that is over (runOver), with the end the fact named for it
-// or stopped. starting is the place a start of one issue is about to begin (its generation unread),
-// whose settle reads that issue alone (settleStart); nil is the fact's settle of the runs around
-// the issues the workflow core settles (settleBeside). lingers reads the end rule's linger clause
-// alone, for a run of an issue the core settles, whose other clauses are the core's. It and the
-// core's settle end a run (endOpenRun, through endStep or endOffWalk, which both write the end
+// or stopped, for the issues the workflow core does not settle (settleBeside): the other members of
+// a lingering or closed tree, and an issue the record no longer holds. It never reads the loaded
+// issue's own runs, which the core ends (its endOverRuns, before a start through settleStart).
+// lingers reads the end rule's linger clause alone, for a member of a lingering tree, whose other
+// clauses the core settles for the issues it owns; false reads the whole rule, for a member the core
+// does not own. It ends a run through endOpenRun (endStep or endOffWalk, which both write the end
 // through endRun). Every run it can end has an open row: a start writes it, and the daemon's boot
 // writes it for each run no start of this release counted (OpenUncountedRuns), before any fact
 // applies. It ends each run whose end rule holds, so an issue may have several runs open at once,
 // each ended on its own.
-func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys []string, starting *runAt, lingers bool) error {
+func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys []string, lingers bool) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -432,8 +427,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
-		restarted := starting != nil && starting.issue == run.issue && starting.place == run.place
-		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, restarted, read, lingers)
+		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, read, lingers)
 		if err != nil {
 			return err
 		}
@@ -546,23 +540,22 @@ type issueReader func(key string) (*record.Issue, error)
 
 // runOver is the end rule, the one answer to whether run is over. now is its issue as it stands
 // (nil for none), stored the plan of run's issue at run's generation, which the caller read (nil
-// for none), restarted whether a start of its place is about to begin, and read how its tree's
-// root is read. A run is over when its issue has no record, or the task of its run stands at
-// another place on the walk of its run or in another generation (standingStep, on the task's
-// scope, scopeOrNoPlan, which a task its plan no longer holds has none of, and which a task its
-// plan holds stands in no step of); when a start of its place begins; or when its
-// tree's root lingers, unless it is a merge that can still land in that linger (mergeCanLand, whose
-// closed lingers runs holds). One run is none of these whatever the issue's standing: the retro of
-// a run whose retro after the close is open (record.RunRetro.Open), which runs after the issue left
-// its phases, at the run it is of, while the tree lingers, and ends by its report, its bound or a
-// todo, each of which ends the record first. The record is read only where the rule of the standing
-// answers over. lingers reads the clause of the tree's root alone: the clauses of the run's issue's
-// generation and its task's place are the workflow core's for an issue it settles (its runOver),
-// which leaves the linger to the engine; an issue the record no longer holds has no state the core
-// could settle, so its runs are over here whatever lingers says.
-func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now *record.Issue, stored *record.StoredPlan, restarted bool,
+// for none), and read how its tree's root is read. A run is over when its issue has no record, or
+// the task of its run stands at another place on the walk of its run or in another generation
+// (standingStep, on the task's scope, scopeOrNoPlan, which a task its plan no longer holds has none
+// of, and which a task its plan holds stands in no step of); or when its tree's root lingers, unless
+// it is a merge that can still land in that linger (mergeCanLand, whose closed lingers runs holds).
+// One run is none of these whatever the issue's standing: the retro of a run whose retro after the
+// close is open (record.RunRetro.Open), which runs after the issue left its phases, at the run it is
+// of, while the tree lingers, and ends by its report, its bound or a todo, each of which ends the
+// record first. The record is read only where the rule of the standing answers over. lingers reads
+// the clause of the tree's root alone: the clauses of the run's issue's generation and its task's
+// place are the workflow core's for an issue it settles (its runOver and settleStart), which leaves
+// the linger to the engine; an issue the record no longer holds has no state the core could settle,
+// so its runs are over here whatever lingers says.
+func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now *record.Issue, stored *record.StoredPlan,
 	read issueReader, lingers bool) (bool, error) {
-	if restarted || now == nil {
+	if now == nil {
 		return true, nil
 	}
 	over, err := e.runOverByStanding(ctx, tx, runs, run, *now, stored, read, lingers)
@@ -621,7 +614,7 @@ func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns
 		return runAt{}, false, nil
 	}
 	run := runAt{issue: issue.Key, generation: issue.Generation, place: step.place}
-	over, err := e.runOver(ctx, tx, runs, run, &issue, s.plan, false, read, false)
+	over, err := e.runOver(ctx, tx, runs, run, &issue, s.plan, read, false)
 	if err != nil || over {
 		return run, false, err
 	}

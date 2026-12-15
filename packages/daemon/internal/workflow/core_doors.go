@@ -107,6 +107,23 @@ func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 	return !running, err
 }
 
+// MergeCannotLand says whether issue's own merge can no longer land in its tree's linger (the
+// engine's mergeCanLand false), read from the fact the settle follows (factRuns, its closed
+// lingers). The record with no root, or a root that does not linger, cannot land a merge in a
+// linger, so it answers true; the core reads this only for a merge run while the tree lingers.
+func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil || root == nil {
+		return true, err
+	}
+	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
+	return !canLand, err
+}
+
 // HandedOff says whether ctx's fact holds a busy start of task of issue for the workflow core's
 // wait for its agent (handOff), which the fact's settle hands the core, so the start made nothing.
 func (e *Engine) HandedOff(ctx context.Context, issue, task string) bool {

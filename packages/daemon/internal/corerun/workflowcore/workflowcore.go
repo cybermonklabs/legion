@@ -107,6 +107,10 @@ type Engine interface {
 	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
 	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
 	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
+	// MergeCannotLand says whether the issue's own merge can no longer land in its tree's linger
+	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
+	// for a merge run while the tree lingers (State.MergeCannotLand).
+	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// HandedOff says whether a start of task of issue in ctx's fact found its agent busy and is held
 	// for the core's wait for that agent (Events.AwaitAgent at the fact's settle) rather than made.
 	HandedOff(ctx context.Context, issue, task string) bool
@@ -179,7 +183,7 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // then. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
 		return false
 	case workflow.EventReport:
 	default:

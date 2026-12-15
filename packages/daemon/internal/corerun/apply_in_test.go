@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -83,5 +84,49 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	}
 	if got := total(t, pool, "s"); got != 9 {
 		t.Fatalf("committed total = %d, want 9", got)
+	}
+}
+
+// nestingTally is the tally core whose carrier of its first ask applies a second ask to the same
+// subject in the carrier's own transaction (ApplyIn), as the workflow engine's start, inside the
+// carrier of a start the workflow core owed, applies the settle before that start.
+type nestingTally struct {
+	tally
+	runner *corerun.Runner[tallyState, tallyEvent, tallyEffect]
+	nested bool
+}
+
+func (c *nestingTally) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f tallyEffect) error {
+	if err := c.tally.Carry(ctx, tx, subject, at, f); err != nil || c.nested {
+		return err
+	}
+	c.nested = true
+	_, err := c.runner.ApplyIn(ctx, tx, subject, "inner", tallyEvent{Kind: "add", N: 3, Ask: true})
+	return err
+}
+
+// A carrier's apply to its own subject in the same transaction mints after the outer apply's ids:
+// the outer add mints its answer and its ask at ids 1 and 2, the inner one, applied by the ask's
+// carrier, at 3 and 4, and the subject's minted id after both is 4. An inner apply that read the
+// subject's minted id from before the outer apply would mint its ask at 2 again, which the queue
+// refuses.
+func TestACarriersApplyToItsOwnSubjectMintsAfterTheOuterApply(t *testing.T) {
+	t.Parallel()
+	pool := tallyPool(t)
+	adapter := &nestingTally{}
+	runner := corerun.New(pool, tallyStep, adapter).WithClock(clocktest.New(epoch))
+	adapter.runner = runner
+	outer := apply(t, runner, "s", "outer", tallyEvent{Kind: "add", N: 2, Ask: true})
+	if len(outer.Effects) != 2 || outer.Effects[0].ID != 1 || outer.Effects[1].ID != 2 {
+		t.Fatalf("the outer apply answered %+v, want its answer and ask at ids 1 and 2", outer.Effects)
+	}
+	if n := count(t, pool, `select count(*) from corerun_queue where subject = 's' and id in (2, 4)`); n != 2 {
+		t.Fatalf("queued asks under ids 2 and 4 = %d, want both", n)
+	}
+	if n := count(t, pool, `select count(*) from core_subjects where subject = 's' and minted = 4`); n != 1 {
+		t.Fatal("the subject's minted id after both applies is not 4")
+	}
+	if got := total(t, pool, "s"); got != 5 {
+		t.Fatalf("committed total = %d, want 5", got)
 	}
 }
