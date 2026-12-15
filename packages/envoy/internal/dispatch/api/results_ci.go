@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -76,10 +75,6 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = string(cievidence.RunCompleted)
 
-// resultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
-// that already has a narrower kind, such as the merge bot, keeps that kind.
-const resultsCaller = "results"
-
 // ciRun is one check run, as the copy of intake's CI record holds it, with the fields a derived
 // result is made of (ciRunOfCopy).
 type ciRun struct {
@@ -120,9 +115,6 @@ type ciRun struct {
 // is made, to a run the read does not wait for, which enrolls it for the copy's backfill
 // (enrollCIHeads). A read-only read starts no enrollment.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
-	if githubrate.CallerOf(ctx) == GitHubCaller {
-		ctx = githubrate.WithCaller(ctx, resultsCaller)
-	}
 	var proved []provedCI
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {

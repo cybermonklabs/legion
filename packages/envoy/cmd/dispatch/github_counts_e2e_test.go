@@ -9,14 +9,15 @@ package main
 // broker of internal/ciphertoken/ciphertokentest, and runs this checkout's `dispatch` command with
 // Bun. Each step is one subtest, named after the step, and none is skipped.
 //
-//   - TestGitHubCountsServerCountsResultsAndProxyCallsApart gives the process a throwaway GitHub
-//     App whose every call goes to a loopback GitHub (countsGitHub, DISPATCH_GITHUB_API_BASE) that
-//     answers each call with GitHub's rate headers. `dispatch results` reads the check runs of an
-//     issue's pull request head there, a signed-in person reads a pull request through
-//     /api/github/rest/*, and GET /metrics then counts each read under its own caller kind,
-//     results and proxy, in envoy_dispatch_github_requests_total and
-//     envoy_dispatch_github_request_seconds, and the rate reading's first pass, which starts with
-//     the process, under rate_reading and the App, app-4242.
+//   - TestGitHubCountsServerCountsProxyCallsAndReadsCIFromTheCopy gives the process a throwaway
+//     GitHub App whose every call goes to a loopback GitHub (countsGitHub, DISPATCH_GITHUB_API_BASE)
+//     that answers each call with GitHub's rate headers. `dispatch results` reads the run of an
+//     issue's pull request head from Dispatch's copy of intake's CI record and sends GitHub no read
+//     of the head's check runs, a signed-in person reads a pull request through
+//     /api/github/rest/*, and GET /metrics then counts that read under its own caller kind, proxy,
+//     in envoy_dispatch_github_requests_total and envoy_dispatch_github_request_seconds, and the
+//     rate reading's first pass, which starts with the process, under rate_reading and the App,
+//     app-4242.
 //   - TestGitHubCountsServerListsTheCoveredRepositoriesToAService reads GET
 //     /api/v2/covered-repositories with an account entry's broker token, which names a service,
 //     system:serviceaccount:<namespace>:<name>, and no person under the project scope named with
@@ -62,15 +63,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The reads the counts test makes of its loopback GitHub: the head of the issue's pull request,
-// acme/results#3, whose check runs the results read lists, and the pull request a person reads
-// through the GitHub proxy.
+// The reads the counts test makes of its loopback GitHub, and the one it must not make: the head of
+// the issue's pull request, acme/results#3, whose check runs the copy holds and the results read
+// does not ask GitHub for, and the pull request a person reads through the GitHub proxy.
 const (
 	countsHeadSHA       = "3c9a0d6e1f2b4a5c8d7e6f0a1b2c3d4e5f6a7b8c"
 	countsCheckRunsPath = "/repos/acme/results/commits/" + countsHeadSHA + "/check-runs"
@@ -83,9 +86,10 @@ const (
 // countsGitHub is the loopback GitHub of the counts test: one installation, 1, of the account
 // acme, covering every repository; the App's own reads under its JWT (the App, an empty
 // installation list for the rate reading, each repository's installation and the token mint); and,
-// under an installation token, a completed, successful go-checks run at countsHeadSHA and the pull
-// request acme/widgets#1. Every answer, a 404 among them, carries GitHub's rate headers for the
-// core budget. It counts each call an installation token makes, by path.
+// under an installation token, a completed, successful go-checks run at countsHeadSHA, which a read
+// of the results must not ask for, and the pull request acme/widgets#1. Every answer, a 404 among
+// them, carries GitHub's rate headers for the core budget. It counts each call an installation token
+// makes, by path.
 type countsGitHub struct {
 	reset  int64
 	mu     sync.Mutex
@@ -161,6 +165,31 @@ func (s *e2eServer) exec(t *testing.T, what, statement string, args ...any) {
 	defer conn.Close(context.Background())
 	if _, err := conn.Exec(t.Context(), statement, args...); err != nil {
 		t.Fatalf("store %s: %v", what, err)
+	}
+}
+
+// copyHoldsRun applies one settled, complete revision of repo's head at sha to the process's copy
+// of intake's CI record, holding check alone, as a revision of intake's stream would.
+func (s *e2eServer) copyHoldsRun(t *testing.T, repo, sha string, check delivery.CopiedCheck) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.process.databaseURL)
+	if err != nil {
+		t.Fatalf("connect to the process's database to write the copy of %s@%s: %v", repo, sha, err)
+	}
+	defer conn.Close(context.Background())
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the copy's write: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := delivery.ApplyCIHeadRevision(t.Context(), tx, delivery.CIHeadRevision{
+		Head: delivery.CIHeadOf(repo, sha), Revision: 1, Settled: true, Complete: true, RevisionAt: time.Now().UTC(),
+		Checks: []delivery.CopiedCheck{check},
+	}, eachObservationWritten[delivery.CopiedCheck], eachObservationWritten[delivery.CopiedStatus]); err != nil {
+		t.Fatalf("apply the copy's revision of %s@%s: %v", repo, sha, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the copy's revision of %s@%s: %v", repo, sha, err)
 	}
 }
 
@@ -268,9 +297,9 @@ func counted(samples []gitHubSample, name string, match map[string]string) float
 	return total
 }
 
-// TestGitHubCountsServerCountsResultsAndProxyCallsApart runs the results read and the GitHub proxy
-// on the real process against countsGitHub, and reads what /metrics counted of each.
-func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
+// TestGitHubCountsServerCountsProxyCallsAndReadsCIFromTheCopy runs the results read and the GitHub
+// proxy on the real process against countsGitHub, and reads what /metrics counted of each.
+func TestGitHubCountsServerCountsProxyCallsAndReadsCIFromTheCopy(t *testing.T) {
 	rig := newE2ERig(t)
 	github := newCountsGitHub()
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
@@ -290,7 +319,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		session = signIn.cookie
 	})
 
-	t.Run("an issue whose Verification check CI proves, at its open pull request's stored head", func(t *testing.T) {
+	t.Run("an issue whose Verification check CI proves, at its open pull request's stored head, whose run the copy holds", func(t *testing.T) {
 		if session == nil {
 			t.Fatal("no person signed in, whom the issue's project names as its default assignee")
 		}
@@ -305,9 +334,14 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
 			values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
 		`, countsHeadSHA, key)
+		server.copyHoldsRun(t, "acme/results", countsHeadSHA, delivery.CopiedCheck{CheckRun: cievidence.CheckRun{
+			AppID: 15368, ID: 9001, AppSlug: "github-actions", Name: countsCICheck, Status: cievidence.RunCompleted,
+			Conclusion: cievidence.ConclusionSuccess, CompletedAt: time.Now().Add(-time.Minute).UTC().Truncate(time.Second),
+			URL: "https://github.com/acme/results/runs/9001",
+		}})
 	})
 
-	t.Run("dispatch results reads the head's check runs from GitHub", func(t *testing.T) {
+	t.Run("dispatch results reads the head's run from the copy and asks GitHub for none", func(t *testing.T) {
 		key := server.issues[title]
 		if key == "" {
 			t.Fatal("no issue was made")
@@ -342,8 +376,8 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		if ci.State != "pass" || ci.Repo != "acme/results" || ci.Commit != countsHeadSHA || ci.Result != "ci-run:9001" {
 			t.Errorf("check c1's ci is %+v, want the pass of run 9001 at acme/results@%s", *ci, countsHeadSHA)
 		}
-		if github.readsOf(countsCheckRunsPath) == 0 {
-			t.Errorf("GitHub was sent no read of %s", countsCheckRunsPath)
+		if github.readsOf(countsCheckRunsPath) != 0 {
+			t.Errorf("GitHub was sent %d reads of %s, want none: the results read takes the run from the copy", github.readsOf(countsCheckRunsPath), countsCheckRunsPath)
 		}
 	})
 
@@ -365,7 +399,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /metrics counts the results read's and the proxy's calls under their own callers, and the rate reading's first pass under the App", func(t *testing.T) {
+	t.Run("GET /metrics counts the proxy's calls under their own caller, and the rate reading's first pass under the App", func(t *testing.T) {
 		answer := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
 		if answer.status != http.StatusOK {
 			t.Fatalf("GET /metrics answered %s", answer)
@@ -376,7 +410,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 				t.Logf("/metrics: %s", strings.TrimSpace(line))
 			}
 		}
-		for _, caller := range []struct{ kind, path string }{{"results", countsCheckRunsPath}, {"proxy", countsPullPath}} {
+		for _, caller := range []struct{ kind, path string }{{"proxy", countsPullPath}} {
 			sent := github.readsOf(caller.path)
 			requests := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": caller.kind, "installation": countsInstallation})
 			timed := counted(samples, "envoy_dispatch_github_request_seconds_count", map[string]string{"caller": caller.kind})
