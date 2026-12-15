@@ -452,8 +452,11 @@ type identifierComparisonResult struct {
 	facts           []identifierDifferenceFact
 	uncomparedAreas []string
 	unexaminedAreas []identifierEffectCaptureFailure
-	privateEffects  [2]*identifierRequestEffectDelta
-	privateAnswers  identifierAnswerSides
+	// unexaminedDiffered counts the leading unexaminedAreas already made differences
+	// (identifierUnexaminedDifferences).
+	unexaminedDiffered int
+	privateEffects     [2]*identifierRequestEffectDelta
+	privateAnswers     identifierAnswerSides
 }
 
 // identifierAnswerSides is what a comparison compared, kept for the private answer store
@@ -473,7 +476,39 @@ var identifierModeRoles = map[identifierComparisonMode][2]string{
 func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
 	res := compareIdentifierAnswersUnrecorded(left, right, cfg)
 	identifierInventoryObserve("answers", &res)
+	identifierUnexaminedDifferences(&res)
 	return res
+}
+
+// identifierUnexaminedDifferences makes each effect capture of res that failed, recorded as an
+// unexamined area, a difference of its own: an effect nobody examined is no evidence that the two
+// sides agree. A dimension the harness never collects (identifierNotCollected) is no failure, so it
+// stays an uncompared area alone. Each failure becomes a difference once, so the inventory can
+// record the failures it knows of before the caller adds the rest.
+func identifierUnexaminedDifferences(res *identifierComparisonResult) {
+	for _, f := range res.unexaminedAreas[res.unexaminedDiffered:] {
+		if f.Stage == identifierNotCollected {
+			continue
+		}
+		side := f.Side
+		if side == "" {
+			side = "neither side"
+		}
+		fact := identifierDifferenceFact{
+			Kind: "unexamined-effect", Location: "effect:" + f.Area,
+			Detail: f.Stage + " failed on " + side + ", so the effect was not examined",
+		}
+		switch {
+		case f.Side == "":
+		case f.right:
+			fact.Right = identifierFactGenerated(f.ErrorSHA256)
+		default:
+			fact.Left = identifierFactGenerated(f.ErrorSHA256)
+		}
+		res.differ(fmt.Sprintf("%s: %s failed on %s (error sha256 %s), so the effect was not examined", fact.Location, f.Stage, side, f.ErrorSHA256), fact)
+		res.Equal = false
+	}
+	res.unexaminedDiffered = len(res.unexaminedAreas)
 }
 
 // compareIdentifierAnswersUnrecorded is the comparison itself; a nested comparison (a paired GET,
@@ -983,6 +1018,7 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 	leftGET.PairedGET = nil
 	rightGET.PairedGET = nil
 	getCmp := compareIdentifierAnswersUnrecorded(leftGET, rightGET, cfg)
+	res.liftUnexamined(getCmp, "paired-get:")
 	if !getCmp.Equal {
 		res.absorb(getCmp, "paired GET: ", "paired-get:")
 		return false, framings
@@ -6053,10 +6089,12 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			}
 			bObs.RequestEffects = identifierFailedEffects("after-quiesce", fmt.Errorf("boundary %s", protected))
 			res := compareIdentifierAnswers(wObs, bObs, identifierComparisonConfig{Mode: compareWToB})
-			if !res.Equal || !slices.Contains(res.uncomparedAreas, "effects") || !slices.ContainsFunc(res.unexaminedAreas, func(f identifierEffectCaptureFailure) bool {
+			if res.Equal || !slices.Contains(res.uncomparedAreas, "effects") || !slices.Contains(res.uncomparedAreas, "logs") || !slices.ContainsFunc(res.unexaminedAreas, func(f identifierEffectCaptureFailure) bool {
 				return f.Side == "B" && f.Stage == "after-quiesce" && f.ErrorSHA256 == sha256HexString("boundary "+protected)
+			}) || !slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool {
+				return f.Kind == "unexamined-effect" && f.Location == "effect:effects" && !f.Left.Observed && f.Right.Value == sha256HexString("boundary "+protected)
 			}) {
-				t.Fatal("capture failure must leave effect coverage explicitly unexamined, without inventing equality or a verdict failure")
+				t.Fatalf("a capture failure must stay an unexamined, uncompared area and be a difference of its own: %v", res.Differences)
 			}
 			fake.end()
 			if _, err := inv.writeSummary(nil); err != nil {
@@ -6071,6 +6109,10 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				t.Fatal("changed protected column must have a structured table-column record")
 			}
 			recordAt(t, recs, "effect:listener_requests")
+			if capture := recordAt(t, recs, "effect:effects"); capture["kind"] != "unexamined-effect" || capture["detail"] != "after-quiesce failed on B, so the effect was not examined" ||
+				side(capture, "left")["observed"] != false || side(capture, "right")["class"] != idRefInventoryClassGenerated {
+				t.Fatalf("the capture failure must be recorded as a difference naming its side and stage: %v", capture)
+			}
 			if !slices.ContainsFunc(recs, func(rec map[string]any) bool {
 				return strings.HasPrefix(rec["location"].(string), "effect:listener-calls[") && strings.HasSuffix(rec["location"].(string), ".status")
 			}) {
@@ -6111,6 +6153,71 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				if findings := scanDispatchLogLines(strings.Split(string(data), "\n"), identifierLeakScanConfig{CaseID: "effect-inventory/" + name, Tokens: []identifierSideTokenPair{tok}}); len(findings) != 0 {
 					t.Fatalf("%s: %s", name, formatLeakFindingsSummary(findings))
 				}
+			}
+		})
+		t.Run("unexamined-effects-are-differences-of-recorded-comparisons", func(t *testing.T) {
+			observed := func() *identifierRequestEffectDelta {
+				return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: window}
+			}
+			failed := identifierFailedEffects("after-snapshot", fmt.Errorf("snapshot read failed"))
+			effects := func(ts time.Time, d *identifierRequestEffectDelta) identifierObservedAnswer {
+				obs := answer(ts, `{"code":"OK"}`+"\n", nil)
+				obs.RequestEffects = d
+				return obs
+			}
+			rightUnexamined := func(res identifierComparisonResult, location string) bool {
+				return !res.Equal && slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool {
+					return f.Kind == "unexamined-effect" && f.Location == location && !f.Left.Observed && f.Right.Value == failed.Failure.ErrorSHA256
+				})
+			}
+
+			bToH := identifierComparisonConfig{Mode: compareBToH}
+			if res := compareIdentifierAnswers(effects(leftTime, observed()), effects(rightTime, observed()), bToH); !res.Equal {
+				t.Fatalf("a B-to-H comparison whose captures both succeeded must stay equal: %v", res.Differences)
+			}
+			if res := compareIdentifierAnswers(effects(leftTime, observed()), effects(rightTime, failed), bToH); !rightUnexamined(res, "effect:effects") ||
+				!slices.ContainsFunc(res.unexaminedAreas, func(f identifierEffectCaptureFailure) bool { return f.Side == "H" && f.Stage == "after-snapshot" }) {
+				t.Fatalf("a B-to-H comparison whose H capture failed must fail on it, naming H: %v", res.Differences)
+			}
+
+			r4Window := func(d *identifierRequestEffectDelta) r4Observation {
+				return r4Observation{Answers: map[string]identifierObservedAnswer{"window:claim": {
+					Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: window, RequestEffects: d,
+				}}}
+			}
+			if res := compareR4BToH(r4Window(observed()), r4Window(observed()), r4ComparisonConfig{}); !res.Equal {
+				t.Fatalf("an R4 observation whose answers' captures succeeded must stay equal: %v", res.Differences)
+			}
+			if res := compareR4BToH(r4Window(observed()), r4Window(failed), r4ComparisonConfig{}); !rightUnexamined(res, "effect:answer:window:claim:effects") {
+				t.Fatalf("an R4 observation whose answer's capture failed must fail on it: %v", res.Differences)
+			}
+
+			dir := t.TempDir()
+			inv, err := newIdentifierDifferenceInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/unexamined-control/ordinary"}
+			inv.bind(fake, "request")
+			wToB := identifierComparisonConfig{Mode: compareWToB}
+			if res := compareIdentifierAnswers(effects(leftTime, observed()), effects(rightTime, observed()), wToB); !res.Equal {
+				t.Fatalf("a W-to-B comparison whose private effects were written must stay equal: %v", res.Differences)
+			}
+			blocked := filepath.Join(dir, fmt.Sprintf("private-request-effects-%s-2.json", sha256HexString(fake.name)[:16]))
+			if err := os.Mkdir(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if res := compareIdentifierAnswers(effects(leftTime, observed()), effects(rightTime, observed()), wToB); res.Equal || !slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool {
+				return f.Kind == "unexamined-effect" && f.Location == "effect:private-effects" && !f.Left.Observed && !f.Right.Observed
+			}) {
+				t.Fatalf("a W-to-B comparison whose private effects could not be written must fail on it: %v", res.Differences)
+			}
+			fake.end()
+			if _, err := inv.writeSummary(nil); err != nil {
+				t.Fatal(err)
+			}
+			if rec := recordAt(t, readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile)), "effect:private-effects"); rec["kind"] != "unexamined-effect" {
+				t.Fatalf("the failed private-effects write must be recorded as a difference: %v", rec)
 			}
 		})
 		t.Run("private-answers-keep-every-comparison's-answers-byte-for-byte", func(t *testing.T) {
@@ -6664,6 +6771,7 @@ func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparis
 func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
 	res := compareR4ObservationsUnrecorded(left, right, cfg)
 	identifierInventoryObserve("r4-observations", &res)
+	identifierUnexaminedDifferences(&res)
 	return res
 }
 
@@ -6907,6 +7015,7 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 			res.Bindings = append(res.Bindings, b)
 		}
 		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
+		res.liftUnexamined(ansRes, "answer:"+name+":")
 	}
 }
 
@@ -8287,6 +8396,16 @@ func (res *identifierComparisonResult) absorb(inner identifierComparisonResult, 
 	}
 }
 
+// liftUnexamined keeps a nested comparison's unexamined areas in res, each area named under the
+// nested comparison's place (at), since only a recorded comparison makes them differences
+// (identifierUnexaminedDifferences), and a nested one equal apart from them is not absorbed.
+func (res *identifierComparisonResult) liftUnexamined(inner identifierComparisonResult, at string) {
+	for _, f := range inner.unexaminedAreas {
+		f.Area = at + f.Area
+		res.unexaminedAreas = append(res.unexaminedAreas, f)
+	}
+}
+
 // identifierInventoryT is the part of *testing.T the inventory reads; the comparator self-test
 // supplies a fake so a case can end before comparison without failing the test.
 type identifierInventoryT interface {
@@ -8941,6 +9060,7 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 			})
 		}
 	}
+	identifierUnexaminedDifferences(res)
 	c.unexaminedAreas = append(c.unexaminedAreas, res.unexaminedAreas...)
 	for _, area := range res.uncomparedAreas {
 		inv.comparisonsByUncomparedArea[area]++
@@ -10091,7 +10211,14 @@ type identifierEffectCaptureFailure struct {
 	Side        string `json:"side,omitempty"`
 	Stage       string `json:"stage"`
 	ErrorSHA256 string `json:"error_sha256"`
+	// right is whether Side is the comparison's right side, since an R4 observation can name its
+	// sides by roles of its own.
+	right bool
 }
+
+// identifierNotCollected is the stage of a dimension the harness never collects, such as an
+// agent-stream frame or the calls of a stand-in a stack runs without: no capture of it failed.
+const identifierNotCollected = "not-collected"
 
 type identifierRequestEffectDelta struct {
 	Tables  map[string][]r4TableRow
@@ -12139,31 +12266,30 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	left, right := lAnswer.RequestEffects, rAnswer.RequestEffects
 	lWin, rWin := lAnswer.Window, rAnswer.Window
 	res.privateEffects = [2]*identifierRequestEffectDelta{left, right}
-	for _, side := range []struct {
-		name string
-		d    *identifierRequestEffectDelta
-	}{{"W", left}, {"B", right}} {
-		if side.d != nil && side.d.Failure != nil {
-			failure := *side.d.Failure
-			failure.Side = side.name
-			res.unexaminedAreas = append(res.unexaminedAreas, failure)
+	roles := identifierModeRoles[cfg.Mode]
+	if roles[0] == "" {
+		roles = [2]string{"left", "right"}
+	}
+	for i, d := range [2]*identifierRequestEffectDelta{left, right} {
+		unexamined := func(f identifierEffectCaptureFailure) {
+			f.Side, f.right = roles[i], i == 1
+			res.unexaminedAreas = append(res.unexaminedAreas, f)
 		}
-		if identifierRequestEffectsObserved(side.d) {
-			for _, area := range identifierUnexaminedEffectDimensions(side.d) {
-				res.unexaminedAreas = append(res.unexaminedAreas, identifierEffectCaptureFailure{
-					Area: area, Side: side.name, Stage: "not-collected",
-				})
+		if d != nil && d.Failure != nil {
+			unexamined(*d.Failure)
+		}
+		if identifierRequestEffectsObserved(d) {
+			for _, area := range identifierUnexaminedEffectDimensions(d) {
+				unexamined(identifierEffectCaptureFailure{Area: area, Stage: identifierNotCollected})
 			}
-			for name, calls := range side.d.Calls {
-				for _, call := range calls {
+			for _, name := range slices.Sorted(maps.Keys(d.Calls)) {
+				for _, call := range d.Calls[name] {
 					for _, field := range []struct{ member, dimension, stage string }{
 						{"body_error_sha256", "payload", "read-outbound-body"},
 						{"query_error_sha256", "query", "decode-outbound-query"},
 					} {
 						if digest, ok := call[field.member].(string); ok {
-							res.unexaminedAreas = append(res.unexaminedAreas, identifierEffectCaptureFailure{
-								Area: name + "." + field.dimension, Side: side.name, Stage: field.stage, ErrorSHA256: digest,
-							})
+							unexamined(identifierEffectCaptureFailure{Area: name + "." + field.dimension, Stage: field.stage, ErrorSHA256: digest})
 						}
 					}
 				}

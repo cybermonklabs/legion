@@ -370,8 +370,8 @@ Private `private-request-effects-<case-hash>-<comparison>.json` files retain the
 They can contain synthetic credentials and fixture values; only protected digests and classes appear in public records.
 Logs and uncollected dimensions, including agent-stream frames, remain in `uncompared_areas`.
 Missing probes, partial body reads, query decoding failures and notification-read failures remain explicitly unexamined.
-If collection cannot quiesce, read a snapshot or derive a delta, effects stay unexamined rather than equal: the case lists the side, stage and error SHA-256 in `unexamined_areas`.
-A collection error leaves its area unexamined and fails nothing by itself.
+If collection cannot quiesce, read a snapshot or derive a delta, effects stay unexamined rather than equal: the case lists the side (the comparison's role, `W`, `B` or `H`), stage and error SHA-256 in `unexamined_areas`.
+A failed collection (a capture stage, an outbound body or query read, or the private effects write) is also a difference of its own, `kind=unexamined-effect` at `effect:<area>`, naming its side and stage, so it fails the case outside collect mode and is recorded in collect mode; a dimension the harness never collects (`not-collected`) stays an uncompared area alone.
 Full snapshots and their probe closures live for one request only; `W` retains only its compact request delta until the form's `refusal-build` case has made its `W`-to-`B` and `W`-to-`H` comparisons, then releases it.
 The process holds the real `block-index` duty lease with its other idle-duty leases, waiting out any active pass before fixture writes: the periodic object-node fill must not materialize older fixtures' graph nodes and tuples inside a later request's effect window.
 No table, row or column is excluded.
