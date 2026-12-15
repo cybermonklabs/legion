@@ -224,12 +224,16 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
 		if len(waits) == 0 {
 			database := w.pool.Config().ConnString()
-			violations, drop := identifierJudgeR4Window(database, w.before, after, w.images, identifierPresentedSince(database, w.presentedAt), time.Now())
+			processes := w.processLogs(t, after)
+			violations, drop, changes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), time.Now())
 			for _, violation := range violations {
 				t.Errorf("%s R4 window: %s", w.label, violation)
 			}
 			for _, table := range drop {
 				delete(delta.Tables, table)
+			}
+			if len(changes) > 0 {
+				delta.Tables[identifierProcessChangesTable] = identifierProcessChangeRows(changes)
 			}
 			if w.stack != nil {
 				w.endFronts(t, delta)
@@ -252,6 +256,36 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			}
 			return strings.Join(unsettled, ", "), len(unsettled) == 0
 		})
+	}
+}
+
+// r4ProcessLogBound is how long a window's end waits for the processes its stack stopped or
+// launched to log each registry row and hold they wrote, which each logs right after the write.
+const r4ProcessLogBound = 10 * time.Second
+
+// processLogs answers each process the stack launched on the window's database, named from its
+// own log (identifierLaunchedProcesses), once their logs name every registry row and hold a
+// process started or ended in the window (identifierProcessLogsOwed); at r4ProcessLogBound it
+// answers them as they stand, and the window's judgment names what stayed unexplained.
+func (w *identifierR4Window) processLogs(t *testing.T, after identifierEffectSnapshot) []identifierStackProcess {
+	t.Helper()
+	database := w.pool.Config().ConnString()
+	rows := func(snap identifierEffectSnapshot) map[string]map[string]map[string]any {
+		out := map[string]map[string]map[string]any{}
+		for _, table := range []string{"server_processes", "duty_holds"} {
+			out[table] = identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
+		}
+		return out
+	}
+	before, now := rows(w.before), rows(after)
+	deadline := time.Now().Add(r4ProcessLogBound)
+	for {
+		processes := identifierLaunchedProcesses(database)
+		owed := identifierProcessLogsOwed(before, now, processes, identifierTimeWindow{Start: w.before.At, End: time.Now()})
+		if len(owed) == 0 || !time.Now().Before(deadline) {
+			return processes
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 

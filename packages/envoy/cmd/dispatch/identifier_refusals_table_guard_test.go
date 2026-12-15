@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -987,29 +988,43 @@ func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (
 // identifierJudgeR4Window judges, on one side alone, the tables of a whole-schema window
 // (identifierR4Window) whose rows a stack writes for its own process alone, which no row of another
 // stack can match and so are never compared across sides: the stack's own renewals
-// (identifierOwnRowTables, identifierOwnRowChanges), event_horizon
+// (identifierOwnRowTables, identifierOwnRowChanges), with what each process the stack launched or
+// stopped inside the window (processes, the stack's launches named from their own logs,
+// identifierWindowProcesses) wrote at its start or shutdown, event_horizon
 // (identifierEventHorizonViolations) and the worker cursors (identifierCursorTables,
 // identifierCursorViolations), whose images before the window (beforeImages,
 // identifierWindowImages) were read when the window opened. Each such table whose judgment passes
 // leaves the window's delta (drop); one whose judgment fails stays in it, beside the case's
-// failure. It also judges what the window's own credentials wrote (identifierOwnRequestTables,
+// failure. Where the stack stopped or launched a process, changes is the set of what those
+// processes did (identifierProcessChanges), which the window's delta carries for the comparison
+// across sides. It also judges what the window's own credentials wrote (identifierOwnRequestTables,
 // identifierOwnRequestRowChanges, against presented), which stays in the delta for the comparison
 // across sides to bind. The window runs from before's snapshot to closed.
-func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, presented []identifierPresentation, closed time.Time) (violations, drop []string) {
+func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, presented []identifierPresentation, closed time.Time) (violations, drop, changes []string) {
 	window := identifierTimeWindow{Start: before.At, End: closed}
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
 	}
 	own := identifierOwnRowsOf(keyed(before, "server_processes"), keyed(after, "server_processes"), keyed(before, "duty_holds"), before.At)
+	own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRowTables)) {
 		found := identifierOwnRowChanges(table, keyed(before, table), keyed(after, table), own, window)
 		if violations = append(violations, found...); len(found) == 0 {
 			drop = append(drop, table)
 		}
 	}
+	rows := func(snap identifierEffectSnapshot) map[string]map[string]map[string]any {
+		return map[string]map[string]map[string]any{
+			"server_processes":          keyed(snap, "server_processes"),
+			"duty_holds":                keyed(snap, "duty_holds"),
+			"search_text_versions_fill": keyed(snap, "search_text_versions_fill"),
+		}
+	}
+	changes, found := identifierProcessChanges(rows(before), rows(after), own, window)
+	violations = append(violations, found...)
 	afterImages, err := identifierWindowImages(databaseURL, after)
 	if err != nil {
-		return append(violations, fmt.Sprintf("images after the window: %v", err)), drop
+		return append(violations, fmt.Sprintf("images after the window: %v", err)), drop, changes
 	}
 	judged := func(table string, found []string) {
 		if violations = append(violations, found...); len(found) == 0 {
@@ -1032,7 +1047,7 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
 		violations = append(violations, identifierOwnRequestRowChanges(table, identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table), presented, window)...)
 	}
-	return violations, drop
+	return violations, drop, changes
 }
 
 // identifierCursorTables are the worker cursors judged on each side alone
@@ -1357,10 +1372,12 @@ var identifierOwnTimers = map[string]bool{
 }
 
 // identifierOwnRows is whose rows of identifierOwnRowTables a stack's database owns: the registry
-// rows of the Dispatch processes that serve it and the holders those processes hold under.
+// rows of the Dispatch processes that serve it and the holders those processes hold under, and the
+// processes the stack itself stopped or launched inside the window (identifierWindowProcesses).
 type identifierOwnRows struct {
-	Instances map[string]bool
-	Holders   map[string]bool
+	Instances         map[string]bool
+	Holders           map[string]bool
+	Stopped, Launched []identifierStackProcess
 }
 
 // identifierOwnRowsOf is the own rows of a database through a window that starts at start: each
@@ -1393,12 +1410,13 @@ func identifierOwnRowsOf(processesBefore, processesAfter, holds map[string]map[s
 // identifierOwnHolds under an own holder moves expires_at, to now() + its TTL (duty/hold.go
 // renewHold); a pass row of a timer of identifierOwnTimers moves boundary, to the start of the
 // period its tick was due in (duty/exclusive.go recordPass, periodBoundary), a tick due at most one
-// period before the window; an own registry row moves heartbeat_at, to now(). Any insert but a
-// timer's first pass (identifierTimerFirstPass), any delete, any other column, any row of another
-// holder, timer or process, and a renewal going
-// backwards or outside the window is a violation. The table guard calls it on a stack's two
-// snapshots (identifierJudgedViolations); a comparator or an R4 window that holds both tables'
-// rows calls it as well.
+// period before the window; an own registry row moves heartbeat_at, to now(). A process the stack
+// stopped or launched in the window writes what its shutdown or start writes
+// (identifierProcessRowChange). Any insert but a timer's first pass (identifierTimerFirstPass) or a
+// launched process's own row, any delete but a stopped process's own row, any other column, any
+// row of another holder, timer or process, and a renewal going backwards or outside the window is
+// a violation. The table guard calls it on a stack's two snapshots (identifierJudgedViolations); a
+// comparator or an R4 window that holds both tables' rows calls it as well.
 func identifierOwnRowChanges(table string, before, after map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) []string {
 	var violations []string
 	refuse := func(key, format string, args ...any) {
@@ -1419,6 +1437,12 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 	for _, key := range sortedMapKeys(before, after) {
 		old, had := before[key]
 		next, has := after[key]
+		if change, ok, err := identifierProcessRowChange(table, key, old, next, own, window); ok {
+			if err != nil {
+				refuse(key, "%s: %v", change, err)
+			}
+			continue
+		}
 		if !had {
 			if table != "duty_passes" {
 				refuse(key, "inserted")
@@ -1480,6 +1504,261 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 		}
 	}
 	return violations
+}
+
+// identifierStackProcess is one Dispatch process a stack launched, as the process names itself in
+// its own log: the instance of its registry row, when it registered and deregistered it, the
+// holder it took each hold under where its log names one, and each hold it logged taking. The
+// lines are the same at W 6cece6d2, B d4ead431 and H: "registered this server process"
+// (cmd/dispatch/registry.go:82) and "deregistered this server process" (:119) with the instance;
+// the outbox's publisher hold, taken under the outbox's instance ("took the publisher hold",
+// internal/dispatch/outbox/lease.go:497 at W, :501 at B and H); the keyword fill's, taken under the
+// fill's holder (tookHoldMessage, textversions/run.go:228); and each delivery intake's, whose line
+// names the hold and not its holder ("took the intake's hold", delivery/held_durable.go:550).
+type identifierStackProcess struct {
+	Instance                 string
+	Registered, Deregistered time.Time
+	Holders                  map[string]string
+	Took                     map[string]bool
+}
+
+// identifierProcessLogLine is one line of a Dispatch process's text log: its time, its message and
+// its attributes.
+var (
+	identifierProcessLogLine = regexp.MustCompile(`^\s*time=(\S+) level=\S+ msg="((?:[^"\\]|\\.)*)"(.*)$`)
+	identifierProcessLogAttr = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S+)`)
+)
+
+// identifierStackProcessOf reads a process's identity from its own log (identifierStackProcess).
+func identifierStackProcessOf(output string) identifierStackProcess {
+	process := identifierStackProcess{Holders: map[string]string{}, Took: map[string]bool{}}
+	for line := range strings.Lines(output) {
+		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if parts == nil {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, parts[1])
+		attrs := map[string]string{}
+		for _, attr := range identifierProcessLogAttr.FindAllStringSubmatch(parts[3], -1) {
+			attrs[attr[1]] = strings.Trim(attr[2], `"`)
+		}
+		switch parts[2] {
+		case "dispatch: registered this server process":
+			process.Instance, process.Registered = attrs["instance"], at
+		case "dispatch: deregistered this server process":
+			process.Deregistered = at
+		case "dispatch outbox: took the publisher hold":
+			process.Holders["dispatch-outbox"], process.Took["dispatch-outbox"] = attrs["instance"], true
+		case "dispatch: the keyword fill took its hold; this process fills the keyword table":
+			process.Holders["search-text-versions-fill"], process.Took["search-text-versions-fill"] = attrs["holder"], true
+		case "dispatch delivery: took the intake's hold":
+			process.Took[attrs["hold"]] = true
+		}
+	}
+	return process
+}
+
+// identifierHoldsAs reports whether process held name under holder: the holder its log names, or,
+// for a hold whose line names none, a hold it logged taking.
+func (p identifierStackProcess) identifierHoldsAs(name, holder string) bool {
+	if logged, ok := p.Holders[name]; ok {
+		return logged == holder
+	}
+	return p.Took[name]
+}
+
+// identifierWindowProcesses is, of the processes a stack launched on a database, each that its own
+// log says deregistered inside the window (stopped) and each that registered inside it (launched).
+// The log times are the process's clock, the host's, to the millisecond.
+func identifierWindowProcesses(processes []identifierStackProcess, window identifierTimeWindow) (stopped, launched []identifierStackProcess) {
+	inside := func(at time.Time) bool {
+		return !at.IsZero() && !at.Before(window.Start.Truncate(time.Millisecond)) && !at.After(window.End)
+	}
+	for _, process := range processes {
+		if inside(process.Deregistered) {
+			stopped = append(stopped, process)
+		}
+		if inside(process.Registered) {
+			launched = append(launched, process)
+		}
+	}
+	return stopped, launched
+}
+
+// identifierProcessRowChange judges a row of server_processes or duty_holds that a process the
+// stack stopped or launched in the window wrote as its shutdown or start writes it, the same at W
+// 6cece6d2, B d4ead431 and H. Its registry row: inserted at its start (processes.go:522 at W, :545
+// at B and H), with started_at and heartbeat_at in the window, and deleted at its shutdown (:755 at
+// W, :779 at B and H). A hold of identifierOwnHolds: taken by takeHold (duty/hold.go:64), which
+// inserts the row or takes over a lapsed one, setting holder, token and expires_at to now() + its
+// TTL; and ended by the stopped process's holder through releaseHold (:75), which deletes the row,
+// or lapseHold (:81), which keeps it with expires_at at now(). The outbox ends its hold with
+// Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
+// (textversions/run.go:471), and an intake with Release or Lapse (delivery/held_durable.go:671,
+// :734). The keyword fill's hold moves only from the stopped process's logged holder to the
+// launched one's. ok is false for a row no such process wrote, which the renewal rules judge;
+// change names what the row went through, with its process named only as stopped or launched.
+func identifierProcessRowChange(table, key string, old, next map[string]any, own identifierOwnRows, window identifierTimeWindow) (change string, ok bool, err error) {
+	had, has := old != nil, next != nil
+	stoppedHolds := func(name string, holder any) bool {
+		return slices.ContainsFunc(own.Stopped, func(p identifierStackProcess) bool { return p.identifierHoldsAs(name, fmt.Sprint(holder)) })
+	}
+	launchedHolds := func(name string, holder any) bool {
+		return slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool { return p.identifierHoldsAs(name, fmt.Sprint(holder)) })
+	}
+	inWindow := func(column string, value any, shift time.Duration) error {
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(value))
+		if err != nil || !window.contains(at.Add(-shift)) {
+			return fmt.Errorf("%s=%v outside the window %s..%s", column, value, window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		}
+		return nil
+	}
+	switch table {
+	case "server_processes":
+		switch {
+		case !had && slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool { return p.Instance == key }):
+			if err := inWindow("started_at", next["started_at"], 0); err != nil {
+				return "the launched process's row inserted", true, err
+			}
+			return "the launched process's row inserted", true, inWindow("heartbeat_at", next["heartbeat_at"], 0)
+		case !has && slices.ContainsFunc(own.Stopped, func(p identifierStackProcess) bool { return p.Instance == key }):
+			return "the stopped process's row deleted", true, nil
+		}
+	case "duty_holds":
+		ttl, listed := identifierOwnHolds[key]
+		if !listed {
+			return "", false, nil
+		}
+		switch {
+		case !had && launchedHolds(key, next["holder"]):
+			return "taken by the launched process", true, inWindow("expires_at", next["expires_at"], ttl)
+		case !has && stoppedHolds(key, old["holder"]):
+			return "released by the stopped process", true, nil
+		case !had || !has:
+			return "", false, nil
+		case !jsonEqualExact(old["holder"], next["holder"]) && stoppedHolds(key, old["holder"]) && launchedHolds(key, next["holder"]):
+			return "taken over from the stopped process by the launched process", true, inWindow("expires_at", next["expires_at"], ttl)
+		case jsonEqualExact(old["holder"], next["holder"]) && jsonEqualExact(old["token"], next["token"]) && !jsonEqualExact(old["expires_at"], next["expires_at"]) && stoppedHolds(key, old["holder"]):
+			return "lapsed by the stopped process", true, inWindow("expires_at", next["expires_at"], 0)
+		}
+	}
+	return "", false, nil
+}
+
+// identifierProcessChanges is the set of what the processes the stack stopped and launched in the
+// window did to server_processes, duty_holds and the keyword fill's cursor (before and after, rows
+// by table and key), with each process named only as stopped or launched, so the sets of two
+// builds compare equal exactly where their shutdowns and starts wrote alike: a hold the stopped
+// process left as it was is in the set as left held, which another build's release does not match.
+// The keyword fill cursor's holder moves only from the stopped process's logged fill holder to the
+// launched one's.
+func identifierProcessChanges(before, after map[string]map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) (changes, violations []string) {
+	if len(own.Stopped) == 0 && len(own.Launched) == 0 {
+		return nil, nil
+	}
+	for _, table := range []string{"server_processes", "duty_holds"} {
+		for _, key := range sortedMapKeys(before[table], after[table]) {
+			old, next := before[table][key], after[table][key]
+			change, ok, _ := identifierProcessRowChange(table, key, old, next, own, window)
+			if !ok && table == "duty_holds" && old != nil && jsonEqualExact(old, next) && slices.ContainsFunc(own.Stopped, func(p identifierStackProcess) bool {
+				return p.identifierHoldsAs(key, fmt.Sprint(old["holder"]))
+			}) {
+				change, ok = "left held by the stopped process", true
+			}
+			if !ok {
+				continue
+			}
+			name := key
+			if table == "server_processes" {
+				name = "registry"
+			}
+			changes = append(changes, table+" "+name+": "+change)
+		}
+	}
+	old, had := before["search_text_versions_fill"]["1"]
+	next, has := after["search_text_versions_fill"]["1"]
+	if had && has && !jsonEqualExact(old["holder"], next["holder"]) {
+		stopped := slices.ContainsFunc(own.Stopped, func(p identifierStackProcess) bool {
+			return p.Holders["search-text-versions-fill"] == fmt.Sprint(old["holder"])
+		})
+		launched := slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool {
+			return p.Holders["search-text-versions-fill"] == fmt.Sprint(next["holder"])
+		})
+		if !stopped || !launched {
+			violations = append(violations, fmt.Sprintf("search_text_versions_fill holder moved from %v to %v, not from the stopped process's fill holder to the launched one's", old["holder"], next["holder"]))
+		} else {
+			changes = append(changes, "search_text_versions_fill holder: moved from the stopped process to the launched process")
+		}
+	}
+	slices.Sort(changes)
+	return changes, violations
+}
+
+// identifierProcessChangesTable names the rows an R4 window's delta carries for the set of
+// identifierProcessChanges, one row per change, which the comparison of two sides' deltas pairs by
+// that change.
+const identifierProcessChangesTable = "own_process_changes"
+
+// identifierProcessChangeRows is changes as rows of identifierProcessChangesTable.
+func identifierProcessChangeRows(changes []string) []r4TableRow {
+	rows := make([]r4TableRow, 0, len(changes))
+	for _, change := range changes {
+		rows = append(rows, r4TableRow{Key: change, Columns: map[string]any{"operation": "added", "after": map[string]any{"change": change}}})
+	}
+	return rows
+}
+
+// The launch ledger: every Dispatch process a stack launched on each database, by
+// identifierDatabaseKey, as a reader of its whole output so far.
+var identifierLaunches = map[string][]func() string{}
+
+// identifierRecordLaunch records a Dispatch process the stack launched on the database at
+// databaseURL, read through output, so a window on that database can name it from its own log.
+func identifierRecordLaunch(databaseURL string, output func() string) {
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	key := identifierDatabaseKey(databaseURL)
+	identifierLaunches[key] = append(identifierLaunches[key], output)
+}
+
+// identifierLaunchedProcesses is each process the stack launched on the database at databaseURL,
+// as its log names it now.
+func identifierLaunchedProcesses(databaseURL string) []identifierStackProcess {
+	identifierPresentedMu.Lock()
+	outputs := slices.Clone(identifierLaunches[identifierDatabaseKey(databaseURL)])
+	identifierPresentedMu.Unlock()
+	processes := make([]identifierStackProcess, 0, len(outputs))
+	for _, output := range outputs {
+		processes = append(processes, identifierStackProcessOf(output()))
+	}
+	return processes
+}
+
+// identifierProcessLogsOwed is each registry row and hold of identifierOwnHolds that a process
+// started or ended in the window (inserted, deleted, or a hold taken under another holder) and
+// that no process the stack stopped or launched names in its log yet. A process logs each line
+// right after the write it records, so a window ends once its stack's processes have logged every
+// such write, or names what stayed unexplained.
+func identifierProcessLogsOwed(before, after map[string]map[string]map[string]any, processes []identifierStackProcess, window identifierTimeWindow) []string {
+	var own identifierOwnRows
+	own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
+	var owed []string
+	for _, table := range []string{"server_processes", "duty_holds"} {
+		for _, key := range sortedMapKeys(before[table], after[table]) {
+			old, had := before[table][key]
+			next, has := after[table][key]
+			if _, listed := identifierOwnHolds[key]; table == "duty_holds" && !listed {
+				continue
+			}
+			if had && has && (table == "server_processes" || jsonEqualExact(old["holder"], next["holder"])) {
+				continue
+			}
+			if _, ok, _ := identifierProcessRowChange(table, key, old, next, own, window); !ok {
+				owed = append(owed, table+" "+key)
+			}
+		}
+	}
+	return owed
 }
 
 // identifierTableGuard is the table guard of one pair of snapshots: a line naming each table
@@ -2352,7 +2631,7 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			violations, drop := identifierJudgeR4Window(database, before, snapshot(start.Add(2*time.Second), c.after), beforeImages, presented, start.Add(2*time.Second))
+			violations, drop, _ := identifierJudgeR4Window(database, before, snapshot(start.Add(2*time.Second), c.after), beforeImages, nil, presented, start.Add(2*time.Second))
 			if c.fails != (len(violations) > 0) {
 				t.Errorf("violations=%q, want fails=%t", violations, c.fails)
 			}
@@ -2473,6 +2752,124 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 		}
 		if got := identifierCursorBound(&identifierTableImage{}); got != 0 {
 			t.Errorf("bound of an empty log=%d, want 0", got)
+		}
+	})
+}
+
+// TestIdentifierRestartWindowJudgesTheStacksOwnProcesses holds identifierOwnRowChanges and
+// identifierProcessChanges to a window in which the stack stops its process and launches it again,
+// each named from its own log (identifierStackProcessOf): the stopped process's registry row
+// deleted and its holds taken over by the launched one, the launched one's row inserted, and the
+// fill cursor's holder moving from the one's fill holder to the other's pass. An unregistered
+// process's row, one registered before the window, a hold by a process the stack did not launch,
+// the fill hold or the fill cursor's holder moved to any other holder, and a launched row stamped
+// outside the window fail; and two sides whose sets of changes differ, one leaving a hold held,
+// compare unequal.
+func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	line := func(d time.Duration, msg, attrs string) string {
+		return fmt.Sprintf("time=%s level=INFO msg=%q %s\n", start.Add(d).Format("2006-01-02T15:04:05.000Z07:00"), msg, attrs)
+	}
+	stoppedLog := line(-time.Hour, "dispatch: registered this server process", "instance=inst-old") +
+		line(-time.Hour, "dispatch outbox: took the publisher hold", "instance=out-old reason=start") +
+		line(-time.Hour, "dispatch: the keyword fill took its hold; this process fills the keyword table", "holder=fill-old") +
+		line(-time.Hour, "dispatch delivery: took the intake's hold", "name=delivery-jobs hold=delivery-intake-delivery-jobs") +
+		line(500*time.Millisecond, "dispatch: deregistered this server process", "instance=inst-old")
+	launchedLog := line(time.Second, "dispatch: registered this server process", "instance=inst-new") +
+		line(time.Second, "dispatch outbox: took the publisher hold", "instance=out-new reason=start") +
+		line(time.Second, "dispatch: the keyword fill took its hold; this process fills the keyword table", "holder=fill-new") +
+		line(time.Second, "dispatch delivery: took the intake's hold", "name=delivery-jobs hold=delivery-intake-delivery-jobs")
+	processes := []identifierStackProcess{identifierStackProcessOf(stoppedLog), identifierStackProcessOf(launchedLog), identifierStackProcessOf(line(-time.Hour, "dispatch: registered this server process", "instance=inst-earlier"))}
+	before := map[string]map[string]map[string]any{
+		"server_processes": {"inst-old": {"instance": "inst-old", "started_at": at(-time.Hour), "heartbeat_at": at(-10 * time.Second)}},
+		"duty_holds": {
+			"dispatch-outbox":               {"name": "dispatch-outbox", "holder": "out-old", "token": "t1", "expires_at": at(3 * time.Second)},
+			"search-text-versions-fill":     {"name": "search-text-versions-fill", "holder": "fill-old", "token": "", "expires_at": at(10 * time.Second)},
+			"delivery-intake-delivery-jobs": {"name": "delivery-intake-delivery-jobs", "holder": "intake-old", "token": "s1", "expires_at": at(10 * time.Second)},
+		},
+		"search_text_versions_fill": {"1": {"id": json.Number("1"), "holder": "fill-old"}},
+	}
+	relaunched := func(change func(after map[string]map[string]map[string]any)) map[string]map[string]map[string]any {
+		after := map[string]map[string]map[string]any{
+			"server_processes": {"inst-new": {"instance": "inst-new", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}},
+			"duty_holds": {
+				"dispatch-outbox":               {"name": "dispatch-outbox", "holder": "out-new", "token": "t2", "expires_at": at(7 * time.Second)},
+				"search-text-versions-fill":     {"name": "search-text-versions-fill", "holder": "fill-new", "token": "", "expires_at": at(16 * time.Second)},
+				"delivery-intake-delivery-jobs": {"name": "delivery-intake-delivery-jobs", "holder": "intake-new", "token": "s2", "expires_at": at(16 * time.Second)},
+			},
+			"search_text_versions_fill": {"1": {"id": json.Number("1"), "holder": "fill-new"}},
+		}
+		if change != nil {
+			change(after)
+		}
+		return after
+	}
+	judge := func(after map[string]map[string]map[string]any) (violations, changes []string) {
+		own := identifierOwnRowsOf(before["server_processes"], after["server_processes"], before["duty_holds"], start)
+		own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
+		for _, table := range []string{"server_processes", "duty_holds"} {
+			violations = append(violations, identifierOwnRowChanges(table, before[table], after[table], own, window)...)
+		}
+		changes, found := identifierProcessChanges(before, after, own, window)
+		return append(violations, found...), changes
+	}
+	for _, c := range []struct {
+		name  string
+		after map[string]map[string]map[string]any
+		fails bool
+	}{
+		{"a stop and relaunch inside the window", relaunched(nil), false},
+		{"an unregistered process's row", relaunched(func(after map[string]map[string]map[string]any) {
+			after["server_processes"]["inst-stranger"] = map[string]any{"instance": "inst-stranger", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}
+		}), true},
+		{"a process registered before the window", relaunched(func(after map[string]map[string]map[string]any) {
+			after["server_processes"]["inst-earlier"] = map[string]any{"instance": "inst-earlier", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}
+		}), true},
+		{"a hold by a process the stack did not launch", relaunched(func(after map[string]map[string]map[string]any) {
+			after["duty_holds"]["delivery-intake-delivery-events"] = map[string]any{"name": "delivery-intake-delivery-events", "holder": "intake-x", "token": "", "expires_at": at(16 * time.Second)}
+		}), true},
+		{"the fill hold moved to another holder", relaunched(func(after map[string]map[string]map[string]any) {
+			after["duty_holds"]["search-text-versions-fill"]["holder"] = "fill-other"
+		}), true},
+		{"the fill cursor's holder moved to another holder", relaunched(func(after map[string]map[string]map[string]any) {
+			after["search_text_versions_fill"]["1"]["holder"] = "fill-other"
+		}), true},
+		{"a launched row stamped outside the window", relaunched(func(after map[string]map[string]map[string]any) {
+			after["server_processes"]["inst-new"]["started_at"] = at(10 * time.Second)
+		}), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			violations, _ := judge(c.after)
+			if c.fails != (len(violations) > 0) {
+				t.Errorf("violations=%q, want fails=%t", violations, c.fails)
+			}
+		})
+	}
+	t.Run("sides whose sets of changes differ compare unequal", func(t *testing.T) {
+		compare := func(left, right []string) []string {
+			var res identifierComparisonResult
+			compareR4Tables(
+				r4Observation{Tables: map[string][]r4TableRow{identifierProcessChangesTable: identifierProcessChangeRows(left)}},
+				r4Observation{Tables: map[string][]r4TableRow{identifierProcessChangesTable: identifierProcessChangeRows(right)}},
+				r4ComparisonConfig{Mode: compareWToB, IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}},
+				nil, nil, &res)
+			return res.Differences
+		}
+		violations, both := judge(relaunched(nil))
+		if len(violations) > 0 || len(both) == 0 {
+			t.Fatalf("a stop and relaunch: violations=%q changes=%q", violations, both)
+		}
+		if differences := compare(both, both); len(differences) > 0 {
+			t.Errorf("equal sets of changes differ: %q", differences)
+		}
+		_, heldOn := judge(relaunched(func(after map[string]map[string]map[string]any) {
+			after["duty_holds"]["delivery-intake-delivery-jobs"] = maps.Clone(before["duty_holds"]["delivery-intake-delivery-jobs"])
+		}))
+		if differences := compare(both, heldOn); len(differences) == 0 {
+			t.Errorf("a side that left a hold held compared equal: %q against %q", heldOn, both)
 		}
 	})
 }
