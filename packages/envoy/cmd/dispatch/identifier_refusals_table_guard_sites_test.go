@@ -230,7 +230,8 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		if len(waits) == 0 {
 			database := w.pool.Config().ConnString()
 			processes := w.processLogs(t, after)
-			violations, drop, changes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), time.Now(), w.caseTables)
+			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), time.Now(), w.caseTables)
+			delta.SignInRefreshes = refreshes
 			for _, violation := range violations {
 				t.Errorf("%s R4 window: %s", w.label, violation)
 			}
