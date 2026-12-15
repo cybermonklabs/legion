@@ -135,7 +135,7 @@ The base's own offset is no oracle for it; a base recording keeps the rectangles
 The control is a real candidate that leaves the mark out of view where both fit: the head with no mark passed to `keepTheirTurn` in `PaneDocument.tsx`, so placement keeps the reply's turn and makes no move toward the mark, must fail `spec-comment: at desktop width …` with `the comment's mark … is out of the column …, where it and the first unread reply's start fit together`.
 
 `TIMING_MARK.inboxOpen` is emitted by `rumMark` through the RUM SDK's `DD_RUM.addAction`, not through `performance.mark`.
-The harness configures the same RUM fixture in both builds and answers its intake batches without sending them outside the test.
+`inbox-thread-parity.e2e.ts` records one build at a time; it gives each build's page the same RUM configuration (`enableOpenMarks`) and answers the page's intake batches without sending them outside the test.
 Before a candidate press it waits for SDK initialization and wraps `addAction` synchronously for that mark only, so the snapshot is in the call that completes the open, not a later observer callback.
 The hook forwards the app's original name and context unchanged, including its original start, duration and `render_source`; it creates no performance mark or completion event.
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
@@ -184,6 +184,15 @@ The harness then sends real pointer down/up commands concurrently, without per-s
 Concurrent commands are not a claim of simultaneous browser receipt.
 The same setup checks apply to winning and losing pairs; missing or invalid preparation makes the comparison unavailable.
 The common-release frame verdict remains unadjusted: no input-skew subtraction, frame allowance, first-read alignment, cache reset, GET gate, waiting out the real refetch interval or retry-until-aligned.
+
+Both pages of every two-process pair load no RUM SDK: the `selected conversation:` retention row, its one-pair probe and identical-build calibration, and every reply-pair row, probe and calibration.
+In a two-process run only this tree's Dispatch A writes a RUM configuration into the pages it serves (`e2e/harness-listeners.ts`), since a frozen B binary may refuse the fixture's intake override.
+The SDK works on every read a page makes, so a candidate page served by A would carry that work while its base page served by B does not.
+So `controlledPaintPair` installs on each paired page, before its first navigation, an init script that removes `script#dispatch-rum-config` when the document turns `interactive`, the point at which `enableOpenMarks` inserts one and before the app's module reads it.
+It installs no route and changes no clock, poll cadence or frame rule.
+Each measured update's `readSetup.rum` records each page's RUM as the frame pump pauses for the release: whether the configuration is on the page (`config`) and whether the SDK has loaded (`sdk`, `window.DD_RUM`).
+A pair whose pages differ there, or that records no RUM state, is `comparative proof unavailable`, in the reply pairs and the corrected selected-conversation proof alike (`pairDeliveryDifferences` in `inbox-thread-parity-compare.ts`).
+The rows that read the app's real `DD_RUM.addAction` mark keep RUM: each `the candidate client handles the base server's window after …` row loads one candidate page from A, with A's RUM configuration, and compares no second page.
 
 The retention row launches two independent Chromium headless-shell browsers with `--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
 A shared GPU controller rejects overlapping external frame requests from separate targets.

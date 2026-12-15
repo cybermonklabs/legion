@@ -26,6 +26,7 @@ import {
   liveUpdateDiagnostics,
   negativeControl,
   type PaintImage,
+  type PairRumState,
   type ParitySnapshot,
   paintWitnessGreen,
   paintWitnessGreenPrefix,
@@ -864,6 +865,11 @@ function frozenProofs(): SelectedConversationProof[] {
   ];
 }
 
+/** A paired page as `withoutRum` leaves it, and one whose server's RUM configuration loaded the
+ *  SDK. */
+const RUM_ABSENT: PairRumState = { config: false, sdk: false };
+const RUM_LOADED: PairRumState = { config: true, sdk: true };
+
 function pairReadSetup(): ConversationReadSetup {
   return {
     readStart: "scheduled",
@@ -883,6 +889,7 @@ function pairReadSetup(): ConversationReadSetup {
         y: 20,
       })),
     },
+    rum: { selected: { ...RUM_ABSENT }, control: { ...RUM_ABSENT } },
   };
 }
 
@@ -1101,6 +1108,38 @@ describe("the frozen selected-conversation proof", () => {
     });
   }
 
+  for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+    test(`refuses a ${kind} whose pages load RUM unequally, or record no RUM, as unavailable`, () => {
+      const failures = (change: (setup: ConversationReadSetup) => void) => {
+        const proofs = frozenProofs();
+        const setup = proofs[0].updates?.find((entry) => entry.kind === kind)?.readSetup;
+        if (setup === undefined) throw new Error("missing update fixture");
+        change(setup);
+        return selectedProofDifferences(proofs);
+      };
+      const unequal = failures((setup) => {
+        setup.rum = { selected: RUM_LOADED, control: RUM_ABSENT };
+      });
+      expect(
+        unequal.some((failure) =>
+          failure.includes("comparative proof unavailable: the pages load RUM unequally")
+        )
+      ).toBe(true);
+      const missing = failures((setup) => {
+        delete setup.rum;
+      });
+      expect(
+        missing.some((failure) =>
+          failure.includes("comparative proof unavailable: missing each page's RUM state")
+        )
+      ).toBe(true);
+      const equal = failures((setup) => {
+        setup.rum = { selected: RUM_LOADED, control: RUM_LOADED };
+      });
+      expect(equal).toEqual([]);
+    });
+  }
+
   test("rejects incomplete proof coverage and unequal delivery", () => {
     const proofs = frozenProofs();
     expect(selectedProofDifferences(proofs.slice(0, 2)).length).toBeGreaterThan(0);
@@ -1171,6 +1210,27 @@ describe("equal-delivery reply pairs", () => {
         failure.includes("missing two-phase press setup")
       )
     ).toBe(true);
+  });
+
+  test("refuse as unavailable a pair whose pages load RUM unequally or record no RUM", () => {
+    for (const key of replyPairKeys()) {
+      const unequal = replyPair(key);
+      unequal.readSetup = {
+        ...pairReadSetup(),
+        rum: { selected: RUM_ABSENT, control: RUM_LOADED },
+      };
+      expect(replyPairDifferences(unequal, key)).toEqual([
+        `${key}: comparative proof unavailable: the pages load RUM unequally (selected ${JSON.stringify(RUM_ABSENT)}, control ${JSON.stringify(RUM_LOADED)})`,
+      ]);
+      const missing = replyPair(key);
+      delete missing.readSetup?.rum;
+      expect(replyPairDifferences(missing, key)).toEqual([
+        `${key}: comparative proof unavailable: missing each page's RUM state at the release`,
+      ]);
+      const equal = replyPair(key);
+      equal.readSetup = { ...pairReadSetup(), rum: { selected: RUM_LOADED, control: RUM_LOADED } };
+      expect(replyPairDifferences(equal, key)).toEqual([]);
+    }
   });
 
   test("accept the same first paint frame for every reply update", () => {
