@@ -7,14 +7,16 @@ Each theorem quantifies over every state. The axioms check at the end makes `lak
 one rests on an axiom beyond Lean's three standard ones, and `Cores.Tree.Cases` shows each one's
 hypotheses met by a concrete state.
 
-- Theorem 1 (`rule1_kept`, `wf_kept`): every write keeps rule 1 and the tree's invariant.
+- Theorem 1 (`rule1_kept`, `acyclic_kept`, `wf_kept`): every write keeps rule 1 from any state that
+  holds it, and keeps the links acyclic and naming issues.
 - Theorem 2 (`repair_rule1`, `repair_keeps_links`, `repair_keeps_open`, `repair_idem`): the repair
   reaches rule 1 from any state, changes no link, moves no issue that is not closed, and changes
   nothing the second time. `start_rule1`: listing projects and starting reaches rule 1 for them.
 - Theorem 3 (`engine_runs_rule2`, `engine_repair_runs_rule2`, `engine_from_scratch`): the engine's
-  own step keeps its start and stop set equal to rule 2's set.
-- Theorem 4 (`hold_stops_subtree`, `hold_then_return`, `return_restarts_what_hold_stopped`, and the
-  label's): a hold stops exactly the work at and below it, and the return restarts exactly that.
+  own walk-based step keeps its start and stop set equal to rule 2's set.
+- Theorem 4 (`hold_stops_subtree`, `hold_then_return`, `return_restarts_what_hold_stopped`,
+  `hold_frame`, and the label's): a hold stops exactly the work at and below it, writes elsewhere
+  leave that work's records as they were, and the return restarts exactly that work.
 - The agents (`no_step_no_agent`, `repair_agents`, `repair_slots`, `reopen_agents`).
 - The listed projects (`reopen_walk_exact`, `unlisted_never_reopened`, `repair_keeps_unlisted`).
 - The transitions (`hold_accepted`, `close_refused`, `close_accepted`, `reopen_accepted`,
@@ -157,19 +159,21 @@ theorem ancOrSelf_congr {s s' : State} (h : ∀ j, parentOf s' j = parentOf s j)
   unfold AncOrSelf
   rw [anc_congr h]
 
-/-- In a linked state, the issue above another exists. -/
-theorem isSome_of_anc {s : State} (hl : Linked s) {d a : Id} (h : Anc s d a) :
-    (get s a).isSome = true := by
-  induction h with
-  | parent hp => exact hl _ _ hp
-  | up _ _ ih => exact ih
-
 /-! ## Rule 1 under each write -/
 
-/-- A rule 1 statement over any write `ap`: from any linked state that holds rule 1, every event,
+/-- The issue at the top of an ancestor relation is named by a link. -/
+theorem named_of_anc {s : State} {d a : Id} (h : Anc s d a) : ∃ c, parentOf s c = some a := by
+  induction h with
+  | @parent d a hp => exact ⟨d, hp⟩
+  | up _ _ ih => exact ih
+
+theorem not_named {s : State} {i : Id} (h : ¬ Named s i) : ∀ c, parentOf s c ≠ some i :=
+  fun c hc => h ⟨c, mem_keys_of_parentOf hc, hc⟩
+
+/-- A rule 1 statement over any write `ap`: from any state that holds rule 1, every event,
 accepted or refused, leaves a state that holds it. -/
 def KeepsRule1 (ap : State → Event → Option State) : Prop :=
-  ∀ s e, Linked s → Rule1 s → Rule1 ((ap s e).getD s)
+  ∀ s e, Rule1 s → Rule1 ((ap s e).getD s)
 
 theorem rule1_of_frame {s s' : State} (ha : ∀ d a, Anc s' d a → Anc s d a)
     (hc : ∀ j, RuleClosed s' j → RuleClosed s j) (ho : ∀ j, Open s' j → Open s j) (h : Rule1 s) :
@@ -291,11 +295,11 @@ theorem parentOf_insert (s : State) (i j : Id) (x : Issue) :
   rw [get_insert]
   split <;> simp
 
-/-- What lies above an issue after its create: for the new issue, its parent and what is above it;
-for any other, what was above it before. -/
-theorem anc_create {s : State} {i : Id} {x : Issue} (hl : Linked s) (hi : get s i = none)
-    (hp : ∀ p, x.parent = some p → (get s p).isSome = true) {d a : Id}
-    (h : Anc (insert s i x) d a) :
+/-- What lies above an issue after its create, when no link names the new id and the new issue's
+parent is not itself: for the new issue, its parent and what is above it; for any other, what was
+above it before. -/
+theorem anc_create {s : State} {i : Id} {x : Issue} (hno : ∀ c, parentOf s c ≠ some i)
+    (hpi : ∀ p, x.parent = some p → p ≠ i) {d a : Id} (h : Anc (insert s i x) d a) :
     (d ≠ i → Anc s d a) ∧ (d = i → ∃ p, x.parent = some p ∧ AncOrSelf s p a) := by
   induction h with
   | @parent d a hpa =>
@@ -308,13 +312,11 @@ theorem anc_create {s : State} {i : Id} {x : Issue} (hl : Linked s) (hi : get s 
       exact ⟨fun _ => Anc.parent hpa, fun h => absurd h.symm hd⟩
   | @up d p a hpp _ ih =>
     rw [parentOf_insert] at hpp
-    have hpi : p ≠ i := by
-      intro e
-      subst e
-      by_cases hd : p = d
-      · subst hd; simp only [↓reduceIte] at hpp; have := hp _ hpp; simp [hi] at this
-      · simp only [hd, ↓reduceIte] at hpp; have := hl _ _ hpp; simp [hi] at this
-    have ihp := ih.1 hpi
+    have hpi' : p ≠ i := by
+      by_cases hd : i = d
+      · subst hd; simp only [↓reduceIte] at hpp; exact hpi p hpp
+      · simp only [hd, ↓reduceIte] at hpp; exact fun e => hno d (e ▸ hpp)
+    have ihp := ih.1 hpi'
     by_cases hd : i = d
     · subst hd
       simp only [↓reduceIte] at hpp
@@ -332,20 +334,24 @@ theorem open_insert {s : State} {i j : Id} {x : Issue} (h : i ≠ j) :
   unfold Open Closed stat
   rw [get_insert, ite_eq_right h]
 
-theorem rule1_create {s s' : State} {i : Id} {x : Issue} (hl : Linked s) (h1 : Rule1 s)
+theorem rule1_create {s s' : State} {i : Id} {x : Issue} (h1 : Rule1 s)
     (h : apply s (.create i x) = some s') : Rule1 s' := by
   simp only [apply] at h
   split at h
   · simp at h
-  next hi =>
-  have hi : get s i = none := by simpa using hi
+  next hin =>
+  have hi : get s i = none := by
+    cases hg : get s i with
+    | none => rfl
+    | some _ => exact absurd (Or.inl (by simp [hg])) hin
+  have hno := not_named (fun hn => hin (Or.inr hn))
   have hai : ∀ {d a}, Anc s d a → a ≠ i := by
-    intro d a hsd e; subst e; have := isSome_of_anc hl hsd; simp [hi] at this
+    intro d a hsd e; subst e; obtain ⟨c, hc⟩ := named_of_anc hsd; exact hno c hc
   split at h
   next hnone =>
     obtain rfl := Option.some.inj h
     intro d a hda hca hod
-    have hc := anc_create hl hi (by simp [hnone]) hda
+    have hc := anc_create hno (by simp [hnone]) hda
     by_cases hdi : d = i
     · obtain ⟨p, hp, -⟩ := hc.2 hdi
       simp [hnone] at hp
@@ -358,8 +364,9 @@ theorem rule1_create {s s' : State} {i : Id} {x : Issue} (hl : Linked s) (h1 : R
     next hok =>
     obtain rfl := Option.some.inj h
     have hpe : (get s p).isSome = true := isSome_of_not_isNone (fun e => hok (Or.inl e))
+    have hpi : p ≠ i := by intro e; subst e; simp [hi] at hpe
     intro d a hda hca hod
-    have hc := anc_create hl hi (by intro q hq; rw [hpx] at hq; cases hq; exact hpe) hda
+    have hc := anc_create hno (by intro q hq; rw [hpx] at hq; cases hq; exact hpi) hda
     by_cases hdi : d = i
     · subst hdi
       obtain ⟨q, hq, hqa⟩ := hc.2 rfl
@@ -368,7 +375,7 @@ theorem rule1_create {s s' : State} {i : Id} {x : Issue} (hl : Linked s) (h1 : R
       have hai' : a ≠ d := by
         intro e; subst e
         rcases hqa with e | hqa
-        · subst e; simp [hi] at hpe
+        · exact hpi e
         · exact hai hqa rfl
       have hxo : x.status ≠ .done := by
         obtain ⟨y, hy, hys⟩ := open_iff.mp hod
@@ -467,7 +474,7 @@ theorem rule1_move {s s' : State} {i : Id} {p : Option Id} (h1 : Rule1 s)
 theorem step_refused {s : State} {e : Event} (h : apply s e = none) : step s e = s := by
   simp [step, h]
 
-theorem rule1_apply {s s' : State} {e : Event} (hl : Linked s) (h1 : Rule1 s)
+theorem rule1_apply {s s' : State} {e : Event} (h1 : Rule1 s)
     (h : apply s e = some s') : Rule1 s' := by
   cases e with
   | setStatus i st => exact rule1_setStatus h1 h
@@ -481,48 +488,58 @@ theorem rule1_apply {s s' : State} {e : Event} (hl : Linked s) (h1 : Rule1 s)
     split at h
     · simp at h
     · obtain rfl := Option.some.inj h; exact rule1_at (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) h1
-  | create i x => exact rule1_create hl h1 h
+  | create i x => exact rule1_create h1 h
   | move i p => exact rule1_move h1 h
 
-/-- Theorem 1: from any linked state that holds rule 1 over the listed projects' closed issues,
-every write, accepted or refused, leaves a state that holds it. -/
+/-- Theorem 1: from any state that holds rule 1 over the listed projects' closed issues, every
+write, accepted or refused, leaves a state that holds it. -/
 theorem rule1_kept : KeepsRule1 apply := by
-  intro s e hl h1
+  intro s e h1
   cases h : apply s e with
   | none => exact h1
-  | some s' => exact rule1_apply hl h1 h
+  | some s' => exact rule1_apply h1 h
 
-theorem wf_of_links {s s' : State} (h : ∀ j, parentOf s' j = parentOf s j)
-    (hs : ∀ j, (get s' j).isSome = (get s j).isSome) (hw : WF s) : WF s' :=
-  ⟨fun c p hp => by rw [hs]; exact hw.1 c p (by rw [← h c]; exact hp),
-   fun i hi => hw.2 i ((anc_congr h).mp hi)⟩
+/-- What a write keeps of the tree's invariant: acyclicity from acyclicity alone, and links that
+name issues from links that name issues. -/
+def KeepsInvariant (s s' : State) : Prop := (Acyclic s → Acyclic s') ∧ (Linked s → Linked s')
 
-theorem wf_create {s s' : State} {i : Id} {x : Issue} (hw : WF s)
-    (h : apply s (.create i x) = some s') : WF s' := by
+theorem keeps_of_links {s s' : State} (h : ∀ j, parentOf s' j = parentOf s j)
+    (hs : ∀ j, (get s' j).isSome = (get s j).isSome) : KeepsInvariant s s' :=
+  ⟨fun ha i hi => ha i ((anc_congr h).mp hi),
+   fun hl c p hp => by rw [hs]; exact hl c p (by rw [← h c]; exact hp)⟩
+
+theorem keeps_create {s s' : State} {i : Id} {x : Issue} (h : apply s (.create i x) = some s') :
+    KeepsInvariant s s' := by
   simp only [apply] at h
   split at h
   · simp at h
-  next hi =>
-  have hi : get s i = none := by simpa using hi
+  next hin =>
+  have hi : get s i = none := by
+    cases hg : get s i with
+    | none => rfl
+    | some _ => exact absurd (Or.inl (by simp [hg])) hin
+  have hno := not_named (fun hn => hin (Or.inr hn))
   have hgs : ∀ p, (get s p).isSome = true → (get (insert s i x) p).isSome = true := by
     intro p hp
     rw [get_insert]
     split <;> simp_all
-  have done : (∀ p, x.parent = some p → (get s p).isSome = true) → WF (insert s i x) := by
+  have done : (∀ p, x.parent = some p → (get s p).isSome = true) → KeepsInvariant s (insert s i x) := by
     intro hpx
-    refine ⟨fun c p hp => ?_, fun d hd => ?_⟩
-    · rw [parentOf_insert] at hp
-      split at hp
-      · exact hgs p (hpx p hp)
-      · exact hgs p (hw.1 c p hp)
-    · have hc := anc_create hw.1 hi hpx hd
+    have hpi : ∀ p, x.parent = some p → p ≠ i := by
+      intro p hp e; subst e; have := hpx _ hp; simp [hi] at this
+    refine ⟨fun ha d hd => ?_, fun hl c p hp => ?_⟩
+    · have hc := anc_create hno hpi hd
       by_cases hdi : d = i
       · obtain ⟨p, hp, hpa⟩ := hc.2 hdi
         subst hdi
         rcases hpa with rfl | hpa
-        · have := hpx _ hp; simp [hi] at this
-        · have := isSome_of_anc hw.1 hpa; simp [hi] at this
-      · exact hw.2 d (hc.1 hdi)
+        · exact hpi _ hp rfl
+        · obtain ⟨c, hc⟩ := named_of_anc hpa; exact hno c hc
+      · exact ha d (hc.1 hdi)
+    · rw [parentOf_insert] at hp
+      split at hp
+      · exact hgs p (hpx p hp)
+      · exact hgs p (hl c p hp)
   split at h
   next hnone =>
     obtain rfl := Option.some.inj h
@@ -538,8 +555,8 @@ theorem wf_create {s s' : State} {i : Id} {x : Issue} (hw : WF s)
       cases hq
       exact isSome_of_not_isNone (fun e => hok (Or.inl e)))
 
-theorem wf_move {s s' : State} {i : Id} {p : Option Id} (hw : WF s)
-    (h : apply s (.move i p) = some s') : WF s' := by
+theorem keeps_move {s s' : State} {i : Id} {p : Option Id} (h : apply s (.move i p) = some s') :
+    KeepsInvariant s s' := by
   simp only [apply] at h
   split at h
   · simp at h
@@ -547,27 +564,27 @@ theorem wf_move {s s' : State} {i : Id} {p : Option Id} (hw : WF s)
   have hi : (get s i).isSome = true := isSome_of_not_isNone hn
   split at h
   · obtain rfl := Option.some.inj h
-    refine ⟨fun c q hq => ?_, fun d hd => hw.2 d (anc_unlink hd)⟩
+    refine ⟨fun ha d hd => ha d (anc_unlink hd), fun hl c q hq => ?_⟩
     rw [isSome_modify]
-    exact hw.1 c q (parentOf_unlink hq)
+    exact hl c q (parentOf_unlink hq)
   next q =>
   split at h
   · simp at h
   next hok =>
   obtain rfl := Option.some.inj h
-  refine ⟨fun c r hr => ?_, fun d hd => ?_⟩
+  refine ⟨fun ha d hd => ?_, fun hl c r hr => ?_⟩
+  · rcases anc_move hi hd with hd | ⟨hdi, hqd⟩
+    · exact ha d hd
+    · rcases ancOrSelf_trans hqd hdi with e | hqi
+      · exact hok (Or.inr (Or.inl e))
+      · exact hok (Or.inr (Or.inr (Or.inl hqi)))
   · rw [isSome_modify]
     rw [parentOf_move hi] at hr
     split at hr
     · cases hr; exact isSome_of_not_isNone (fun e => hok (Or.inl e))
-    · exact hw.1 c r hr
-  · rcases anc_move hi hd with hd | ⟨hdi, hqd⟩
-    · exact hw.2 d hd
-    · rcases ancOrSelf_trans hqd hdi with e | hqi
-      · exact hok (Or.inr (Or.inl e))
-      · exact hok (Or.inr (Or.inr (Or.inl hqi)))
+    · exact hl c r hr
 
-theorem wf_apply {s s' : State} {e : Event} (hw : WF s) (h : apply s e = some s') : WF s' := by
+theorem keeps_apply {s s' : State} {e : Event} (h : apply s e = some s') : KeepsInvariant s s' := by
   cases e with
   | setStatus i st =>
     simp only [apply] at h
@@ -577,31 +594,43 @@ theorem wf_apply {s s' : State} {e : Event} (hw : WF s) (h : apply s e = some s'
     · simp at h
     split at h
     · obtain rfl := Option.some.inj h
-      exact wf_of_links (parentOf_modify s _ (reopenWrite_parent s i st)) (isSome_modify s _) hw
+      exact keeps_of_links (parentOf_modify s _ (reopenWrite_parent s i st)) (isSome_modify s _)
     · obtain rfl := Option.some.inj h
-      exact wf_of_links (parentOf_at s i _ (fun _ => rfl)) (isSome_modify s _) hw
+      exact keeps_of_links (parentOf_at s i _ (fun _ => rfl)) (isSome_modify s _)
   | setLabel i b =>
     simp only [apply] at h
     split at h
     · simp at h
     · obtain rfl := Option.some.inj h
-      exact wf_of_links (parentOf_at s i _ (fun _ => rfl)) (isSome_modify s _) hw
+      exact keeps_of_links (parentOf_at s i _ (fun _ => rfl)) (isSome_modify s _)
   | plan i k =>
     simp only [apply] at h
     split at h
     · simp at h
     · obtain rfl := Option.some.inj h
-      exact wf_of_links (parentOf_at s i _ (fun _ => rfl)) (isSome_modify s _) hw
-  | create i x => exact wf_create hw h
-  | move i p => exact wf_move hw h
+      exact keeps_of_links (parentOf_at s i _ (fun _ => rfl)) (isSome_modify s _)
+  | create i x => exact keeps_create h
+  | move i p => exact keeps_move h
 
-/-- Every write keeps the tree's invariant: parent links name issues, and no issue is above
-itself. A move that would put an issue at or below itself is refused. -/
-theorem wf_kept (s : State) (e : Event) (hw : WF s) : WF (step s e) := by
+theorem keeps_step (s : State) (e : Event) : KeepsInvariant s (step s e) := by
   unfold step
   cases h : apply s e with
-  | none => exact hw
-  | some s' => exact wf_apply hw h
+  | none => exact ⟨id, id⟩
+  | some s' => exact keeps_apply h
+
+/-- Every write keeps the parent links acyclic, from any acyclic state: a move that would put an
+issue at or below itself is refused, and so is a create of an id a link already names. -/
+theorem acyclic_kept (s : State) (e : Event) (ha : Acyclic s) : Acyclic (step s e) :=
+  (keeps_step s e).1 ha
+
+/-- Every write keeps the tree's invariant: parent links name issues, and no issue is above
+itself. -/
+theorem wf_kept (s : State) (e : Event) (hw : WF s) : WF (step s e) :=
+  ⟨(keeps_step s e).2 hw.1, (keeps_step s e).1 hw.2⟩
+
+theorem wf_of_links {s s' : State} (h : ∀ j, parentOf s' j = parentOf s j)
+    (hs : ∀ j, (get s' j).isSome = (get s j).isSome) (hw : WF s) : WF s' :=
+  ⟨(keeps_of_links h hs).2 hw.1, (keeps_of_links h hs).1 hw.2⟩
 
 /-! ## Theorem 2: the start-up repair -/
 
@@ -769,20 +798,60 @@ theorem runnable_congr {s s' : State} (h : ∀ j, get s j = get s' j) (d : Id) :
     Runnable s d ↔ Runnable s' d :=
   runnable_frame (fun c _ => h c)
 
+theorem blocksB_iff (s : State) (a : Id) : blocksB s a = true ↔ Blocks s a := by
+  unfold blocksB Blocks
+  cases get s a <;> simp
+
+theorem workingB_iff (s : State) (d : Id) : workingB s d = true ↔ Working s d := by
+  unfold workingB Working stat
+  cases get s d <;> simp
+
+/-- The engine's walk-based check is rule 2. -/
+theorem engineCheck_iff (s : State) (d : Id) : engineCheck s d = true ↔ Runnable s d := by
+  rw [runnable_iff]
+  unfold engineCheck
+  simp only [Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true, workingB_iff]
+  constructor
+  · rintro ⟨⟨hw, hb⟩, ha⟩
+    refine ⟨hw, fun h => ?_, fun a hm h => ?_⟩
+    · rw [← blocksB_iff] at h; rw [h] at hb; exact nomatch hb
+    · have := ha a hm; rw [← blocksB_iff] at h; rw [h] at this; exact nomatch this
+  · rintro ⟨hw, hb, ha⟩
+    refine ⟨⟨hw, ?_⟩, fun a hm => ?_⟩
+    · cases e : blocksB s d
+      · rfl
+      · exact absurd ((blocksB_iff s d).mp e) hb
+    · cases e : blocksB s a
+      · rfl
+      · exact absurd ((blocksB_iff s a).mp e) (ha a hm)
+
+/-- The engine's walk-based test of "at or below a changed row" is `AncOrSelf`. -/
+theorem below_iff (s : State) (rows : List Id) (d : Id) :
+    below s rows d = true ↔ ∃ c, c ∈ rows ∧ AncOrSelf s d c := by
+  unfold below AncOrSelf
+  simp only [List.any_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem]
+  constructor
+  · rintro ⟨c, hc, rfl | hm⟩
+    · exact ⟨c, hc, Or.inl rfl⟩
+    · exact ⟨c, hc, Or.inr ((anc_iff_mem_up s d c).mpr hm)⟩
+  · rintro ⟨c, hc, rfl | ha⟩
+    · exact ⟨d, hc, Or.inl rfl⟩
+    · exact ⟨c, hc, Or.inr ((anc_iff_mem_up s d c).mp ha)⟩
+
 /-- The engine's step is right whenever every row the write changed is among `rows`. -/
 theorem engineStep_correct {s s' : State} {rows : List Id} {E : Id → Bool}
     (frame : ∀ c, get s c ≠ get s' c → c ∈ rows) (hE : ∀ d, E d = true ↔ Runnable s d) (d : Id) :
     engineStep s' rows E d = true ↔ Runnable s' d := by
   unfold engineStep
   split
-  · simp
+  · exact engineCheck_iff s' d
   next hn =>
     rw [hE]
     apply runnable_frame
     intro c hc
     apply Classical.byContradiction
     intro hne
-    exact hn ⟨c, frame c hne, hc⟩
+    exact hn ((below_iff s' rows d).mpr ⟨c, frame c hne, hc⟩)
 
 theorem get_at_ne {s : State} {i c : Id} {g : Issue → Issue} (h : c ≠ i) :
     get (modify s (at_ i g)) c = get s c := by
@@ -1186,6 +1255,33 @@ where
     unfold Open Closed stat
     rw [get_at_ne hdi]
 
+theorem touched_anc (s : State) (e : Event) (c : Id) (h : c ∈ touched s e) :
+    AncOrSelf s e.target c := by
+  cases e with
+  | setStatus i st =>
+    simp only [touched] at h
+    split at h
+    · simp only [List.mem_cons, List.mem_filter, decide_eq_true_eq] at h
+      rcases h with h | ⟨-, ha, -⟩
+      · exact Or.inl h.symm
+      · exact Or.inr ha
+    · simp only [List.mem_singleton] at h; exact Or.inl h.symm
+  | setLabel i b => simp only [touched, List.mem_singleton] at h; exact Or.inl h.symm
+  | plan i k => simp only [touched, List.mem_singleton] at h; exact Or.inl h.symm
+  | create i x => simp only [touched, List.mem_singleton] at h; exact Or.inl h.symm
+  | move i p => simp only [touched, List.mem_singleton] at h; exact Or.inl h.symm
+
+/-- A write changes only the issue it names and issues above it. -/
+theorem write_frame (s : State) (e : Event) (d : Id) (h : get (step s e) d ≠ get s d) :
+    AncOrSelf s e.target d :=
+  touched_anc s e d (touched_frame s e d (Ne.symm h))
+
+/-- Theorem 4 across a hold: a write that names an issue not at or below `p` changes nothing at or
+below `p`, so the work a hold stopped keeps its records until a write names it. -/
+theorem hold_frame (s : State) (e : Event) (p : Id) (he : ¬ AncOrSelf s e.target p) (d : Id)
+    (hd : AncOrSelf s d p) : get (step s e) d = get s d :=
+  Classical.byContradiction fun h => he (ancOrSelf_trans (write_frame s e d h) hd)
+
 theorem touched_listed (s : State) (e : Event) (c : Id) (h : c ∈ touched s e) :
     c = e.target ∨ Listed s c := by
   cases e with
@@ -1270,7 +1366,7 @@ def Refused (s : State) : Event → Prop
   | .setStatus i st => (get s i).isNone = true ∨ (st = .done ∧ Listed s i ∧ HasOpenDesc s i)
   | .setLabel i _ => (get s i).isNone = true
   | .plan i _ => (get s i).isNone = true
-  | .create i x => (get s i).isSome = true ∨
+  | .create i x => (get s i).isSome = true ∨ Named s i ∨
       ∃ p, x.parent = some p ∧ ((get s p).isNone = true ∨ (x.status ≠ .done ∧ ClosedAtOrAbove s p))
   | .move i p => (get s i).isNone = true ∨
       ∃ q, p = some q ∧ ((get s q).isNone = true ∨ q = i ∨ Anc s q i ∨
@@ -1304,22 +1400,28 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
     · rw [ite_eq_right h1]; exact ⟨fun h => (nomatch h), fun h => absurd h h1⟩
   | create i x =>
     simp only [apply, Refused]
-    by_cases h1 : (get s i).isSome = true
-    · rw [ite_eq_left h1]; exact ⟨fun _ => Or.inl h1, fun _ => rfl⟩
+    by_cases h1 : (get s i).isSome = true ∨ Named s i
+    · rw [ite_eq_left h1]
+      refine ⟨fun _ => ?_, fun _ => rfl⟩
+      rcases h1 with h1 | h1
+      · exact Or.inl h1
+      · exact Or.inr (Or.inl h1)
     rw [ite_eq_right h1]
     split
     next hp =>
       refine ⟨fun h => (nomatch h), ?_⟩
-      rintro (h | ⟨p, hp', -⟩)
-      · exact absurd h h1
+      rintro (h | h | ⟨p, hp', -⟩)
+      · exact absurd (Or.inl h) h1
+      · exact absurd (Or.inr h) h1
       · rw [hp] at hp'; exact nomatch hp'
     next p hp =>
       by_cases h2 : (get s p).isNone = true ∨ (x.status ≠ .done ∧ ClosedAtOrAbove s p)
-      · rw [ite_eq_left h2]; exact ⟨fun _ => Or.inr ⟨p, hp, h2⟩, fun _ => rfl⟩
+      · rw [ite_eq_left h2]; exact ⟨fun _ => Or.inr (Or.inr ⟨p, hp, h2⟩), fun _ => rfl⟩
       · rw [ite_eq_right h2]
         refine ⟨fun h => (nomatch h), ?_⟩
-        rintro (h | ⟨q, hq, hc⟩)
-        · exact absurd h h1
+        rintro (h | h | ⟨q, hq, hc⟩)
+        · exact absurd (Or.inl h) h1
+        · exact absurd (Or.inr h) h1
         · rw [hp] at hq; cases hq; exact absurd hc h2
   | move i p =>
     simp only [apply, Refused]
@@ -1352,6 +1454,8 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
 #guard_msgs in #print axioms rule1_kept
 /-- info: 'Tree.wf_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms wf_kept
+/-- info: 'Tree.acyclic_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms acyclic_kept
 /-- info: 'Tree.step_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_refused
 /-- info: 'Tree.repair_rule1' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1378,6 +1482,10 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
 #guard_msgs in #print axioms repair_wf
 /-- info: 'Tree.engine_runs_rule2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms engine_runs_rule2
+/-- info: 'Tree.engineCheck_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms engineCheck_iff
+/-- info: 'Tree.below_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms below_iff
 /-- info: 'Tree.engine_repair_runs_rule2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms engine_repair_runs_rule2
 /-- info: 'Tree.engine_run_runs_rule2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1390,6 +1498,10 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
 #guard_msgs in #print axioms hold_stops_subtree
 /-- info: 'Tree.hold_then_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms hold_then_return
+/-- info: 'Tree.write_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms write_frame
+/-- info: 'Tree.hold_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms hold_frame
 /--
 info: 'Tree.return_restarts_what_hold_stopped' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

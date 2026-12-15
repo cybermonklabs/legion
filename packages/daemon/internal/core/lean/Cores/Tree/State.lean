@@ -102,6 +102,9 @@ def OpenAtOrBelow (s : State) (i : Id) : Prop := Open s i ∨ HasOpenDesc s i
 /-- An issue at or above which a closed issue of a listed project is. -/
 def ClosedAtOrAbove (s : State) (i : Id) : Prop := ∃ a, AncOrSelf s i a ∧ RuleClosed s a
 
+/-- An id some issue already names as its parent. -/
+def Named (s : State) (i : Id) : Prop := ∃ c, c ∈ keys s ∧ parentOf s c = some i
+
 /-- Every parent link names an issue of the state. -/
 def Linked (s : State) : Prop := ∀ c p, parentOf s c = some p → (get s p).isSome = true
 
@@ -339,6 +342,9 @@ theorem closedAtOrAbove_iff (s : State) (i : Id) :
 
 instance (s : State) (i : Id) : Decidable (ClosedAtOrAbove s i) :=
   decidable_of_iff _ (closedAtOrAbove_iff s i).symm
+
+instance (s : State) (i : Id) : Decidable (Named s i) :=
+  inferInstanceAs (Decidable (∃ c, c ∈ keys s ∧ parentOf s c = some i))
 
 theorem runnable_iff (s : State) (i : Id) :
     Runnable s i ↔ Working s i ∧ ¬ Blocks s i ∧ ∀ a, a ∈ up s (fuel s) i → ¬ Blocks s a := by

@@ -33,7 +33,7 @@ def witness : State :=
 
 theorem refutes : ¬ KeepsRule1 apply := by
   intro h
-  have kept := h witness (.setStatus 15 .todo) (by decide) (by decide)
+  have kept := h witness (.setStatus 15 .todo) (by decide)
   have broken : ¬ Rule1 ((apply witness (.setStatus 15 .todo)).getD witness) := by decide
   exact broken kept
 

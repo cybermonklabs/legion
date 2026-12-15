@@ -11,7 +11,7 @@ it: after the hold of issue 1, its child 2 stays in the engine's set.
 namespace Tree.Faults.StopOnlyRoot
 
 def engineStep (s' : State) (rows : List Id) (E : Id → Bool) (d : Id) : Bool :=
-  if d ∈ rows then decide (Runnable s' d) else E d
+  if d ∈ rows then engineCheck s' d else E d
 
 def engine (s : State) (e : Event) (E : Id → Bool) : Id → Bool :=
   engineStep (step s e) (touched s e) E

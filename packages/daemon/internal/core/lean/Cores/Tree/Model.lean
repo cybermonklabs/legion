@@ -13,14 +13,17 @@ issues of listed projects; the engine reads rule 2 (`Runnable`).
   and sets each closed one of a listed project to `inProgress` in the same write (`reopen`); a
   closed issue of an unlisted project stays closed. A create of an open issue, or a move of an
   issue at or below which one is open, under an issue at or above which a closed issue of a listed
-  project is, is refused; so is a move that would put an issue at or below itself, and a link to
-  an issue that does not exist. Every other write is accepted: a hold of a parent or the removal of
-  its label among them, whatever lies below it.
+  project is, is refused; so is a move that would put an issue at or below itself, a link to an
+  issue that does not exist, and a create of an id an existing link already names (Dispatch's ids
+  are fresh, so this never fires there; it keeps theorem 1 free of an invariant on links). Every
+  other write is accepted: a hold of a parent or the removal of its label among them, whatever
+  lies below it.
 - `repair` runs at Dispatch's start: each closed issue of a listed project with an open issue below
   it is reopened by the same `reopen` as a child's reopen; no link changes and no other issue
   moves. `start` lists projects and runs it.
 - `engine` is the engine's own step: from the event, the rows its write changed (`touched`) and the
-  set it held before, it recomputes rule 2 at and below each changed row, and keeps the rest.
+  set it held before, it walks up from each issue at or below a changed row to check rule 2
+  (`engineCheck`), and keeps every other issue's place. `Runnable` appears only in the theorems.
 - `Agent` and `Slot` are the engine's desired state: one agent for each open step of a runnable
   issue, and one admission slot for each runnable issue with an open step.
 
@@ -81,7 +84,7 @@ def apply (s : State) : Event → Option State
   | .plan i k =>
     if (get s i).isNone then none else some (modify s (at_ i ({ · with steps := k })))
   | .create i x =>
-    if (get s i).isSome then none
+    if (get s i).isSome ∨ Named s i then none
     else match x.parent with
       | none => some (insert s i x)
       | some p =>
@@ -126,10 +129,30 @@ def touched (s : State) : Event → List Id
 def repairRows (s : State) : List Id :=
   (keys s).filter fun j => decide (RuleClosed s j ∧ HasOpenDesc s j)
 
-/-- The engine's step over its start and stop set `E`: rule 2 is read again at and below each
-changed row of the new state `s'`, and every other issue keeps its place in `E`. -/
+/-- Whether issue `a` stops what is at and below it: held, or without the label. -/
+def blocksB (s : State) (a : Id) : Bool :=
+  match get s a with
+  | some x => x.status.held || !x.label
+  | none => false
+
+def workingB (s : State) (d : Id) : Bool :=
+  match get s d with
+  | some x => x.status.working
+  | none => false
+
+/-- The engine's check of rule 2 at `d`: `d` is in the workflow, and neither `d` nor any issue on
+the walk from `d` to its root is held or unlabelled. -/
+def engineCheck (s : State) (d : Id) : Bool :=
+  workingB s d && !blocksB s d && (up s (fuel s) d).all fun a => !blocksB s a
+
+/-- Whether `d` is one of `rows` or below one, by the walk up from `d`. -/
+def below (s : State) (rows : List Id) (d : Id) : Bool :=
+  rows.any fun c => c == d || (up s (fuel s) d).contains c
+
+/-- The engine's step over its start and stop set `E`: each issue at or below a changed row of the
+new state `s'` is checked again, and every other issue keeps its place in `E`. -/
 def engineStep (s' : State) (rows : List Id) (E : Id → Bool) (d : Id) : Bool :=
-  if ∃ c, c ∈ rows ∧ AncOrSelf s' d c then decide (Runnable s' d) else E d
+  if below s' rows d then engineCheck s' d else E d
 
 def engine (s : State) (e : Event) (E : Id → Bool) : Id → Bool :=
   engineStep (step s e) (touched s e) E

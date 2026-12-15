@@ -15,7 +15,7 @@ namespace Tree.Faults.UnlistedParentAccepted
 
 def apply (s : State) : Event → Option State
   | .create i x =>
-    if (get s i).isSome then none
+    if (get s i).isSome ∨ Named s i then none
     else match x.parent with
       | none => some (insert s i x)
       | some p =>
@@ -28,7 +28,7 @@ def witness : State :=
 theorem refutes : ¬ KeepsRule1 apply := by
   intro h
   let e := Event.create 16 ⟨.todo, some 14, true, 2, 1⟩
-  have kept := h witness e (by decide) (by decide)
+  have kept := h witness e (by decide)
   have broken : ¬ Rule1 ((apply witness e).getD witness) := by decide
   exact broken kept
 
