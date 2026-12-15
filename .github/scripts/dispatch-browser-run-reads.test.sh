@@ -606,7 +606,7 @@ page "1|dispatch-browser / shard (1)|failure" \
   "3|dispatch-browser / shard-share (1) extra|failure" \
   "4|dispatch-browser / alone-share (webkit-alone) extra|failure" \
   "5|dispatch-browser / shard-share (one)|failure" \
-  "6|dispatch-browser / merge-references|failure" \
+  "6|dispatch-browser / unrecognized-job|failure" \
   "7|dispatch-browser / visual (1)|failure" \
   "8|dispatch-browser-sibling / shard-share (1)|failure" \
   "9|approval / dispatch-browser-pr / alone-share (webkit-alone)|failure" \

@@ -6,10 +6,11 @@ import { once } from "node:events";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
-import { dateIssueBack, resetDatabase, sqlLiteral, tablesTheResetMisses } from "./seed";
+import { resetDatabase, tablesTheResetMisses } from "./reset";
+import { dateIssueBack, sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 
-// The reset its row gave up on, which the comment above `resetDatabaseOnce` (e2e/seed.ts) tells
+// The reset its row gave up on, which the comment above `resetDatabaseOnce` (e2e/reset.ts) tells
 // of. This row stands one up and requires the next reset to end it and empty the database:
 //
 // - The abandoned reset is a psql under the harness's name (`harnessApplicationName`) that holds
@@ -39,7 +40,7 @@ import { expect, test } from "./test";
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's four groups (the comment above
-// `tables`, e2e/seed.ts), and the row fails naming each table in none, whether or not it holds a
+// `tables`, e2e/reset.ts), and the row fails naming each table in none, whether or not it holds a
 // row (`tablesTheResetMisses`), since a table empty now is one the next row can write.
 //
 // The holder of the advisory lock is a psql under another name, as a server process or a person's

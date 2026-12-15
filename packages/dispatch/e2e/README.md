@@ -13,6 +13,12 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+The hook also makes one directory for the run under the temporary directory,
+once its preflight has passed, or as it returns for servers you started. Bun
+keeps the compiled modules of each `dispatch` command a row starts there, in
+place of each row's own HOME, and the directory and its variable go when the
+run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
+makes none.
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -58,7 +64,7 @@ Every spec and the stubbed layer's file server read the same dist through `webDi
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+loopback database: `e2e/reset.ts` empties it before every row by default (the paragraph of the
 reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
@@ -69,7 +75,7 @@ server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
 binding port 0. Each reports its port on its listening line, and
 `e2e/global-setup.ts` writes them into the `DISPATCH_E2E_STACKS` manifest every
-worker inherits, which is the only variable that hook writes, so
+worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
@@ -116,7 +122,7 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
-The reset before each row (`resetDatabase`, `e2e/seed.ts`) accounts for every table of the
+The reset before each row (`resetDatabase`, `e2e/reset.ts`) accounts for every table of the
 schema in one of four groups: the tables its list names and every table whose foreign key
 reaches one of those, directly or through another such table; the store's tables it deletes a
 scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
@@ -319,7 +325,7 @@ Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
-ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
+ports the OS chose — and a Postgres of its own, because `e2e/reset.ts` empties
 its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
@@ -460,7 +466,7 @@ That id appears on the matching `/_proxy/requests` entry.
 The proxy sets this test-only header after the upstream answers; neither a proxy-owned response nor an unreachable upstream gets one.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
-`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
+`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
 `stopProcess` sends SIGTERM and lets in-flight answers drain; `killProcess` uses `POST /kill/{a|b}`, marks the exit as expected, sends SIGKILL to that exact process group and waits for its exit without draining.
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins the browser to A with `dispatch-e2e-process`, holds the committed Define's answer in a `request_keys` update trigger, proves the row committed without answering, kills A, drops the trigger and requires B to return that definition without another model call (check df2038f1, case g).
@@ -533,6 +539,11 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
+
+The Inbox tests compute their expected order with `sortedIds` (`e2e/inbox-view.ts`).
+It compares server timestamps with `newestTimeFirst` (`web/src/lib/timestamps.ts`), not as text.
+The server writes them through Go's `time.RFC3339Nano`, which drops a fraction's trailing zeros, so as text `…00.12Z` sorts after the later `…00.123456Z`.
+`e2e/__tests__/inbox-view-order.test.ts` holds that case.
 
 The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
 `k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
@@ -1751,11 +1762,11 @@ the report.json artifact of 201 ci.yaml runs between 2026-11-05T08:56:19Z and
 The population is the one this number governs, and the filter is the point of it: the results
 that passed, in that window, on rows of the spec files this tree has that ran under the
 inherited budget rather than one of their own. The filter is per row, not per file, because
-29 of the tree's 32 `test.setTimeout`/`test.slow()` calls sit inside a single row: a file is
+29 of the tree's 32 `test.setTimeout`/`test.slow()` calls sat inside a single row: a file is
 not out of the population, a row is, and the other rows of `keyed-writes`, `live-socket`,
 `phone`, `refetch-budget`, `claim-refilling`, `composer-body-cap`, `machine-login` and
-`threads-order` are governed by this budget whatever their one slow neighbour asks for. Only
-`prefix-links`, `reference-cards` and `reference-titles` set a timeout for every row they hold.
+`threads-order` were governed by this budget whatever their one slow neighbour asked for. Only
+`prefix-links`, `reference-cards` and `reference-titles` set a timeout for every row they held.
 Derive it from the measurement rather than from the sources: a report carries, per row, the
 timeout that row ran under, so a result taken at its project's own timeout is one this budget
 governed, and the filter cannot age. A source-level filter cannot be written as one line - a
@@ -1773,7 +1784,7 @@ Over that population: 320,101 results, median 2,543 ms, 95th percentile 6,773 ms
 in deep-links.e2e.ts's "emitted document item hrefs select and scroll their anchored thread" on
 WebKit. Over the whole of what this tree has, rows with their own timeout included, the
 maximum is 126,560 ms, and the 21 results above this budget are all in three rows of
-agent-list-refilling.e2e.ts, whose rows ask for 150 s to 300 s themselves.
+agent-list-refilling.e2e.ts, whose rows asked for 150 s to 300 s themselves that day.
 What the window bounds, and what it does not. The population is passing results, and every
 governed row of the window ran under Playwright's 30 s default, so a row that wanted longer was
 killed rather than measured: 27 governed results timed out at that cap and are not in the
@@ -1801,8 +1812,8 @@ this one and stays 0 (node_modules/.bun/playwright@1.64.1/node_modules/playwrigh
 coreBundle.js:64256-64257). It is the context's default timeout as well (`actionTimeout || 0`,
 node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/index.js:360), so a
 `waitForResponse` or `waitForFunction` that names no timeout of its own takes it too. The
-longest such wait this change read is `replayed()` (e2e/keyed-writes.ts), which answers the
-18 s server hold of keyed-send.e2e.ts:411, well inside this.
+`replayed()` wait in `e2e/keyed-writes.ts` receives the keyed comment after the row
+disarms the slow-write hook, once Dispatch has answered the repeat with `409 KEY_IN_FLIGHT`.
 Derived from the population the paragraph of `testTimeout` measures, not asserted: over those 320,101
 passing results of 201 ci.yaml runs the slowest WHOLE row is 29,856 ms, so no single action in
 any of them reached 30 s. An action a governed row can afford at all is under that row's 60 s,
@@ -2388,9 +2399,10 @@ configuration prints (`timingFile`) and the one in "Projects" name `--workers=1`
 `retries: 0`: a switch that misses its bound on the first attempt and meets it on a second would
 be reported `flaky` and leave the run green, which is the paragraph of `aloneProjects`'s reason
 too.
-`trace: "off"`, where the run's own setting is `retain-on-first-failure`: a trace records DOM
-snapshots on the page's main thread around each action and `expect`, so it would add work
-inside the interaction a case times.
+`trace: "off"`, whatever the run's own `trace` holds: a trace with DOM snapshots, which a
+local run turns on to read a failure (the paragraph of `trace`), records them on the page's
+main thread around each action and `expect`, so it would add work inside the interaction a
+case times.
 No `dependencies`: a filter narrows a project it selects and never a project selected to run
 before it, so a dependency would pull the rest of the suite in behind any command that names
 this file, as the paragraph of `aloneProjects` says of the projects that once had them.
@@ -2511,9 +2523,8 @@ invert. Those rows used to say it in their own bodies instead, with a `test.skip
 The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
 names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
 `stub` ignores that file and this project selects no other, so its rows run here alone; none
-of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
-whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
-6 s for each reading it takes, and never less than 60 s.
+of them carries `@phone`, so `stub-phone` runs none of them either. `layoutRowTimeoutMs`
+(e2e/layout-check.ts) gives a row 6 s for each reading it takes, and never less than 60 s.
 Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
 read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
 four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
@@ -2532,7 +2543,7 @@ rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
-(e2e/seed.ts), and a worker never runs two rows at once, so rows of one file may run in
+(e2e/reset.ts), and a worker never runs two rows at once, so rows of one file may run in
 different stacks. A file whose rows must run in order says so itself, with
 `test.describe.configure({ mode: "serial" })` and the reason.
 
@@ -2580,13 +2591,49 @@ which is the one that explains it. `on-first-retry` records on the retry alone (
 `retry === 1`), and a row is flaky exactly when its retry passed, so that mode would keep
 a trace of a green run and leave the failure none. Locally, with `retries: 0`, the first
 attempt is the only attempt, so this is the `retain-on-failure` the suite had before.
+The trace records every action, the console and the sources, and leaves out three things:
+the screencast, a stream of JPEG frames of the page (`screenshots: false`), the DOM snapshot
+Playwright takes before and after each action (`snapshots: false`), and the network, which
+Playwright 1.64.1 records only beside the DOM snapshots (its tracing starts the HAR tracer
+`if (options.snapshotDom)`, node_modules/.bun/playwright-core@1.64.1/node_modules/
+playwright-core/lib/coreBundle.js:26932-26933). So a failed row's trace lists what the row
+did with no view of the page and no request; the `screenshot` below is the page's view. A
+trace is recorded on every first attempt and kept for the few that fail, so what recording
+costs, every row pays, and the shard machines are CPU-bound, so that CPU is the lane's
+machine time. Measured in the shard job's CI image on 4 CPUs, over one leg of the full lane
+(`--shard=1/24`, 158 rows): with the screencast and the DOM snapshots, three runs took 331 to
+342 s and 842 to 885 CPU-seconds; with neither, 277 s and 621 CPU-seconds, and Chromium's GPU
+process used 17 CPU-seconds against 87 to 92; with only the screencast left out, 303 s; with only
+the DOM snapshots left out, 297 s.
+Playwright 1.64.1 applies one `snapshots` value to every attempt it records, so recording
+DOM snapshots on a retry alone would take a fixture of our own, and the suite has none.
+The full trace of a failure, with the screencast, the DOM and the network, comes from a local
+run of the row with `screenshots: true` and `snapshots: true` set in the `trace` of
+`e2e/playwright.config.ts`, from packages/dispatch: `bunx playwright test --config
+e2e/playwright.config.ts --project=<project> e2e/<file>:<line> --retries=0 --trace on`.
+`--trace on` alone, without that edit, replaces the option's mode and keeps the rest of it
+(node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/common/index.js:583-585).
 Recording every first attempt leaves each worker's trace files in its artifacts directory
-(`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits: about 5,500 files
-after a hundred rows. Playwright 1.64.1's runner removed them before it let the worker's
-stop end, and timed that wait by heartbeats of a worker that had already exited, so a slow
-disk printed "worker-<n> process did not exit within 300000ms after stop" for a worker that
-had exited. patches/playwright@1.64.1.patch removes them in the background instead, and
-e2e/__tests__/playwright-worker-exit.test.ts holds that.
+(`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits, with no screencast
+frames among them (`screenshots: false`). The same directory holds the temporary pictures of
+the `screenshot` below: one for each page open at a context's close, taken in every row, moved
+into a failed row's results and left there by a passing one (`_createTemporaryArtifact` and
+`_snapshotPage`, node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/index.js:611-626).
+Playwright 1.64.1's runner removed them before it
+let the worker's stop end, and timed that wait by heartbeats of a worker that had already
+exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
+for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
+instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
+
+`screenshot`:
+The one picture of the page when a row fails: the trace records neither screencast
+frames (`screenshots: false`) nor DOM snapshots (`snapshots: false`). Each time a context
+closes during a row, Playwright 1.64.1 takes a temporary picture of every page still open
+in it, and keeps those pictures only when the row failed (`captureTemporary` and
+`persistTemporary`, node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/
+index.js:585-600); a failed row's pages still open when its function ends are pictured
+then. So a passing row still pays one picture for each page open at each context's close,
+and keeps none of them.
 
 `globalSetup`:
 Starts this run's stacks and checks each of them before any row (e2e/global-setup.ts), and

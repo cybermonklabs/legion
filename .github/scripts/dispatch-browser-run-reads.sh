@@ -295,8 +295,6 @@ case "$mode" in
     # starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
     # name must be one of this workflow's eight reported jobs, with a complete anchored suffix.
-    # `merge-references` reads the pull-request lane's reference rows separately and is not one
-    # of them: its legs are the shard legs, which the `shard-share` name already holds.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # `multiprocess`, `multiprocess-witness`, `embedder`, `ask-card`, `visual` and `merge` are this

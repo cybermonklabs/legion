@@ -29,9 +29,9 @@ type Description struct {
 	Timestamp string
 	Cwd       string
 	// ParentSession is the header's parentSession. The pinned Oh My Pi sets it when it creates a
-	// subagent transcript (task/executor.ts:4854-4863 and SessionManager.open). It also sets it
+	// subagent transcript (task/executor.ts:4860-4869 and SessionManager.open). It also sets it
 	// when forking (SessionManager.fork and forkFrom), branching (createBranchedSession), or
-	// moving to a sibling (session-manager.ts:3155-3168). This field alone does not identify a subagent.
+	// moving to a sibling (session-manager.ts:3891-3904). This field alone does not identify a subagent.
 	ParentSession string
 	// RoleClaim is the role token the session's last envoy-role-claim entry names, empty when it
 	// has none or that entry handed the role back.
