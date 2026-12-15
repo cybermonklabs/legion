@@ -306,26 +306,33 @@ open Lean Elab Tactic Meta in
 /-- One step of `Same a b` by the head of `b`: `a` itself, a part that moves no task, or a record update of a base
 that keeps its tasks, keys, `movedAt` and effects. Choosing by the head keeps the unifier from unfolding the parts. -/
 elab "same_step" : tactic => do
-  let tgt ← instantiateMVars (← getMainTarget)
+  let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
   unless tgt.isAppOfArity ``Same 2 do
     throwError "same_step: the goal is not `Same a b`"
   let a := tgt.getArg! 0
-  let x := tgt.getArg! 1
+  let x ← withTransparency .none <| whnf (tgt.getArg! 1)
   if x == a then
     evalTactic (← `(tactic| exact Same.refl _))
     return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
+  if n == some ``Workflow.Stepping.mk then
+    let some base := recordBase? x | throwError "same_step: record effects have no base"
+    withMainContext do
+      let h1 ← mkFreshExprSyntheticOpaqueMVar (← mkAppM ``Same #[a, base])
+      let h2 ← mkFreshExprSyntheticOpaqueMVar (← mkAppM ``Same #[base, x])
+      let proof ← mkAppM ``Same.trans #[h1, h2]
+      (← getMainGoal).assign proof
+      replaceMainGoal [h2.mvarId!, h1.mvarId!]
+      evalTactic (← `(tactic| exact ⟨rfl, rfl, rfl, [], by simp⟩))
+    return
   let tac ← (match n with
     | some ``Workflow.tellEnded => `(tactic| refine Same.trans ?_ (same_tellEnded _ _))
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
     | some ``Prod.snd => `(tactic| refine Same.trans ?_ (same_emit _ _))
-    | some ``Workflow.Stepping.mk => do
-      let some base := recordBase? x | throwError "same_step: no base for the record{indentExpr x}"
-      let b ← Term.exprToSyntax base
-      `(tactic| refine Same.trans (b := $b) ?_ ⟨rfl, rfl, rfl, [], by simp⟩)
+    | some ``Workflow.Stepping.mk => throwError "same_step: unreachable record branch"
     | _ => throwError "same_step: no rule for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic tac
 
@@ -339,10 +346,23 @@ open Lean Elab Tactic Meta in
 /-- Splits `Frame j a (if c then A else B)` on `c`. `split` also runs simp over the whole target, which on `enter`
 runs out of steps. -/
 elab "frame_split" : tactic => do
-  let tgt ← instantiateMVars (← getMainTarget)
-  unless tgt.isAppOfArity ``Frame 3 && (tgt.getArg! 2).isAppOfArity ``ite 5 do
-    throwError "frame_split: the goal is not `Frame j a (if c then A else B)`"
+  let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
+  unless tgt.isAppOfArity ``Frame 3 do
+    throwError "frame_split: expected Frame"
+  let body ← withTransparency .none <| whnf (tgt.getArg! 2)
+  unless body.isAppOfArity ``ite 5 do
+    throwError "frame_split: expected if, head {body.getAppFn}, arity {body.getAppNumArgs}"
   evalTactic (← `(tactic| refine frame_ite (fun _ => ?_) (fun _ => ?_)))
+
+open Lean Elab Tactic Meta in
+elab "frame_take" : tactic => do
+  let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
+  unless tgt.isAppOfArity ``Frame 3 do
+    throwError "frame_take: expected Frame"
+  let body ← withTransparency .none <| whnf (tgt.getArg! 2)
+  unless body.isAppOfArity ``Workflow.takeMerge 5 do
+    throwError "frame_take: expected takeMerge"
+  evalTactic (← `(tactic| refine Frame.trans ?_ (frame_takeMerge _ _ _ _ _ _ ?_)))
 
 /-! ### `finishAttested` makes passed tasks done -/
 
@@ -665,6 +685,7 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     frame_split
     · refine Frame.same hH ?_
       repeat' same_step
+      try exact Same.refl _
     frame_split
     · rw [hti]
       exact (hH.trans (frame_set st' _ { t with wait := WaitAgent } hj)).same
@@ -674,10 +695,10 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     dsimp only
     repeat' frame_split
     all_goals first
-      | (refine Frame.same hH ?_; repeat' same_step; done)
-      | (refine Frame.trans ?_ (frame_takeMerge _ _ _ _ _ _ ?_)
-         · refine Frame.same hH ?_; repeat' same_step
+      | (frame_take
+         · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
          · simpa only [mootOwed_tasks] using hti)
+      | (refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _; done)
   · exact hH
 
 /-! ### `moveOn` and `rejoinAttester` move the task at their index only -/
