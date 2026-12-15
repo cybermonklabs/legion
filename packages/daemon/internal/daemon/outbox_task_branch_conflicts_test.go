@@ -31,8 +31,8 @@ import (
 )
 
 // newWindowRig is newTaskBranchRig whose fake GitHub runs during once, outside any transaction of
-// the executor, when it is asked to merge task c's branch into another: between the row's read of
-// the plan and its write of the join's conflicts. A nil during runs nothing.
+// the executor, when it is asked to merge task c's head into another branch: between the row's read
+// of the plan and its write of the join's conflicts. A nil during runs nothing.
 func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	rig := newTaskBranchRig(t, tasks...)
@@ -51,7 +51,7 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 			if err := json.Unmarshal(body, &merge); err != nil {
 				t.Errorf("decode the merge request: %v", err)
 			}
-			if merge.Head == c {
+			if merge.Head == rig.github.Head(t, c) {
 				once.Do(func() { during(rig) })
 			}
 		}

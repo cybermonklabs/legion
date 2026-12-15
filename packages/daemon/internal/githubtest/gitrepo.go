@@ -128,10 +128,10 @@ func (g *GitRepo) Head(t *testing.T, branch string) string {
 //   - GET /repos/{owner}/{name}/git/ref/heads/{branch}: the branch's head, or 404.
 //   - POST /repos/{owner}/{name}/git/refs: the branch refs/heads/{branch} made at the commit it
 //     names (201), or 422 "Reference already exists" with the ref left where it was.
-//   - POST /repos/{owner}/{name}/merges: 201 with the sha of a merge commit on base whose parents
-//     are base's head and head's head, in that order; 204 with no body where base holds head
-//     already; 409 "Merge conflict" with base left where it was; 404 for a base or head the
-//     repository lacks.
+//   - POST /repos/{owner}/{name}/merges, whose head is a branch or a full commit id: 201 with the
+//     sha of a merge commit on base whose parents are base's head and the head's commit, in that
+//     order; 204 with no body where base holds that commit already; 409 "Merge conflict" with base
+//     left where it was; 404 for a base or head the repository lacks.
 //   - GET /repos/{owner}/{name}/compare/{base}...{head}, each a branch or a full commit id: the
 //     head's commits base lacks (ahead_by, total_commits) and base's commits the head lacks
 //     (behind_by), the status they make (ahead, behind, identical or diverged), the merge base and
@@ -325,7 +325,7 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 			g.refuse(w, http.StatusNotFound, "Base does not exist")
 			return
 		}
-		head, err := g.head(headName)
+		head, err := g.commitOf(headName)
 		if err != nil {
 			g.failed(w, "read the merge's head "+headName, err)
 			return

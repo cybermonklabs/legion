@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A task's branch row that runs again after GitHub merged one of its needs but the answer was
+    lost no longer merges work pushed to that need since. GitHub's merge API takes no idempotency
+    key, so the row now reads the commit each need's branch stands at before its first write, keeps
+    those commits on itself, and merges each need at its kept commit. Run again, the row merges the
+    same commits, which GitHub answers with nothing to merge. A later start of the task queues a new
+    row, which reads the needs' branches as they stand then.
+time: 2026-12-15T03:05:47Z
+custom:
+    Issue: INFRA-4192
