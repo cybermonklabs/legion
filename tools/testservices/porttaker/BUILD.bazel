@@ -21,12 +21,13 @@ go_binary(
 # rules_itest-hold-service-ports.patch): on Linux no bind of port 0 and no connect() gets that port
 # in the window between the assignment and the service's bind, which pg_server.sh's initdb makes
 # about a second long, and a socket without SO_REUSEADDR is refused it.
-# port_hold_test fails where that window is open. porttaker_service binds the server's port in it
-# (main.go), and server_after_porttaker, a server of //bazel/postgres:server's definition, starts
-# only after that. Without the hold porttaker gets the port, the server cannot bind it and exits,
-# and svcinit fails the test as it failed //bazel/go/testdata/wrapped:cacheable_service_test
-# (INFRA-6469). With the hold porttaker is refused, the server starts, and the test reads
-# porttaker's verdict.
+# port_hold_test fails where that window is open. porttaker_service tries to bind the server's
+# port once before the server starts and then every 5 ms until the server listens (main.go);
+# server_after_porttaker, a server of //bazel/postgres:server's definition, starts only after the
+# first try. Without the hold, or with a hold that ends before the server's bind, a try gets the
+# port, the server cannot bind it and exits, and svcinit fails the test as it failed
+# //bazel/go/testdata/wrapped:cacheable_service_test (INFRA-6469). With the hold every try is
+# refused, the server starts, and the test reads porttaker's verdict.
 itest_service(
     name = "porttaker_service",
     args = [
