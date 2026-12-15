@@ -1,8 +1,16 @@
 diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/daemon/idle.go
-index ca1015d0ca55..64a66a27574a 100644
+index 65a9d0a1e691..7a162b5476d2 100644
 --- a/packages/daemon/internal/daemon/idle.go
 +++ b/packages/daemon/internal/daemon/idle.go
-@@ -123,6 +123,36 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
+@@ -9,6 +9,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/pods"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -96,6 +97,36 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
  			return
  		case <-ticker.C:
  			w.releaseUnownedPods(ctx)
@@ -40,10 +48,10 @@ index ca1015d0ca55..64a66a27574a 100644
  	}
  }
 diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
-index 485d262990bb..c0b6401ffb4e 100644
+index 8f52ac9b1a8c..4d7a9cef0cbd 100644
 --- a/packages/daemon/internal/daemon/workflow.go
 +++ b/packages/daemon/internal/daemon/workflow.go
-@@ -217,6 +217,8 @@ type workflowRuntime struct {
+@@ -210,6 +210,8 @@ type workflowRuntime struct {
  	idleStore   *store.Store
  	idleRuntime issuePods
  	idleTick    time.Duration
@@ -52,7 +60,7 @@ index 485d262990bb..c0b6401ffb4e 100644
  	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
  	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
  	// idle, wake and stuck passes read their now from, so a test clock moves all of them
-@@ -3067,7 +3069,7 @@ func (w *workflowRuntime) attachPodPass(supervision *supervision) {
+@@ -3025,7 +3027,7 @@ func (w *workflowRuntime) attachPodPass(supervision *supervision) {
  	if !ok {
  		return
  	}
