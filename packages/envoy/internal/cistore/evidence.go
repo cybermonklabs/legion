@@ -64,11 +64,22 @@ type evidenceValue struct {
 	Unreadable string `json:"unreadable,omitempty"`
 	// Guards is the series' guard record of each check run a pull request's record could pass with no
 	// read settling it (runGuard): a run its record's marker names (RecordExt.UnresolvedRuns), and,
-	// where the build before wrote the record last and the head had no active evidence, every run of
-	// it (Option X). One entry per run the record holds, kept for the series' life, and gone with it:
-	// a series made again holds none, so each marker and each record of the build before seeds its
-	// runs again at that series' version. It is no field of cievidence: no revision carries it.
+	// where the build before wrote the record last and the head had no active evidence or the series
+	// had neither bridged nor written that pull request's record, every run of it (Option X). One
+	// entry per run the record holds, kept for the series' life, and gone with it: a series made again
+	// holds none, so each marker and each record of the build before seeds its runs again at that
+	// series' version. It is no field of cievidence: no revision carries it.
 	Guards map[int64]runGuard `json:"guards,omitempty"`
+	// BridgedPulls is the number of each pull request whose record a change of the series that
+	// committed bridged (bridge), in pull request order, gone with the series. With the pull requests
+	// this build's writes of the series wrote (written), it is what the series knows of each record:
+	// a record of the build before of any other pull request may predate the series, so Option X
+	// guards its runs (bridgeRecord).
+	BridgedPulls []string `json:"bridged_pulls,omitempty"`
+	// written is the number of each pull request whose record this build wrote after a change of the
+	// series committed, as the series' written key held it when the value was read (writtenKey). It is
+	// kept apart from the value: a change of the evidence would move the series' deadline.
+	written []string
 	// LegacyGuardAt is when, in Unix nanoseconds on the store's clock, the head's current episode of
 	// standing constraints began -- a live guard or a standing whole-read hold -- 0 where none
 	// stands (settleGuards).
@@ -267,7 +278,8 @@ func (s *Store) msgOnLeader(ctx context.Context, request any) (leaderMessage, bo
 
 // readEvidence is head's current source series as the stream's leader holds it, with the stream
 // sequence of its message, or the zero value and 0 where the head has none: no source series, or
-// only its series' expiry receipt, which holds no evidence.
+// only its series' expiry receipt, which holds no evidence. The value carries the series' written
+// key as the leader held it after (written).
 func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenceValue, uint64, error) {
 	msg, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, sourceKeyPrefix+">"))
 	if err != nil || !ok {
@@ -276,6 +288,15 @@ func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenc
 	value, receipt, _, err := decodeHeadSource(head, msg)
 	if err != nil || receipt != nil {
 		return evidenceValue{}, 0, err
+	}
+	written, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, writtenKey(value.Series)))
+	if err != nil {
+		return evidenceValue{}, 0, err
+	}
+	if ok {
+		if value.written, err = decodeWritten(head, written); err != nil {
+			return evidenceValue{}, 0, err
+		}
 	}
 	return value, msg.Sequence, nil
 }

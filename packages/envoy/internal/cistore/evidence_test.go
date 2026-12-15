@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -186,8 +187,14 @@ func TestOneSHAOnTwoPullRequestsIsOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 1 || before.Seq != after.Seq {
+	sources := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !strings.Contains(key, "."+sourceKeyPrefix) })
+	if len(sources) != 1 || before.Seq != after.Seq {
 		t.Fatalf("keys=%v sequences=%d,%d", keys, before.Seq, after.Seq)
+	}
+	// Pull request 3's record was written after a change that committed nothing, so only pull
+	// request 2's, written after the change that made the series, joins the series' written key.
+	if written := writtenKeyOf(t, s, evidenceHeadOf(o), after.Series); !slices.Equal(written, []string{"2"}) {
+		t.Fatalf("the series' written key holds %v, want pull request 2 alone", written)
 	}
 	for _, n := range []string{"2", "3"} {
 		if getState(t, s, o.Owner, o.Repo, n, o.SHA).Checks[o.CheckName].CheckRunID != checkRunID(o.CheckRunID) {

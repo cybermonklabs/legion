@@ -1415,7 +1415,7 @@ func TestTheMarkerAndTheGuardsStayWithinTheRecordBounds(t *testing.T) {
 
 	t.Run("a guard is seeded only for a run the record holds", func(t *testing.T) {
 		value := evidenceValue{Record: cievidence.Record{CheckRuns: []cievidence.CheckRun{{ID: 1, Status: cievidence.RunCompleted}}}}
-		if value.seedGuard(2, 5, guardByMarker) || !value.seedGuard(1, 5, guardByMarker) || value.seedGuard(1, 6, guardByMarker) || len(value.Guards) != 1 {
+		if value.seedGuard(2, 5, guardByMarker, 5) || !value.seedGuard(1, 5, guardByMarker, 5) || value.seedGuard(1, 6, guardByMarker, 6) || len(value.Guards) != 1 {
 			t.Fatalf("the guards are %+v, want one of run 1 at 5", value.Guards)
 		}
 	})

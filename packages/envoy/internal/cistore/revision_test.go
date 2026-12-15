@@ -406,6 +406,15 @@ func (w *headWrites) all() []*natsgo.Msg {
 	return append([]*natsgo.Msg(nil), w.writes...)
 }
 
+// ledgered is each write w keeps of a source series or a sending state (parseHeadKey), each of which
+// carries a ledger (ledgerOf): every write but a series' written key, which carries none.
+func (w *headWrites) ledgered() []*natsgo.Msg {
+	return slices.DeleteFunc(w.all(), func(msg *natsgo.Msg) bool {
+		_, _, _, ok := parseHeadKey(strings.TrimPrefix(msg.Subject, "$KV."+cievidence.EvidenceBucketName+"."))
+		return !ok
+	})
+}
+
 // ledgerOf is the ledger a head write carries: a source series' newest, the one in its record or the
 // one in the sending state it carries, whichever names the later transition, each decompressed
 // (inflateSource), and a sending state's in its JSON.
@@ -472,7 +481,7 @@ func assertNoHeadOwesAThird(t *testing.T, evidence jetstream.KeyValue, writes *h
 		}
 		return missing, len(missing) == 0
 	})
-	for _, msg := range writes.all() {
+	for _, msg := range writes.ledgered() {
 		if ledger := ledgerOf(t, msg); len(ledger.Owed) > 2 {
 			t.Fatalf("the write of %s (%s) says its head owes %d revisions: %+v", msg.Subject, ledger.Delta.Kind, len(ledger.Owed), ledger.Owed)
 		}
@@ -1315,7 +1324,7 @@ func TestTwoSlotsBackpressureAThirdHealthyRecordCommit(t *testing.T) {
 	type slotOrder struct{ ackAt, thirdAt uint64 }
 	order := testwait.Until(t, "the acknowledgement that freed a slot and the third change among the head's writes", func() (slotOrder, bool) {
 		var at slotOrder
-		for _, msg := range writes.all() {
+		for _, msg := range writes.ledgered() {
 			ledger := ledgerOf(t, msg)
 			switch {
 			case ledger.Delta.Kind == transitionAck && ledger.Delta.Seq == held[0]:
@@ -1953,4 +1962,6 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 
 	t.Run("the largest carried-and-sparse set", testCarriedRowsWithinBound)
 	t.Run("a carried row at the bound renews outside the refused commit", testCarriedRowBoundRefusal)
+	t.Run("the bridged pull-request keys at the record bound", testBridgedPullsWithinBound)
+	t.Run("the written key at its cap", testWrittenKeyAtItsCap)
 }

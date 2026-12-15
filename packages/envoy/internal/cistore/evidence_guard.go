@@ -34,6 +34,9 @@ const (
 	// guardByLegacyRecord: the build before wrote the pull request's record last, and the head has
 	// no active evidence (Option X).
 	guardByLegacyRecord = "a record the build before wrote, with no active evidence"
+	// guardByLateRecord: the build before wrote the pull request's record last, and the series first
+	// bridges it after its first change, knowing it from no bridge or write of its own (Option X).
+	guardByLateRecord = "a record the build before wrote, first bridged after the series' first change"
 	// heldByWholeRead: the whole-read hold holds a completed skipped primary (heldPrimary).
 	heldByWholeRead = "whole-read hold"
 )
@@ -82,22 +85,31 @@ func (value evidenceValue) runIndex(id int64) int {
 
 // proven reports whether value's series holds proof of the run id, so no marker and no record of
 // the build before seeds a guard of it: a guard record of it, live or cleared; the run held
-// unresolved; or a read answer's state of it (its Read, or an equal read in EqualReads).
-func (value evidenceValue) proven(id int64) bool {
+// unresolved, since a read begun before the version that made it so cannot settle it; or a read
+// answer's state of it (its Read, or an equal read in EqualReads) from a read whose boundary is at
+// or above version, the version of the constraint the bridge imports. A read begun before that
+// version, such as one begun before an expiry and answered after it, is no proof, in whatever
+// order its answer and the record arrive.
+func (value evidenceValue) proven(id int64, version uint64) bool {
 	if _, ok := value.Guards[id]; ok {
 		return true
 	}
-	if _, ok := value.EqualReads[id]; ok {
+	if read, ok := value.EqualReads[id]; ok && read.Boundary >= version {
 		return true
 	}
 	i := value.runIndex(id)
-	return i >= 0 && (value.Record.CheckRuns[i].Unresolved || value.Record.CheckRuns[i].Read != nil)
+	if i < 0 {
+		return false
+	}
+	run := value.Record.CheckRuns[i]
+	return run.Unresolved || run.Read != nil && run.Read.Boundary >= version
 }
 
 // seedGuard seeds a live guard of the run id, which value's record holds, at the version seq, for
-// reason, where the series holds no proof of the run (proven), and answers whether it did.
-func (value *evidenceValue) seedGuard(id int64, seq uint64, reason string) bool {
-	if value.runIndex(id) < 0 || value.proven(id) {
+// reason, where the series holds no proof of the run from a read at or above version (proven), and
+// answers whether it did.
+func (value *evidenceValue) seedGuard(id int64, seq uint64, reason string, version uint64) bool {
+	if value.runIndex(id) < 0 || value.proven(id, version) {
 		return false
 	}
 	if value.Guards == nil {

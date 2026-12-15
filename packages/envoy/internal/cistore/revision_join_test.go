@@ -267,7 +267,7 @@ func TestActivationIsPerHeadWithinThePublishingEpoch(t *testing.T) {
 					snap.source.Ledger.Changes != 4 || snap.source.Ledger.Joined != 3 {
 					t.Fatalf("four changes of a fresh head owe %+v with ledger %+v, want one revision of the four and three joins", owed, snap.source.Ledger)
 				}
-				for _, msg := range writes.all() {
+				for _, msg := range writes.ledgered() {
 					if ledger := ledgerOf(t, msg); len(ledger.Owed) > 1 || ledger.Mode != modeJoining {
 						t.Fatalf("the write %s (%s) of the fresh head says it owes %+v in mode %q, want one revision at most, joining", msg.Subject, ledger.Delta.Kind, ledger.Owed, ledger.Mode)
 					}
@@ -586,7 +586,7 @@ func TestTheSettingOffJoinsEachHeadsChangesIntoOneOwedRevision(t *testing.T) {
 		}
 		owed[head] = ranges[0].owedRange
 	}
-	for _, msg := range writes.all() {
+	for _, msg := range writes.ledgered() {
 		if ledger := ledgerOf(t, msg); len(ledger.Owed) > 1 {
 			t.Fatalf("the write %s says its head owes %+v while the setting is off, want one revision", msg.Subject, ledger.Owed)
 		}

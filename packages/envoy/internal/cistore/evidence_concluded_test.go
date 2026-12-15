@@ -165,8 +165,8 @@ func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 			observeEvidence(t, g.store, skipped)
 			g.assertMasked(t, skipped, skipped.CheckName)
 			st := g.record(t, skipped)
-			if got := st.Checks[skipped.CheckName].Concluded; got != (ConcludedRun{}) {
-				t.Fatalf("the held check supplied a concluded run: %+v", got)
+			if got := SummaryOf(st).ConcludedRuns; got != nil {
+				t.Fatalf("the held check names concluded runs: %+v", got)
 			}
 			g.settleNothing(t, skipped, "a hidden lower failure beneath a skipped run")
 

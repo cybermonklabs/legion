@@ -165,7 +165,9 @@ func (g *guardRig) lateRecord(t *testing.T, o contracts.CIObservation) (restore 
 //	(e) after that release a skipped completion of another name settles at once;
 //	(f) a series that bridged no record predating it settles a skipped primary at once;
 //	(i) a record of the expired series written late anchors the hold once, as one uncertainty
-//	    transition that owes its revision, also where it carries only a display of a known run.
+//	    transition that owes its revision, also where it carries only a display of a known run; and
+//	    a record a writer of the build before rewrites or makes before this build bridges it is
+//	    guarded by Option X (testLateLegacyRecords).
 func TestASkippedPrimaryWaitsForAWholeReadAfterABridge(t *testing.T) {
 	for _, path := range expiryPaths {
 		t.Run("(a) late completion after "+path.name, func(t *testing.T) {
@@ -394,6 +396,7 @@ func TestASkippedPrimaryWaitsForAWholeReadAfterABridge(t *testing.T) {
 			}
 		})
 	}
+	t.Run("(i) late records of the build before", testLateLegacyRecords)
 }
 
 // owesSeq reports whether value's ledger owes a revision carrying the change seq: its change owes

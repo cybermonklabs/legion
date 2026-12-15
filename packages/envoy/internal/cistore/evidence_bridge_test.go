@@ -796,8 +796,8 @@ func TestEveryValueOnlyThisBuildWritesIsPassedOverByTheBuildBefore(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, key := range evidenceKeys {
-		if !strings.HasPrefix(key, evidencePrefix(head)+"src.") || slices.Contains(keys, key) {
-			t.Fatalf("the evidence bucket holds %s, outside its head's source keys or in the CI bucket", key)
+		if !strings.HasPrefix(key, evidencePrefix(head)+sourceKeyPrefix) && !strings.HasPrefix(key, evidencePrefix(head)+writtenKeyPrefix) || slices.Contains(keys, key) {
+			t.Fatalf("the evidence bucket holds %s, outside its head's source and written keys or in the CI bucket", key)
 		}
 	}
 	if r.store.kv().Bucket() != bus.CIStateBucket || r.writer.store.kv().Bucket() != bus.CIStateBucket || bus.CIStateBucket == cievidence.EvidenceBucketName {
@@ -1477,12 +1477,14 @@ func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 // which changes no evidence, and its groups differ from main's, it re-arms the record, and the
 // settlement it then publishes carries the same check-run ids in this build's groups at the exact
 // generation the snapshot policy gives, sealRecord unchanged (D13), g being main's: with active
-// evidence the restoring write moves it to g+1 and the settlement is published at g+1; with none
-// (Option X), the guarded projection is g+1, the guarded write repeated and the covering bare read
-// answer leave it at g+1, the explicit named write after the read moves it to g+2, its repeat leaves
-// it at g+2, and the settlement is published at g+2. Each is exact, so a third increment fails. Main
-// groups a shared name by its run of highest id alone, so App B's pass hid App A's failure; and it
-// groups a neutral run passed.
+// evidence on a record the series bridged or wrote before main's write, the restoring write moves
+// it to g+1 and the settlement is published at g+1; under Option X -- no active evidence, or a
+// record main made that the series first bridges after its first change -- the guarded projection
+// is g+1, the guarded write repeated and the covering bare read answer leave it at g+1, the
+// explicit named write after the read moves it to g+2, its repeat leaves it at g+2, and the
+// settlement is published at g+2. Each is exact, so a third increment fails. Main groups a shared
+// name by its run of highest id alone, so App B's pass hid App A's failure; and it groups a neutral
+// run passed.
 func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1504,18 +1506,42 @@ func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *
 			}
 		}},
 	} {
-		for _, active := range []bool{true, false} {
-			t.Run(tc.name+"/active evidence "+strconv.FormatBool(active), func(t *testing.T) {
-				g := newGuardRig(t)
-				runs := tc.runs(t)
+		for _, mode := range []struct {
+			name    string
+			guarded bool
+			prepare func(t *testing.T, g *guardRig, runs []contracts.CIObservation)
+		}{
+			{"active evidence on a record the series wrote", false, func(t *testing.T, g *guardRig, runs []contracts.CIObservation) {
 				for _, run := range runs {
 					observeEvidence(t, g.store, run)
 				}
+			}},
+			{"no active evidence", true, func(t *testing.T, g *guardRig, runs []contracts.CIObservation) {
+				for _, run := range runs {
+					observeEvidence(t, g.store, run)
+				}
+			}},
+			{"a record main made that the series first bridges after its first change", true, func(t *testing.T, g *guardRig, runs []contracts.CIObservation) {
+				fold := g.mainFold(t)
+				for _, run := range runs {
+					other := run
+					other.Number = "9"
+					observeEvidence(t, g.store, other)
+					if err := fold.Record(t.Context(), run); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}},
+		} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				g := newGuardRig(t)
+				runs := tc.runs(t)
+				mode.prepare(t, g, runs)
 				o := runs[0]
 				key := keyOf(o)
 				published := settleAsTheBuildBefore(t, g.store, key)
 				t.Logf("main settlement generation=%d ids=%v", published.Generation, checkRunIDs(published))
-				if !active {
+				if mode.name == "no active evidence" {
 					g.expire(t, expiryPaths[1], o)
 				}
 				if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
@@ -1524,11 +1550,11 @@ func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *
 				st := g.record(t, o)
 				t.Logf("projection generation=%d emitted=%t", st.Generation, st.SettledEmitted)
 				if st.Generation != published.Generation+1 || st.SettledEmitted || st.SettledHash != "" || st.Ext == nil ||
-					active && st.LastEventAt != published.LastEventAt {
+					!mode.guarded && st.LastEventAt != published.LastEventAt {
 					t.Fatalf("this build's write over main's settlement %+v did not re-arm it at exactly generation %d: %+v", published, published.Generation+1, st)
 				}
 				want := published.Generation + 1
-				if !active {
+				if mode.guarded {
 					atGeneration := func(what string, generation uint64) {
 						t.Helper()
 						got := g.record(t, o).Generation

@@ -21,11 +21,13 @@ import (
 
 // The keys of one head's state in the evidence bucket, each under the head's prefix
 // (evidencePrefix), so the head fence's filter (evidenceFilter) holds every one of them (D3): each
-// source series at sourceKeyPrefix and its series id, and the head's one sending state at sentKey.
+// source series at sourceKeyPrefix and its series id, the head's one sending state at sentKey, and
+// each series' written key at writtenKeyPrefix and its series id (writtenKey).
 const (
-	sourceKeyPrefix = "src."
-	sentKey         = "sent"
-	sentKind        = "ci-sent"
+	sourceKeyPrefix  = "src."
+	sentKey          = "sent"
+	sentKind         = "ci-sent"
+	writtenKeyPrefix = "written."
 )
 
 // maxEvidenceValueBytes bounds the message of a source series' write as the stream takes it: its
@@ -265,25 +267,28 @@ type headWrite struct {
 // headSnapshot is one consistent read of a head's state (readHead): its source series, with its
 // record compressed as stored, or the receipt its expiry wrote over it, and its sending state, each
 // with the stream sequence of its message and the time the leader stored it; the source series'
-// deadline (due); the head's frontier, the stream sequence of the newest write of any of its keys,
-// which the head's next write names (changeHead); and the publishing state as the stream's leader
-// held it after the head's values, under which a transition of the head decides (D3). The sending
-// state is the head's newest (settle): the sending key's, or the one the source series carries where
-// it was written after the key (sentInSource).
+// written key (written, of writtenSeries); the source series' deadline (due); the head's frontier,
+// the stream sequence of the newest write of any of its keys, which the head's next write names
+// (changeHead); and the publishing state as the stream's leader held it after the head's values,
+// under which a transition of the head decides (D3). The sending state is the head's newest
+// (settle): the sending key's, or the one the source series carries where it was written after the
+// key (sentInSource).
 type headSnapshot struct {
-	head         cievidence.Head
-	frontier     uint64
-	source       evidenceValue
-	sourceRecord []byte
-	sourceAt     uint64
-	sourceTime   time.Time
-	receipt      *expiredReceipt
-	due          time.Time
-	sent         sentValue
-	sentAt       uint64
-	sentTime     time.Time
-	sentInSource bool
-	publishing   publishingState
+	head          cievidence.Head
+	frontier      uint64
+	source        evidenceValue
+	sourceRecord  []byte
+	sourceAt      uint64
+	sourceTime    time.Time
+	receipt       *expiredReceipt
+	due           time.Time
+	sent          sentValue
+	sentAt        uint64
+	sentTime      time.Time
+	sentInSource  bool
+	written       []string
+	writtenSeries string
+	publishing    publishingState
 }
 
 // take places msg, a message of a key of the head, in the snapshot. A message with no data, a marker
@@ -307,6 +312,12 @@ func (snap *headSnapshot) take(msg leaderMessage) error {
 			return err
 		}
 		snap.source, snap.receipt, snap.sourceRecord, snap.sourceAt, snap.sourceTime = value, receipt, record, msg.Sequence, msg.Time
+	case strings.HasPrefix(key, writtenKeyPrefix):
+		written, err := decodeWritten(snap.head, msg)
+		if err != nil {
+			return err
+		}
+		snap.written, snap.writtenSeries = written, strings.TrimPrefix(key, writtenKeyPrefix)
 	default:
 		return fmt.Errorf("cistore: the key %s of %s is no key of a head's state", key, snap.head)
 	}
@@ -318,7 +329,8 @@ func (snap *headSnapshot) take(msg leaderMessage) error {
 // sending key, which a first send of the current revision and the source changes after it leave so
 // until the sending key's next write; else the sending key's. It sets the source series' deadline
 // too, lifetime after its last accepted source change (sourceDeadline), zero where the head holds no
-// active series.
+// active series, and gives the source series its own written key (evidenceValue.written), none of an
+// expired series'.
 func (snap *headSnapshot) settle(lifetime time.Duration) {
 	if sent := snap.source.Sent; sent != nil && snap.sourceAt > snap.sentAt {
 		snap.sent, snap.sentInSource = *sent, true
@@ -326,6 +338,10 @@ func (snap *headSnapshot) settle(lifetime time.Duration) {
 	if snap.source.Series != "" {
 		snap.due = sourceDeadline(snap.source.own(), snap.sourceTime, lifetime)
 	}
+	if snap.writtenSeries != snap.source.Series {
+		snap.written, snap.writtenSeries = nil, ""
+	}
+	snap.source.written = snap.written
 }
 
 // ledger is the head's newest ledger: the receipt's where an expiry wrote one over the source series
@@ -559,11 +575,11 @@ func (value evidenceValue) revision() cievidence.Revision {
 }
 
 // readHead reads head's state from the stream's leader in one consistent snapshot (D3): the newest
-// message of any key of the head, then the newest of the key kind it is not (the source series or
-// the sending state), then the publishing state, then the newest of any key of the head again. It
-// takes the snapshot only where the two reads of the head's newest message agree, which makes the
-// newest value it read the head's frontier; otherwise it reads again. A head with no state is read
-// with the publishing state alone.
+// message of any key of the head, then the newest of the key kinds it is not (the source series, the
+// sending state, and the source series' written key), then the publishing state, then the newest of
+// any key of the head again. It takes the snapshot only where the two reads of the head's newest
+// message agree, which makes the newest value it read the head's frontier; otherwise it reads again.
+// A head with no state is read with the publishing state alone.
 func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapshot, error) {
 	filter := evidenceFilter(head)
 	for attempt := 0; ; attempt++ {
@@ -585,6 +601,17 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 				continue
 			}
 			msg, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, key))
+			if err != nil {
+				return snap, err
+			}
+			if ok {
+				if err := snap.take(msg); err != nil {
+					return snap, err
+				}
+			}
+		}
+		if series := snap.source.Series; series != "" && snap.writtenSeries != series {
+			msg, ok, err := s.lastOnLeader(ctx, evidenceSubject(head, writtenKey(series)))
 			if err != nil {
 				return snap, err
 			}

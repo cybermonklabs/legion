@@ -157,13 +157,17 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 			t.Fatalf("the sweep of the due series answered %v, %v; want its receipt written", outcome, err)
 		}
 		observeEvidence(t, r.store, capturedRunAt(t, "completed"))
-		testwait.Eventually(t, "the seven writes of the head", func() bool { return len(writes.all()) == 7 })
+		testwait.Eventually(t, "the eight writes of the head", func() bool { return len(writes.all()) == 8 })
+		ledgered := writes.ledgered()
 		var kinds []string
 		for _, msg := range writes.all() {
-			ledger := ledgerOf(t, msg)
-			kind := ledger.Delta.Kind
-			if ledger.Transition == 1 {
-				kind = "series creation"
+			kind := "written key"
+			if slices.Contains(ledgered, msg) {
+				ledger := ledgerOf(t, msg)
+				kind = ledger.Delta.Kind
+				if ledger.Transition == 1 {
+					kind = "series creation"
+				}
 			}
 			kinds = append(kinds, kind)
 			if msg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) != evidenceFilter(head) || msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) == "" ||
@@ -171,7 +175,7 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 				t.Errorf("the %s write of %s carries %v, want the head's filter expectation on the bucket's stream", kind, msg.Subject, msg.Header)
 			}
 		}
-		if want := []string{"series creation", transitionJoin, transitionSend, transitionFail, transitionAck, transitionExpire, "series creation"}; !slices.Equal(kinds, want) {
+		if want := []string{"series creation", "written key", transitionJoin, transitionSend, transitionFail, transitionAck, transitionExpire, "series creation"}; !slices.Equal(kinds, want) {
 			t.Fatalf("the head's writes were %v, want %v", kinds, want)
 		}
 	})

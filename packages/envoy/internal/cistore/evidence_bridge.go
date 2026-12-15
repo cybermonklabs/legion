@@ -62,6 +62,11 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 //     observation names (closed, or moved on to another head) gets no new settlement, as the
 //     build before never writes a record its observation does not name. A write that names none
 //     (a workflow run's event: pull nil) writes no record. A read answer is written by writeAnswer.
+//  4. Where a change of this call committed and the record write it made of pull then committed,
+//     and the series knows pull's record from no bridge, it adds pull to the series' written key
+//     (recordWritten). A change that committed nothing, a record write that failed or lost its race,
+//     and a process that stops between the two add nothing, so a record of pull that a writer of the
+//     build before then makes is first bridged, and Option X guards it (bridgeRecord).
 //
 // A pull request's record that another writer wrote between the first step and the last with what
 // the evidence record lacks is not written over (settlementFrom): the steps run again, with no fold
@@ -74,7 +79,7 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 	}
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	changed := false
+	changed, committed := false, false
 	for {
 		if err := ctx.Err(); err != nil {
 			return evidenceValue{}, changed, err
@@ -92,7 +97,7 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		if err != nil {
 			return evidenceValue{}, changed, err
 		}
-		changed = changed || took
+		changed, committed = changed || took, committed || took
 		fold = nil
 		stale := false
 		if pull != nil {
@@ -101,6 +106,11 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 				return value, changed, err
 			}
 			changed = changed || wrote
+			if committed && wrote && !stale && !value.knowsPull(pull.number) {
+				if err := s.recordWritten(ctx, head, value.Series, pull.number); err != nil {
+					s.logger.Slog().Warn("ci written key not recorded", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "number", pull.number, "series", value.Series, "error", err.Error())
+				}
+			}
 		}
 		if !stale {
 			return value, changed, nil
@@ -285,13 +295,15 @@ func (s *Store) restores(value evidenceValue, st State) bool {
 // suite value already holds at that state changes nothing, so a record derived from value folds to
 // no change. A run or a status value takes only from such a record is held for a read
 // (askForHeldRuns): the record the build before wrote keeps none of its other fields. A guard the
-// bridge seeds (bridgeRecord) asks a read too.
+// bridge seeds (bridgeRecord) asks a read too. Each record's pull request joins the series'
+// BridgedPulls, which stays only where the change commits.
 func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 	changed := false
 	for _, st := range records {
 		if value.bridgeRecord(st, seq) {
 			changed = true
 		}
+		value.BridgedPulls, _ = addPull(value.BridgedPulls, st.Number)
 	}
 	if changed {
 		value.askForHeldRuns()
@@ -308,15 +320,28 @@ func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 // no conclusion is a display (displayed), folded by bridgeDisplay; every other entry is a source
 // fact, folded by bridgeRun. It seeds a guard at seq of each entry's run where the series holds no
 // proof of it (seedGuard): a run st's marker names (RecordExt.UnresolvedRuns), and, where the
-// build before wrote st last (derivedExt nil) and value is no active evidence (Seq 0, a series this
-// change makes), every run of st (Option X). A display seeds nothing by itself. Where st predates
-// the series -- the series' first change bridges it, or this build derived it from an earlier
-// series (its EvidenceSeq below FirstSeq) -- and the series took no whole read yet, it anchors the
-// whole-read hold at S1 (BridgedAt), once: a change of its own where nothing else changes.
+// build before wrote st last (derivedExt nil), every run of st (Option X) where value is no active
+// evidence (Seq 0, a series this change makes) or the series knows st from no bridge or write of
+// its own (knowsPull), since such a record may predate the series. A proof counts only from a read
+// at or above the version of the constraint the bridge imports: S1 (FirstSeq) for a marker, which an
+// earlier series may have set, and for a record the series' first change bridges; seq for a record
+// of the build before bridged later, which may hold a stale completion it saw at any time. A display
+// seeds nothing by itself. Where st predates the series -- the series' first change bridges it, or
+// this build derived it from an earlier series (its EvidenceSeq below FirstSeq) -- and the series
+// took no whole read yet, it anchors the whole-read hold at S1 (BridgedAt), once: a change of its
+// own where nothing else changes.
 func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	changed := false
 	ext := derivedExt(st.Ext)
-	legacy := ext == nil && value.Seq == 0
+	first := value.Seq == 0
+	legacy, legacyReason, legacyProof := false, guardByLegacyRecord, value.FirstSeq
+	switch {
+	case ext != nil:
+	case first:
+		legacy, legacyProof = true, seq
+	case !value.knowsPull(st.Number):
+		legacy, legacyReason, legacyProof = true, guardByLateRecord, seq
+	}
 	if value.BridgedAt == 0 && value.WholeReadAt == 0 {
 		switch {
 		case value.Seq == 0:
@@ -337,14 +362,14 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 		} else if value.bridgeRun(incoming, seq) {
 			changed = true
 		}
-		reason := ""
+		reason, proof := "", value.FirstSeq
 		switch {
 		case legacy:
-			reason = guardByLegacyRecord
+			reason, proof = legacyReason, legacyProof
 		case ext != nil && slices.Contains(ext.UnresolvedRuns, check.CheckRunID):
 			reason = guardByMarker
 		}
-		if reason != "" && value.seedGuard(int64(check.CheckRunID), seq, reason) {
+		if reason != "" && value.seedGuard(int64(check.CheckRunID), seq, reason, proof) {
 			changed = true
 		}
 	}
@@ -437,6 +462,7 @@ func (value evidenceValue) clone() evidenceValue {
 	value.Guards = maps.Clone(value.Guards)
 	value.LowerBounds = maps.Clone(value.LowerBounds)
 	value.LastFull = maps.Clone(value.LastFull)
+	value.BridgedPulls = slices.Clone(value.BridgedPulls)
 	return value
 }
 
