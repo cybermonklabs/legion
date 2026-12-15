@@ -3594,24 +3594,26 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 // processes, TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed.
 //
 // What two real processes show here, and one cannot, is the fan-out: one pull request merged
-// after the link is restored is fetched exactly once from the GitHub the two share. A second
-// bound subscriber is handed that same envelope and fetches that same pull request, which no log
-// line reports and which ConsumerInfo.PushBound -- one bool for one subscriber and for two --
-// cannot say either.
+// after the link is restored is handled exactly once by the two processes' intakes. A second
+// bound subscriber is handed that same envelope and handles it again, which no delivery line
+// reports and which ConsumerInfo.PushBound -- one bool for one subscriber and for two -- cannot
+// say either.
 //
-// The fake answers the fetch GitHub's 404, which is all this row needs: it counts the fetch, not
-// its answer. The intake logs the failed fetch at WARN ("process event") and acknowledges the
-// message, so the 404 is redelivered to nobody and neither process logs a delivery error for the
-// durable, which this row requires, as the one-binder row does.
+// The fake answers the pull request's fetch GitHub's 404, so each handling of the envelope logs
+// one WARN ("process event", naming the envelope's subject) and acknowledges the message
+// (delivery.Intake.deliver): the 404 is redelivered to nobody, neither process logs a delivery
+// error for the durable, which this row requires, as the one-binder row does, and the row counts
+// those WARN lines across the two processes (intakeHandlings).
 //
-// The delivery reconcile runs its pass as each process starts (DISPATCH_TEST_RECONCILE_AT_START),
-// long before this row's envelope is published. That pass serves the period its start falls in, an
-// epoch-aligned bucket of duty.LeasePeriod(ReconcileInterval), four and a half minutes, so the
-// next pass needs a tick due past that bucket's end, and each process's first tick comes a uniform
-// draw within ReconcileInterval of its own start. Such a pass reads again the pull request this
-// row's envelope names, and it lands inside the second the fetches are counted in
-// (deliverySecondFetchWindow) by a chance of about that second in minutes: in almost every run it
-// comes outside the row, rather than inside it.
+// It counts no GET of the fake. The delivery reconcile runs its pass as each process starts
+// (DISPATCH_TEST_RECONCILE_AT_START), long before this row's envelope is published. That pass
+// serves the period its start falls in, an epoch-aligned bucket of
+// duty.LeasePeriod(ReconcileInterval), four and a half minutes, so the next pass needs a tick due
+// past that bucket's end, and each process's first tick comes a uniform draw within
+// ReconcileInterval of its own start. Such a pass reads again the pull request whose head row the
+// intake has just written, and now and then it lands inside the second the handlings are counted
+// in (deliverySecondHandlingWindow): a fetch of the same pull request microseconds after the
+// intake's own, which is no handling of the envelope.
 func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -3715,23 +3717,25 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("publish the merged pull request on %s: %v", subject, err)
 	}
 
-	deadline := publishedAt.Add(deliveryEnvelopeFetchWithin)
-	for fake.pullRequestFetches() == 0 {
+	deadline := publishedAt.Add(deliveryEnvelopeHandledWithin)
+	for intakeHandlings(pair, subject) == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the pull request of the one envelope published on %s after the restore was never fetched within %v, so no process delivered it:\n%s",
-				subject, deliveryEnvelopeFetchWithin, pair.buffers())
+			t.Fatalf("the one envelope published on %s after the restore was handled by neither process's intake within %v, so no process delivered it:\n%s",
+				subject, deliveryEnvelopeHandledWithin, pair.buffers())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Logf("the merged pull request was fetched %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
+	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
 	// The count is watched after it reaches one rather than read the moment it does: two bound
-	// subscribers are handed one envelope at the same moment, so the second fetch is milliseconds
-	// behind the first and a read taken at once would miss what this row exists to catch.
-	time.Sleep(deliverySecondFetchWindow)
-	if fetches := fake.pullRequestFetches(); fetches != 1 {
-		t.Errorf("the one pull request published after the restore was fetched %d times from the GitHub the two processes share, and a process standing by for %s fetches nothing:\n%s",
-			fetches, durable, pair.buffers())
+	// subscribers are handed one envelope at the same moment, so the second handling is
+	// milliseconds behind the first and a read taken at once would miss what this row exists to
+	// catch.
+	time.Sleep(deliverySecondHandlingWindow)
+	if handlings := intakeHandlings(pair, subject); handlings != 1 {
+		t.Errorf("the one envelope published on %s after the restore was handled %d times by the two processes' intakes, and a process standing by for %s handles nothing:\n%s",
+			subject, handlings, durable, pair.buffers())
 	}
+	t.Logf("the GitHub the two processes share answered %d fetches of the pull request by then; a delivery reconcile pass that reads it again is no handling of the envelope", fake.pullRequestFetches())
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		if errorLines := deliveryOutcomeFor(process, durable).errors; len(errorLines) > 0 {
@@ -3750,15 +3754,26 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 // gives a take-over to land in, read here as the window in which none may.
 const deliveryHoldSurvivesACutFor = 15*time.Second + 3*2*time.Second
 
-// deliveryEnvelopeFetchWithin is how long the envelope published after the restore gets to reach
-// the process holding the durable and have its pull request fetched: one push delivery and one
-// GitHub call on loopback, milliseconds of work, so this is a hang guard.
-const deliveryEnvelopeFetchWithin = 30 * time.Second
+// deliveryEnvelopeHandledWithin is how long the envelope published after the restore gets to
+// reach the process holding the durable and be handled there: one push delivery and one GitHub
+// call on loopback, milliseconds of work, so this is a hang guard.
+const deliveryEnvelopeHandledWithin = 30 * time.Second
 
-// deliverySecondFetchWindow is how long the fetch count is watched after it has reached one. A
-// second bound subscriber is handed the envelope at the same moment as the first, so its fetch is
-// milliseconds behind; a second of stillness is the margin, not the expectation.
-const deliverySecondFetchWindow = time.Second
+// deliverySecondHandlingWindow is how long the handling count is watched after it has reached
+// one. A second bound subscriber is handed the envelope at the same moment as the first, so its
+// handling is milliseconds behind; a second of stillness is the margin, not the expectation.
+const deliverySecondHandlingWindow = time.Second
+
+// intakeHandlings is how many times the two processes' intakes have handled an envelope on subject
+// whose handling failed: each such handling logs one WARN "dispatch delivery: process event"
+// naming the subject (delivery.Intake.deliver), and nothing else logs that line for it.
+func intakeHandlings(pair *dispatchPair, subject string) int {
+	handlings := 0
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		handlings += len(process.logLines(`msg="dispatch delivery: process event"`, "subject="+subject+" "))
+	}
+	return handlings
+}
 
 // addPopulationAuthor adds author to the delivery settings' population, leaving every other
 // setting as it is: the row is read back and written whole, which is the write the Delivery page's
