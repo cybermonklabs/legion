@@ -145,10 +145,19 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
+/-- A `head_failed` at the head of task `hf.task` (design row 1 of INFRA-3570, the copy's `headFailed`) enters that
+task where a failed step that names no step returns it (`returnPlace`), or a task it reads at its last
+implementation, where that input goes back. -/
+def HeadFailedEntry (s : State) (hf : HeadFailed) (task : String) (place : Int64) : Prop :=
+  let T := s.tasks.getD (taskIndex s.tasks hf.task).1 default
+  task = T.id ∧ place = (returnPlace T 0).1 ∨
+    task ∈ implementationInputs s.tasks T ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
-`Settle`'s moves of the tasks waiting for attestation and its releases of held tasks. -/
+event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; a
+`Settle`'s moves of the tasks waiting for attestation and its releases of held tasks; and a `head_failed`'s
+return of its task or of the tasks that task reads. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -156,7 +165,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
-    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place)
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place) ∨
+    e.kind = EventHeadFailed ∧ HeadFailedEntry s e.headFailed task place
 
 /-! ## The task of an id -/
 

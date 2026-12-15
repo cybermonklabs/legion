@@ -844,6 +844,49 @@ theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   · refine forIn_inv (KeepsStarts a) ?_ fun _ _ q hq => KeepsStarts.emit hq
     exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
 
+/-- One input's return by `returnInput` (`Rows.returnInput_eq`): its entry, the rewrite of its owe's failed input, the
+search that writes the failed input only into the start an `await_agent` of that entry holds, then its round's
+tells. -/
+theorem KeepsStarts.returnInput {a x : Stepping} {id : String} {place : Int64} {why : FailedInput} {counts : Bool}
+    {c : Handoff} {reason : String} (h : KeepsStarts a x) :
+    KeepsStarts a (returnInput x id place why counts c reason) := by
+  have key : ∀ (u : Task) (tells : List Effect), KeepsStarts a (Rows.inputTail x id u tells why c reason) := by
+    intro u tells
+    have he : Rows.inputTail x id u tells why c reason =
+        Id.run (forIn tells (Workflow.markAgentWait
+          { (Workflow.enter ({ x with s.tasks := putTask x.s.tasks (taskIndex x.s.tasks id).1 u }) u true c reason
+              default) with
+            effects := Workflow.oweFailedFrom (Workflow.enter
+              ({ x with s.tasks := putTask x.s.tasks (taskIndex x.s.tasks id).1 u }) u true c reason default).effects
+              x.effects.length id why }
+          x.effects.length id why) fun e q => pure (ForInStep.yield (Workflow.emit q e).2)) := by
+      unfold Rows.inputTail
+      simp only [Id.run_bind, Workflow.markAgentWait, Workflow.markStep]
+      rfl
+    rw [he]
+    exact forIn_inv (KeepsStarts a)
+      (KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl))))
+      fun _ _ q hq => KeepsStarts.emit hq
+  rw [Rows.returnInput_eq]
+  exact key _ _
+
+theorem KeepsStarts.returnInputs {a x : Stepping} {ids : List String} {base : FailedInput} {round : Bool}
+    {c : Handoff} {reason : String} (h : KeepsStarts a x) :
+    KeepsStarts a (returnInputs x ids base round c reason) := by
+  unfold Workflow.returnInputs
+  refine forIn_inv (KeepsStarts a) h fun _ _ q hq => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hq
+  · exact KeepsStarts.returnInput hq
+
+theorem KeepsStarts.endFailedRun {a x : Stepping} {run : Option StepRecord} {r : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (endFailedRun x run r) := by
+  unfold Workflow.endFailedRun
+  split
+  · exact h
+  · exact KeepsStarts.emit h
+
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
 own entry holds. -/
@@ -1036,6 +1079,16 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
     | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
+theorem keptBy_headFailed (s : State) (t : Core.Time) (hf : HeadFailed) : KeptBy s (headFailed s t hf) := by
+  unfold headFailed
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind]
+  repeat' split
+  all_goals first
+    | exact keptBy_same rfl
+    | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
+       repeat' keeps_step)
+
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   unfold step
@@ -1069,7 +1122,10 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventHeadFailed) = true
+  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact keptBy_headFailed _ _ _
+  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
