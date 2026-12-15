@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// A pull request's record keeps the concluded run main's #9288 writes (Check.Concluded) for every
-// reader of the settled envelope. The evidence record holds no such field: each derivation takes it
-// from the readable runs below the name's primary and from the value the record itself carries, the
-// one a series that has expired or a writer of the build before may have known of a run the current
-// series never saw.
+// A pull request's record keeps the concluded run the build before also writes (Check.Concluded)
+// for every reader of the settled envelope. The evidence record holds no such field: each derivation
+// takes it from the readable runs below the name's primary and from the value the record itself
+// carries, the one a series that has expired or a writer of the build before may have known of a
+// run the current series never saw.
 
 // carriedConflict is a concluded run a pull request's record carried that the series took as a
 // second completed observation of its run (takeCarried): its id and its exact conclusion, so two
