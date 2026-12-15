@@ -51,7 +51,6 @@ go_test(
         "-test.skip",
         anchored(_SOURCE_WALK),
     ],  # keep
-    data = glob(["testdata/**"]),
     embed = [":pg"],
     deps = [
         "//packages/daemon/internal/fault",
