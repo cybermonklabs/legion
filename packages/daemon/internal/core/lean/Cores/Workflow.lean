@@ -54,6 +54,10 @@ import Cores.Workflow.Faults.FailReturns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
+import Cores.Workflow.CaseRules
+import Cores.Workflow.PullRequestRules
+import Cores.Workflow.Faults.PullRequestIgnored
+import Cores.Workflow.Faults.LateReviewAnyTask
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

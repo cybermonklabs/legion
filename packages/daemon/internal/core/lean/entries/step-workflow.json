@@ -33,7 +33,11 @@
       "Cores.Acceptance.Workflow.AwaitStateUnheld",
       "Cores.Acceptance.Workflow.AwaitPayloadForged",
       "Cores.Acceptance.Workflow.AwaitKeepsOwedClosed",
-      "Cores.Acceptance.Workflow.AwaitStartStateClosed"
+      "Cores.Acceptance.Workflow.AwaitStartStateClosed",
+      "Cores.Acceptance.Workflow.PullRequestSilent",
+      "Cores.Acceptance.Workflow.PullRequestMootsOther",
+      "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "Cores.Acceptance.Settle.SettleGateFrame"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -1449,6 +1453,266 @@
       "name": "AccWf.StuckForgetsHeldStart.held_start_lost",
       "module": "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
       "test": "TestLean_Acc_StuckForgetsHeldStart_held_start_lost"
+    },
+    {
+      "name": "Workflow.CaseRules.stepAt_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_stepAt_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.isStepPlace_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_isStepPlace_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.standing_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_standing_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.stoodAt_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_stoodAt_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.runsAt_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_runsAt_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.rolePlace_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_rolePlace_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.stepOfRole_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_stepOfRole_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.entryRun_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_entryRun_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.roleEntryRun_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_roleEntryRun_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.rowAt_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_rowAt_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.taskIndex_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_taskIndex_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.claimOf_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_claimOf_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.reportedRun_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_reportedRun_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.reportedPhase_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_reportedPhase_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.current_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_current_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.scopeTask_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_scopeTask_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.ranUnreported_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_ranUnreported_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.leftItsPhase_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_leftItsPhase_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.entry_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_entry_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.row_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_row_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.worker_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_worker_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.lateReviewReport_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_lateReviewReport_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.late_review_reads_own",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_late_review_reads_own"
+    },
+    {
+      "name": "Workflow.CaseRules.other_task_never_late",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_other_task_never_late"
+    },
+    {
+      "name": "Workflow.CaseRules.other_row_changes_nothing",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_other_row_changes_nothing"
+    },
+    {
+      "name": "Workflow.pull_request_event_rule",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_pull_request_event_rule"
+    },
+    {
+      "name": "Workflow.rule_determines",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_rule_determines"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_held_pass",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_held_pass"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_held_pass_moves",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_held_pass_moves"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_not_own",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_not_own"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_lingers",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_lingers"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_missing",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_missing"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_untold",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_untold"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_unjudged",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_unjudged"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_no_task",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_no_task"
+    },
+    {
+      "name": "Workflow.retro_place_waits_for_its_own_busy_agent",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_AgentWaitRules_retro_place_waits_for_its_own_busy_agent"
+    },
+    {
+      "name": "Workflow.settle_start_runs_end_step",
+      "module": "Cores.Workflow.SettleRules",
+      "test": "TestLean_SettleRules_settle_start_runs_end_step"
+    },
+    {
+      "name": "Workflow.settle_passes_step",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_settle_passes_step"
+    },
+    {
+      "name": "Workflow.defect_records_and_moves_on",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_defect_records_and_moves_on"
+    },
+    {
+      "name": "Workflow.defectOf_spec",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_defectOf_spec"
+    },
+    {
+      "name": "Workflow.returnPlace_eq",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_returnPlace_eq"
+    },
+    {
+      "name": "Workflow.Faults.FailReturns.entry_task_rounds",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "test": "TestLean_Faults_FailReturns_entry_task_rounds"
+    },
+    {
+      "name": "AccCoreWf.PullRequestSilent.silent_differs",
+      "module": "Cores.Acceptance.Workflow.PullRequestSilent",
+      "test": "TestLean_Acc_PullRequestSilent_silent_differs"
+    },
+    {
+      "name": "AccCoreWf.PullRequestMootsOther.moot_ok",
+      "module": "Cores.Acceptance.Workflow.PullRequestMootsOther",
+      "test": "TestLean_Acc_PullRequestMootsOther_moot_ok"
+    },
+    {
+      "name": "AccCoreWf.PullRequestMootsOther.paired",
+      "module": "Cores.Acceptance.Workflow.PullRequestMootsOther",
+      "test": "TestLean_Acc_PullRequestMootsOther_paired"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleRunEndNotOver.moot_only",
+      "module": "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "test": "TestLean_Acc_SettleRunEndNotOver_moot_only"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleRunEndNotOver.only_ends",
+      "module": "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "test": "TestLean_Acc_SettleRunEndNotOver_only_ends"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleRunEndNotOver.nothing_owed",
+      "module": "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "test": "TestLean_Acc_SettleRunEndNotOver_nothing_owed"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleRunEndNotOver.run_end_owes",
+      "module": "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "test": "TestLean_Acc_SettleRunEndNotOver_run_end_owes"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleGateFrame.planted_differ",
+      "module": "Cores.Acceptance.Settle.SettleGateFrame",
+      "test": "TestLean_Acc_SettleGateFrame_planted_differ"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleGateFrame.movedOut_rejected",
+      "module": "Cores.Acceptance.Settle.SettleGateFrame",
+      "test": "TestLean_Acc_SettleGateFrame_movedOut_rejected"
+    },
+    {
+      "name": "Workflow.Acceptance.Settle.SettleGateFrame.base_facts",
+      "module": "Cores.Acceptance.Settle.SettleGateFrame",
+      "test": "TestLean_Acc_SettleGateFrame_base_facts"
     }
   ],
   "faults": [
@@ -2328,6 +2592,126 @@
       "test": "TestLean_Acc_StuckForgetsHeldStart_refutes",
       "valid": "AccWf.StuckForgetsHeldStart.case_facts",
       "valid_test": "TestLean_Acc_StuckForgetsHeldStart_case_facts"
+    },
+    {
+      "id": "pull-request-ignored",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PullRequestIgnored",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.PullRequestIgnored.refutes",
+      "test": "TestLean_Faults_PullRequestIgnored_refutes",
+      "valid": "Workflow.Faults.PullRequestIgnored.control",
+      "valid_test": "TestLean_Faults_PullRequestIgnored_control"
+    },
+    {
+      "id": "late-review-any-task",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateReviewAnyTask",
+      "refutes": "Workflow.CaseRules.other_task_never_late",
+      "witness": "Workflow.Faults.LateReviewAnyTask.refutes",
+      "test": "TestLean_Faults_LateReviewAnyTask_refutes",
+      "valid": "Workflow.Faults.LateReviewAnyTask.control",
+      "valid_test": "TestLean_Faults_LateReviewAnyTask_control"
+    },
+    {
+      "id": "late-review-any-task-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateReviewAnyTask",
+      "refutes": "Workflow.CaseRules.lateReviewReport_rule",
+      "witness": "Workflow.Faults.LateReviewAnyTask.refutes_rule",
+      "test": "TestLean_Faults_LateReviewAnyTask_refutes_rule",
+      "valid": "Workflow.Faults.LateReviewAnyTask.control",
+      "valid_test": "TestLean_Faults_LateReviewAnyTask_control"
+    },
+    {
+      "id": "fail-returns-defect-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.FailReturns.defect_stays_refuted",
+      "test": "TestLean_Faults_FailReturns_defect_stays_refuted",
+      "valid": "Workflow.Faults.FailReturns.defect_facts",
+      "valid_test": "TestLean_Faults_FailReturns_defect_facts"
+    },
+    {
+      "id": "fail-returns-returns-here",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.FailReturns.returns_here_refuted",
+      "test": "TestLean_Faults_FailReturns_returns_here_refuted",
+      "valid": "Workflow.Faults.FailReturns.return_facts",
+      "valid_test": "TestLean_Faults_FailReturns_return_facts"
+    },
+    {
+      "id": "fail-returns-uncounted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.FailReturns.uncounted_refuted",
+      "test": "TestLean_Faults_FailReturns_uncounted_refuted",
+      "valid": "Workflow.Faults.FailReturns.self_facts",
+      "valid_test": "TestLean_Faults_FailReturns_self_facts"
+    },
+    {
+      "id": "acc-pull-request-silent",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.PullRequestSilent",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "AccCoreWf.PullRequestSilent.refutes",
+      "test": "TestLean_Acc_PullRequestSilent_refutes",
+      "valid": "AccCoreWf.PullRequestSilent.held_pass_never_moves",
+      "valid_test": "TestLean_Acc_PullRequestSilent_held_pass_never_moves"
+    },
+    {
+      "id": "acc-pull-request-moots-other",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.PullRequestMootsOther",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "AccCoreWf.PullRequestMootsOther.refutes",
+      "test": "TestLean_Acc_PullRequestMootsOther_refutes",
+      "valid": "AccCoreWf.PullRequestMootsOther.differs",
+      "valid_test": "TestLean_Acc_PullRequestMootsOther_differs"
+    },
+    {
+      "id": "acc-settle-run-end-not-over-runs-end",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "refutes": "Workflow.settle_start_runs_end_step",
+      "witness": "Workflow.Acceptance.Settle.SettleRunEndNotOver.runs_end_rejects",
+      "test": "TestLean_Acc_SettleRunEndNotOver_runs_end_rejects",
+      "valid": "Workflow.Acceptance.Settle.SettleRunEndNotOver.facts",
+      "valid_test": "TestLean_Acc_SettleRunEndNotOver_facts"
+    },
+    {
+      "id": "acc-settle-run-end-not-over-passes",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Settle.SettleRunEndNotOver",
+      "refutes": "Workflow.settle_passes_step",
+      "witness": "Workflow.Acceptance.Settle.SettleRunEndNotOver.settle_passes_rejects",
+      "test": "TestLean_Acc_SettleRunEndNotOver_settle_passes_rejects",
+      "valid": "Workflow.Acceptance.Settle.SettleRunEndNotOver.facts",
+      "valid_test": "TestLean_Acc_SettleRunEndNotOver_facts"
+    },
+    {
+      "id": "acc-settle-gate-frame-moves",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Settle.SettleGateFrame",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Acceptance.Settle.SettleGateFrame.planted_moves_rejected",
+      "test": "TestLean_Acc_SettleGateFrame_planted_moves_rejected",
+      "valid": "Workflow.Acceptance.Settle.SettleGateFrame.copy_facts",
+      "valid_test": "TestLean_Acc_SettleGateFrame_copy_facts"
+    },
+    {
+      "id": "acc-settle-gate-frame-passes",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Settle.SettleGateFrame",
+      "refutes": "Workflow.settle_passes",
+      "witness": "Workflow.Acceptance.Settle.SettleGateFrame.planted_passes_rejected",
+      "test": "TestLean_Acc_SettleGateFrame_planted_passes_rejected",
+      "valid": "Workflow.Acceptance.Settle.SettleGateFrame.copy_facts",
+      "valid_test": "TestLean_Acc_SettleGateFrame_copy_facts"
     }
   ]
 }
