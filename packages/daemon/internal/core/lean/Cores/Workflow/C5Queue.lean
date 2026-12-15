@@ -11,9 +11,10 @@ the engine kept for that task, place and Generation, which keeps its place in th
 none is" (`doc.go:399-400`).
 
 `WaitersKeepOrder` states the order over a step function: given held starts in that order, the step leaves its held
-starts in that order. A new held start therefore stands at the place its Since, task and episode give it, and the
-starting passes (`StartPointRule`, `AgentAvailableRule`, `C5Points.lean`), which read the queue from first to last,
-start in Since/task order. `C5Starts.lean` proves it of the copy (`waiters_keep_order`) through the three writes of
+starts in that order, so a new held start stands at the place its stored Since, task and episode give it. Which Since
+it stores is `AwaitAgentHoldsStart`'s (`C5Answers.lean`): the kept wait's, else the event's time. The starting passes
+(`StartPointRule`, `AgentAvailableRule`, `C5Points.lean`) read the queue from first to last, so they start in
+Since/task order. `C5Starts.lean` proves it of the copy (`waiters_keep_order`) through the three writes of
 `AgentWaiters`: a removal (`WaitersOrdered.sublist`), the failed input written in place (`WaitersOrdered.set_keys`)
 and `waitAgent`'s insert (`put_waitersOrdered`, from `put_pairwise` for any sorted `put`).
 -/
