@@ -27,13 +27,14 @@ import (
 )
 
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by,
-// one to a line of runner_tools.txt: the host programs that a census of the call sites found a
-// test whose result may be reused running, where no declared tool (bazel/tools/defs.bzl) supplies
-// them, and the ldd this code runs. A test that starts running another host program adds it
-// there, or declares it as a tool. A program that is not on PATH is null, so a runner with it and
-// one without it differ: a test that skips where the program is missing (workspace_test without
-// codegraph) reuses no result across the two. setup-bazel's warm-up reads the same file
-// (.github/actions/setup-bazel/warm-runner-inputs.sh).
+// one to a line of runner_tools.txt: the host programs that a census of the call sites, and a
+// PATH-shim observation of every cacheable test, found a test whose result may be reused running,
+// where no declared tool (bazel/tools/defs.bzl) supplies them (Bazel's own test-setup.sh runs
+// whoami and file in every test), and the ldd this code runs. A test that starts running another
+// host program adds it there, or declares it as a tool. A program that is not on PATH is null, so
+// a runner with it and one without it differ: a test that skips where the program is missing
+// (workspace_test without codegraph) reuses no result across the two. setup-bazel's warm-up reads
+// the same file (.github/actions/setup-bazel/warm-runner-inputs.sh).
 var runnerTools = strings.Fields(runnerToolsList)
 
 //go:embed runner_tools.txt
