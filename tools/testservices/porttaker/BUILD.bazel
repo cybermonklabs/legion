@@ -18,8 +18,9 @@ go_binary(
 )
 
 # svcinit holds the port it assigns a service until the service binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch), so no other socket gets that port in the window between
-# the assignment and the service's bind, which pg_server.sh's initdb makes about a second long.
+# rules_itest-hold-service-ports.patch): on Linux no bind of port 0 and no connect() gets that port
+# in the window between the assignment and the service's bind, which pg_server.sh's initdb makes
+# about a second long, and a socket without SO_REUSEADDR is refused it.
 # port_hold_test fails where that window is open. porttaker_service binds the server's port in it
 # (main.go), and server_after_porttaker, a server of //bazel/postgres:server's definition, starts
 # only after that. Without the hold porttaker gets the port, the server cannot bind it and exits,
@@ -48,14 +49,17 @@ sh_binary(
     srcs = ["ready.sh"],
 )
 
+# Each test target holds //:bazel_pins (.bazelversion), as the test macros give theirs.
 sh_test(
     name = "port_hold_check",
     srcs = ["port_hold_check.sh"],
+    data = ["//:bazel_pins"],
     tags = ["manual"],
 )
 
 service_test(
     name = "port_hold_test",
+    data = ["//:bazel_pins"],
     env = {
         "PGPORT": "$${@@//tools/testservices/porttaker:server_after_porttaker}",
         "PORTTAKER_VERDICT": "$${SOCKET_DIR}/porttaker.verdict",

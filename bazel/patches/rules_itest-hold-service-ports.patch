@@ -12,11 +12,13 @@ so_reuseport_aware, svcinit binds 127.0.0.1:0 with a socket that sets SO_REUSEAD
 listens, and keeps that socket open until svcinit exits, as it already keeps the reservation of a
 so_reuseport_aware service. While that socket is open, Linux hands the port to no bind of port 0
 and to no connect(). A service listener that sets SO_REUSEADDR (Go's net.Listen, PostgreSQL) binds
-and listens beside it; one that does not set it is refused the port. A health check that connects
-before the service listens is refused, as before. so_reuseport_aware services and other platforms
-keep upstream's behaviour.
+and listens beside it; one that does not set it is refused the port. A process that binds the
+port explicitly with SO_REUSEADDR can still share it. A health check that connects before the
+service listens is refused, as before. so_reuseport_aware services and other platforms keep
+upstream's behaviour.
 
-No upstream issue or pull request exists yet. MODULE.bazel applies the patch; drop it with the
+No upstream issue or pull request covers this yet: hermeticbuild/rules_itest#106 (open) holds
+the port only until the service process starts. MODULE.bazel applies the patch; drop it with the
 first release that holds a non-aware service's port until the service binds it.
 
 diff --git a/cmd/svcinit/BUILD.bazel b/cmd/svcinit/BUILD.bazel
@@ -33,7 +35,7 @@ index 7b4a22a..24f4802 100644
          "set_sockopts_for_port_assignment_windows.go",
      ],
 diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
-index 6114f6c..bcf6863 100644
+index 6114f6c..4423074 100644
 --- a/cmd/svcinit/main.go
 +++ b/cmd/svcinit/main.go
 @@ -388,8 +388,9 @@ func assignPorts(
@@ -43,8 +45,8 @@ index 6114f6c..bcf6863 100644
 -		// Note, this can cause collisions. So be careful!
 -		// To avoid port collisions, set so_reuseport_aware on the service definition
 +		// On Linux, svcinit holds each port it assigns until it exits (reserveServicePort), so no
-+		// other socket takes it before the service binds it. Elsewhere this can cause collisions,
-+		// so be careful! To avoid port collisions, set so_reuseport_aware on the service definition
++		// bind of port 0 and no connect() gets it before the service binds it. Elsewhere this can
++		// cause collisions, so be careful! To avoid port collisions, set so_reuseport_aware on the service definition
  		// and use SO_REUSEPORT on Unix or SO_REUSEADDR on Windows in your services.
  		for portName, port := range namedPorts {
  			var reservedPort io.Closer
@@ -72,7 +74,7 @@ index 6114f6c..bcf6863 100644
  				reservedPorts[label] = append(reservedPorts[label], reservedPort)
 diff --git a/cmd/svcinit/reserve_service_port_linux.go b/cmd/svcinit/reserve_service_port_linux.go
 new file mode 100644
-index 0000000..cb2a355
+index 0000000..8dbd2fa
 --- /dev/null
 +++ b/cmd/svcinit/reserve_service_port_linux.go
 @@ -0,0 +1,53 @@
@@ -94,9 +96,9 @@ index 0000000..cb2a355
 +
 +// reserveServicePort binds a socket that never listens to 127.0.0.1:port (0: a free port the kernel
 +// picks) with SO_REUSEADDR, and returns it and its port. While it is open, Linux hands the port to
-+// no other bind of port 0 and to no connect() as its source port, so nothing else in the network
-+// namespace takes it between the assignment and the service's own bind, however long the service
-+// takes to start. A listener that sets SO_REUSEADDR too, as Go's net.Listen and PostgreSQL do, may
++// no other bind of port 0 and to no connect() as its source port, so neither takes it between the
++// assignment and the service's own bind, however long the service takes to start. A listener that
++// sets SO_REUSEADDR too, as Go's net.Listen and PostgreSQL do, may
 +// bind the port beside a socket that is not listening, and then listen; one that does not set it is
 +// refused the port.
 +func reserveServicePort(port string) (io.Closer, string, error) {
