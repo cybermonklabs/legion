@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -81,6 +82,45 @@ func TestEachFieldOfTheParityListIsCompared(t *testing.T) {
 	}
 }
 
+// TestAU0000InGitHubsAnswerIsComparedAsTheCopyStoresIt: GitHub lists a run of go-checks whose
+// output holds U+0000, and the copy holds that run as its consumer stores it, with U+FFFD in place
+// of each U+0000, since PostgreSQL's text refuses U+0000. Where the run is the same, the read
+// counts a match and records nothing. Where the copy holds the run failed, the read counts a
+// mismatch and records each field that differs, GitHub's observed text with U+FFFD in place of each
+// U+0000, so the record a mismatch writes can hold it.
+func TestAU0000InGitHubsAnswerIsComparedAsTheCopyStoresIt(t *testing.T) {
+	t.Parallel()
+	rig := newCIParityRig(t)
+	const stored = "go-checks\uFFFD\nbefore\uFFFDafter"
+	for index, row := range []struct {
+		name, copied, outcome string
+		want                  func(url string) map[string][2]string
+	}{
+		{"the same run", "success", "match", func(string) map[string][2]string { return map[string][2]string{} }},
+		{"a run the copy holds failed", "failure", "mismatch", func(url string) map[string][2]string {
+			return map[string][2]string{
+				"ci.state": {"fail", "pass"}, "ci.case": {"failure", "success"}, "result.verdict": {"fail", "pass"},
+				"result.observed": {ciParityObserved("failure", stored, url), ciParityObserved("success", stored, url)},
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, "U+0000 in GitHub's answer: "+row.name)
+			sha := fmt.Sprintf("%040x", 0xf0d0000+index)
+			rig.open(t, issue, 600+index, sha)
+			id := int64(330 + index)
+			listed := completedRun(id, ciParityRunName, "success")
+			listed["output"] = map[string]any{"title": "go-checks\x00", "summary": "before\x00after"}
+			rig.lists(sha, listed)
+			copied := ciCopiedRun(id, row.copied)
+			copied.Output = cievidence.Output{Title: "go-checks\uFFFD", Summary: "before\uFFFDafter"}
+			rig.revise(t, ciParityRevision(sha, 1, copied))
+			rig.wantOutcome(t, row.name, issue, row.outcome)
+			rig.wantFields(t, row.name, issue, sha, row.want(ciRunURL(id)))
+		})
+	}
+}
+
 // TestEachCaseOfTheParityListIsCompared: one row for each case of the parity list, each an issue
 // of its own whose one head the copy holds as intake publishes it: an unsettled head, whose run is in
 // progress in GitHub and in the copy, matches; a merged head older than seven days, its revision as
@@ -124,7 +164,7 @@ func TestEachCaseOfTheParityListIsCompared(t *testing.T) {
 				return []delivery.CIHeadRevision{ciParityRevision(sha, 1, unresolved)}
 			}, "unresolved"},
 			{func(sha string) []delivery.CIHeadRevision {
-				return []delivery.CIHeadRevision{ciParityRevision(sha, 2, ciCopiedRun(23, "success"))}
+				return []delivery.CIHeadRevision{ciParityRevision(sha, 2, ciReadAnswerOf(ciCopiedRun(23, "success")))}
 			}, "match"},
 		}},
 		{"a newer fail that stays a fail when an old pass arrives after expiry", false,

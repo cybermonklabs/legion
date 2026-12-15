@@ -94,6 +94,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/oplimit",

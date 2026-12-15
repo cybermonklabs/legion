@@ -281,7 +281,7 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 
 	other := ciCopiedRun(101, "success")
 	other.AppSlug = "another-app"
-	rig.revise(t, ciParityRevision(sha, 2, other))
+	rig.revise(t, ciParityRevision(sha, 2, ciReadAnswerOf(other)))
 	rig.wantOutcome(t, "the read of the changed mismatch", issue, "mismatch")
 	lines := rig.lines("ci_parity_mismatch")
 	if len(lines) != 2 || lines[1]["field"].String() != "result.actor_id" || lines[1]["copy"].String() != "another-app" ||
