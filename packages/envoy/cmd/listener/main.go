@@ -347,7 +347,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // too, and send_state_test.go's secondListenerBinary). No shared test give-up reaches a child
 // process, so those rigs set a value past every guard that runs their rows: envoy-go-race's
 // 30-minute -timeout for cmd/listener, the job that runs its untagged tests
-// (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
+// (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one, 37 in its leg 5
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
 // that leave cmd/listener to the race lane (the native assignments in .github/go-legs.yaml exclude it); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s

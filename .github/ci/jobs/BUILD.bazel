@@ -789,7 +789,7 @@ job_steps_test(
 # envoy-go: .github/workflows/ci-job-envoy-go.yaml. Its Postgres jobs' step "Time round trips to
 # the idle service and start the round-trip probe" runs .github/scripts/postgres-roundtrips.sh,
 # which builds packages/envoy's internal/testpg/roundtrips with the host go under the root Go
-# workspace, and reads each service's address with postgres-service-address.sh. Its leg 3 installs
+# workspace, and reads each service's address with postgres-service-address.sh. Its leg 5 installs
 # the pinned Bun and the workspace's packages (//:bun_install_inputs), which cmd/dispatch's merge
 # bot runtime proof runs the dispatch command with; this target holds them, so a change to the
 # lock, a manifest or the Bun version runs the job.
