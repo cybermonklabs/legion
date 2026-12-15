@@ -9,15 +9,16 @@ issues of listed projects; the engine reads rule 2 (`Runnable`).
 
 - `apply` is Dispatch's write of one event; `none` is a refusal, and `step` leaves the state as it
   was on one. A close of an issue of a listed project with an open issue below it is refused. A
-  reopen (closed to any other status) walks every issue above the reopened one, of any project,
-  and sets each closed one of a listed project to `inProgress` in the same write (`reopen`); a
-  closed issue of an unlisted project stays closed. A create of an open issue, or a move of an
-  issue at or below which one is open, under an issue at or above which a closed issue of a listed
-  project is, is refused; so is a move that would put an issue at or below itself, a link to an
-  issue that does not exist, and a create of an id an existing link already names (Dispatch's ids
-  are fresh, so this never fires there; it keeps theorem 1 free of an invariant on links). Every
-  other write is accepted: a hold of a parent or the removal of its label among them, whatever
-  lies below it.
+  reopen (closed to any other status) restarts the reopened issue with a plan of no tasks, walks
+  every issue above it, of any project, and sets each closed one of a listed project to
+  `inProgress` with no tasks in the same write (`reopen`); a closed issue of an unlisted project
+  stays closed (LEGION, 19:23Z and 20:06Z). A create of an open issue, or a move of an issue at or
+  below which one is open, under a closed issue at or above which a closed issue of a listed
+  project is (itself, if listed), is refused, and a create reopens nothing (LEGION, 20:06Z); so is
+  a move that would put an issue at or below itself, a link to an issue that does not exist, and a
+  create of an id an existing link already names (Dispatch's ids are fresh, so this never fires
+  there; it keeps theorem 1 free of an invariant on links). Every other write is accepted: a hold
+  of a parent or the removal of its label among them, whatever lies below it.
 - `repair` runs at Dispatch's start: each closed issue of a listed project with an open issue below
   it is reopened by the same `reopen` as a child's reopen; no link changes and no other issue
   moves. `start` lists projects and runs it.
@@ -68,10 +69,11 @@ def at_ (i : Id) (g : Issue → Issue) : Id → Issue → Issue := fun j y => if
 workflow's `inProgress`, restarting with a plan of no tasks. -/
 def reopen (x : Issue) : Issue := { x with status := .inProgress, steps := 0 }
 
-/-- The write of a reopen of closed `i` to `st`: `i` takes `st`, and each closed issue of a listed
-project above it, through issues of any project, takes `reopen`. -/
+/-- The write of a reopen of closed `i` to `st`: `i` takes `st` with a plan of no tasks, and each
+closed issue of a listed project above it, through issues of any project, takes `reopen`. -/
 def reopenWrite (s : State) (i : Id) (st : Status) : Id → Issue → Issue := fun j y =>
-  if j = i then { y with status := st } else if Anc s i j ∧ RuleClosed s j then reopen y else y
+  if j = i then { y with status := st, steps := 0 }
+  else if Anc s i j ∧ RuleClosed s j then reopen y else y
 
 def apply (s : State) : Event → Option State
   | .setStatus i st =>
@@ -88,14 +90,15 @@ def apply (s : State) : Event → Option State
     else match x.parent with
       | none => some (insert s i x)
       | some p =>
-        if (get s p).isNone ∨ (x.status ≠ .done ∧ ClosedAtOrAbove s p) then none
+        if (get s p).isNone ∨ (x.status ≠ .done ∧ Closed s p ∧ ClosedAtOrAbove s p) then none
         else some (insert s i x)
   | .move i p =>
     if (get s i).isNone then none
     else match p with
       | none => some (modify s (at_ i ({ · with parent := none })))
       | some q =>
-        if (get s q).isNone ∨ q = i ∨ Anc s q i ∨ (OpenAtOrBelow s i ∧ ClosedAtOrAbove s q) then none
+        if (get s q).isNone ∨ q = i ∨ Anc s q i ∨
+            (OpenAtOrBelow s i ∧ Closed s q ∧ ClosedAtOrAbove s q) then none
         else some (modify s (at_ i ({ · with parent := some q })))
 
 def step (s : State) (e : Event) : State := (apply s e).getD s

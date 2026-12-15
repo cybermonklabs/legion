@@ -108,13 +108,19 @@ example : apply dangling (.create 7 (iss .done (some 1) 1)) = none := by decide
 /-- A child's reopen sets its closed parent of the listed project to `inProgress`. -/
 example : stat (step good (.setStatus 11 .todo)) 12 = some .inProgress := by decide
 
+/-- A person's direct reopen restarts the issue with a plan of no tasks (LEGION, 20:06Z): 13 had
+two old steps and comes back with none, so no agent or slot. -/
+example : stepsOf good 13 = 2 ∧ stat (step good (.setStatus 13 .todo)) 13 = some .todo ∧
+    stepsOf (step good (.setStatus 13 .todo)) 13 = 0 ∧ ¬ Slot (step good (.setStatus 13 .todo)) 13 := by
+  decide
+
 /-- Transition 1: a close with an open issue below, through an unlisted issue, is refused; a close
 of an issue of the unlisted project with an open child is not. -/
 example : apply good (.setStatus 8 .done) = none := by decide
 example : stat (step good (.setStatus 20 .done)) 20 = some .done := by decide
 
-/-- Transition 3: a create of an open issue under a closed issue of the listed project, or under a
-closed issue of the unlisted project that has one above it, is refused. -/
+/-- Transition 3: a create of an open issue under a closed issue that is, or has above it, a closed
+issue of the listed project is refused (LEGION, 20:06Z); a create reopens nothing. -/
 example : apply good (.create 30 (iss .todo (some 12) 1)) = none := by decide
 example : apply good (.create 30 (iss .todo (some 14) 2)) = none := by decide
 example : (apply good (.create 30 (iss .todo (some 5) 2))).isSome := by decide

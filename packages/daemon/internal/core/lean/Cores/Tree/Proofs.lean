@@ -383,7 +383,14 @@ theorem rule1_create {s s' : State} {i : Id} {x : Issue} (h1 : Rule1 s)
         simp only [↓reduceIte, Option.some.injEq] at hy
         subst hy
         exact hys
-      exact hok (Or.inr ⟨hxo, a, hqa, (ruleClosed_insert (Ne.symm hai')).mp hca⟩)
+      have hsa := (ruleClosed_insert (Ne.symm hai')).mp hca
+      have hpc : Closed s p := by
+        apply Classical.byContradiction
+        intro hpc
+        rcases hqa with rfl | hqa'
+        · exact hpc hsa.2
+        · exact h1 p a hqa' hsa ⟨hpe, hpc⟩
+      exact hok (Or.inr ⟨hxo, hpc, a, hqa, hsa⟩)
     · have hsd := hc.1 hdi
       exact h1 d a hsd ((ruleClosed_insert (Ne.symm (hai hsd))).mp hca)
         ((open_insert (Ne.symm hdi)).mp hod)
@@ -466,7 +473,14 @@ theorem rule1_move {s s' : State} {i : Id} {p : Option Id} (h1 : Rule1 s)
     rcases hdi with rfl | hdi
     · exact Or.inl hod
     · exact Or.inr ⟨d, hdi, hod⟩
-  exact hok (Or.inr (Or.inr (Or.inr ⟨hio, a, hqa, hca⟩)))
+  have hqc : Closed s q := by
+    apply Classical.byContradiction
+    intro hqc
+    have hqe : (get s q).isSome = true := isSome_of_not_isNone (fun e => hok (Or.inl e))
+    rcases hqa with rfl | hqa'
+    · exact hqc hca.2
+    · exact h1 q a hqa' hca ⟨hqe, hqc⟩
+  exact hok (Or.inr (Or.inr (Or.inr ⟨hio, hqc, a, hqa, hca⟩)))
 
 /-! ## Theorem 1: every write keeps rule 1, and the tree's invariant -/
 
@@ -1178,17 +1192,42 @@ theorem repair_slots (s : State) (i : Id) : Slot (repair s) i ↔ Slot s i := by
   rw [slot_iff_agent, slot_iff_agent]
   simp only [repair_agents]
 
-/-- A reopen adds no agent and no slot but the reopened issue's own: each closed issue above it
-that it reopens restarts with no open step. -/
-theorem reopen_agents {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst : st ≠ .done)
-    (j : Id) (k : Nat) (h : Agent (step s (.setStatus i st)) j k) : j = i ∨ Agent s j k := by
-  rw [step_reopen hc hst] at h
+/-- A reopen's plan rule, as a statement over any write `ap`: each issue whose status a reopen
+changes (the reopened issue and the closed issues of listed projects above it) has no open step. -/
+def ReopenStartsEmpty (ap : State → Event → Option State) : Prop :=
+  ∀ s i st, Closed s i → st ≠ .done → ∀ j,
+    stat ((ap s (.setStatus i st)).getD s) j ≠ stat s j →
+      stepsOf ((ap s (.setStatus i st)).getD s) j = 0
+
+/-- Any reopen restarts each issue it reopens with a plan of no tasks (LEGION, 20:06Z). -/
+theorem reopen_no_step : ReopenStartsEmpty apply := by
+  intro s i st hc hst j hj
+  rw [apply_reopen hc hst] at hj ⊢
+  simp only [Option.getD_some] at hj ⊢
+  have hgj : get (modify s (reopenWrite s i st)) j = (get s j).map (reopenWrite s i st j) :=
+    get_modify _ _ _
+  unfold stat at hj
+  unfold stepsOf
+  rw [hgj] at hj ⊢
   by_cases hji : j = i
-  · exact Or.inl hji
-  right
+  · subst hji; cases get s j <;> simp [reopenWrite]
+  by_cases hra : Anc s i j ∧ RuleClosed s j
+  · cases get s j <;> simp [reopenWrite, hji, hra, reopen]
+  · exfalso; apply hj; cases get s j <;> simp [reopenWrite, hji, hra]
+
+/-- A reopen adds no agent and no slot: each issue it reopens restarts with no open step. -/
+theorem reopen_agents {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst : st ≠ .done)
+    (j : Id) (k : Nat) (h : Agent (step s (.setStatus i st)) j k) : Agent s j k := by
+  rw [step_reopen hc hst] at h
   obtain ⟨⟨hw, hb⟩, hk⟩ := h
   have hgj : get (modify s (reopenWrite s i st)) j = (get s j).map (reopenWrite s i st j) :=
     get_modify _ _ _
+  by_cases hji : j = i
+  · exfalso
+    have : stepsOf (modify s (reopenWrite s i st)) j = 0 := by
+      unfold stepsOf; rw [hgj]; cases get s j <;> simp [reopenWrite, hji]
+    rw [this] at hk
+    exact Nat.not_lt_zero k hk
   by_cases hra : Anc s i j ∧ RuleClosed s j
   · exfalso
     have : stepsOf (modify s (reopenWrite s i st)) j = 0 := by
@@ -1222,6 +1261,11 @@ theorem reopen_agents {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst 
           simp [hr, reopen, Status.held, hba]
         · rw [ite_eq_right hr]; exact hba
   · unfold stepsOf at hk ⊢; rw [hsame] at hk; exact hk
+
+theorem reopen_slots {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst : st ≠ .done)
+    (j : Id) (h : Slot (step s (.setStatus i st)) j) : Slot s j := by
+  obtain ⟨k, hk⟩ := (slot_iff_agent _ _).mp h
+  exact (slot_iff_agent _ _).mpr ⟨k, reopen_agents hc hst j k hk⟩
 
 /-! ## The listed projects: the reopen walk and rule 1 agree -/
 
@@ -1342,12 +1386,12 @@ theorem close_accepted (s : State) (i : Id) (hp : Open s i) (h : ¬ (Listed s i 
   · subst hj; rw [get_modify]; cases get s j <;> simp [at_self]
   · rw [ite_eq_right hj]; exact get_at_ne hj
 
-/-- Transition 2: a reopen sets the reopened issue's status and writes `reopen` (`inProgress`, a
-plan of no tasks) on each closed issue of a listed project above it, in the same write; nothing
-else changes. -/
+/-- Transition 2: a reopen sets the reopened issue's status with a plan of no tasks, and writes
+`reopen` (`inProgress`, a plan of no tasks) on each closed issue of a listed project above it, in
+the same write; nothing else changes. -/
 theorem reopen_accepted (s : State) (i : Id) (st : Status) (hc : Closed s i) (hst : st ≠ .done) :
     ∃ s', apply s (.setStatus i st) = some s' ∧
-      ∀ j, get s' j = if j = i then (get s i).map ({ · with status := st })
+      ∀ j, get s' j = if j = i then (get s i).map ({ · with status := st, steps := 0 })
         else if Anc s i j ∧ RuleClosed s j then (get s j).map reopen else get s j := by
   refine ⟨_, apply_reopen hc hst, fun j => ?_⟩
   rw [get_modify]
@@ -1367,10 +1411,11 @@ def Refused (s : State) : Event → Prop
   | .setLabel i _ => (get s i).isNone = true
   | .plan i _ => (get s i).isNone = true
   | .create i x => (get s i).isSome = true ∨ Named s i ∨
-      ∃ p, x.parent = some p ∧ ((get s p).isNone = true ∨ (x.status ≠ .done ∧ ClosedAtOrAbove s p))
+      ∃ p, x.parent = some p ∧
+        ((get s p).isNone = true ∨ (x.status ≠ .done ∧ Closed s p ∧ ClosedAtOrAbove s p))
   | .move i p => (get s i).isNone = true ∨
       ∃ q, p = some q ∧ ((get s q).isNone = true ∨ q = i ∨ Anc s q i ∨
-        (OpenAtOrBelow s i ∧ ClosedAtOrAbove s q))
+        (OpenAtOrBelow s i ∧ Closed s q ∧ ClosedAtOrAbove s q))
 
 /-- Transitions 1, 3 and 5: a write is refused exactly when `Refused` lists it. -/
 theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s e := by
@@ -1415,7 +1460,7 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
       · exact absurd (Or.inr h) h1
       · rw [hp] at hp'; exact nomatch hp'
     next p hp =>
-      by_cases h2 : (get s p).isNone = true ∨ (x.status ≠ .done ∧ ClosedAtOrAbove s p)
+      by_cases h2 : (get s p).isNone = true ∨ (x.status ≠ .done ∧ Closed s p ∧ ClosedAtOrAbove s p)
       · rw [ite_eq_left h2]; exact ⟨fun _ => Or.inr (Or.inr ⟨p, hp, h2⟩), fun _ => rfl⟩
       · rw [ite_eq_right h2]
         refine ⟨fun h => (nomatch h), ?_⟩
@@ -1438,7 +1483,7 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
     | some q =>
       dsimp only
       by_cases h2 : (get s q).isNone = true ∨ q = i ∨ Anc s q i ∨
-          (OpenAtOrBelow s i ∧ ClosedAtOrAbove s q)
+          (OpenAtOrBelow s i ∧ Closed s q ∧ ClosedAtOrAbove s q)
       · rw [ite_eq_left h2]; exact ⟨fun _ => Or.inr ⟨q, rfl, h2⟩, fun _ => rfl⟩
       · rw [ite_eq_right h2]
         refine ⟨fun h => (nomatch h), ?_⟩
@@ -1524,6 +1569,10 @@ info: 'Tree.relabel_restarts_what_unlabel_stopped' depends on axioms: [propext, 
 #guard_msgs in #print axioms repair_slots
 /-- info: 'Tree.reopen_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reopen_agents
+/-- info: 'Tree.reopen_slots' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reopen_slots
+/-- info: 'Tree.reopen_no_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reopen_no_step
 /-- info: 'Tree.reopen_walk_exact' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms reopen_walk_exact
 /-- info: 'Tree.unlisted_never_reopened' depends on axioms: [propext, Classical.choice, Quot.sound] -/
