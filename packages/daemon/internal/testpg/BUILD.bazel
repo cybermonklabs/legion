@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "testpg_test",
     srcs = [
+        "isolation_test.go",
         "jit_test.go",
         "main_test.go",
         "rows_test.go",
