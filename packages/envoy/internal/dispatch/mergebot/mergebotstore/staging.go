@@ -25,7 +25,7 @@ const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at 
 const stagingSelect = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
- coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves,
+ coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
@@ -44,7 +44,7 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var ended, tested, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if first != nil {
 		s.FirstFailure = *first
@@ -128,12 +128,12 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 		return false, nil
 	}
 	members := memberRowsOf(staging.Members)
-	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
- select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
+	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode)
+ select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,'') where not exists (
  select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
  where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
- on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members)
+ on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode)
 	if err != nil {
 		return false, err
 	}

@@ -42,6 +42,24 @@ func pushStaging(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Stag
 	}
 	return s, p, g
 }
+
+// A staging keeps the mode it started under, read back as written; one started with no mode stores
+// NULL, as a row from before the column does, and reads back blank.
+func TestStartStagingRecordsItsStartMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeLand, ""} {
+		s, p := openStore(t)
+		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
+		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+			t.Fatalf("StartStaging = %v, %v", ok, err)
+		}
+		got, _, found, err := s.InFlightStaging(t.Context(), g.Repo)
+		var stored *string
+		if scanErr := p.QueryRow(t.Context(), `select started_mode from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&stored); err != nil || scanErr != nil || !found || got.StartedMode != mode || (stored == nil) != (mode == "") {
+			t.Fatalf("started under %q: read %q (found %t, %v), stored %v (%v)", mode, got.StartedMode, found, err, stored, scanErr)
+		}
+	}
+}
 func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)

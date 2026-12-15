@@ -181,6 +181,20 @@ func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGi
 	t.Helper()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	read, writes := wireLandingRig(r)
+	r.step(t)
+	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
+		t.Fatalf("staging verdict = %s", got)
+	}
+	if posted {
+		r.b.TreeStepForTest(t.Context(), stagingRepo)
+	}
+	return r, read, writes
+}
+
+// wireLandingRig gives r's bot the queue reads, tree reads and queue writes a landing makes, over
+// r's group, with every member's head known and every queue write recorded.
+func wireLandingRig(r *stagingRig) (*landingGitHub, *landingWrites) {
 	read := &landingGitHub{stagingReads: r.g, pool: r.p, timeline: map[int][]mergebot.QueueEvent{}, unreadable: map[int]bool{}, removals: map[int]mergebot.RemovalEvent{}, mergeOnRemoval: map[int]bool{}}
 	gh := &treeGitHub{checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}}
 	for _, member := range r.group.Members {
@@ -194,14 +208,7 @@ func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGi
 		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
 		return ran, callErr
 	}
-	r.step(t)
-	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
-		t.Fatalf("staging verdict = %s", got)
-	}
-	if posted {
-		r.b.TreeStepForTest(t.Context(), stagingRepo)
-	}
-	return r, read, writes
+	return read, writes
 }
 
 func TestMergeBotLandingQueuesThePassedGroupAtTestedHeads(t *testing.T) {

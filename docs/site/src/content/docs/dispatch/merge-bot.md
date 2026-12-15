@@ -30,13 +30,17 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 - `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|drain|land`
   entries. Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
   An omitted repository is off. A blank setting leaves every repository off. `drain` finishes what
-  `land` started and begins nothing new: an in-flight staging runs on to its verdict and its
-  landing, under land's rules; each persisted tree check, CI dispatch intent and queue intent
-  finishes; and while a landing is in flight, a merge group GitHub forms gets its tree check, since
-  the landing's members merge only on that group's `merge-bot` run. Drain records no group, starts
-  no staging, and starts no tree check while no landing is in flight. A repository is drained when
-  the three in-flight reads below show nothing unfinished. Drain is for leaving `land`: it would
-  land a staging that passed under `stage`, so leave `stage` for `off` or `print` instead.
+  `land` started and begins nothing new: an in-flight staging runs on to its verdict and, where it
+  started under `land`, its landing, under land's rules; each persisted tree check, CI dispatch
+  intent and queue intent finishes; and while a landing is in flight, a merge group GitHub forms
+  gets its tree check, since the landing's members merge only on that group's `merge-bot` run.
+  Drain records no group, starts no staging, and starts no tree check while no landing is in
+  flight. Each staging records the mode it started under, and drain lands only one started under
+  `land`: a staging started under `stage` that passes in drain ends with its passing verdict and
+  lands nothing, as stage would have, recorded as ended in `drain`. A staging from before the start
+  mode was recorded has no start mode, and drain does not land it either, since it may have
+  started under `stage`; it ends as a stage-started one does. A repository is drained when the
+  three in-flight reads below show nothing unfinished.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
   at most 64, matching the staging worker. An oversized stage, drain or land setting refuses

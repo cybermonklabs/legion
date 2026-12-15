@@ -287,6 +287,7 @@ type Staging struct {
 	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
 	FirstFailure   FailureContext // written once, unchanged across retries
 	StartedAt      time.Time      // database time
+	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
 	EndedAt        time.Time      // database time; zero while in flight
 	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time

@@ -2,15 +2,17 @@ kind: Added
 body: |-
   The merge bot has a `drain` mode (`DISPATCH_MERGE_BOT_MODES`, and the
   infrastructure component's `mergeBotModes`): it finishes what `land` started
-  and begins nothing new. An in-flight staging runs on to its verdict and its
-  landing under land's rules; persisted tree checks, CI dispatch intents and
-  queue intents finish; and a merge group gets its tree check only while a
-  landing is in flight. Drain records no group and starts no staging. Before
-  moving a repository from `land` to `off` or `print`, or changing the bot's
-  App, move it to `drain` and wait until no staging, tree check or queue intent
-  is unfinished: `land` straight to `off` or `print` leaves unfinished tree
-  checks unfinished. Drain is for leaving `land`: it would land a staging that
-  passed under `stage`, so leave `stage` for `off` or `print`.
+  and begins nothing new. An in-flight staging runs on to its verdict and, if it
+  started under `land`, its landing under land's rules; persisted tree checks,
+  CI dispatch intents and queue intents finish; and a merge group gets its tree
+  check only while a landing is in flight. Drain records no group and starts no
+  staging. Before moving a repository from `land` to `off` or `print`, or
+  changing the bot's App, move it to `drain` and wait until no staging, tree
+  check or queue intent is unfinished: `land` straight to `off` or `print`
+  leaves unfinished tree checks unfinished. Each staging records the mode it
+  started under, and drain lands only one started under `land`: one started
+  under `stage`, or from before the start mode was recorded, ends with its
+  passing verdict and lands nothing.
 time: 2026-12-15T11:14:50Z
 custom:
   Issue: merge-bot-drain
