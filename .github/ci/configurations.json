@@ -870,7 +870,10 @@
           "from": "dispatch-ui/dispatch-ui-harness",
           "patterns": [
             "//packages/dispatch:bun_test_harness",
-            "//packages/dispatch:typecheck",
+            "//packages/dispatch:typecheck_app",
+            "//packages/dispatch:typecheck_scripts",
+            "//packages/dispatch:typecheck_test",
+            "//packages/dispatch:typecheck_e2e",
             "//packages/dispatch:check_programs"
           ]
         }

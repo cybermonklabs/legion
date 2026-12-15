@@ -166,12 +166,15 @@ jobs:
       # in its copy first (the script's first command, `bun run build:contracts`), since
       # e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
       # contracts' built dist/ (packages/dispatch/BUILD.bazel says which entries and why), and runs
-      # in random order, printing its own seed; the typecheck is contracts' gen-api.ts, then
-      # `tsc -b` over the dashboard's four programs (packages/dispatch/tsconfig.json's references:
+      # in random order, printing its own seed; the typecheck is one target for each of the
+      # dashboard's four programs (packages/dispatch/tsconfig.json's references:
       # web/tsconfig.app.json, web/tsconfig.test.json, web/tsconfig.scripts.json and
-      # e2e/tsconfig.json). The census of the programs CI typechecks (`bun run check:programs`,
-      # which runs packages/dispatch/scripts/check-programs.ts) holds every tracked
-      # TypeScript file of packages/dispatch and packages/proof-editor to be a root file of exactly
+      # e2e/tsconfig.json), each contracts' gen-api.ts and then `tsc -p <program> --noEmit` against
+      # the declarations of the programs it references, which one Bazel action writes unchecked
+      # (packages/dispatch/BUILD.bazel says how), so the four run at once. The census of the
+      # programs CI typechecks (`bun run check:programs`, which runs
+      # packages/dispatch/scripts/check-programs.ts) holds every tracked TypeScript file of
+      # packages/dispatch and packages/proof-editor to be a root file of exactly
       # one of those four programs or the proof editor's, no two tracked files to differ only in
       # their extension, and the programs the typecheck targets compile to be exactly those
       # programs. The typecheck compiles only the files some program holds, so a file that none
