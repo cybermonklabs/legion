@@ -156,6 +156,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
+  Those are the commits of the issue's own pull request while it is open, else of the pull request and head an architect of the tree assigned the issue's reviewer at the issue's generation and its tree's run, beside the issue's own pull request of then (`record.ReviewAssignment`, `POST /legion/v1/reviews/assign`), else of the issue's own merged or closed pull request, read in one snapshot (`internal/daemon/specs.go`, `recordedReviewPR`).
+  An assigned pull request GitHub answers at another head waits, charged nothing, for the architect's next assignment for at most `firstMessageKeepBound` (3 h 5 min) from the launch, then fails the launch, charged (`readReviewBase`), under the cause `assigned_head_moved` (`supervise.AssignedHeadMoved`, `failLaunch`); the route that records an assignment retries a reviewer of the issue that failed under that cause and no other failed reviewer, and answers once that retry's launch is written, or 503 `DAEMON_STOPPING` where the daemon's stop refused it (`retryFailedReviewer`).
 
 - The shared clone's fetches, the fetch of a review's recorded commits and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
   Under a base the shared clone also keeps a `github` remote of the repository on GitHub, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.
@@ -197,6 +199,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A deployment-defined role uses its configured `github_app` (`internal/config/roles.go`).
   Every session using that App on the owner shares its GitHub hourly budget.
   A task subagent claims no Legion role and inherits its parent's GitHub configuration and App identity.
+
+- The daemon shares repository visibility reads across its project through a launch-authenticated API (`internal/daemon/repository_visibility.go`).
+  Public answers last one hour; private and internal answers last at most two minutes from the GitHub read.
+  The leak guard falls back to its own reads when the daemon is unavailable, and its fresh reads bypass the shared cache.
 
 - Commit attribution is written by the pane's jj overlay and the `legion git` wrapper, not by roles: `Omp-Session:` and `Legion-Role:` (`packages/pi-shared/src/jj-attribution.ts`, `cmd/legion/git_commit.go`).
   The jj overlay also writes `Dispatch:` in the repositories the deployment names.

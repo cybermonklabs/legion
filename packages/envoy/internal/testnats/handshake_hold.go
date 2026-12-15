@@ -38,7 +38,8 @@ import (
 // so a held attempt ends only when the row ends it: Release lets the answer through, and Cut drops
 // the connection. nats.go does not close a failed attempt's connection, so the hold cannot see an
 // attempt end; it counts the CONNECTs (Attempts), and the rows read the end of an attempt from the
-// lock's own state (lockTaken, lockLetGo).
+// lock's own state (lockTaken, lockLetGo). Each connection is held on its own, until Release or its
+// own end, never until another connection's end; Ended reports a held one's end.
 //
 // The proxy (Cut, Freeze, Restore) carries the client's connections, and the hold's own relay sits
 // between it and the server. Restore ends a Cut or a Freeze and leaves a hold in force; Release
@@ -52,9 +53,10 @@ type HandshakeHold struct {
 	mu sync.Mutex
 	// release is nil while connections are relayed as they are, and open from Hold until Release.
 	release chan struct{}
-	// held is closed once a CONNECT has reached the server under the hold Hold began.
-	held     chan struct{}
-	heldOnce *sync.Once
+	// held is closed once a CONNECT has reached the server under the hold Hold began, and
+	// heldEnded once a connection whose CONNECT did has closed.
+	held, heldEnded         chan struct{}
+	heldOnce, heldEndedOnce *sync.Once
 	// attempts counts the CONNECTs that have reached the server under a hold: each is one handshake
 	// attempt whose answer the hold keeps.
 	attempts atomic.Int64
@@ -97,12 +99,22 @@ func (h *HandshakeHold) Hold() <-chan struct{} {
 	h.mu.Lock()
 	if h.release == nil {
 		h.release, h.held, h.heldOnce = make(chan struct{}), make(chan struct{}), new(sync.Once)
+		h.heldEnded, h.heldEndedOnce = make(chan struct{}), new(sync.Once)
 	}
 	held := h.held
 	h.mu.Unlock()
 	h.Cut()
 	h.Restore()
 	return held
+}
+
+// Ended is closed once a connection whose CONNECT reached the server under the hold Hold began last
+// has closed: its client closed it, or the proxy cut it. A connection made after that one is still
+// held, until Release or its own end. It is nil before the first hold.
+func (h *HandshakeHold) Ended() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.heldEnded
 }
 
 // HoldReconnect holds (Hold) and waits until conn's reconnect handshake is held (AwaitAttempt): a
@@ -724,9 +736,17 @@ func (h *HandshakeHold) serve() {
 // pieces.
 func (h *HandshakeHold) join(client net.Conn) {
 	defer h.ended.Add(1)
+	// endHeld is set once this connection's CONNECT has reached the server under a hold, and runs
+	// once both of the connection's sides are closed, so that hold reads it ended (Ended).
+	var endHeld func()
+	defer func() {
+		if endHeld != nil {
+			endHeld()
+		}
+	}()
 	defer client.Close()
 	h.mu.Lock()
-	release, held, heldOnce := h.release, h.held, h.heldOnce
+	release, held, heldOnce, heldEnded, heldEndedOnce := h.release, h.held, h.heldOnce, h.heldEnded, h.heldEndedOnce
 	h.mu.Unlock()
 	if release != nil {
 		h.dials.Add(1)
@@ -776,6 +796,7 @@ func (h *HandshakeHold) join(client net.Conn) {
 				if stream.connected {
 					h.attempts.Add(1)
 					heldOnce.Do(func() { close(held) })
+					endHeld = func() { heldEndedOnce.Do(func() { close(heldEnded) }) }
 				}
 			}
 		}
