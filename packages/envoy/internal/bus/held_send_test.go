@@ -557,9 +557,11 @@ func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *te
 // (UpdateExistingConsumer), a bucket call on a connection no client owns (Bounded) and a request on
 // one (RequestConfirmedMsgOnConn), whose loss names no client.
 //
-// The controls: each call made with no lock held under a ctx that ends after heldBound waits for
-// the connection and answers ctx's end, ErrReconnecting, not the loss; and on the commit before
-// these gates, each call made under a held lock waits to its ctx and the row fails at its bound.
+// Each call is a subtest of its own, with its own control: each call made with no lock held under
+// a ctx that ends after heldBound waits for the connection and answers ctx's end, ErrReconnecting,
+// not the loss. On the commit before these gates, every subtest fails at its bound, where a run of
+// the five together would stop at the first (testnats.AnswersWithin) and leave the other four's
+// gates unproven.
 func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, ConnLockWait and heldMargin.
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
@@ -612,31 +614,32 @@ func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testin
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
-	held := make([]func() error, len(names))
-	for i, name := range names {
-		held[i] = func() error { return calls[name](WithLockHeld(ctx)) }
-	}
-	for i, err := range testnats.AnswersWithin(t, heldAnswerWithin, "a call made under a held lock while its connection is down", held...) {
-		if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) {
-			t.Errorf("%s made under a held lock while its connection was down answered %v (unsent: %t), want ErrRequestLostWithConnection, unsent", names[i], err, RequestUnsent(err))
-		}
-	}
-	if n := bucketCalls.Load(); n != 0 {
-		t.Errorf("Bounded made under a held lock while its connection was down called its call %d time(s), want none", n)
-	}
-
-	unheldCtx, cancelUnheld := context.WithTimeout(context.Background(), heldBound)
-	defer cancelUnheld()
-	unheld := make([]func() error, len(names))
-	for i, name := range names {
-		unheld[i] = func() error { return calls[name](unheldCtx) }
-	}
-	for i, err := range testnats.AnswersWithin(t, heldBound+heldMargin, "a call made with no lock held while its connection is down", unheld...) {
-		if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection) {
-			t.Errorf("control: %s made with no lock held while its connection was down answered %v, want its ctx's end while it waited for the connection", names[i], err)
-		}
+	// One subtest per call, each with its own answer and its own control: a run of all five
+	// together stops at the first that does not answer (testnats.AnswersWithin), so a control of
+	// the run would show the gate of one call alone.
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+			defer cancel()
+			before := bucketCalls.Load()
+			err := testnats.AnswersWithin(t, heldAnswerWithin, name+" made under a held lock while its connection is down", func() error {
+				return calls[name](WithLockHeld(ctx))
+			})[0]
+			if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) {
+				t.Errorf("%s made under a held lock while its connection was down answered %v (unsent: %t), want ErrRequestLostWithConnection, unsent", name, err, RequestUnsent(err))
+			}
+			if n := bucketCalls.Load() - before; n != 0 {
+				t.Errorf("%s made under a held lock while its connection was down called its call %d time(s), want none", name, n)
+			}
+			unheldCtx, cancelUnheld := context.WithTimeout(context.Background(), heldBound)
+			defer cancelUnheld()
+			unheld := testnats.AnswersWithin(t, heldBound+heldMargin, name+" made with no lock held while its connection is down", func() error {
+				return calls[name](unheldCtx)
+			})[0]
+			if !errors.Is(unheld, ErrReconnecting) || !errors.Is(unheld, context.DeadlineExceeded) || errors.Is(unheld, ErrRequestLostWithConnection) {
+				t.Errorf("control: %s made with no lock held while its connection was down answered %v, want its ctx's end while it waited for the connection", name, unheld)
+			}
+		})
 	}
 	hold.Restore()
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the client's connection to reconnect once the proxy was restored", conn.IsConnected)

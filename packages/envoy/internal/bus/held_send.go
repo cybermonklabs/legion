@@ -21,7 +21,8 @@ const (
 )
 
 // The owners of a held send's reply inbox (heldSend.owner): none while the caller waits, then the
-// caller once the sender has handed it its answer, or the sender once the caller stopped waiting.
+// caller once the sender has handed it its answer or once it stopped waiting with the publish
+// begun, and the sender once the caller stopped waiting before the publish.
 const (
 	inboxUnclaimed int32 = iota
 	inboxCaller
@@ -99,7 +100,9 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 			s.result <- heldResult{inbox: inbox, err: err}
 			return
 		}
-		if inbox != nil {
+		// The caller stopped waiting. It owns the inbox from the moment the publish passed the
+		// gate (leave), since a reply can be queued there; before that the sender ends it.
+		if inbox != nil && s.owner.Load() == inboxSender {
 			_ = inbox.Unsubscribe()
 		}
 	}()
@@ -134,11 +137,17 @@ func (s *heldSend) wait(watched context.Context) (result heldResult, answered, u
 }
 
 // leave ends the caller's wait for s. A sender that has already answered keeps its answer, which
-// the caller then owns (answered). Otherwise the sender owns the inbox from now on and ends it once
-// it is done, and unsent says the caller shut the gate before the publish passed it. A sender that
-// met the gate shut answered nothing of its own: the caller owns its inbox, and ends it.
+// the caller then owns (answered). Otherwise the caller claims the inbox once the publish has
+// passed the gate, since a reply to it can be queued there and the caller reads one before it ends
+// the inbox (readyReply); the sender owns it when the caller shut the gate first, which unsent
+// says, so nothing was published and no reply can come. A sender that met the gate shut answered
+// nothing of its own: the caller owns its inbox, and ends it.
 func (s *heldSend) leave(unsent bool) (heldResult, bool, bool) {
-	if s.owner.CompareAndSwap(inboxUnclaimed, inboxSender) {
+	claim := inboxCaller
+	if unsent {
+		claim = inboxSender
+	}
+	if s.owner.CompareAndSwap(inboxUnclaimed, claim) {
 		return heldResult{inbox: s.inbox.Load()}, false, unsent
 	}
 	// The sender claimed the inbox for the caller, and its answer follows at once.
@@ -193,5 +202,7 @@ func (c *Client) sendConfirmedOn(ctx, watched context.Context, watch connWatch, 
 	if answered {
 		return result.inbox, result.inbox != nil, result.err
 	}
-	return result.inbox, false, c.heldSendEnded(ctx, msg.Subject, unsent)
+	// The caller owns the inbox of a send it left once the publish had begun (heldSend.leave), and
+	// reads a reply queued there before it ends it.
+	return result.inbox, !unsent && result.inbox != nil, c.heldSendEnded(ctx, msg.Subject, unsent)
 }

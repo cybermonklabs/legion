@@ -420,7 +420,8 @@ func RequestUnsent(err error) bool {
 // loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
 // nats.go's lock as every send does; a confirmed request's subscribe, publish and flush do so on a
 // goroutine of their own, and their caller waits for them within ConnLockWait until the publish
-// has returned (heldSend). A client still awaiting its first connection
+// begins (heldSend); a publish that has begun is waited for until the connection's loss or ctx, as
+// a send on the caller's own goroutine is. A client still awaiting its first connection
 // (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
 	if c.lockHeld(ctx) && !c.stopped() {
@@ -475,9 +476,11 @@ type lockHeldKey struct{}
 // (sendStored), which it leaves to its caller. Nor does such a call wait out a reconnect's
 // handshake, which holds nats.go's connection lock, on its way to its send: each read of the
 // connection's state there is given ConnLockWait (readHeldWithin), and a confirmed request's
-// subscribe, state reads and publish are waited for within ConnLockWait on a goroutine of their own
-// (heldSend). A read or a send that has not answered by then answers the loss too, unsent when
-// nothing was published. Its reply inbox ends off the caller's goroutine, whatever answered the
+// subscribe, state reads and publish are waited for within ConnLockWait, on a goroutine of their
+// own, until the publish begins (heldSend). A read, or a send whose publish has not begun, that
+// has not answered by then answers the loss too, unsent, since nothing was published; a publish
+// that has begun is waited for until the connection's loss or ctx, and answers the loss with its
+// send not known. Its reply inbox ends off the caller's goroutine, whatever answered the
 // request (endReplies). The caller lets its lock go, waits for the connection (Reconnected)
 // and takes the lock again before it makes the call again.
 // Every request on the session consumers' client answers so, marked or not,

@@ -718,15 +718,23 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // (clientOwning) it waits as that client's requests do (connForRequest): a connection that is down
 // answers the loss at once, unsent, naming that client, and a stopped client's answers
 // nats.ErrConnectionClosed (closedIfStopped). On a connection no client owns, whose replacement no
-// client of this process dials, a connection that does not read up within ConnLockWait
-// (upWithinLockWait), closed among them, answers the loss at once, unsent, naming no client
-// (lostOrClosed), so Reconnected reports false for it and its caller answers it as it is.
+// client of this process dials, only a connection nats.go is connecting or reconnecting answers the
+// loss at once, unsent, naming no client (lostOrClosed), so Reconnected reports false for it and
+// its caller answers the loss as it is; a read of the status that has not answered within
+// ConnLockWait is such a connection, since nats.go holds its connection lock through a reconnect's
+// dial and handshake. A closed connection starts its call, as awaitConnected starts one: the call
+// fails on its own, and nats.go's answer for that close is read under the caller's own rules - a
+// bucket handle's call on a connection its client has replaced reads it as that client's loss or,
+// on a stopped client, as nats.ErrConnectionClosed (watchedOn, lostIfClosed), which answering the
+// loss here, with no client, would take away.
 func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
-		if !upWithinLockWait(conn) {
+		bounded, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+		defer cancel()
+		if reconnecting, answered := readWithin(bounded, func() bool { return connecting(conn) }); !answered || reconnecting {
 			return (*Client)(nil).lostOrClosed(nil, true)
 		}
 		return nil
