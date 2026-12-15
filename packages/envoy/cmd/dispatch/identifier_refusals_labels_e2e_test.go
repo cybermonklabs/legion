@@ -242,8 +242,8 @@ var identifierRouteWriteTables = map[string][][]string{
 		identifierDocumentAppendWrites, []string{"artifact_versions"}),
 	"DELETE /api/v2/artifacts/{id}": append(slices.Clone(identifierDocumentVersion), identifierSessionIssueWrites, identifierDocumentEventWrites,
 		identifierDocumentAppendWrites, []string{"artifact_versions"}),
-	"PATCH /api/v1/artifacts/{id}":                           {identifierSearchIndexWrites},
-	"PATCH /api/v2/artifacts/{id}":                           {identifierSearchIndexWrites},
+	"PATCH /api/v1/artifacts/{id}":                           {identifierSearchIndexWrites, identifierSessionIssueWrites},
+	"PATCH /api/v2/artifacts/{id}":                           {identifierSearchIndexWrites, identifierSessionIssueWrites},
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": {identifierDocumentEventWrites},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {identifierDocumentEventWrites},
 	// A rebuild names its actor on the document's pending-settlement row with no settle timer
