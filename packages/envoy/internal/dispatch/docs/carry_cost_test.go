@@ -314,7 +314,7 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 				want     string
 				replaced []subtree
 				removed  []subtree
-				// inPlace names the blocks a move of a block that is no list item or table row
+				// inPlace names the blocks a move of a block that is no list item
 				// rewrites in place, as main's final-tree diff does: each keeps a live id on one
 				// of the elements the seed held, so text a page typed into one stays in it.
 				inPlace    []subtree

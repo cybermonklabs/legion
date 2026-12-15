@@ -1117,7 +1117,7 @@ Retype controls compare the kept items' IDs, their unchanged descendants' IDs an
 The outer retyped list is not a kept ID.
 The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case table and run with their single-writer controls on both process counts.
 `control:K-tab:api-move-paragraph` moves the top-level paragraph Intro after the list through the API alone.
-This release's server cuts and pastes only a moved list item or table row, and rewrites every other moved block in place, as `main`'s does, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
+This release's server cuts and pastes only a moved list item, and rewrites every other moved block in place, as `main`'s does, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
 
 After head and merge-base collections, compare the controls from the matching run directories:
 
