@@ -4579,13 +4579,14 @@ const DELIVERY_CLAIM_LAPSE_SETTING = "dispatch.delivery_claim_lapse";
 export const SWEEP_ELIGIBILITY_MARGIN_S = 5;
 
 /**
- * The application names a head writer of a comment list's rows carries where its server's test
- * hooks are on (DISPATCH_TEST_HOOKS=1), one for each caller of api.writeHoldingCommentOwners: every
- * wait of its hold shows it for as long as it waits (store.WithHoldApplicationName: the owner's
- * hold, the row waits and the insert that makes a list's watermark row), and its transaction sets
- * it as its first statement (`select set_config('application_name', $1, true)`), as a settlement
- * names itself (docs.SettlementApplicationName). The base names none: its writers are each one
- * statement, told by its text (Site.writer).
+ * The names a head writer of a comment list's rows carries where its server's test hooks are on
+ * (DISPATCH_TEST_HOOKS=1), one for each caller of api.writeHoldingCommentOwners, as the `<name>`
+ * of its test-hook application name (hookName): every wait of its hold shows that application
+ * name for as long as it waits (store.WithHoldApplicationName: the owner's hold, the row waits
+ * and the insert that makes a list's watermark row), and its transaction sets it as its first
+ * statement (`select set_config('application_name', $1, true)`), as a settlement names itself
+ * (docs.SettlementApplicationName). The base names none: its writers are told by what they run
+ * (Site.writer, Site.writerCommits).
  */
 const RESOLUTION_WRITER = "dispatch-comment-resolution";
 const ROLE_WAIT_WRITER = "dispatch-comment-role-wait";
@@ -4594,9 +4595,35 @@ const CLAIM_RELEASE_WRITER = "dispatch-comment-claim-release";
 const CLAIM_QUEUED_WRITER = "dispatch-comment-claim-queued";
 
 /**
- * writerName is the application name a drive of site takes as its writer's (Site.writerName): on
- * the head arm alone, since only the head names its writers; null where the writer is told by its
- * statement (Site.writer) or the site names none.
+ * hookName parses a test-hook application name as store.TestHookName writes it,
+ * `<name>:<boot>:<seq>`: the writer's name, the boot id of the process (DISPATCH_TEST_BOOT_ID,
+ * BootedServer.bootId, else its pid, 1 to 12 of a-z, 0-9 and -) and a number new for each
+ * invocation of the writer, the same across its waits, its retries and its transaction. Any other
+ * name answers null.
+ */
+export function hookName(application: string): { name: string; boot: string; seq: string } | null {
+  const parts = application.split(":");
+  const seq = parts.at(-1) ?? "";
+  const boot = parts.at(-2) ?? "";
+  const name = parts.slice(0, -2).join(":");
+  if (parts.length < 3 || name === "" || !/^[0-9]+$/.test(seq) || !/^[a-z0-9-]{1,12}$/.test(boot))
+    return null;
+  return { name, boot, seq };
+}
+
+/**
+ * HeadWriter is a site's head writer as a drive tells it: its name (Site.writerName) and the boot
+ * id of the server it runs in (WaitRecord.writer_boot), null where that server has none.
+ */
+interface HeadWriter {
+  name: string;
+  boot: string | null;
+}
+
+/**
+ * writerName is the name a drive of site takes as its writer's (Site.writerName): on the head arm
+ * alone, since only the head names its writers; null where the writer is told by what it runs
+ * (Site.writer, Site.writerCommits) or the site names none.
  */
 export function writerName(site: Pick<Site, "writerName">, arm: "base" | "head"): string | null {
   return arm === "head" ? (site.writerName ?? null) : null;
@@ -4611,18 +4638,22 @@ const COMMIT_STATEMENT = /^\s*commit\s*;?\s*$/i;
 
 /**
  * writerReach says whether a backend the holder blocks is the site's intended writer: where the
- * drive names it (name, writerName), a backend carrying that name and nothing else, so another
- * caller of the same hold on the same statement is never the writer; else one blocked in one of
- * the writer's own statements (Site.writer), or in a COMMIT where the writer waits in its commit
+ * drive names it (writer), a backend whose test-hook application name carries that name and the
+ * writer's server's boot id (hookName), so another caller of the same hold on the same statement,
+ * or the same writer in another process, is never the writer; else one blocked in one of the
+ * writer's own statements (Site.writer), or in a COMMIT where the writer waits in its commit
  * (Site.writerCommits), which the record then ties to the writer's own transaction
  * (recordWriter). A site that names none of these takes any blocked backend.
  */
 export function writerReach(
   site: Pick<Site, "writer" | "writerCommits">,
   waiter: { query: string; application_name: string },
-  name: string | null
+  writer: HeadWriter | null
 ): boolean {
-  if (name !== null) return waiter.application_name === name;
+  if (writer !== null) {
+    const named = hookName(waiter.application_name);
+    return named !== null && named.name === writer.name && named.boot === writer.boot;
+  }
   if (site.writer === undefined && site.writerCommits !== true) return true;
   return (
     (site.writer ?? []).some((pattern) => new RegExp(pattern, "i").test(waiter.query)) ||
@@ -4630,15 +4661,23 @@ export function writerReach(
   );
 }
 
+/** recordHeadWriter is the head writer a drive's record names, or null for a base drive. */
+function recordHeadWriter(
+  record: Pick<WaitRecord, "writer_name" | "writer_boot">
+): HeadWriter | null {
+  const name = record.writer_name ?? null;
+  return name === null ? null : { name, boot: record.writer_boot ?? null };
+}
+
 /**
  * recordWriter says whether a waiter or a lock request of a drive is its site's intended writer
- * as the drive's record shows it: writerReach under the drive's writer name, and where it reached
+ * as the drive's record shows it: writerReach under the drive's head writer, and where it reached
  * only by waiting in a COMMIT (Site.writerCommits), a transaction that wrote the site's delivery,
  * by its backend and virtualtransaction (WaitRecord.delivery_rows), which the capture records
  * once that commit lands, so another transaction committing on the same row is not the writer.
  */
 export function recordWriter(
-  record: Pick<WaitRecord, "id" | "writer_name" | "delivery_rows">,
+  record: Pick<WaitRecord, "id" | "writer_name" | "writer_boot" | "delivery_rows">,
   waiter: {
     pid: number;
     backend_start_us: number | null;
@@ -4649,12 +4688,12 @@ export function recordWriter(
 ): boolean {
   const site = SITES.find((candidate) => candidate.id === record.id);
   if (site === undefined) return true;
-  const name = record.writer_name ?? null;
+  const writer = recordHeadWriter(record);
   const query = waiter.query ?? "";
-  if (!writerReach(site, { query, application_name: waiter.application_name ?? "" }, name))
+  if (!writerReach(site, { query, application_name: waiter.application_name ?? "" }, writer))
     return false;
   if (
-    name !== null ||
+    writer !== null ||
     site.writerCommits !== true ||
     (site.writer ?? []).some((pattern) => new RegExp(pattern, "i").test(query))
   )
@@ -10784,7 +10823,7 @@ interface Waiter {
  * census's, however long it stood.
  */
 export function intendedWaiters(
-  record: Pick<WaitRecord, "id" | "waiters" | "writer_name" | "delivery_rows">
+  record: Pick<WaitRecord, "id" | "waiters" | "writer_name" | "writer_boot" | "delivery_rows">
 ): Waiter[] {
   return record.waiters.filter((waiter) => recordWriter(record, waiter));
 }
@@ -10964,11 +11003,13 @@ export interface WaitRecord {
   cursor_calls: { at_hold: number; at_release: number } | null;
   waiters: Waiter[];
   /**
-   * The application name the drive took as its writer's (writerName): the site's head writer's
-   * name on the head arm, null on the base or for a site that names none. A record without it
-   * tells its writer by statement alone.
+   * The name the drive took as its writer's (writerName): the site's head writer's name on the
+   * head arm, null on the base or for a site that names none, and the boot id of the server that
+   * writer runs in (BootedServer.bootId), read as the holder takes the lock. A record without the
+   * name tells its writer by what it runs alone.
    */
   writer_name?: string | null;
+  writer_boot?: string | null;
   polls: number;
   /** The request's answer; for one not 2xx, its code and the first 500 characters of its body. */
   answer: {
@@ -12726,25 +12767,26 @@ function vxidOrder(one: string, other: string): "before" | "same" | "after" | nu
 
 /**
  * watermarkVerdict is contentionVerdict for a comment-list row site, a watermark row's or an
- * attempt row's. Only its writer's requests pair (writerReach): at the head a request carrying the
- * writer's name (WaitRecord.writer_name), at the base one in the writer's own statement where the
- * site names it; another waiter on the same hold is the census's and pairs with nothing. Each
- * pairs by the identity of the backend that waited, never by the first later write of the issue
- * nor by another backend's write: each writer waits and writes on one session, at the base in its
- * one statement and at the head in store.Pool.RunHolding, whose owner wait and transaction run on
+ * attempt row's. Only its writer's requests pair (recordWriter): at the head a request whose
+ * test-hook name carries the writer's name and its server's boot (WaitRecord.writer_name,
+ * writer_boot), at the base one in the writer's own statement, or its COMMIT, where the site
+ * names it; another waiter on the same hold is the census's and pairs with nothing. Each pairs by
+ * the identity of the backend that waited, never by the first later write of the issue nor by
+ * another backend's write: each writer waits and writes on one session, at the base in its one
+ * transaction and at the head in store.Pool.RunHolding, whose owner wait and transaction run on
  * the connection it acquired. A wait on the held row (on the holder's transaction, or the row's
  * tuple), inside the transaction that then wrote it (the base's) or outside it (the head's, which
  * holds no row once its wait ends), pairs with that backend's write of the row in a transaction
  * that wrote the site's delivery (Site.delivery) too: the head's wait that makes the watermark row
  * writes it in its own statement, with no delivery, and is passed over for its backend's next
  * transaction. A wait for the issue's owner before the transaction (the head's, advisory) pairs
- * with that backend's write of the delivery. At the head each write must carry the writer's name
- * and come in a later virtualtransaction of the backend than the wait, with no request or
- * captured write under another name of that backend between the two: a pooled session another
- * caller used meanwhile hands its wait to no later call. A writer's request with no such write,
- * none at all, another backend's write of the delivery before the waiting call's own, or an
- * intended writer that reached the site (WaitRecord.reached.by) that is not its writer or has no
- * pair leaves the drive without a verdict. Where the delivery sweep can write the delivery too
+ * with that backend's write of the delivery. At the head each write must carry the wait's whole
+ * test-hook name, so the same invocation's (hookName's seq), and come in a later
+ * virtualtransaction of the backend: a later call of the same writer on a pooled session is
+ * another invocation and pairs with nothing. A writer's request with no such write, none at all,
+ * another backend's write of the delivery before the waiting call's own, or an intended writer
+ * that reached the site (WaitRecord.reached.by) that is not its writer or has no pair leaves the
+ * drive without a verdict. Where the delivery sweep can write the delivery too
  * (Site.competitor), no write tells the waiting call from the sweep's, so the drive has a verdict
  * only where its intended writer reached the site while the request was in flight and that reach
  * and every write of the delivery came before the sweep could take the attempt
@@ -12768,7 +12810,7 @@ function watermarkVerdict(
   const competitor = site?.competitor;
   if (competitor !== undefined) problems.push(...competitorProblems(record, competitor));
   if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
-  const name = record.writer_name ?? null;
+  const head = recordHeadWriter(record);
   const writer = (waiter: {
     pid: number;
     backend_start_us: number | null;
@@ -12779,9 +12821,9 @@ function watermarkVerdict(
   const own = requests.filter(writer);
   if (requests.length > 0 && own.length === 0)
     problems.push(
-      name === null
+      head === null
         ? "no read of pg_locks saw a request in its writer's own statement, so no protected write of the same call is known"
-        : `no read of pg_locks saw a request carrying its writer's name, ${name}, so no protected write of the same call is known`
+        : `no read of pg_locks saw a request carrying its writer's name, ${head.name}, of boot ${head.boot ?? "unknown"}, so no protected write of the same call is known`
     );
   const sameBackend = (
     one: { pid: number; backend_start_us: number | null },
@@ -12789,10 +12831,12 @@ function watermarkVerdict(
   ): boolean => one.pid === other.pid && one.backend_start_us === other.backend_start_us;
   const named = (request: ContentionRequest): string =>
     `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"})`;
-  // A head write carries the writer's name, in a later virtualtransaction of the waiting backend.
+  // A head write carries the wait's whole test-hook name, the same invocation's, in a later
+  // virtualtransaction of the waiting backend.
   const ownWrite = (request: ContentionRequest, write: CapturedRow): boolean =>
-    name === null ||
-    (write.application_name === name && vxidOrder(request.vxid, write.vxid) === "before");
+    head === null ||
+    (write.application_name === request.application_name &&
+      vxidOrder(request.vxid, write.vxid) === "before");
   const pairs: ContentionPair[] = [];
   for (const request of own) {
     let write: CapturedRow | undefined;
@@ -12811,7 +12855,7 @@ function watermarkVerdict(
       );
       if (write === undefined) {
         problems.push(
-          `${named(request)} has no write of the ${record.row_lock?.table === "comment_deliveries" ? "attempt" : "watermark"} row and of its delivery in one transaction of its own backend${name === null ? "" : ` carrying ${name}`}`
+          `${named(request)} has no write of the ${record.row_lock?.table === "comment_deliveries" ? "attempt" : "watermark"} row and of its delivery in one transaction of its own backend${head === null ? "" : ` carrying ${request.application_name}`}`
         );
         continue;
       }
@@ -12824,7 +12868,7 @@ function watermarkVerdict(
       );
       if (write === undefined) {
         problems.push(
-          `${named(request)} has no write of its delivery on its own backend${name === null ? "" : ` in a later transaction carrying ${name}`}`
+          `${named(request)} has no write of its delivery on its own backend${head === null ? "" : ` in a later transaction carrying ${request.application_name}`}`
         );
         continue;
       }
@@ -12834,26 +12878,6 @@ function watermarkVerdict(
     }
     if (write === undefined) continue;
     const paired = write;
-    if (name !== null) {
-      const unnamed = (one: { vxid: string; application_name?: string }) =>
-        one.application_name !== name &&
-        vxidOrder(request.vxid, one.vxid) === "before" &&
-        vxidOrder(one.vxid, paired.vxid) === "before";
-      const between = [
-        ...evidence.requests
-          .filter((other) => sameBackend(other, request) && unnamed(other))
-          .map((other) => `a request (${other.locktype}) in ${other.vxid}`),
-        ...[...evidence.writes, ...deliveries, ...(record.row_lock?.rows ?? [])]
-          .filter((other) => sameBackend(other, request) && unnamed(other))
-          .map((other) => `a write of ${other.relation} in ${other.vxid}`),
-      ];
-      if (between.length > 0) {
-        problems.push(
-          `${named(request)} carried ${name}, but its backend ran ${between[0]} under another name before its write in ${paired.vxid}, so that write may be another call's`
-        );
-        continue;
-      }
-    }
     const earlier = deliveries.find(
       (delivery) =>
         delivery.at_us >= (held?.t_us ?? 0) &&
@@ -12876,9 +12900,9 @@ function watermarkVerdict(
   const by = record.reached?.by;
   if (by !== undefined && !writer(by))
     problems.push(
-      name === null
+      head === null
         ? `the reach, pid ${by.pid}, was not blocked in its writer's own statement`
-        : `the reach, pid ${by.pid}, carried ${by.application_name || "no name"}, not its writer's name, ${name}`
+        : `the reach, pid ${by.pid}, carried ${by.application_name || "no name"}, not its writer's name, ${head.name}, of boot ${head.boot ?? "unknown"}`
     );
   if (by !== undefined && !pairs.some((pair) => pair.pid === by.pid))
     problems.push(
@@ -17126,12 +17150,22 @@ export async function openDocumentSocket(
 /**
  * BootedServer is a second server under test that bootServer started: its answer, which settles
  * once the server logs that it listens (status 200, its address in the body) or once its boot
- * ends or runs out its time first (status 0, with why), and stop, which ends it and waits for
- * that end.
+ * ends or runs out its time first (status 0, with why), stop, which ends it and waits for that
+ * end, and, where it runs the test hooks, its boot id (DISPATCH_TEST_BOOT_ID), which every
+ * test-hook application name of its writers carries (hookName).
  */
 interface BootedServer {
   answer: Promise<Answer>;
   stop: () => Promise<void>;
+  bootId?: string;
+}
+
+/**
+ * newBootId is a boot id no other boot of the run carries, in the form the server takes for
+ * DISPATCH_TEST_BOOT_ID ([a-z0-9-]{1,12}).
+ */
+function newBootId(): string {
+  return `b${crypto.randomUUID().replaceAll("-", "").slice(0, 11)}`;
 }
 
 /**
@@ -17171,9 +17205,11 @@ interface OtherBuild {
  * bootServer boots the server under test a second time on the run's database: `bash script
  * name NAME=VALUE...`, the program short-transactions.sh writes (st_write_boot_script), which
  * boots the drive's own binary, or other's, through lib-baseline.sh's baseline_boot, with the
- * harness's settings, bearer and sign-in key and each pair of secondBootEnv(env) added, logs it as
- * `<name>.log` among the harness's logs, prints `listening <address>` once it listens, and on
- * SIGTERM stops it. Its answer gives the boot limitS seconds to listen.
+ * harness's settings, bearer and sign-in key and each pair of secondBootEnv(env) added, and,
+ * where env runs the test hooks, a boot id of its own (DISPATCH_TEST_BOOT_ID, kept as
+ * BootedServer.bootId), logs it as `<name>.log` among the harness's logs, prints `listening
+ * <address>` once it listens, and on SIGTERM stops it. Its answer gives the boot limitS seconds
+ * to listen.
  */
 export function bootServer(
   script: string,
@@ -17183,8 +17219,11 @@ export function bootServer(
   other?: OtherBuild
 ): BootedServer {
   const startUs = nowMicros();
-  const boot = secondBootEnv(env);
-  if (boot !== env) DECISIONS_STEP_HELD.push(name);
+  const bootId = env.DISPATCH_TEST_HOOKS === "1" ? newBootId() : undefined;
+  const boot = secondBootEnv(
+    bootId === undefined ? env : { ...env, DISPATCH_TEST_BOOT_ID: bootId }
+  );
+  if (bootId !== undefined) DECISIONS_STEP_HELD.push(name);
   const child = Bun.spawn(
     ["bash", script, name, ...Object.entries(boot).map(([key, value]) => `${key}=${value}`)],
     {
@@ -17249,7 +17288,7 @@ export function bootServer(
       );
     }
   };
-  return { answer, stop };
+  return { answer, stop, ...(bootId === undefined ? {} : { bootId }) };
 }
 
 /**
@@ -17938,6 +17977,21 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
 }
 
 /**
+ * siteBootId is the boot id of the server serving a site's requests now (siteEndpoint): the
+ * auxiliary server's or the intake's, each booted with one (bootServer), and null for the
+ * measured server, which runs no test hooks, or where no such server serves.
+ */
+export function siteBootId(
+  phase: Pick<Phase, "aux" | "intake">,
+  site: Pick<Site, "on">
+): string | null {
+  if (site.on === "aux" || site.on === "spec") return phase.aux?.booted.bootId ?? null;
+  if (site.on === "intake" || site.on === "window-intake")
+    return phase.intake?.booted.bootId ?? null;
+  return null;
+}
+
+/**
  * siteEndpoint is the server a site's requests go to now: the auxiliary server serving now for a
  * site it reaches (booting one where none serves, auxServer), the one of The Spec's roots for a
  * site of The Spec, the intake server, else the measured server.
@@ -18168,15 +18222,16 @@ async function namedBackends(watch: SQL, application: string): Promise<number[]>
 }
 
 /**
- * BootCohort is every backend of one boot's pool the recipe saw across the boot's life
- * (recordCohort), by pid and backend start in µs, read under the boot's own application_name
- * (PGAPPNAME). A backend in a head writer's named wait or transaction shows that writer's name for
- * as long as it lasts (writerReach), so a drain by the boot's name alone would miss it then; one
- * seen under the boot's name before is the boot's, whatever name it shows now. missed counts the
- * reads that failed.
+ * BootCohort is one boot's pool as the recipe tells its backends: its own application_name
+ * (PGAPPNAME), its boot id (BootedServer.bootId, which cohortBoot sets), which every test-hook
+ * name of its writers carries (hookName), whatever pool connection runs them and whether or not a
+ * read ever saw that connection under the boot's own name, and every backend read under either
+ * across the boot's life (recordCohort), by pid and backend start in µs, so one seen before is the
+ * boot's whatever name it shows now. missed counts the reads that failed.
  */
 export interface BootCohort {
   application: string;
+  bootId: string | null;
   backends: Map<number, string>;
   missed: number;
   read: () => Promise<void>;
@@ -18184,19 +18239,39 @@ export interface BootCohort {
 }
 
 /**
- * recordCohort adds to a new cohort every backend showing application, read now, every everyMs
- * until stop, and at each read asked for (cohortBoot asks once more at the boot's stop).
+ * cohortOwns says whether a backend is the boot's: it shows the boot's own name or a test-hook
+ * name of its boot id, or the cohort recorded it under the same backend start.
+ */
+function cohortOwns(
+  application: string,
+  cohort: Pick<BootCohort, "bootId" | "backends"> | undefined,
+  row: { pid: number; start_us: string; application_name: string }
+): boolean {
+  return (
+    row.application_name === application ||
+    (cohort !== undefined &&
+      ((cohort.bootId !== null && hookName(row.application_name)?.boot === cohort.bootId) ||
+        cohort.backends.get(row.pid) === row.start_us))
+  );
+}
+
+/**
+ * recordCohort adds to a new cohort every backend of the boot (cohortOwns), read now, every
+ * everyMs until stop, and at each read asked for (cohortBoot asks once more at the boot's stop).
  */
 export function recordCohort(watch: SQL, application: string, everyMs: number): BootCohort {
   const backends = new Map<number, string>();
   let reading: Promise<void> = Promise.resolve();
   const readOnce = async (): Promise<void> => {
     try {
-      const rows: { pid: number; start_us: string }[] = await watch`
-        select pid, (extract(epoch from backend_start) * 1000000)::int8::text as start_us
+      const rows: { pid: number; start_us: string; application_name: string }[] = await watch`
+        select pid, (extract(epoch from backend_start) * 1000000)::int8::text as start_us,
+               coalesce(application_name, '') as application_name
         from pg_stat_activity
-        where datname = current_database() and application_name = ${application}`;
-      for (const row of rows) backends.set(row.pid, row.start_us);
+        where datname = current_database()
+          and (application_name = ${application} or application_name like '%:%:%')`;
+      for (const row of rows)
+        if (cohortOwns(application, cohort, row)) backends.set(row.pid, row.start_us);
     } catch {
       cohort.missed++;
     }
@@ -18209,6 +18284,7 @@ export function recordCohort(watch: SQL, application: string, everyMs: number): 
   timer.unref();
   const cohort: BootCohort = {
     application,
+    bootId: null,
     backends,
     missed: 0,
     read,
@@ -18218,8 +18294,12 @@ export function recordCohort(watch: SQL, application: string, everyMs: number): 
   return cohort;
 }
 
-/** cohortBoot is booted, whose stop reads cohort once more while the boot runs, then ends it. */
+/**
+ * cohortBoot is booted, whose boot id the cohort takes (BootCohort.bootId), and whose stop reads
+ * cohort once more while the boot runs, then ends it.
+ */
 export function cohortBoot(booted: BootedServer, cohort: BootCohort): BootedServer {
+  cohort.bootId = booted.bootId ?? null;
   return {
     answer: booted.answer,
     stop: async () => {
@@ -18227,12 +18307,14 @@ export function cohortBoot(booted: BootedServer, cohort: BootCohort): BootedServ
       cohort.stop();
       await booted.stop();
     },
+    ...(booted.bootId === undefined ? {} : { bootId: booted.bootId }),
   };
 }
 
 /**
- * cohortBackends is the run's database's backends of a boot's pool: those showing application,
- * and those its cohort recorded, by pid and the same backend start, whatever name they show now.
+ * cohortBackends is the run's database's backends of a boot's pool (cohortOwns): those showing
+ * application, those carrying the cohort's boot id in a test-hook name, and those it recorded, by
+ * pid and the same backend start, whatever name they show now.
  */
 export async function cohortBackends(
   watch: SQL,
@@ -18245,12 +18327,10 @@ export async function cohortBackends(
            coalesce(application_name, '') as application_name
     from pg_stat_activity
     where datname = current_database()
-      and (application_name = ${application}
+      and (application_name = ${application} or application_name like '%:%:%'
            or pid = any(${`{${[...recorded.keys()].join(",")}}`}::int[]))
     order by pid`;
-  return rows
-    .filter((row) => row.application_name === application || recorded.get(row.pid) === row.start_us)
-    .map((row) => row.pid);
+  return rows.filter((row) => cohortOwns(application, cohort, row)).map((row) => row.pid);
 }
 
 /**
@@ -19363,7 +19443,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     const reaching = rows.find(
       (row) =>
         row.t_us >= Number(c.o.reachNotBeforeUs ?? 0) &&
-        writerReach(site, row, record.writer_name ?? null)
+        writerReach(site, row, recordHeadWriter(record))
     );
     return reaching === undefined
       ? null
@@ -19831,6 +19911,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       }
     }
     const held = mark("held");
+    // A head writer is told by its name and the boot of the server it runs in, the one serving now.
+    if ((record.writer_name ?? null) !== null) record.writer_boot = siteBootId(phase, site);
     // A proof of work that must postdate the hold reads its time (a claim's applied_at).
     c.o.heldUs = String(held.t_us);
     // No other lane than the parked probe's may stand at the hold to reach the site in its place.

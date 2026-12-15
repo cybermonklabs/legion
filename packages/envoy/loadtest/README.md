@@ -5678,11 +5678,16 @@ Each boot of a drive must take `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` befo
 first boot and the measured boot are checked as they listen (`transaction-evidence --log`), and
 the drive refuses at once; a second boot that listens without its `dispatch: transaction evidence
 threshold` line fails its site. Main's boot for the comment-list timing is no boot of the server
-under test, and main logs no such line. The second boots that run under the test hooks hold the decisions
-step (`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`), whose boot pass read four tables to their end for 70
-to 300 s a boot under the load; `lock-waits.json` names each of them (`decisions_step_held`). The
-measured server, its cold boots and every boot without the hooks (the intake, `backfill-asks`,
-`census-object-batch`) keep the step.
+under test, and main logs no such line. The second boots that run under the test hooks, the
+auxiliary and intake servers among them, hold the decisions step
+(`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`), whose boot pass read four tables to their end for 70 to
+300 s a boot under the load; `lock-waits.json` names each of them (`decisions_step_held`). Each
+also takes a boot id of its own (`DISPATCH_TEST_BOOT_ID`, 12 of `a-z` and `0-9`), which its
+test-hook application names carry. The hooks also give such a boot one listener connection
+outside its pool, holding an advisory key of its own, and they run the recipe's persistence, pause
+and room hooks only in the process that a call reaches. The measured server, its cold boots and
+every boot without the hooks (`backfill-asks`, `census-object-batch`) keep the step and take no
+boot id.
 
 Each attempt at a site also has its own bound, ten times the slowest site measured so far and
 never below the site's own documented hold, reach and completion bounds. When that bound, or
@@ -6367,15 +6372,20 @@ runs its update and waits on the row at its commit, and the head's queues on `ow
 outside any transaction and writes after the release in another virtualtransaction. Other
 callers wait in that hold on the same statement, so at the head the writer is told by its name
 alone: under the server's test hooks every wait of its hold, and its transaction from its first
-statement, carry an application name of its own (`dispatch-comment-resolution`, `-role-wait`,
-`-claim-refresh`, `-claim-release`, `-claim-queued`, and `-claim-hold` for
-`holdCommentDeliveryClaim`), which the row capture records on each write. The auxiliary and
-intake servers boot with `DISPATCH_TEST_HOOKS=1`; the measured server runs without them. A wait
-carrying the name is the reach, counts toward the moved wait's control (seen past 5 s, confirmed
-by R3) and takes its path; any other waiter on the same hold is listed apart
-(`other_waiting_transactions`), keeps the path its own statements give it and pairs with
-nothing. The base names no writer, so there it is told by what it runs while it waits
-(31c9b42d): each parked lane's writer by its own update (the three parked sites below), and
+statement, carry an application name of its own, `<writer>:<boot>:<seq>` (`store.TestHookName`).
+The writer is `dispatch-comment-resolution`, `-role-wait`, `-claim-refresh`, `-claim-release`,
+`-claim-queued`, or `-claim-hold` for `holdCommentDeliveryClaim`. The boot is the id the recipe
+gives each boot it makes under the hooks (`DISPATCH_TEST_BOOT_ID`). The seq is a number new for
+each call of the writer, the same across its retries. The row capture records the name on each
+write. The auxiliary and intake servers boot with `DISPATCH_TEST_HOOKS=1`; the measured server
+runs without them. A drive keeps the writer and the boot of the server serving its site as the
+holder takes the lock (`writer_name`, `writer_boot`). A wait carrying both is the reach, counts
+toward the moved wait's control (seen past 5 s, confirmed by R3) and takes its path. Any other
+waiter on the same hold, the same writer in another boot among them (the intake's beside the
+auxiliary server's), is listed apart (`other_waiting_transactions`), keeps the path its own
+statements give it and pairs with nothing. The base names no writer, so there it is told by what
+it runs while it waits (31c9b42d): each parked lane's writer by its own update (the three parked
+sites below), and
 `delivery-attempt-row`'s Retry by its resolution's update of the held attempt row. Every other
 Retry (`recordCommentDeliveryResolution`, `holdCommentDeliveryClaim`, `awaitMentionRoleHolder`)
 updates the attempt in a transaction of its own, whose COMMIT waits on the watermark row in its
@@ -6389,16 +6399,12 @@ transaction run on the connection it acquired): a
 wait on the row with that backend's write of the row and, in the same transaction, of the site's
 own delivery attempt (its comment and target, from the row capture's `comment_deliveries` rows);
 a wait on the owner key with that backend's write of the delivery. At the head that write must
-carry the writer's name, in a later virtualtransaction of the backend, with no request or
-captured write of that backend under another name between the two, so a pooled session another
-caller used meanwhile hands its wait to no later call. A writer's request with no such write,
-none at all, another backend's write of the delivery before the waiting call's own, or a reach
-that is not the writer or has no pair leaves the drive without a verdict.
-Two limits stand. Two calls of one writer on one session, with no request and no captured write
-under another name between them, carry the same name, so a named wait of a call that ended with
-nothing written pairs with the next call's write. And no name tells which process a waiter
-belongs to: the intake server's writers carry the same names as the auxiliary server's, so a wait
-of the intake's on the site's issue would pass for the site's writer's.
+carry the wait's whole name, so it is the same call's, in a later virtualtransaction of the
+backend. A later call of the same writer on a pooled session carries another seq, so a call that
+ended with nothing written pairs with no later call's write, whatever ran between them. A
+writer's request with no such write, none at all, another backend's write of the delivery before
+the waiting call's own, or a reach that is not the writer or has no pair leaves the drive without
+a verdict.
 `delivery-resolution` holds a mention's Retry at its lookup of the session
 (`GET /v1/registry/<session>`), after its claim, so `recordCommentDeliveryResolution` is the first
 write to reach the hold; it completes once the Retry's attempt records its session.
@@ -6425,10 +6431,12 @@ for its life outside any pool, shows its own name once it listens; the recipe re
 grammar of its own for this. Before the probe, setup stops the
 intake and the auxiliary server and waits up to 10 s for every one of those names' stopped
 backends to end, since a backend outlives its client until its statement ends and
-`pg_stat_statements` counts a copy-rule read only then. A backend in a writer's named wait shows
-the writer's name for as long as it lasts, so the intake's and the auxiliary server's backends
-are also those the recipe read under the boot's name, by pid and backend start, every second
-while it ran and once more as it stopped; a failed read of that record ends the setup. It
+`pg_stat_statements` counts a copy-rule read only then. A backend in a writer's named wait or
+transaction, or in a settlement, shows a test-hook name for as long as it lasts, so the intake's
+and the auxiliary server's backends are also those whose test-hook name carries the boot's id,
+whether or not a read ever saw them under the boot's name, and those the recipe read under
+either, by pid and backend start, every second while it ran and once more as it stopped; a
+failed read of that record ends the setup. It
 terminates those left and waits 5 s more, and one still standing ends the setup at once, the
 record keeping each drain. A hold whose
 contention drive passed still answers for its drains and its witness. It then settles every
@@ -6446,8 +6454,9 @@ without a verdict. A gate fails the site on a send of the probe's own mention, t
 `target_session` and its idempotency key (`<comment>:session:<session>:<mode>` at both builds),
 until the publisher hold is given back, and forwards every other send, such as the sweep's of an
 earlier site's attempt. Only a backend blocked in the intended writer's own statement at the
-base, or carrying its name at the head, first seen after the probe's send was seen parked, is
-the reach that starts the 8 s hold, so the probe's first try is never its reach. Before the
+base, or carrying its name and the auxiliary server's boot at the head, first seen after the
+probe's send was seen parked, is the reach that starts the 8 s hold, so the probe's first try is
+never its reach. Before the
 witness, setup also waits for the issue's documents (`awaitQuietOwner`, up to 900 s) and then for
 both comments it wrote to be indexed and windowed with no forms owed (`awaitQuietComments`, up to
 900 s), whose background calls wait in the same owner's hold, and records when (`windowed_us`);
