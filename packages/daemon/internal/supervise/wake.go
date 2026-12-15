@@ -959,6 +959,10 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 // launching, and waits only for another role's session load, which an operator's start waits for
 // too (dispatch://INFRA-5297). So every request decides that claim as the launch under way it is,
 // and the launch keeps its place in the pod's order.
+//
+// A fresh session keeps the dropped wake's position for the launch it makes (keepWakePlace,
+// freshSessionOf): the new agent is the launch the asker wanted at that place, so it comes up at
+// the place's turn.
 func (m *Machine) dropWakeFor(ev Event) *wake {
 	if m.wake == nil || m.wake.park != nil || m.claim.Locator != nil || !dropsWaitingWake(ev) {
 		return nil
@@ -968,6 +972,9 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 	m.log.Info("supervise: a request that does not wait reached a claim the wake pacing holds over no process; dropping the wake",
 		"request", request, "kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	m.claim.State = dropped.state
+	if _, fresh := ev.(RequestFreshSession); fresh {
+		m.keepWakePlace()
+	}
 	m.detachWake()
 	m.wake = nil
 	return dropped
