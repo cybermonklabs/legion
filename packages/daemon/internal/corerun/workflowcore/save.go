@@ -156,7 +156,10 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // whose move puts the issue where it stands, "" for none: its place and state, a stop with its
 // reason, a hold for its children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move into a running step at another place whose
+// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
+// written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
+// that waits for nothing after one of them has no wait left to write, and the record refuses that
+// write on a task the move left held or stopped. A move into a running step at another place whose
 // step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
 // (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
 // written as any move where no carrier enters it. The release of a task held before its retro for
@@ -192,6 +195,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// A task waiting for its needs (record.TaskWaiting) reads as running; the step that starts it
 		// at its place, waiting for its join or not, writes it running there first.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
+		waitEnded := false
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
@@ -200,10 +204,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskStopped:
 				err = c.flow.StopStep(ctx, tx, issue, task.ID, task.StoppedReason)
+				waitEnded = true
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
 				}
+				waitEnded = true
 			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
 				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
 				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
@@ -211,6 +217,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
+				waitEnded = true
 			}
 			if err != nil {
 				return "", err
@@ -245,7 +252,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		if task.Wait != before.Wait {
+		if task.Wait != before.Wait && (task.Wait != "" || !waitEnded) {
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
 				return "", err
 			}

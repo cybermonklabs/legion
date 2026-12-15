@@ -2,12 +2,14 @@ package workflowcore_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -49,5 +51,106 @@ func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 			Result: workflow.ResultPassed}})
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
 		t.Fatalf("the outbox holds the starts %+v, want the implementer's", starts)
+	}
+}
+
+// The core's settle of attestations moves a task on from its review on the reviewer's own approval,
+// before the reviewer completes (internal/core/workflow's doc.go: a step's work stands once its row
+// completed, or on that approval), so the start of the step it owes carries the reviewer's row that
+// approval wrote: the step starts on it. The control is the same row approved by a person, which
+// stands for no work, and a start on it is refused as a report the record does not hold.
+//
+// The fault it catches is a carrier that reads only a completed row as a report (handoffOf with no
+// ownApproval), under which the first case fails on "the record holds no completed row of that
+// report", as every review whose approval ended an attesting walk did in the whole daemon.
+func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
+	t.Parallel()
+	moveOn := func(t *testing.T, person bool) (*rig, int64, error) {
+		t.Helper()
+		r := newRig(t, phase.Reviewing, nil)
+		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
+				Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
+				Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Person: person}})
+		})
+		task := r.load(workflow.NewRestart(0)).Tasks[0]
+		// The step after the owner's acceptance, which follows the review on the default line: a
+		// worker's step, whose start raises an entry, as the step after an attesting walk's review is.
+		at := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 2)
+		next := task.Line[at-1]
+		owe := workflow.Owe{Claim: next.Claim, Role: next.Role, Task: "default", Place: at, Phase: next.Phase, Entry: 1,
+			Report: workflow.Handoff{Word: "review", Role: "reviewer"}}
+		_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At = at },
+			workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe)).
+			Apply(t.Context(), issueKey, "own-approval", workflowcore.Event(issueKey, workflow.NewRestart(0)))
+		return r, at, err
+	}
+
+	t.Run("the reviewer's own approval", func(t *testing.T) {
+		r, at, err := moveOn(t, false)
+		if err != nil {
+			t.Fatalf("the move on the reviewer's own approval: %v", err)
+		}
+		task := r.load(workflow.NewRestart(0)).Tasks[0]
+		if task.At != at || task.State != workflow.TaskRunning {
+			t.Errorf("the task stands at place %d, %s; want place %d, running", task.At, task.State, at)
+		}
+		role := task.Line[at-1].Role
+		var started bool
+		for _, start := range r.starts() {
+			started = started || start.Op == "start" && string(start.Role) == role
+		}
+		if !started {
+			t.Errorf("the outbox holds the starts %+v, want the %s's start at place %d", r.starts(), role, at)
+		}
+	})
+
+	t.Run("control: a person's approval", func(t *testing.T) {
+		_, _, err := moveOn(t, true)
+		if err == nil || !strings.Contains(err.Error(), "holds no completed row of that report") {
+			t.Fatalf("the move on a person's approval answered %v, want the report refused: it stands for no work", err)
+		}
+	})
+}
+
+// A move out of a step's wait for its attestation into the hold for the task's children before its
+// retro, as the core's settle of attestations makes it where the issue has a child in the workflow,
+// is Save's to write: the move ends the wait (record.MoveTask), so the task stands held for its
+// children at its retro and its step waits for nothing, with no write of the wait's end after the
+// hold, which the record refuses on a task that is not running. The control is the same move with
+// no wait before it.
+//
+// The fault it catches is a Save that writes the end of the wait after the hold (saveWait with no
+// waitEnded), under which the first case fails on "the plan holds no such task that is running", as
+// the whole daemon's parent whose review approved with a child beneath it did.
+func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		waited bool
+	}{
+		{"out of the wait for its attestation", true},
+		{"control: with no wait before it", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			if tc.waited {
+				r.carry("attestation", func(s *workflow.State) { s.Tasks[0].Wait = workflow.WaitAttestation })
+				if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running' and step_wait = 'attestation'`, issueKey); n != 1 {
+					t.Fatalf("tasks running and waiting for their attestation = %d, want 1: this case proves nothing", n)
+				}
+			}
+			r.carry("hold", func(s *workflow.State) {
+				s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].Wait = 6, workflow.TaskHeldForChildren, ""
+			})
+			if task := r.load(workflow.NewRestart(0)).Tasks[0]; task.At != 6 || task.State != workflow.TaskHeldForChildren || task.Wait != "" {
+				t.Errorf("the task loads back as %+v, want held for its children at its retro, place 6, its step waiting for nothing", task)
+			}
+			if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'held' and hold_reason = 'children' and step_wait = ''`, issueKey); n != 1 {
+				t.Errorf("tasks held for their children with no wait = %d, want 1", n)
+			}
+		})
 	}
 }

@@ -303,14 +303,17 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, f.Owe.Task, begun)
 }
 
-// handoffOf is the phases row of h's role on on's task whose completion h is, newest first where two
-// carry one report, and the phase of its place: the phase the move that owes the task left. A
-// role's row of no step stands for its step's row (record.RoleRowAt), at the role's place on the
-// task's line. The owner's acceptance is the one step that hands on no handoff (acceptanceHandoff):
-// it raises no entry and writes no completion, so the move out of it, which the core's settle of
-// attestations makes once its sign-off passed it, carries an empty report of the architect's, and
-// that report is an empty row of the architect's at accepting, with no row read. Every other report
-// is a completion the record holds, and a report it does not hold is an error.
+// handoffOf is the phases row of h's role on on's task whose report h is, newest completion first
+// where two carry one report, and the phase of its place: the phase the move that owes the task
+// left. A role's row of no step stands for its step's row (record.RoleRowAt), at the role's place on
+// the task's line. The owner's acceptance is the one step that hands on no handoff
+// (acceptanceHandoff): it raises no entry and writes no completion, so the move out of it, which the
+// core's settle of attestations makes once its sign-off passed it, carries an empty report of the
+// architect's, and that report is an empty row of the architect's at accepting, with no row read.
+// Every other report is a row whose work stands as the core reads it: a completion the record
+// holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
+// moves the task on before the reviewer completes, as the engine's settle did (its transition on
+// the reviewer's row). A report the record does not hold is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -322,9 +325,9 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	var found record.PhaseRow
 	var place int64
 	for _, row := range rows {
-		completed := row.Completed() || !row.CompletedAt.IsZero()
+		stands := row.Completed() || !row.CompletedAt.IsZero() || ownApproval(row)
 		noStep := row.StepTask == "" && row.StepPlace == 0
-		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep || !completed || row.HandoffVersion != int(h.Version) ||
+		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep || !stands || row.HandoffVersion != int(h.Version) ||
 			row.HandoffSession != h.Session || row.HandoffReport != h.Body || row.HandoffCommit != h.Head || row.Verdict != h.Verdict ||
 			row.Summary != h.Summary {
 			continue
@@ -350,6 +353,14 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 func acceptanceHandoff(h workflow.Handoff) bool {
 	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" &&
 		h.Verdict == "" && h.Summary == ""
+}
+
+// ownApproval says whether row holds a review's approval no person gave, the reviewer's own: the
+// core reads a step's work as standing once its row completed or on that approval (its settle of
+// attestations, internal/core/workflow's doc.go), so a move it makes on that approval carries the
+// row before the reviewer completes it.
+func ownApproval(row record.PhaseRow) bool {
+	return row.Decision != nil && row.Decision.State == workflow.DecisionApproved && !row.Decision.Person
 }
 
 // raised fails unless the run of o's role at o's place that raised its latest entry there holds the
