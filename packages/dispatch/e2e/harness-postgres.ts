@@ -126,12 +126,12 @@ function positiveWholeNumber(text: string): number | undefined {
   const value = printed === undefined ? Number.NaN : Number(printed);
   return Number.isSafeInteger(value) ? value : undefined;
 }
-/** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here but the first gives up something only a database that
- *  outlives its run can use. What each costs if the database were real is on its own line.
- *  Measured in an issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves
- *  the reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
- *  this pod's two cores were not short of, and the runner's four are.
+/** A stack's server. Its data dies with the run, so each setting here but the first and the
+ *  buffer pool gives up something only a database that outlives its run can use. What each costs
+ *  if the database were real is on its own line. Measured in an issue pod over two stacks and 58
+ *  rows of `inbox` and `search`, none of them moves the reset's own median (51.5 ms before, 52.0 ms
+ *  after): they take work off a stack's server that this pod's two cores were not short of, and
+ *  the runner's four are.
  *
  *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
  *  postgresql.conf.sample. A shared_preload_libraries override must include it.
@@ -154,10 +154,15 @@ const settings = [
   "fsync=off",
   "full_page_writes=off",
   "synchronous_commit=off",
-  // The buffer pool, against the image's 128MB. 64MB holds the whole 46 MB stack database, so
-  // nothing this cluster reads can be evicted, and four stacks' pools are 256MB smaller. A real
-  // database would read its working set back from the operating system on every eviction.
-  "shared_buffers=64MB",
+  // The buffer pool, against the image's 128MB. 1GB holds the whole database of the stack the
+  // c-open gate seeds with production's largest lists (e2e/inbox-open-press-seed.ts), 599 to 656
+  // MiB in six runs. At 64MB that stack's presses read one block in fifty to seventy from the
+  // operating system, and a block the page cache no longer held waited on the node's disk, which
+  // other Jobs share: with the page cache dropped, run 20261215T072306Z-08be8b340883-c701 held 20
+  // requests 100 to 1,004 ms waiting on such reads. A server takes a buffer's memory only once it
+  // holds a page there, so a stack whose database is small starts with about 43 MiB more shared
+  // memory.
+  "shared_buffers=1GB",
   // Expression JIT. Compiling an expression costs a tenth of a second of pure CPU and earns it
   // back only over a long scan; no table here is long enough, so a plan whose estimate passes
   // `jit_above_cost` is an estimate that is wrong. A real database loses that on its analytics.
@@ -172,10 +177,16 @@ const settings = [
   // on, and so needs `max_wal_senders=0`.
   "wal_level=minimal",
   "max_wal_senders=0",
-  // Checkpoints. A stack writes far too little WAL to reach `max_wal_size`, so its only
-  // checkpoints are the timed ones - one every five minutes per stack, each writing every dirty
-  // buffer - and a timer longer than any run leaves none. A real database would face a recovery
-  // that replays an hour of WAL, after a checkpoint that wrote all of it at once.
+  // Checkpoints. A stack of a scenario's rows writes far too little WAL to reach `max_wal_size`,
+  // so its only checkpoints would be the timed ones - one every five minutes per stack, each
+  // writing every dirty buffer - and a timer longer than any run leaves none. The c-open gate's
+  // production seed does reach it: its WAL requested three checkpoints in each of six runs, the
+  // last as the seed ended, which, paced against this timer, wrote the seed's dirty buffers
+  // through the presses. That gate takes a checkpoint of its own just before its first timed press
+  // (e2e/inbox-open-press.multiprocess.e2e.ts), and its presses write less WAL than the 2.1 GB
+  // (`max_wal_size` over one plus `checkpoint_completion_target`) that requests another. A real
+  // database would face a recovery that replays an hour of WAL, after a checkpoint that wrote all
+  // of it at once.
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
 ];

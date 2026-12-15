@@ -81,6 +81,7 @@ import {
   type ResponseEntry,
   type ResultSnapshot,
   type RunShape,
+  readPressure,
   readProxyBody,
   type SeedSize,
   type Sequence,
@@ -101,6 +102,7 @@ import {
 } from "./inbox-open-press-seed";
 import { asSession, replyRowId } from "./inbox-threads";
 import { pause } from "./issue-layout-seed-support";
+import { sql } from "./psql";
 import { test } from "./test";
 import { signIn } from "./users";
 
@@ -993,6 +995,11 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   );
   await probe.close();
 
+  // The production seed writes enough WAL to request checkpoints while it loads, and the last one,
+  // paced against `checkpoint_timeout`, would write the seed's dirty buffers through the presses
+  // (e2e/harness-postgres.ts). One taken now, at once, leaves the timed presses none owed.
+  await sql("checkpoint");
+  const pressureAtStart = readPressure();
   const armed = await fetch(new URL("/_proxy/bodies/arm", baseUrl), {
     body: JSON.stringify({ maxBytes: 128 * 1024 * 1024, pattern: COMMENT_READ.source }),
     headers: { "Content-Type": "application/json" },
@@ -1066,6 +1073,7 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
     const taken = await (await fetch(new URL("/_proxy/rum", baseUrl))).json();
     writeFileSync(join(out, "rum.json"), JSON.stringify(taken));
   }
+  const pressureAtEnd = readPressure();
   const shape: RunShape = {
     chromium: browser.version(),
     elementTiming,
@@ -1073,6 +1081,7 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
     kinds,
     layouts,
     mode,
+    pressure: { end: pressureAtEnd, start: pressureAtStart },
     processes: Number(process.env.DISPATCH_E2E_PROCESSES ?? "1"),
     samples,
     seed: seedSize,

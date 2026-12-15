@@ -2,8 +2,10 @@
  * What `inbox-open-press.multiprocess.e2e.ts` writes under its output directory and
  * `acceptance/inbox-open-press-report.ts` reads:
  *
- * - `head.json`, written by `acceptance/inbox-open-press.sh`: the commit and the runner (`RunHead`);
- * - `run.json`, written by the spec: the mode, the seed, the cases and the browser (`RunShape`);
+ * - `head.json`, written by `acceptance/inbox-open-press.sh`: the commit, the runner and the node
+ *   it ran on (`RunHead`);
+ * - `run.json`, written by the spec: the mode, the seed, the cases, the browser and the node's and
+ *   the run's own disk and processor pressure at each end of the timed presses (`RunShape`);
  * - `seed.json`: the seed (`PressSeed`, `inbox-open-press-seed.ts`), with the reply IDs of each
  *   answered ask as the API read them once seeded (`RecordedSeed`);
  * - `rum.json`: every custom RUM action the proxy's receiver took, as the SDK sent it
@@ -19,6 +21,7 @@
  * page's own read answered, laid out by the base's fold rule (`baseLayout`).
  */
 
+import { readFileSync } from "node:fs";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 import { compareTimestamps } from "../web/src/lib/timestamps";
@@ -58,6 +61,11 @@ export interface RunHead {
   readonly image: string | null;
   readonly gvisor: boolean;
   readonly cpus: number;
+  /** The Kubernetes node the run's pod ran on, where the script could read it; absent from a run
+   *  recorded before the script read it. */
+  readonly node?: string | null;
+  /** The run's pod (its host name), which the remote-test runner's log places on a node. */
+  readonly pod?: string | null;
 }
 
 export interface RunShape {
@@ -74,6 +82,72 @@ export interface RunShape {
   readonly workers: number;
   readonly startedAt: string;
   readonly endedAt: string;
+  /** The pressure read just before the first timed press and just after the last; absent from a
+   *  run recorded before the spec read it. */
+  readonly pressure?: { readonly start: PressureReading; readonly end: PressureReading };
+}
+
+/** One line of a pressure stall file: the share of wall time, in percent, over the last 10, 60
+ *  and 300 s in which some task (`some`) or every non-idle task (`full`) waited on the resource,
+ *  and the whole of that waiting since the count began, in microseconds. */
+export interface PressureLine {
+  readonly avg10: number;
+  readonly avg60: number;
+  readonly avg300: number;
+  readonly total: number;
+}
+
+/** A pressure stall file: its `some` line, and its `full` line where the kernel writes one. */
+export interface PressureFile {
+  readonly some: PressureLine;
+  readonly full: PressureLine | null;
+}
+
+/** The node's disk and processor pressure (`/proc/pressure`), which every pod on the node adds
+ *  to, and the run's own container's (its cgroup's), at one moment; each null where this host
+ *  keeps no such file. */
+export interface PressureReading {
+  readonly at: string;
+  readonly node: { readonly io: PressureFile | null; readonly cpu: PressureFile | null };
+  readonly cgroup: { readonly io: PressureFile | null; readonly cpu: PressureFile | null };
+}
+
+/** `text` of a pressure stall file as its lines, or null where it holds no `some` line. */
+export function parsePressure(text: string): PressureFile | null {
+  const lines: Partial<Record<"some" | "full", PressureLine>> = {};
+  for (const line of text.split("\n")) {
+    const match = /^(some|full) avg10=([\d.]+) avg60=([\d.]+) avg300=([\d.]+) total=(\d+)$/.exec(
+      line.trim()
+    );
+    if (match === null) continue;
+    lines[match[1] as "some" | "full"] = {
+      avg10: Number(match[2]),
+      avg60: Number(match[3]),
+      avg300: Number(match[4]),
+      total: Number(match[5]),
+    };
+  }
+  return lines.some === undefined ? null : { full: lines.full ?? null, some: lines.some };
+}
+
+function pressureAt(path: string): PressureFile | null {
+  try {
+    return parsePressure(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** The pressure this process's host and cgroup report now. */
+export function readPressure(): PressureReading {
+  return {
+    at: new Date().toISOString(),
+    cgroup: {
+      cpu: pressureAt("/sys/fs/cgroup/cpu.pressure"),
+      io: pressureAt("/sys/fs/cgroup/io.pressure"),
+    },
+    node: { cpu: pressureAt("/proc/pressure/cpu"), io: pressureAt("/proc/pressure/io") },
+  };
 }
 
 /** A custom action as the RUM SDK sent it to the proxy's receiver: the SDK's own event, of which

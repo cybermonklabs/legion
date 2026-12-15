@@ -1,17 +1,27 @@
 import { expect, test } from "bun:test";
-import { compareJudgements, type Judgement, judgeRun } from "../acceptance/inbox-open-press-report";
+import {
+  compareJudgements,
+  type Judgement,
+  judgeRun,
+  timedPhasePressure,
+  verdictLines,
+} from "../acceptance/inbox-open-press-report";
 import {
   type AskReplySeen,
   BOUND_MS,
   type BoundEvidence,
   deferredResponseBody,
+  LAYOUTS,
   type Layout,
   type Mode,
   type PressRecord,
+  parsePressure,
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResponseEntry,
   type RumActionEvent,
+  type RunHead,
+  type RunShape,
   SEQUENCES,
   type SeedSize,
   type Sequence,
@@ -1196,3 +1206,164 @@ for (const [what, changes] of [
     expect(judgement.exitCode).toBe(1);
   });
 }
+
+/** The run's head and shape as the script and the spec write them, with `pressure` read 60 s
+ *  apart: the node's disk stalled 3 s (some) and 1.2 s (full), its processors 0.6 s, the run's own
+ *  container's disk 0.3 s, and the container's processor file has no full line. */
+const runHead: RunHead = {
+  commit: "0123456789abcdef0123456789abcdef01234567",
+  cpus: 6,
+  gvisor: false,
+  image: null,
+  node: "gke-example-node-a",
+  pod: "legion-rt-example-pod",
+  runnerClass: "build-nosandbox-spot",
+};
+const line = (avg10: number, avg60: number, total: number) => ({ avg10, avg300: 0, avg60, total });
+const runShape: RunShape = {
+  chromium: "156.0.0.0",
+  elementTiming: true,
+  endedAt: "2026-01-02T00:02:00.000Z",
+  kinds: ["issue-comment"],
+  layouts: ["desktop"],
+  mode: "gate",
+  pressure: {
+    end: {
+      at: "2026-01-02T00:01:30.000Z",
+      cgroup: {
+        cpu: { full: null, some: line(0.5, 0.25, 2_000_000) },
+        io: { full: line(0, 0.1, 5_100_000), some: line(0.2, 0.5, 9_300_000) },
+      },
+      node: {
+        cpu: { full: line(0, 0, 10), some: line(1, 1.5, 40_600_000) },
+        io: { full: line(2.5, 2, 81_200_000), some: line(7.75, 5, 203_000_000) },
+      },
+    },
+    start: {
+      at: "2026-01-02T00:00:30.000Z",
+      cgroup: {
+        cpu: { full: null, some: line(0, 0, 2_000_000) },
+        io: { full: line(0, 0, 5_100_000), some: line(0, 0, 9_000_000) },
+      },
+      node: {
+        cpu: { full: line(0, 0, 10), some: line(0.5, 0.75, 40_000_000) },
+        io: { full: line(0, 0.5, 80_000_000), some: line(0.25, 1, 200_000_000) },
+      },
+    },
+  },
+  processes: 2,
+  samples: 20,
+  seed: "production",
+  startedAt: "2026-01-02T00:00:00.000Z",
+  viewports: { desktop: LAYOUTS.desktop },
+  workers: 1,
+};
+
+test("the report names the node the run ran on and the pressure over its timed presses beside its verdict", () => {
+  const pressure = timedPhasePressure(runHead, runShape);
+  expect(pressure).toEqual({
+    from: "2026-01-02T00:00:30.000Z",
+    node: "gke-example-node-a",
+    pod: "legion-rt-example-pod",
+    spans: [
+      {
+        end: { avg10: 7.75, avg60: 5 },
+        line: "some",
+        share: 0.05,
+        source: "node io",
+        stallUs: 3_000_000,
+        start: { avg10: 0.25, avg60: 1 },
+      },
+      {
+        end: { avg10: 2.5, avg60: 2 },
+        line: "full",
+        share: 0.02,
+        source: "node io",
+        stallUs: 1_200_000,
+        start: { avg10: 0, avg60: 0.5 },
+      },
+      {
+        end: { avg10: 1, avg60: 1.5 },
+        line: "some",
+        share: 0.01,
+        source: "node cpu",
+        stallUs: 600_000,
+        start: { avg10: 0.5, avg60: 0.75 },
+      },
+      {
+        end: { avg10: 0, avg60: 0 },
+        line: "full",
+        share: 0,
+        source: "node cpu",
+        stallUs: 0,
+        start: { avg10: 0, avg60: 0 },
+      },
+      {
+        end: { avg10: 0.2, avg60: 0.5 },
+        line: "some",
+        share: 0.005,
+        source: "cgroup io",
+        stallUs: 300_000,
+        start: { avg10: 0, avg60: 0 },
+      },
+      {
+        end: { avg10: 0, avg60: 0.1 },
+        line: "full",
+        share: 0,
+        source: "cgroup io",
+        stallUs: 0,
+        start: { avg10: 0, avg60: 0 },
+      },
+      {
+        end: { avg10: 0.5, avg60: 0.25 },
+        line: "some",
+        share: 0,
+        source: "cgroup cpu",
+        stallUs: 0,
+        start: { avg10: 0, avg60: 0 },
+      },
+    ],
+    to: "2026-01-02T00:01:30.000Z",
+  });
+  const judgement = judge(caseOf("desktop", "issue-comment"));
+  expect(verdictLines(judgement, pressure)).toEqual([
+    "Verdict: **pass** (exit 0).",
+    "",
+    "Node `gke-example-node-a`, pod `legion-rt-example-pod`.",
+    "Pressure over the timed presses, 2026-01-02T00:00:30.000Z to 2026-01-02T00:01:30.000Z (stall, its share of that time, avg10 and avg60 at the start and the end):",
+    "- node io some: 3000000 µs (5.0%), avg10 0.25 → 7.75, avg60 1 → 5",
+    "- node io full: 1200000 µs (2.0%), avg10 0 → 2.5, avg60 0.5 → 2",
+    "- node cpu some: 600000 µs (1.0%), avg10 0.5 → 1, avg60 0.75 → 1.5",
+    "- node cpu full: 0 µs (0.0%), avg10 0 → 0, avg60 0 → 0",
+    "- cgroup io some: 300000 µs (0.5%), avg10 0 → 0.2, avg60 0 → 0.5",
+    "- cgroup io full: 0 µs (0.0%), avg10 0 → 0, avg60 0 → 0.1",
+    "- cgroup cpu some: 0 µs (0.0%), avg10 0 → 0.5, avg60 0 → 0.25",
+  ]);
+});
+
+test("a run recorded before its node and pressure were read says so rather than reading no stall", () => {
+  const { node: _node, pod: _pod, ...olderHead } = runHead;
+  const { pressure: _pressure, ...olderShape } = runShape;
+  const pressure = timedPhasePressure(olderHead, olderShape);
+  expect(pressure).toEqual({ from: null, node: null, pod: null, spans: null, to: null });
+  expect(verdictLines(judge(caseOf("desktop", "issue-comment")), pressure).slice(2)).toEqual([
+    "Node not recorded, pod not recorded.",
+    "Pressure over the timed presses: not recorded.",
+  ]);
+});
+
+test("a pressure stall file reads as its some and full lines, and a file with no some line as none", () => {
+  expect(
+    parsePressure(
+      "some avg10=1.50 avg60=0.75 avg300=0.10 total=123456\nfull avg10=0.00 avg60=0.25 avg300=0.05 total=789\n"
+    )
+  ).toEqual({
+    full: { avg10: 0, avg300: 0.05, avg60: 0.25, total: 789 },
+    some: { avg10: 1.5, avg300: 0.1, avg60: 0.75, total: 123456 },
+  });
+  expect(parsePressure("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")).toEqual({
+    full: null,
+    some: { avg10: 0, avg300: 0, avg60: 0, total: 0 },
+  });
+  expect(parsePressure("")).toBeNull();
+});
