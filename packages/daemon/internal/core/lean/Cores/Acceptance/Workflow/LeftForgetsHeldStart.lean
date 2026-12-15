@@ -15,7 +15,9 @@ kept. At 4426a10b6bae `LeftOutcome` named only `applied`, `movedAt`, `tasks`, `r
 task `a` waits at reviewing for its reviewer, whom task `b` holds, under a held start whose obligation is open), the
 implementer's late report (taken, not current: it left implementing) is taken as the copy takes it, and then
 `agentWaiters` is emptied, with no `moot`. `refutes` shows the registered `ValidReportAdvances` rejects it, by clause
-18; it still satisfies every other step-function statement of the entry (`satisfies_c5`). `differs` shows the copy keeps
+18. At 4426a10b6bae it satisfied every other step-function statement of the entry; the entry now also registers
+C5Starts' `HeldStartsKept`, which rejects it as well (`held_starts_refutes`: the held start is gone, and nothing closes
+or moots it). `differs` shows the copy keeps
 the held start and `broken` drops it; `start_lost` shows that once `b` is done, the copy starts `a`'s held start at its
 work point (`close` started, then `owe_task`), while after `broken` the same work point does nothing: the open start
 obligation can no longer be closed or mooted by this core.
@@ -68,23 +70,27 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   have hw : [] = busyHeld.agentWaiters := congrArg State.agentWaiters hs
   exact case_facts.2.2.2.2.2.1 hw.symm
 
-theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine AccWf.Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))
-    (fun s e => ?_) (fun s e => ?_) (fun s e ha => broken_other fun h => ?_)
-  · by_cases h : s = busyHeld ∧ e = e0
-    · simp only [broken, h, and_self, ↓reduceIte]
-    · rw [broken_other h]
-  · by_cases h : s = busyHeld ∧ e = e0
-    · simp only [broken, h, and_self, ↓reduceIte]
-    · rw [broken_other h]
-  · obtain ⟨rfl, rfl⟩ := h
-    exact case_facts.2.2.2.2.1 ha
-
 /-- The copy keeps `a`'s held start; `broken` drops it and emits nothing more. -/
 theorem differs :
     (step busyHeld e0).1.agentWaiters.map (·.task) = ["a"] ∧ (broken busyHeld e0).1.agentWaiters = [] ∧
     (broken busyHeld e0).2 = (step busyHeld e0).2 := by
   decide +kernel
+
+/-- C5Starts' `HeldStartsKept`, which the entry registered after 4426a10b6bae, rejects the planted step too: `a`'s held
+start (episode above 0) is gone from the output, and none of the step's effects closes or moots it. -/
+theorem held_starts_refutes : ¬ HeldStartsKept broken := by
+  intro h
+  have hw : busyHeld.agentWaiters.getD 0 default ∈ busyHeld.agentWaiters := by decide +kernel
+  have hep : (busyHeld.agentWaiters.getD 0 default).episode ≠ 0 := by decide +kernel
+  have hgone : ∀ x ∈ (broken busyHeld e0).1.agentWaiters, ¬ SameHeld x (busyHeld.agentWaiters.getD 0 default) := by
+    rw [differs.2.1]
+    simp
+  obtain ⟨f, hf, hend⟩ := h busyHeld e0 _ hw hep hgone
+  rw [differs.2.2] at hf
+  have hno : ∀ f ∈ (step busyHeld e0).2, ¬ EndsStart f (busyHeld.agentWaiters.getD 0 default).episode := by
+    unfold EndsStart
+    decide +kernel
+  exact hno f hf hend
 
 /-- `b` done, so `a`'s reviewer is free. -/
 def finishB (s : State) : State := { s with tasks := s.tasks.set 1 { s.tasks.getD 1 default with state := TaskDone } }
@@ -111,8 +117,8 @@ theorem refutes_rule : ¬ ValidReportAdvancesRule broken := fun h => refutes ((v
 #guard_msgs in #print axioms refutes
 /-- info: 'AccWf.LeftForgetsHeldStart.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_rule
-/-- info: 'AccWf.LeftForgetsHeldStart.satisfies_c5' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms satisfies_c5
+/-- info: 'AccWf.LeftForgetsHeldStart.held_starts_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_starts_refutes
 /-- info: 'AccWf.LeftForgetsHeldStart.differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms differs
 /-- info: 'AccWf.LeftForgetsHeldStart.start_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
