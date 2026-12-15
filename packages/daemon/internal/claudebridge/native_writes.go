@@ -603,16 +603,17 @@ func (b *bridge) awaitUnechoed(d delivery) {
 
 // answeredNatively answers d, a delivery with a native UUID, where the loaded snapshot already
 // settles it: the transcript, or an echo since, records its user row, or a delivery of that UUID
-// waits ahead of it in earlier or for its echo in taking. A delivery of a UUID in unechoed joins
-// that wait instead, right behind the last delivery of its UUID there and with its bound, so the
-// read that answers that one answers d too and d is never written to Claude Code a second time.
-// So does one of a UUID a stop's ended step left unechoed (turnStop.taking) while that stop waits
-// in settling: d joins the stop's taking, and what the read and the stop decide for that delivery
-// they decide for d. A delivery of a UUID refused because no read decided it is refused the same
-// way, and never written, until a read that covers the refused delivery succeeds, or for the
-// bridge's life where a person's Send waited past its bound before the first snapshot (unread,
-// refuseUnread). It starts a read where none is under way, so a later delivery of the UUID can find
-// it decided. It reports whether it answered d or made it wait so.
+// waits ahead of it in earlier, for its echo in taking, or out of the queue in a stop's withdrawal
+// until that stop's outcome (withholds). A delivery of a UUID in unechoed joins that wait instead,
+// right behind the last delivery of its UUID there and with its bound, so the read that answers
+// that one answers d too and d is never written to Claude Code a second time. So does one of a
+// UUID a stop's ended step left unechoed (turnStop.taking) while that stop waits in settling: d
+// joins the stop's taking, and what the read and the stop decide for that delivery they decide for
+// d. A delivery of a UUID refused because no read decided it is refused the same way, and never
+// written, until a read that covers the refused delivery succeeds, or for the bridge's life where a
+// person's Send waited past its bound before the first snapshot (unread, refuseUnread). It starts a
+// read where none is under way, so a later delivery of the UUID can find it decided. It reports
+// whether it answered d or made it wait so.
 //
 // An exact line, one that names a legacy UUID (delivery.legacy), claims that UUID for its family
 // (claimLegacy) before any of those answers or waits, since its own UUID's row or line is the
@@ -645,7 +646,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 	}
 	_, written := b.native[d.uuid]
 	waiting := slices.ContainsFunc(earlier, same)
-	awaiting := slices.ContainsFunc(b.taking, same) || b.recordingUUID == d.uuid
+	awaiting := slices.ContainsFunc(b.taking, same) || b.recordingUUID == d.uuid || b.withholds(d.uuid)
 	unechoed := slices.ContainsFunc(b.unechoed, same)
 	_, unread := b.unread[d.uuid]
 	var stop *turnStop
