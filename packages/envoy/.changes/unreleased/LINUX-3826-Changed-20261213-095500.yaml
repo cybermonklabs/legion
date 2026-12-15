@@ -41,6 +41,10 @@ body: |-
   answering read's `request_start_ms`, and, where a frame estimate came first, that estimate as
   `estimate_ms`. A browser without Element Timing, or one that reports no such paint within a
   second of the estimate, sends the estimate as before, with `render_source: frame_bound`.
+  Where Element Timing is supported, that estimate also carries `missed_paint`: each element entry
+  the page received from the press with the check that turned it away, the open's timed targets
+  added, removed, tagged or untagged, each renewal of a body and the completion check the open
+  stopped at, at most 20 items to each list.
 time: 2026-12-13T09:55:00Z
 custom:
     Issue: LINUX-3826

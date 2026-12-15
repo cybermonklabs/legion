@@ -704,6 +704,14 @@ For named presses, **Draw estimate width** reports `render_bound_ms`, the time b
 That interval does not bound the paint time or measure the estimate's error.
 The error is unknown without a native paint time for the same draw.
 
+An Inbox open's frame estimate in a page that measured `element_timing: "supported"` also carries `missed_paint`, the page's record of why no native paint ended the open.
+It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `body_without_target`, `no_body`, `later_shown` or `target_unpainted`) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
+`entries` lists each element entry the page's observer received from the press: its identifier after the open's own prefix (`id`), its `renderTime` from the press (`render_ms`), the first check of the result watch it failed or `accepted` (`check`), and `before_watch` where it arrived before the watch armed. `checks` counts every entry by its check.
+`changes` lists the open's timed targets the watch saw put in or taken out of the page, or gain or lose their identifier, `renewals` each body renewal from the press with its reason and outcome, `recover` the bodies the watch asked to renew, and `layout_changes` the page changes the watch counted.
+Times are ms from the press. Each list keeps at most 20 items, and its `_more` field counts the rest.
+A native mark, a bound mark and an estimate whose support is `unsupported` or `unknown` carry none.
+`web/src/lib/timing-contract.ts` (`InboxOpenMissedPaint`) names each check, reason and outcome.
+
 Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
 the separate `/credentials/machine` page. The named presses are opening an Inbox row,
 answering an ask and posting a comment on Issue A, answering an ask and posting a comment on
@@ -974,6 +982,7 @@ They cannot identify the person's platform or establish browser shares, even whe
 Support is measured on the page independently of entry success; absent or invalid support remains unknown and does not invalidate an otherwise valid native time.
 An estimate or browser measurement limitation is never an external latency cause.
 `request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
+A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line; it decides nothing, and a record out of its shape is left out.
 An element-sourced mark supplies no draw-estimate width.
 
 A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
