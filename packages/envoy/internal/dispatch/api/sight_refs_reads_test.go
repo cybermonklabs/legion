@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -765,8 +766,13 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 //   - in seenReferencedBy, do the same: the test fails at "the outsider reads
 //     /api/v1/artifacts/<SEEN's document>/references naming" it;
 //   - in seenReferences, drop every link of no project (write `return true`): the control reads
-//     none, and the count no longer matches its list, which fails at "SEEN's issue's
-//     referenced_by_count is 1 and its linked_from holds 0 rows".
+//     none, failing at "the control reads /api/v1/issues/SEEN-1/references without HIDDEN's
+//     session's file", and its count no longer matches its list, failing at "control@example.com:
+//     SEEN's issue's referenced_by_count is 1 and its linked_from holds 0 rows";
+//   - in seenReferencedBy, address the nodes by ref_key (pass true to seenNodes, as the outgoing
+//     edges are addressed): the file's uuid matches no row, so the control loses it from the two
+//     document reads, failing at "the control reads /api/v1/artifacts/<SEEN's document>/references
+//     without HIDDEN's session's file".
 func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 	t.Parallel()
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
@@ -780,10 +786,13 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 		}
 	})
 	// The file is a row of no project: it is its session's conversation, and no project holds it.
-	file := f.lookup(`select ref_key from artifacts where id::text = $1 and project_key is null and issue_key is null`, f.hiddenFile)
-	if file == "x" {
+	if held := f.lookup(`select ref_key from artifacts where id::text = $1 and project_key is null and issue_key is null`, f.hiddenFile); held == "x" {
 		t.Fatalf("HIDDEN's session's file %s is no row of a conversation alone", f.hiddenFile)
 	}
+	// Each read names the file in its own way - a reference by its dispatch:// address
+	// (dispatch://agent/<session>/artifact/<slug>), a backlink by its ref_key
+	// (agent/<session>/<slug>) - and both hold its conversation's address.
+	file := "agent/" + f.hiddenSession
 
 	read := func(target, login string) string {
 		t.Helper()
@@ -820,8 +829,12 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 			Count *int `json:"referenced_by_count"`
 		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue, nil, login)).Count
 		if counted == nil || *counted != len(linkedFrom) {
-			t.Errorf("%s: SEEN's issue's referenced_by_count is %v and its linked_from holds %d rows, want one count per row",
-				login, counted, len(linkedFrom))
+			count := "null"
+			if counted != nil {
+				count = strconv.Itoa(*counted)
+			}
+			t.Errorf("%s: SEEN's issue's referenced_by_count is %s and its linked_from holds %d rows, want one count per row",
+				login, count, len(linkedFrom))
 		}
 	}
 }
