@@ -373,9 +373,8 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // listEventLog pages the event log by id, whatever owns each event: an issue, a document, a
 // project or nothing. It answers the events after ?after= (default 0) in ascending id order, at
 // most ?limit= of them. A caller that does not see every row (heldViewer) is answered the events
-// it sees (eventSeenClause), each with the names of the rows it does not see left out of its
-// payload (leaveOutHiddenNames). The clause is in the statement, so limit counts only the events
-// the caller sees.
+// it sees (readSeenEventLog, so limit counts only those), each with the names of the rows it does
+// not see left out of its payload (leaveOutHiddenNames).
 //
 // Ids are not commit order (events.Broker.Append), so a caller that pages by the id of the last
 // row it was answered would step over a lower id still open and never see it. The page is
@@ -422,7 +421,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	}
 	var events []model.Event
 	if holds {
-		events, err = s.readSeenEventsAfterID(r.Context(), who, viewer, after, through, limit)
+		events, err = s.readSeenEventLog(r.Context(), who, viewer, eventLogPage{after: after, through: through, limit: limit})
 	} else {
 		events, err = s.readEventsAfterID(r.Context(), who, after, through, limit)
 	}
@@ -561,52 +560,191 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	`, after, through, limit)
 }
 
-// eventSeenClause passes an event row of eventSelect (e, its issue i, its document ar) to the
-// viewer viewerParam binds, by what owns the event:
+// heldEventColumns are eventSelect's columns over heldEventJoins: the project they answer is
+// eventSelect's, which only the event's own document gives.
+const heldEventColumns = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, case when e.artifact_id is not null then ar.project_key end, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+
+// heldEventJoins are the rows the event log's cheap pass reads an event e through: its issue i and
+// its document ar, which is the event's own or, for a published reference, the document the
+// reference publishes. A payload names a document or a message by its id as text, which reads the
+// table's primary key only as a uuid (store.CanonicalUUID: a value of any other spelling, which no
+// id's text equals, names no row).
+var heldEventJoins = `
+		left join issues i on i.key = e.issue_key
+		left join artifacts ar on ar.id = coalesce(e.artifact_id, case when e.type = 'references.published' then ` +
+	store.CanonicalUUID("(e.payload->>'artifact_id')") + ` end)`
+
+// eventLogPassClause and eventLogPassJudged are the event log's cheap pass, for the viewer bound
+// at $3 (eventLogPage.pass). The log reads an event by what owns it:
 //   - an issue's or a project's event, by that project (access.ProjectClause);
 //   - a document's or a conversation file's, by the document (access.DocumentClause), and one whose
 //     document no row holds, by nothing;
-//   - an event of no owner, by what it is about. A message's event (message.*) is read by its
-//     message: a receipt names the message under message_id, and every other one is the message,
-//     under id. A broadcast's copy is read by the broadcast (access.BroadcastClause), and every
-//     other message by access.MessageClause. A late index's publication is read by the document it
-//     publishes, and a person's mark on a session's conversation by access.OpenClause and by that
-//     session (access.SessionClause). Every other one, a priority's or a group's write, is read by
-//     access.OpenClause, so a restricted member reads none of them.
-func eventSeenClause(viewerParam string) string {
-	return `(case
+//   - an event of no owner, by what it is about. A late index's publication is read by the document
+//     it publishes (ar). A message's event (message.*) is read by its message: a receipt names the
+//     message under message_id, and every other one is the message, under id. A broadcast's copy is
+//     read by the broadcast (access.BroadcastClause), and every other message by
+//     access.MessageClause. A person's mark on a session's conversation is read by
+//     access.OpenClause and by that session (access.SessionClause). Every other one, a priority's
+//     or a group's write, is read by access.OpenClause, so a restricted member reads none of them.
+//
+// The pass decides every event that rule decides without the session rule, and passes the others
+// undecided (eventLogPassJudged false) to eventLogJudgment: a conversation's file, a message's
+// event, and an open caller's mark on a session's conversation. It binds no clause that calls the
+// session rule functions, whose stored bodies its planner would otherwise read at each call site.
+var (
+	eventLogPassClause = `(case
 		when e.issue_key is not null or e.project_key is not null then ` +
-		access.ProjectClause("coalesce(e.project_key, i.project_key)", viewerParam) + `
-		when e.artifact_id is not null then ar.id is not null and ` + access.DocumentClause("ar", viewerParam) + `
-		when e.type like 'message.%' then exists (
-			select 1 from messages seen_message
-			where seen_message.id::text = coalesce(e.payload->>'message_id', e.payload->>'id')
-				and case when seen_message.broadcast_id is null then ` + access.MessageClause("seen_message", viewerParam) + `
-					else ` + access.BroadcastClause("seen_message.broadcast_id", viewerParam) + ` end)
-		when e.type = 'references.published' then exists (
-			select 1 from artifacts published
-			where published.id::text = e.payload->>'artifact_id' and ` + access.DocumentClause("published", viewerParam) + `)
-		when e.type = 'user_agent_state.updated' then ` + access.OpenClause(viewerParam) + ` and ` +
-		access.SessionClause("e.payload->>'session_id'", viewerParam) + `
-		else ` + access.OpenClause(viewerParam) + `
+		access.ProjectClause("coalesce(e.project_key, i.project_key)", "$3") + `
+		when e.artifact_id is not null or e.type = 'references.published' then ar.id is not null and ` +
+		access.DocumentClauseOver("ar", "true", "$3") + `
+		when e.type like 'message.%' then true
+		else ` + access.OpenClause("$3") + `
 	end)`
+	eventLogPassJudged = `(case
+		when e.issue_key is not null or e.project_key is not null then true
+		when e.artifact_id is not null or e.type = 'references.published' then ar.id is null or ` +
+		access.DocumentClauseOver("ar", "true", "$3") + ` = ` + access.DocumentClauseOver("ar", "false", "$3") + `
+		when e.type like 'message.%' then false
+		when e.type = 'user_agent_state.updated' then not ` + access.OpenClause("$3") + `
+		else true
+	end)`
+)
+
+// eventLogJudgment answers which of the events $1, which the cheap pass left undecided, the
+// viewer bound at $2 sees, by the rule eventLogPassClause states. It reads each event's rows once
+// (pending), each by its primary key, since an undecided page is a few hundred events at most and a
+// hash of the whole table would read every row of it, and judges each conversation, broadcast and
+// session those events name once, however many of them name it (judgedConversations), since the
+// session rule functions run once a call and Postgres keeps no answer of theirs from one row to the
+// next.
+var eventLogJudgment = `
+	with pending as materialized (
+		select e.id, e.issue_key, e.project_key as event_project, e.artifact_id, e.type, e.payload->>'session_id' as agent_session,
+			i.project_key as issue_project, ar.id as document_id, ar.project_key, ar.session_id,
+			seen_message.id as message_id, seen_message.issue_key as message_issue, seen_message.broadcast_id
+		from events e
+		left join lateral (select i.project_key from issues i where i.key = e.issue_key offset 0) i on true
+		left join lateral (select ar.id, ar.project_key, ar.session_id from artifacts ar
+			where ar.id = coalesce(e.artifact_id, case when e.type = 'references.published' then ` +
+	store.CanonicalUUID("(e.payload->>'artifact_id')") + ` end) offset 0) ar on true
+		left join lateral (select m.id, m.issue_key, m.broadcast_id from messages m
+			where m.id = case when e.type like 'message.%' then ` +
+	store.CanonicalUUID("coalesce(e.payload->>'message_id', e.payload->>'id')") + ` end offset 0) seen_message on true
+		where e.id = any($1::bigint[])
+	),
+	` + judgedConversations(`select distinct case when pending.document_id is not null then `+access.DocumentPartiesSQL("pending")+`
+			else `+access.MessagePartiesSQL("pending.message_id::text")+` end as parties
+		from pending where (pending.document_id is not null and pending.project_key is null)
+			or (pending.message_id is not null and pending.message_issue is null and pending.broadcast_id is null)`, "$2") + `,
+	broadcasts as materialized (
+		select broadcast_id, ` + access.BroadcastClause("broadcast.broadcast_id", "$2") + ` as readable
+		from (select distinct pending.broadcast_id from pending where pending.broadcast_id is not null) broadcast
+	),
+	agent_sessions as materialized (
+		select session_id, ` + access.SessionClause("agent_session.session_id", "$2") + ` as readable
+		from (select distinct pending.agent_session as session_id from pending where pending.type = 'user_agent_state.updated') agent_session
+	)
+	select pending.id from pending cross join lateral (select pending.message_issue as issue_key) message
+	where case
+		when pending.issue_key is not null or pending.event_project is not null then ` +
+	access.ProjectClause("coalesce(pending.event_project, pending.issue_project)", "$2") + `
+		when pending.artifact_id is not null or pending.type = 'references.published' then pending.document_id is not null and ` +
+	access.DocumentClauseOver("pending", judgedConversation(access.DocumentPartiesSQL("pending")), "$2") + `
+		when pending.type like 'message.%' then pending.message_id is not null and case when pending.broadcast_id is null then ` +
+	access.MessageClauseOver("message", judgedConversation(access.MessagePartiesSQL("pending.message_id::text")), "$2") + `
+			else coalesce((select readable from broadcasts where broadcasts.broadcast_id = pending.broadcast_id), false) end
+		when pending.type = 'user_agent_state.updated' then ` + access.OpenClause("$2") + ` and coalesce((select readable from agent_sessions
+			where agent_sessions.session_id is not distinct from pending.agent_session), false)
+		else ` + access.OpenClause("$2") + `
+	end`
+
+// eventLogPage is one page of the event log for a caller that does not see every row: the events
+// in (after, through], below before where it is set, in id order, descending where descending is,
+// past the first offset of those the caller sees, and at most limit of them.
+type eventLogPage struct {
+	after, through int64
+	before         *int64
+	descending     bool
+	limit, offset  int
 }
 
-// eventLogSeenClause is eventSeenClause as both reads of the whole log bind it: the viewer is
-// their third parameter, after the two ids that bound the page.
-var eventLogSeenClause = eventSeenClause("$3")
+// pass is the page's cheap pass over at most limit events past after and below before, in the
+// page's order, which the viewer bound as viewer sees or eventLogPassClause cannot decide, each with
+// whether it decided it.
+func (page eventLogPage) pass(after int64, before *int64, viewer []byte, limit int) (string, []any) {
+	arguments := []any{after, page.through, viewer, limit}
+	statement := `select ` + heldEventColumns + `, ` + eventLogPassJudged + `
+		from events e` + heldEventJoins + `
+		where e.id > $1 and e.id <= $2 and ` + eventLogPassClause
+	if before != nil {
+		arguments = append(arguments, *before)
+		statement += ` and e.id < $5`
+	}
+	direction := "asc"
+	if page.descending {
+		direction = "desc"
+	}
+	return statement + ` order by e.id ` + direction + ` limit $4`, arguments
+}
 
-// seenEventsAfterIDStatement is readEventsAfterID's statement held to the viewer at $3, with the
-// limit at $4.
-var seenEventsAfterIDStatement = eventSelect + `
-		where e.id > $1 and e.id <= $2 and ` + eventLogSeenClause + `
-		order by e.id asc limit $4
-	`
-
-// readSeenEventsAfterID is readEventsAfterID for a caller that does not see every row: the page
-// holds only the events viewer sees, and limit counts only those.
-func (s *server) readSeenEventsAfterID(ctx context.Context, who model.Actor, viewer model.Viewer, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, seenEventsAfterIDStatement, after, through, access.VisibilityArgument(viewer), limit)
+// readSeenEventLog reads page for viewer, who does not see every row, so the page holds only the
+// events viewer sees and limit and offset count only those. Each round reads the next events of the
+// page's range by the cheap pass (eventLogPage.pass), judges those it left undecided in one more
+// statement (eventLogJudgment), and keeps what viewer sees; a round that kept fewer than it read
+// reads on past the last event it read, until the page is full or the range ends. A page of events
+// the cheap pass decides is one statement.
+func (s *server) readSeenEventLog(ctx context.Context, who model.Actor, viewer model.Viewer, page eventLogPage) ([]model.Event, error) {
+	seen := access.VisibilityArgument(viewer)
+	wanted := page.offset + page.limit
+	events := []model.Event{}
+	after, before := page.after, page.before
+	for len(events) < wanted {
+		need := wanted - len(events)
+		statement, arguments := page.pass(after, before, seen, need)
+		read, judged, err := s.scanEventRows(ctx, statement, true, arguments...)
+		if err != nil {
+			return nil, err
+		}
+		var undecided []int64
+		for index, event := range read {
+			if !judged[index] {
+				undecided = append(undecided, event.ID)
+			}
+		}
+		sees := map[int64]bool{}
+		if len(undecided) > 0 {
+			rows, err := s.deps.Store.Pool.Query(ctx, eventLogJudgment, undecided, seen)
+			if err != nil {
+				return nil, err
+			}
+			visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range visible {
+				sees[id] = true
+			}
+		}
+		for index, event := range read {
+			if judged[index] || sees[event.ID] {
+				events = append(events, event)
+			}
+		}
+		if len(read) < need {
+			break
+		}
+		last := read[len(read)-1].ID
+		if page.descending {
+			before = &last
+		} else {
+			after = last
+		}
+	}
+	events = events[min(page.offset, len(events)):]
+	if err := s.attachEventFields(ctx, who, events); err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
@@ -704,9 +842,22 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+	events, _, err := s.scanEventRows(ctx, query, false, arguments...)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.attachEventFields(ctx, who, events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// scanEventRows reads the rows of query, eventSelect's columns and, where judged is set, a boolean
+// after them, which it answers in row order.
+func (s *server) scanEventRows(ctx context.Context, query string, judged bool, arguments ...any) ([]model.Event, []bool, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer rows.Close()
 	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
@@ -715,42 +866,45 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
 	actors := [][]byte{}
+	var judgments []bool
+	var event model.Event
+	var actor, payload []byte
+	var decided bool
+	destinations := []any{&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type, &actor, &event.Notify,
+		&event.CreatedAt, &payload}
+	if judged {
+		destinations = append(destinations, &decided)
+	}
 	for rows.Next() {
-		var event model.Event
-		var actor, payload []byte
-		if err := rows.Scan(
-			&event.ID,
-			&event.IssueKey,
-			&event.ArtifactID,
-			&event.Project,
-			&event.Seq,
-			&event.Type,
-			&actor,
-			&event.Notify,
-			&event.CreatedAt,
-			&payload,
-		); err != nil {
-			return nil, err
+		event, actor, payload = model.Event{}, nil, nil
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, nil, err
 		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
 		actors = append(actors, actor)
+		if judged {
+			judgments = append(judgments, decided)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for index, actor := range actors {
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
+			return nil, nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
+	return events, judgments, nil
+}
+
+// attachEventFields adds to events what a read of the log adds from rows elsewhere: an ask's
+// fields (attachAskEventFields) and a post's marks (attachPostMarks).
+func (s *server) attachEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, err
-	}
-	return events, nil
+	return s.attachPostMarks(ctx, events)
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's

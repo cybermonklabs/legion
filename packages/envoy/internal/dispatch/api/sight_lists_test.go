@@ -5,8 +5,9 @@ package api
 // session's conversation and the control viewer's own rows the walk reads at HIDDEN's values
 // (seedHiddenConversation); every list answering a viewer who does not see HIDDEN without HIDDEN's
 // rows and with SEEN's, which it sees, and a viewer who sees every project exactly as once no
-// project is private; a direct message of HIDDEN's session answering a viewer who may not read it
-// as a message nobody holds; and the Inbox's counts counting only the asks their viewer sees.
+// project is private; the event log paged in short pages listing what it lists in one; a direct
+// message of HIDDEN's session answering a viewer who may not read it as a message nobody holds; and
+// the Inbox's counts counting only the asks their viewer sees.
 
 import (
 	"context"
@@ -646,6 +647,84 @@ func logItems(t *testing.T, body string) []string {
 		written[index] = string(item)
 	}
 	return written
+}
+
+// TestAHeldEventLogPageIsWhatTheWholeLogStartsWith: as sightRestricted and sightOutsider, the event
+// log read in pages of 1 and of 3 events, each after the last event of the page before it, lists
+// exactly the events the read of the whole log in one page lists, in its order, and so does each
+// page of 2 events at every offset of /api/v2. The walk's fixture with its hidden seeds holds
+// message events of HIDDEN's session's conversation, which the held read's cheap pass leaves
+// undecided and its judgment hides from both viewers (readSeenEventLog), so a page that meets one
+// reads on past it.
+//
+// Control: end readSeenEventLog after its first round, and a page that met a hidden message event
+// ends short, which the comparison names.
+func TestAHeldEventLogPageIsWhatTheWholeLogStartsWith(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	read := func(path, login string) []string {
+		t.Helper()
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s as %s: %d %.600s", path, login, response.Code, response.Body.String())
+		}
+		return logItems(t, response.Body.String())
+	}
+	idOf := func(item string) (event struct {
+		ID       int64   `json:"id"`
+		Type     string  `json:"type"`
+		IssueKey *string `json:"issue_key"`
+	}) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(item), &event); err != nil {
+			t.Fatalf("read the event %.600s: %v", item, err)
+		}
+		return event
+	}
+	whole := fmt.Sprintf("/api/v1/events/log?limit=%d", maxEventReplay)
+	control := read(whole, sightControl)
+	if len(control) >= maxEventReplay {
+		t.Fatalf("the fixture's log holds %d events, want fewer than one page of %d", len(control), maxEventReplay)
+	}
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		events := read(whole, login)
+		listed := map[int64]bool{}
+		for _, item := range events {
+			listed[idOf(item).ID] = true
+		}
+		hiddenMessages := 0
+		for _, item := range control {
+			if event := idOf(item); strings.HasPrefix(event.Type, "message.") && event.IssueKey == nil && !listed[event.ID] {
+				hiddenMessages++
+			}
+		}
+		if hiddenMessages == 0 {
+			t.Fatalf("%s's log hides no message event of no issue that %s's lists, so no page reads on past one", login, sightControl)
+		}
+		for _, size := range []int{1, 3} {
+			var paged []string
+			for after := int64(0); ; {
+				page := read(fmt.Sprintf("/api/v1/events/log?after=%d&limit=%d", after, size), login)
+				paged = append(paged, page...)
+				if len(page) < size {
+					break
+				}
+				after = idOf(page[len(page)-1]).ID
+			}
+			if !slices.Equal(paged, events) {
+				t.Errorf("%s's log in pages of %d lists %d events, the whole log in one page %d: want the same events in the same order",
+					login, size, len(paged), len(events))
+			}
+		}
+		eventsV2 := read(fmt.Sprintf("/api/v2/events?limit=%d", maxEventReplay), login)
+		for offset := range len(eventsV2) + 1 {
+			page := read(fmt.Sprintf("/api/v2/events?limit=2&offset=%d", offset), login)
+			if want := eventsV2[offset:min(offset+2, len(eventsV2))]; !slices.Equal(page, want) {
+				t.Errorf("%s's /api/v2/events at offset %d lists %d events, want the %d the whole log holds there", login, offset, len(page), len(want))
+			}
+		}
+	}
 }
 
 // TestAHiddenSessionsDirectMessageAnswersAsMissing: the control viewer's direct message to HIDDEN's
