@@ -2,14 +2,17 @@ package claudebridge
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,6 +132,119 @@ func TestClaudeCodesModelCallsGoThroughTheCapture(t *testing.T) {
 				t.Fatalf("the journal holds no response of capture %q after the hand-over: %+v", captureID, r.journal())
 			}
 		})
+	}
+}
+
+// toolModelArg is the first argument of this test binary run as a process a tool of the fake
+// Claude Code started (startToolModel). The init runs it before TestMain, which would run the
+// binary as the fake Claude Code its inherited environment names.
+const toolModelArg = "fake-claude-tool-model"
+
+func init() {
+	if len(os.Args) == 3 && os.Args[1] == toolModelArg {
+		os.Exit(toolModelCalls(os.Args[2]))
+	}
+}
+
+// startToolModel starts a tool's process as Claude Code starts one, with Claude Code's own
+// environment, and returns once that process has recorded its first model call. Claude Code's
+// end does not end it, as it does not end a process a tool left running.
+func startToolModel(gate string) bool {
+	cmd := exec.Command(os.Args[0], toolModelArg, gate)
+	first, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return false
+	}
+	_, err = io.Copy(io.Discard, first)
+	return err == nil && cmd.Process.Release() == nil
+}
+
+// toolModelCalls records the ANTHROPIC_BASE_URL it inherited and calls the model through it,
+// records the answer and closes its stdout, which startToolModel waits for; then, once the test
+// releases gate, it calls again and records the answer or the call's failure.
+func toolModelCalls(gate string) int {
+	call := func(when string) {
+		resp, err := http.Post(os.Getenv("ANTHROPIC_BASE_URL")+"/v1/messages", "application/json", strings.NewReader(`{"model":"fake"}`))
+		if err == nil {
+			var body []byte
+			body, err = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err == nil {
+				_ = fakeRecord(fmt.Sprintf("tool model %s %d %s", when, resp.StatusCode, body))
+				return
+			}
+		}
+		_ = fakeRecord("tool model " + when + " failed: " + err.Error())
+	}
+	_ = fakeRecord("tool env ANTHROPIC_BASE_URL=" + os.Getenv("ANTHROPIC_BASE_URL"))
+	call("during")
+	_ = os.Stdout.Close()
+	deadline, err := time.Parse(time.RFC3339Nano, os.Getenv(fakeClaudeGateDeadlineEnv))
+	if err != nil {
+		_ = fakeRecord("tool gate has no deadline: " + err.Error())
+		return 1
+	}
+	for os.Remove(filepath.Join(filepath.Dir(os.Getenv("FAKE_CLAUDE_RECORD")), gate)) != nil {
+		if time.Now().After(deadline) {
+			_ = fakeRecord("tool gate " + gate + " never opened")
+			return 1
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	call("after")
+	return 0
+}
+
+// Each process Claude Code starts inherits the capture's ANTHROPIC_BASE_URL. A tool's model call
+// through it goes through the capture, which records the answer in the journal after the Send's
+// hand-over, so a restart replays nothing of that Send (replayBar); and a call that a process the
+// tool left running makes once the bridge has ended finds no capture there, and fails.
+func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+	r := journalRig(t, &journalFiles{}, nil, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), nil,
+		"-p", "--resume", sessionID)
+	// A row that fails before it releases the tool's gate still lets the tool's process end.
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "tool-after-end"), nil, 0o600) })
+	inbox := r.dialInbox()
+	base := r.recordedEnv("ANTHROPIC_BASE_URL")
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,toolmodel:tool-after-end,echo,assistant,completed,result:self:1"))
+	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+		t.Fatalf("answer = %+v, want taken", got)
+	}
+	if recorded := r.recorded(); !strings.Contains(recorded, "\ntool env ANTHROPIC_BASE_URL="+base+"\n") ||
+		!strings.Contains(recorded, `tool model during 200 {"ok":true}`) {
+		t.Fatalf("the tool did not call the model through the capture %s it inherited:\n%s", base, recorded)
+	}
+	var captureID string
+	var handoverSeq uint64
+	responded := false
+	for _, record := range r.journal() {
+		switch {
+		case record.Kind == JournalCaptureStart:
+			captureID = record.CaptureID
+		case record.Kind == JournalHandover && record.UUID == dispatchUUID:
+			handoverSeq = record.Seq
+		case record.Kind == JournalResponse && record.CaptureID == captureID && handoverSeq != 0 && record.Seq > handoverSeq:
+			responded = true
+		}
+	}
+	if !responded {
+		t.Fatalf("the journal holds no response of capture %q after the hand-over: %+v", captureID, r.journal())
+	}
+	r.end()
+	r.release("tool-after-end")
+	r.waitFor("the tool's call after the bridge ended", func() bool { return strings.Contains(r.recorded(), "tool model after ") })
+	if recorded := r.recorded(); !strings.Contains(recorded, `tool model after failed: Post "`+base+`/v1/messages"`) {
+		t.Fatalf("the tool's call through %s after the bridge ended did not fail:\n%s", base, recorded)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the provider saw %d calls, want the tool's one call while the bridge ran", n)
 	}
 }
 

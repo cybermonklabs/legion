@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `check-claude-code-pin.sh`: each Claude Code pin, .claude-code-pin and the worker
-# image's lockfile, names a release the bridge's coverage list holds. The case that matters is a
-# pin moved alone to a release the list lacks, in each of the files it is read from; the control
-# is that same move with the release added to the list, which passes.
+# image's lockfile, names a release the bridge's coverage list holds, and the list is one the
+# bridge's reader takes. The case that matters is a pin moved alone to a release the list lacks,
+# in each of the files it is read from; the control is that same move with the release added to
+# the list, which passes.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file CI runs.
@@ -113,12 +114,34 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the missing package" "$(contains "$out" "must lock @anthropic-ai/claude-code-linux-x64 at one exact X.Y.Z release")"
 
-echo "case: a list that cannot be read"
+echo "case: a list that is not an object"
 root=$(fixture bad-list)
-echo '{"2.1.311": 11}' > "$root/$list"
+echo '[]' > "$root/$list"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses what it cannot classify" "$(contains "$out" "must map each X.Y.Z release to its client_factory_calls")"
+
+# The bridge's reader (coverage.go, readCoveredVersions) refuses each of these entries, and so
+# panics at the start of every legion command; the check refuses each, naming it.
+refuses_entry() { # refuses_entry SLUG ENTRY WORDS: the list holds 2.1.310 and ENTRY
+  local slug=$1 entry=$2 words=$3
+  echo "case: a list holding $entry"
+  root=$(fixture "entry-$slug")
+  printf '{"2.1.310": {"client_factory_calls": 11}, %s}\n' "$entry" > "$root/$list"
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "names the entry the reader refuses" "$(contains "$out" "$words")"
+}
+refuses_entry not-object '"2.1.311": 11' "2.1.311 maps to 11, not an object whose one key is client_factory_calls"
+refuses_entry null '"2.1.311": null' "2.1.311 maps to None, not an object whose one key is client_factory_calls"
+refuses_entry no-count '"2.1.311": {}' "2.1.311 maps to {}, not an object whose one key is client_factory_calls"
+refuses_entry unknown-key '"2.1.311": {"client_factory_calls": 11, "calls": 11}' "2.1.311 maps to .*, not an object whose one key is client_factory_calls"
+refuses_entry zero '"2.1.311": {"client_factory_calls": 0}' "2.1.311 has client_factory_calls 0, not a whole number of at least 1"
+refuses_entry negative '"2.1.311": {"client_factory_calls": -1}' "2.1.311 has client_factory_calls -1, not a whole number of at least 1"
+refuses_entry bool '"2.1.311": {"client_factory_calls": true}' "2.1.311 has client_factory_calls True, not a whole number of at least 1"
+refuses_entry fraction '"2.1.311": {"client_factory_calls": 11.0}' "2.1.311 has client_factory_calls 11.0, not a whole number of at least 1"
+refuses_entry past-int64 '"2.1.311": {"client_factory_calls": 9223372036854775808}' "2.1.311 has client_factory_calls 9223372036854775808, not a whole number of at least 1"
+refuses_entry other-digits '"٢.1.311": {"client_factory_calls": 11}' "٢.1.311 is not an X.Y.Z release"
 
 echo "case: a missing pin file"
 root=$(fixture no-pin)

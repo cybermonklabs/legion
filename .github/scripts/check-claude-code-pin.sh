@@ -27,7 +27,12 @@ PIN = Path(".claude-code-pin")
 LOCK = Path("packages/daemon/docker/claude-code/package-lock.json")
 LIST = Path("packages/daemon/internal/claudebridge/coverage-versions.json")
 LOCKED = ("@anthropic-ai/claude-code", "@anthropic-ai/claude-code-linux-x64")
-RELEASE = re.compile(r"\d+\.\d+\.\d+")
+RELEASE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# The bridge's reader of the list (coverage.go, readCoveredVersions) panics at package init on a
+# list it refuses, and every `legion` command imports that package, so this check refuses at
+# least what that reader refuses: a release that is not ASCII X.Y.Z, a key beside
+# client_factory_calls, or a count that is not an int64 (a bool, a fraction) or is below 1.
+COUNT_MAX = 2**63 - 1
 
 
 def one_line(value: object) -> str:
@@ -57,13 +62,23 @@ def load(path: Path) -> object:
         fatal(path, f"{path} is not valid JSON: {error.msg} at line {error.lineno}")
 
 
+def entry_problem(version: str, counted: object) -> str | None:
+    if not RELEASE.fullmatch(version):
+        return f"{one_line(version)} is not an X.Y.Z release"
+    if not isinstance(counted, dict) or set(counted) != {"client_factory_calls"}:
+        return f"{version} maps to {one_line(counted)}, not an object whose one key is client_factory_calls"
+    calls = counted["client_factory_calls"]
+    if type(calls) is not int or not 1 <= calls <= COUNT_MAX:
+        return f"{version} has client_factory_calls {one_line(calls)}, not a whole number of at least 1"
+    return None
+
+
 listed = load(LIST)
-if not isinstance(listed, dict) or not listed or not all(
-    isinstance(version, str) and RELEASE.fullmatch(version)
-    and isinstance(counted, dict) and isinstance(counted.get("client_factory_calls"), int)
-    for version, counted in listed.items()
-):
+if not isinstance(listed, dict) or not listed:
     fatal(LIST, f"{LIST} must map each X.Y.Z release to its client_factory_calls; it holds {one_line(listed)}")
+refused = [problem for version, counted in listed.items() if (problem := entry_problem(version, counted))]
+if refused:
+    fatal(LIST, f"{LIST} holds what the bridge's reader refuses, so every legion command would panic at start: {'; '.join(refused)}")
 
 pins = []
 pin = read(PIN).strip()

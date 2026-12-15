@@ -35,13 +35,14 @@ const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 // assistant an assistant line; tool:<id> an assistant line of response msg_<id> whose one block is
 // a tool_use with id and name <id>; gate:<name> waits for the test's release of name; model a model
 // call to ANTHROPIC_BASE_URL (modelCall), model:hold one whose answer it leaves unread until
-// readmodel; flood:<n> n assistant lines of 1 KiB each; result:<names>:<turns>[:pc] a result whose
-// user_message_uuids lists self, other, both or empty (an empty list), or carries no list at all
-// (none), with num_turns turns, and with :pc the prompt_check error of a turn stopped before its
-// prompt was checked; line:<text> a line of text that is not JSON, which the bridge only logs
-// (notJSONLogged), so a test that reads that log knows the bridge has read every line before it;
-// command:<state> a command_lifecycle state of a slash command's block (commandUUID); and rec:<n>
-// writes line n of native.stdout.3.jsonl of the E6 soak recording (soakRecording) as it was
+// readmodel; toolmodel:<gate> a tool's process that makes model calls with the environment it
+// inherits (startToolModel); flood:<n> n assistant lines of 1 KiB each; result:<names>:<turns>[:pc]
+// a result whose user_message_uuids lists self, other, both or empty (an empty list), or carries no
+// list at all (none), with num_turns turns, and with :pc the prompt_check error of a turn stopped
+// before its prompt was checked; line:<text> a line of text that is not JSON, which the bridge only
+// logs (notJSONLogged), so a test that reads that log knows the bridge has read every line before
+// it; command:<state> a command_lifecycle state of a slash command's block (commandUUID); and
+// rec:<n> writes line n of native.stdout.3.jsonl of the E6 soak recording (soakRecording) as it was
 // recorded.
 func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	self := msg.UUID
@@ -151,6 +152,10 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 			released(arg)
 		case "model":
 			if !modelCall(arg == "hold") {
+				return false
+			}
+		case "toolmodel":
+			if !startToolModel(arg) {
 				return false
 			}
 		case "readmodel":
