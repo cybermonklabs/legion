@@ -191,6 +191,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
+			Name: "start_paused", Default: "`false`: the daemon boots its project running", RequiredBy: "no",
+			Description: "Whether the daemon opens a pause of its project by the operator at its boot, before its first admission pass and before any launch, where no pause is open; the daemon then starts nothing until `legion project resume`, which is how a project moves to a new release paused.",
+			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.StartPaused = v }),
+		},
+		{
 			Name: "instructions", Default: "nothing is appended to an agent's system prompt", RequiredBy: "no",
 			Description: "A Markdown file of the deployment's standing rules — required checks, deploy and smoke commands, scope — appended to every agent's system prompt; it must hold no secret. The daemon reads it at boot and again before each launch, so an edit reaches the next launch with no restart, and an edit that leaves it missing or blank keeps the text last read.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.Instructions = v }),
@@ -246,13 +251,18 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
+			Name: "controller_only_exchange", Default: "`false`: where `runtime.kubernetes.agent_secrets.exchange_audience` is set every enrolled pod carries its identity, and the controller presents the same kind of Dispatch credential as an issue pod", RequiredBy: "no",
+			Description: "Whether only the daemon-launched controller receives the exchange identity of `runtime.kubernetes.agent_secrets.exchange_audience` and trades it for a Dispatch credential of its actual session, including after resume and replacement. Issue pods and the daemon keep their existing credentials, and every pod keeps broker enrollment. Requires `runtime: kubernetes`, `runtime.kubernetes.pod.controller_service_account` naming another account than the issue pods run as, `exchange_audience` and, without `dispatch_token_broker`, `envoy_token_file`. Beside `dispatch_token_broker: true` it changes nothing.",
+			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerOnlyExchange = v }),
+		},
+		{
 			Name: "envoy_url", Default: "`http://127.0.0.1:9020`", RequiredBy: "when runtime is kubernetes: a pod cannot reach the loopback listener it defaults to",
 			Description: "The Envoy listener the daemon and every agent reach each other through.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.EnvoyURL = v }),
 		},
 		{
-			Name: "envoy_token_file", Default: "none: the pods receive no Envoy bearer, and the daemon presents the listener its own broker token under `runtime.kubernetes.agent_secrets.exchange_audience` and no credential elsewhere", RequiredBy: "when runtime is kubernetes and `runtime.kubernetes.agent_secrets.exchange_audience` is unset: every pod receives the Envoy bearer",
-			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each pod its own copy. Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set it may be left out: each pod's sessions then trade their own broker tokens, and the daemon trades its own pod identity at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_URL`) for a token of its session `legion-daemon:<project>`, which it presents as `Authorization: DPoP` beside a proof of each request's URL, so `envoy_url` must be the listener's own `ENVOY_PUBLIC_URL`.",
+			Name: "envoy_token_file", Default: "none: the pods receive no Envoy bearer, and the daemon presents the listener its own broker token under `runtime.kubernetes.agent_secrets.exchange_audience` and no credential elsewhere", RequiredBy: "when runtime is kubernetes and `runtime.kubernetes.agent_secrets.exchange_audience` is unset, or `controller_only_exchange` is true while `dispatch_token_broker` is not: every pod receives the Envoy bearer",
+			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each pod its own copy. Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set it may be left out, except where `controller_only_exchange` gives that identity to the controller alone: each pod's sessions then trade their own broker tokens, and the daemon trades its own pod identity at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_URL`) for a token of its session `legion-daemon:<project>`, which it presents as `Authorization: DPoP` beside a proof of each request's URL, so `envoy_url` must be the listener's own `ENVOY_PUBLIC_URL`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
@@ -333,11 +343,12 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
 			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				kubernetes, tmux, err := readRuntime(value)
+				kubernetes, tmux, warnings, err := readRuntime(value)
 				if err != nil {
 					return err
 				}
 				file.Kubernetes, file.Tmux = kubernetes, tmux
+				file.Warnings = append(file.Warnings, warnings...)
 				return nil
 			},
 		},
@@ -749,8 +760,8 @@ var nestedKeys = []memberGroup{
 			Description: "Whether every issue pod's roles container serves its own PostgreSQL for the tests that need one."},
 		{Name: "test_postgres_disk", Default: "the test database stays on the pod's counted disk, an emptyDir the pod's `ephemeral_storage` limit counts", RequiredBy: "no",
 			Description: "The size, as a Kubernetes quantity of at least 4Gi, of a disk of its own on the issue volume's StorageClass that each issue pod keeps its test database on, which the pod's ephemeral-storage limit does not count; a smaller disk would never show the 2 GiB free under which the launcher resets the test database, so it is refused. It requires `test_postgres: true`, and a pod already running when it is set keeps its emptyDir until the pod is replaced."},
-		{Name: "idle_release", Default: "a pod quiet for ten minutes is released, and an open phase's worker is woken an hour after that", RequiredBy: "no",
-			Description: "How long an issue's pod may be quiet before the daemon releases it, and how long after that release a worker whose phase is open is brought back whatever else wakes it."},
+		{Name: "idle_release", Default: "", RequiredBy: "no",
+			Description: "Retired: no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; the loader accepts a file that still sets it, reads nothing from it and warns."},
 		{Name: "memory_guard", Default: "the guard runs in every gVisor issue pod and in the gVisor controller's pod, at the defaults of `memory_guard.issue_pods` and `memory_guard.controller_pod`", RequiredBy: "no",
 			Description: "The memory guard in the launcher of each gVisor issue pod and of the gVisor controller's pod, which near the container's memory limit ends with SIGKILL, of the processes that are neither Legion's own nor an agent's own, the process that grew the most over its last few reads, else the largest one it has read at most once in its last two readings near the limit, else the one that grew the most since the guard's first kill while the reading stays near the limit, else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between its act share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one new to it that holds memory of its own, each a kill of its own, and tells the role whose process it was, so the pod's agents keep their turns rather than ending with the whole container; in an issue pod it also ends a role's agent where it would otherwise give a rise up and that agent grew by the floor or more since the first scan of the pod's stay near the limit, and acts again after a give-up at each further rise of 1% of the limit; a microVM pod's launcher, an issue pod's or the controller's, runs the guest memory watch instead, whatever this block says."},
 		{Name: "volume_trim", Default: "every issue pod's launcher sweeps its cache roots at 85% of the volume, toward 70%, deleting nothing modified in the last 15 minutes, and reads the volume every 60 seconds", RequiredBy: "no",
@@ -946,7 +957,7 @@ var nestedKeys = []memberGroup{
 		{Name: "token_expiry_seconds", Default: "`3600`", RequiredBy: "no",
 			Description: "How long a worker's broker token lives, between 600 and 3600 seconds, the API server issuing none under 600."},
 		{Name: "exchange_audience", Default: "no pod carries an identity the broker's exchange trades", RequiredBy: "no",
-			Description: "The audience of a second projected token every enrolled pod carries for an hour at a time, which each role is told of as `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, so the pod's sessions trade it at the broker's exchange (`BROKER_EXCHANGE_K8S_AUDIENCE`) for a broker token of their own; never `audience` itself, and never `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM. A pod's own trade waits for three changes of plan E, and this release holds all three: in its daemon and its worker image, t-e-53, which makes a role trade with its own key, and t-e-39, which has the daemon choose each Oh My Pi role's session id rather than take its agent's report; and in its broker, t-e-41, which binds each session name registered at `POST /v1/oauth/exchange/pod-sessions` to the daemon that registered it, since before it any `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another claim's session. Set `exchange_audience` only once your daemon, its worker image and its broker run this release or a later one, and only once the broker's `BROKER_POD_REGISTRARS` pairs the daemon's login account with its pods' account, since a broker with that list unset refuses every registration. The worker image must also carry an Oh My Pi that takes `--session-id`, which each new Oh My Pi role starts with: the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351 take it, the Oh My Pi this release pins among them. While the key is set, the boot refuses a worker image whose Oh My Pi does not take the flag. The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds."},
+			Description: "The audience of a second projected token each enrolled pod carries for an hour at a time (the daemon-launched controller's pod alone under `controller_only_exchange` without `dispatch_token_broker`), which each role of such a pod is told of as `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, so the pod's sessions trade it at the broker's exchange (`BROKER_EXCHANGE_K8S_AUDIENCE`) for a broker token of their own; never `audience` itself, and never `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM. A pod's own trade waits for three changes of plan E, and this release holds all three: in its daemon and its worker image, t-e-53, which makes a role trade with its own key, and t-e-39, which has the daemon choose each Oh My Pi role's session id rather than take its agent's report; and in its broker, t-e-41, which binds each session name registered at `POST /v1/oauth/exchange/pod-sessions` to the daemon that registered it, since before it any `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another claim's session. Set `exchange_audience` only once your daemon, its worker image and its broker run this release or a later one, and only once the broker's `BROKER_POD_REGISTRARS` pairs the daemon's login account with its pods' account, since a broker with that list unset refuses every registration. The worker image must also carry an Oh My Pi that takes `--session-id`, which each new Oh My Pi role of a pod carrying the token starts with: the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351 take it, the Oh My Pi this release pins among them. While the key is set, the boot refuses a worker image whose Oh My Pi does not take the flag. The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds."},
 	}},
 	{Path: pluginsKey, Members: []member{
 		{Name: "pi_legion", Default: "the pair the release workflow linked into this binary, which `legion version`'s second line names", RequiredBy: "when `pi_envoy` is set: a relaunch installs the pair together or not at all",
@@ -965,12 +976,6 @@ var nestedKeys = []memberGroup{
 			Description: "How long nothing in an entry may have been modified before the sweep may delete it, an hour more in the Go build cache, as Go's own trim judges it; at most a week."},
 		{Name: "interval_seconds", Default: "`60`", RequiredBy: "no",
 			Description: "How often the trimmer reads the volume, at most an hour; `0` is refused."},
-	}},
-	{Path: kubernetesKey + ".idle_release", Members: []member{
-		{Name: "idle_minutes", Default: "`10`", RequiredBy: "no",
-			Description: "How long an issue's pod may be quiet before the daemon releases it, suspending every claim of the released pod with the source `released`; `0` is the one zero the block accepts and releases no pod at all."},
-		{Name: "backstop_minutes", Default: "`60`", RequiredBy: "no",
-			Description: "How long after the release a released worker is brought back whatever else wakes it; a backstop below `idle_minutes` is refused, since it would wake a pod the daemon has only just released."},
 	}},
 	{Path: kubernetesKey + ".memory_guard", Members: []member{
 		{Name: "issue_pods", Default: "the guard on, at the defaults of each of its members", RequiredBy: "no",
@@ -1014,13 +1019,13 @@ var nestedKeys = []memberGroup{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "The GKE ComputeClass whose nodes run the microVM pods, which a microVM pod selects by `cloud.google.com/compute-class` in place of any class `scheduling.node_selector` names, and whose taint it tolerates."},
 		{Name: "runtime_class", Default: "`" + defaultMicroVMRuntimeClass + "`", RequiredBy: "no",
-			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, named as a Kubernetes DNS-1123 subdomain (lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters), such as one whose fixed overhead leaves room for `default_memory`; a change replaces each running microVM pod, an issue's once it drains, at its idle release, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
+			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, named as a Kubernetes DNS-1123 subdomain (lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters), such as one whose fixed overhead leaves room for `default_memory`; a change reaches an issue's microVM pod when that pod is next made, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
 		{Name: "default_memory", Default: "`" + strconv.Itoa(defaultMicroVMMemory) + "`", RequiredBy: "no",
 			Description: "The memory, in MiB and above 0, each microVM pod's guest boots with before its container's limit is added, which the pod asks of Kata by the annotation `io.katacontainers.config.hypervisor.default_memory`; past the RuntimeClass's fixed overhead it lets the guest outgrow the room the node keeps for it, a change replaces each running microVM pod as `runtime_class` does, and a gVisor pod carries no such annotation."},
 		{Name: "storage_class", Default: "`runtime.kubernetes.storage_class`", RequiredBy: "no",
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
-			Description: "Whether each microVM issue pod's workspace volume is a claim that its issue's Sandbox owns, which stays through the pod's ends and the issue's idle releases and is deleted with the Sandbox; a gVisor issue pod's volume ends with its pod whatever this says."},
+			Description: "Whether each microVM issue pod's workspace volume is a claim that its issue's Sandbox owns, which stays through the pod's ends and the release of a pod no claim of the issue uses, and is deleted with the Sandbox; a gVisor issue pod's volume ends with its pod whatever this says."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
 	}},

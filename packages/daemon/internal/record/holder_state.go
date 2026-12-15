@@ -58,9 +58,8 @@ type HolderFacts struct {
 	InTurn []time.Time
 	// OnItsWay is when each piece of the holder's work that is on its way began or was queued:
 	// the oldest start row the outbox holds that names each of its claims
-	// (HolderClaim.StartQueuedAt) and the wake of a released pod coming back for one of them
-	// (HolderClaim.WakeAt), each but a claim nothing will wake; for each claim of it whose start
-	// has not reached its agent's ready (supervise.UnreadyStates), the moment that start began
+	// (HolderClaim.StartQueuedAt), each but a claim nothing will wake; for each claim of it whose
+	// start has not reached its agent's ready (supervise.UnreadyStates), the moment that start began
 	// (HolderClaim.StartingSince), the moment the launch that start is was raised
 	// (HolderClaim.StartOwedSince) and when the task it holds was queued, where it holds one
 	// (HolderClaim.QueuedAt); for each claim of it whose process a report found gone, the moment
@@ -200,12 +199,6 @@ type HolderClaim struct {
 	// refused, and a row a project's pause holds, which the pause's resume lets run (it is held,
 	// not dropped). It is the zero time where the outbox holds no start of the claim.
 	StartQueuedAt time.Time
-	// WakeAt is when the wake of a released pod that is coming back for the claim was taken: the
-	// moment of the claim's open resume (pod_resumes.at of the resume no first turn has stamped and
-	// no release has closed), which the woken claim's first turn ends. A resume the daemon marked
-	// stuck is no wake on its way: the pod never brought that claim back. It is the zero time where
-	// no wake of the claim is open.
-	WakeAt time.Time
 	// Pending says the claim holds a task no turn has confirmed (supervise.Claim.Pending with no
 	// ConfirmedAt): false for a claim holding none, and for one holding a task a turn confirmed,
 	// whose row stays until that turn ends (QueuedAt).
@@ -230,8 +223,8 @@ type HolderClaim struct {
 // HolderClaimsOf is claims as a slot holder's state reads them, for a caller that holds only
 // whole claims: a test that hands a projection its holders' claims (projection.Inputs.HolderClaims).
 // A claim on no issue, the project's controller's, is read too and matches no holder. It reads no
-// outbox row, no resume and no stored move, so each claim's StartQueuedAt, WakeAt and
-// StartingSince are the zero time and no start of a claim the record holds no row of is read: a
+// outbox row and no stored move, so each claim's StartQueuedAt and StartingSince are the zero time
+// and no start of a claim the record holds no row of is read: a
 // claim not yet ready is dated by the task it holds alone. A task a turn confirmed is read as
 // none, as the store's read reads it (HolderClaim.Pending).
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
@@ -281,13 +274,10 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 // turn times. A process already idle ended no turn when it died. A claim whose process lives
 // keeps its own turn or idleness, whatever launch is parked to replace it.
 //
-// A start of a claim on its way is each start row the outbox holds of it (StartQueuedAt), and the
-// wake of a released pod coming back for it (WakeAt) while it is released, or is live and
-// has not yet taken the woken turn: a wake a failed, retired or otherwise suspended claim took is
-// one that ended in that stop. Neither is read of a claim stranded names: nothing will wake that
-// claim, which is what workflow.Stranded weighs its queued starts and its wake to say — a start
-// that waits on a suspension the operator or the controller holds, one that will not reach the
-// claim, and a wake that ran out of workflow.StrandedReleaseWake with no turn.
+// A start of a claim on its way is each start row the outbox holds of it (StartQueuedAt). It is not
+// read of a claim stranded names: nothing will wake that claim, which is what workflow.Stranded
+// weighs its queued starts to say — a start that waits on a suspension the operator or the
+// controller holds, or one that will not reach the claim.
 func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[claim.Token]bool) {
 	var stops []time.Time
 	for _, c := range claims {
@@ -330,10 +320,6 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 		}
 		if !c.StartQueuedAt.IsZero() {
 			facts.OnItsWay = append(facts.OnItsWay, c.StartQueuedAt)
-		}
-		released := c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByReleased
-		if !c.WakeAt.IsZero() && (released || !supervise.IsGone(c.State)) {
-			facts.OnItsWay = append(facts.OnItsWay, c.WakeAt)
 		}
 	}
 	if facts.Stranded {

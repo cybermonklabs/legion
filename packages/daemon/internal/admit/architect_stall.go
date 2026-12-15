@@ -69,17 +69,12 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 // start and task the daemon would send one, and the passes that tell the controller do not run
 // then. After a pause, each arm whose bound is a stretch of time counts it from no earlier than
 // the end of the latest pause (floor). The first arm counts no time while the architect's launch
-// waits in the wake pacing (tookNothingSince). The third counts from no earlier than the let-out
-// of the launch the latest pause held for the architect, whose let-outs it reads once
-// (readPauseLetOuts), and, once the architect has confirmed a task of its entry, from no earlier
-// than that confirmation (architectSlowBeforeGate).
+// waits in the wake pacing (tookNothingSince). The third counts from no earlier than the
+// architect's last ready after that pause's end, and, once the architect has confirmed a task of
+// its entry, from no earlier than that confirmation (architectSlowBeforeGate).
 func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotReading, facts record.LineFacts,
 	floor stallFloor, sent map[string]bool,
 ) ([]architectStall, error) {
-	letOuts, err := a.readPauseLetOuts(ctx, tx, floor, a.now())
-	if err != nil {
-		return nil, err
-	}
 	var stalls []architectStall
 	for _, held := range read.holders {
 		if held.role != claim.RoleArchitect {
@@ -98,8 +93,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 		}{
 			{record.ArchitectTookNothing, took},
 			{record.ArchitectClaimUnreachable, architectClaimUnreachable(root, row, run, sent[root.Key], floor, now)},
-			{record.ArchitectSlowBeforeGate, architectSlowBeforeGate(root, facts.Gates[root.Tree], held.admittedAt, row, run, floor,
-				letOuts[root.Key], now)},
+			{record.ArchitectSlowBeforeGate, architectSlowBeforeGate(root, facts.Gates[root.Tree], held.admittedAt, row, run, floor, now)},
 		} {
 			if arm.why != "" {
 				stalls = append(stalls, architectStall{root: root, arm: arm.arm, why: arm.why, at: now})
@@ -115,18 +109,16 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 // pauseHolds, supervise's sendPending), so while it stood an architect could register no step of
 // its gate, take no task and be relaunched by no start. That time is no time the architect failed
 // to use. So each arm whose bound is a stretch of time counts it from the later of the moment it
-// names and this one, as no stuck clock starts before the resume either (decision 14 and
-// departure 2 of dispatch://INFRA-3759, store.SetProjectResumeClocksTx). Without it, the resume's
-// own pass (internal/daemon's applyResumePass) would tell the controller of each stall the pause
-// made, and spend the arm's one mark for the run on it (record.Store.TellArchitectsStalled).
+// names and this one. Without it, the resume's own pass (internal/daemon's applyResumePass) would
+// tell the controller of each stall the pause made, and spend the arm's one mark for the run on it
+// (record.Store.TellArchitectsStalled).
 //
-// The floor alone leaves the resume's wave of launches counted: the stuck clocks start at the
-// let-out of each launch the wake pacing lets out (store.Store.SetResumeClock), and an architect
-// far back in the wave waits longer than the first arm's bound before its own launch. So the first
-// arm counts nothing while the architect's agent is not up (tookNothingSince), and the third
-// counts from no earlier than the let-out of the launch the pause owed the architect and, once
-// the architect has confirmed its entry's task, than that first confirmation
-// (architectSlowBeforeGate, readPauseLetOuts).
+// The floor alone leaves the resume's wave of launches counted: the resume lets each launch out
+// through the wake pacing, and an architect far back in the wave waits longer than the first arm's
+// bound before its own launch. So the first arm counts nothing while the architect's agent is not
+// up (tookNothingSince), and the third counts from no earlier than the architect's last ready
+// after the pause's end and, once the architect has confirmed its entry's task, than that first
+// confirmation (architectSlowBeforeGate).
 type stallFloor struct {
 	pause int64
 	at    time.Time
@@ -156,30 +148,6 @@ func (a *Admission) readStallFloor(ctx context.Context, tx pgx.Tx) (stallFloor, 
 		return stallFloor{}, true, nil
 	}
 	return stallFloor{pause: p.ID, at: p.EndedAt}, false, nil
-}
-
-// readPauseLetOuts is, by root key, when the wake pacing let out the launch of the root's
-// architect that the floor's pause held (store.PauseLetOutsTx, the stuck clock of the architect's
-// resume of that pause), read once per reading through tx, and nothing for a project no pause has
-// ended. A root whose architect the pause held no launch of is absent. The pause owes an
-// architect it stops a launch where the architect holds a task it did not finish or a launch the
-// pacing had parked, and it holds each wake of an architect that arrives while it stands; the
-// resume lets each such launch out through the pacing, so the architect could take no turn
-// before that let-out. A launch that still waits in the pacing's queue has no let-out yet, and
-// reads as let out at now, the reading's own moment, so no time counts while it waits.
-func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stallFloor, now time.Time) (map[string]time.Time, error) {
-	if floor.pause == 0 {
-		return nil, nil
-	}
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return nil, err
-	}
-	letOuts, err := store.PauseLetOutsTx(ctx, tx, project, floor.pause, claim.RoleArchitect, now)
-	if err != nil {
-		return nil, fmt.Errorf("read the architect let-outs of %s for the architect-stalled arms: %w", a.project, err)
-	}
-	return letOuts, nil
 }
 
 // count is the moment a wait of the project counts its bound from, given the moment the wait
@@ -337,7 +305,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 
 // architectTookNothing is the first arm: the architect's claim holds the task of the entry its
 // phases row names (row), of the root's run, no turn of the claim has confirmed it, and it has
-// stood so more than workflow.StrandedReleaseWake since the moment the arm counts it from
+// stood so more than workflow.StrandedWake since the moment the arm counts it from
 // (tookNothingSince): while the claim's agent is up to take a prompt, the later of when a task of
 // that entry was first queued to the claim and that agent's last ready; for a task no let-go took
 // back, held by a claim that is suspended, failed or retired, when that task was first queued;
@@ -392,7 +360,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		return "", nil
 	}
 	from, floored := floor.count(since)
-	if now.Sub(from) <= workflow.StrandedReleaseWake {
+	if now.Sub(from) <= workflow.StrandedWake {
 		return "", nil
 	}
 	served, err := a.architectServed(ctx, tx, root, row, run)
@@ -485,7 +453,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // architectClaimUnreachable is the second arm: the root is in the workflow, no start of its run is
 // the daemon's next move for its architect (workflow.ArchitectRelaunchOf), and either its
 // architect's claim is failed or retired, or the root holds no architect claim at all while the
-// work of its entry has stood more than workflow.StrandedReleaseWake. It answers what the record
+// work of its entry has stood more than workflow.StrandedWake. It answers what the record
 // says, and "" for a root it does not read. Both stretches of time it reads, a queued start's age
 // and the time the work of the entry has stood, are counted from no earlier than the end of the
 // project's latest pause (floor): the pause held every start, so none of them could run while it
@@ -555,16 +523,16 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 				root.Key, held.State, held.State, root.Phase, waits)
 		}
 		return fmt.Sprintf("the architect claim of %s is %s, no start of its run queued in the last %s waits to relaunch it, and the root stands at %s in the workflow.%s",
-			root.Key, held.State, workflow.StrandedReleaseWake, root.Phase, waits)
+			root.Key, held.State, workflow.StrandedWake, root.Phase, waits)
 	}
 	if row.Entry == 0 || row.RaisedAt.IsZero() {
 		return ""
 	}
 	from, floored := floor.count(row.RaisedAt)
-	if now.Sub(from) <= workflow.StrandedReleaseWake {
+	if now.Sub(from) <= workflow.StrandedWake {
 		return ""
 	}
-	queue := "no start of one queued in the last " + workflow.StrandedReleaseWake.String() + " waits to create it"
+	queue := "no start of one queued in the last " + workflow.StrandedWake.String() + " waits to create it"
 	if sent {
 		queue = "the daemon wrote the start of its architect again in the same transaction as this wake"
 	}
@@ -576,8 +544,8 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // its design gate registered, more than workflow.ArchitectGateWake after the latest of these
 // moments: its admission or the moment its architect's entry was last raised, whichever is later
 // (since); the end of the project's latest pause (floor), since the pause stopped the architect,
-// which could register no step while it stood; the let-out of the launch the latest pause held
-// for its architect (letOut, the zero time for none); and, where a turn of its architect has
+// which could register no step while it stood; its architect's last ready where it is after that
+// pause's end (record.RoleClaim.LastReady); and, where a turn of its architect has
 // confirmed a task of that entry, the moment it first did. It answers what the record says, with
 // the moment it counted from, and "" for a root it does not read.
 //
@@ -592,16 +560,17 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // where a rate is set a resume lets every launch a pause held out through the pacing at that rate.
 // So a root the resume's own pass admits, or one whose architect the pause stopped, would
 // otherwise count the architect's wait in that queue against its 90 minutes. Two moments say
-// when that wait ended. An architect that confirmed its entry before a pause, and that the pause
-// stopped owing a launch, was let out at the stuck clock of its resume of that pause
-// (readPauseLetOuts), which the reservation of that launch sets. And the claim's handshake of the
-// entry (record.RoleClaim.Handshake) keeps when a turn first confirmed a task of it, which is
-// after the let-out of the launch that turn
-// ran in; that moment does not move at a later relaunch, since the handshake keeps the first
-// confirmation of an entry that a turn of the worker made (supervise's EntryHandshake).
+// when that wait ended. The claim's last ready, which the ready of every launch writes, is when
+// its agent was up again after the pause, after the pacing let its launch out; it counts only
+// where it is after the pause's end, as a production check's look bound reads it after a pause
+// (internal/daemon's lookBoundAfterPause), so a ready the claim made long before does not restart
+// the count. And the claim's handshake of the entry (record.RoleClaim.Handshake) keeps when a turn
+// first confirmed a task of it, which is after the let-out of the launch that turn ran in; that
+// moment does not move at a later relaunch, since the handshake keeps the first confirmation of an
+// entry that a turn of the worker made (supervise's EntryHandshake).
 //
 // While the handshake of the row's entry and the root's run holds no confirmation, the arm counts
-// from since, the floor and the let-out alone, so the pacing's queue can feed it only then. A
+// from since, the floor and that ready alone, so the pacing's queue can feed it only then. A
 // root whose architect has not confirmed a task of its entry 90 minutes after that moment is one
 // where something other than the queue is wrong — a start that never runs, a task of no entry
 // held ahead of the entry's, an architect that took nothing — and the arm tells of it.
@@ -610,7 +579,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // phase of the run that carried it, where its tree's work is already running under a phase
 // worker, and a gate it has not registered holds nothing up yet.
 func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
-	floor stallFloor, letOut, now time.Time,
+	floor stallFloor, now time.Time,
 ) string {
 	if root.Phase != phase.Admitted || len(gate.Rows) > 0 {
 		return ""
@@ -623,9 +592,9 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 		return ""
 	}
 	from, counted := floor.count(since)
-	if letOut.After(from) {
-		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the wake pacing let out its architect's launch, which pause %d held.",
-			letOut.UTC().Format(time.RFC3339), floor.pause)
+	if held := run.Claim; held != nil && floor.pause != 0 && held.LastReady.After(floor.at) && held.LastReady.After(from) {
+		from, counted = held.LastReady, fmt.Sprintf(" That time is counted from %s, when its architect's agent was up again after pause %d.",
+			held.LastReady.UTC().Format(time.RFC3339), floor.pause)
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&
 		held.Handshake.Generation == root.TreeRun() && held.Handshake.ConfirmedAt.After(from) {

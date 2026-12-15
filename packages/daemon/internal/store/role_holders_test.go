@@ -147,10 +147,7 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 	}, queued)
 	step("a second write of the retired claim", put(holderClaim(supervise.StateRetired, "ses-3")), none)
 	step("a registration over the retirement", put(holderClaim(supervise.StateRegistered, "ses-4")), queued)
-	released := holderClaim(supervise.StateSuspended, "ses-4")
-	released.SuspendedBy = supervise.SuspendedByReleased
-	step("the idle release's suspension", put(released), none)
-	step("a suspension that is not the idle release's", put(holderClaim(supervise.StateSuspended, "ses-4")), queued)
+	step("a suspension", put(holderClaim(supervise.StateSuspended, "ses-4")), queued)
 
 	// Two changes before the lane sends either leave one row.
 	if err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-5")); err != nil {

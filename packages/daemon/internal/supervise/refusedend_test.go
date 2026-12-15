@@ -410,7 +410,7 @@ func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
 	}
 
 	repairs := stops.made()[before:]
-	if len(repairs) != 1 || !repairs[0].landed || repairs[0].claim.SuspendedBy != SuspendedByReleased || repairs[0].stop.Pause != 7 {
+	if len(repairs) != 1 || !repairs[0].landed || repairs[0].claim.SuspendedBy != SuspendedByDaemon || repairs[0].stop.Pause != 7 {
 		t.Fatalf("the asked suspension made the stop-transaction writes %+v, want the one repair of the pause's owed stop landing there", repairs)
 	}
 	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByOperator {

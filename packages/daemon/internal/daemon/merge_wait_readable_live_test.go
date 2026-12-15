@@ -38,7 +38,7 @@
 // reviewAppLogin this package already spells (pull_request_reads_test.go). No agent runs: the fake
 // runtime launches whatever claim a move starts, and the proof acts as no role. The seeded
 // reviewer runs retain their entry tasks and step rows, so the review handler and the state
-// projection read the same round. Each released reviewer claim keeps its own session, which its
+// projection read the same round. Each suspended reviewer claim keeps its own session, which its
 // reviews name together with the stored run's entry.
 package daemon
 
@@ -246,9 +246,9 @@ func (r *mergeWaitReadableLive) seed() {
 		if key == r.closed {
 			continue
 		}
-		r.admitReleased(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
+		r.admitSuspended(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
 	}
-	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; the reviewer's claim of %s and of %s released with distinct sessions kept; base %s, GitHub's clock %s",
+	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; the reviewer's claim of %s and of %s suspended by the daemon with distinct sessions kept; base %s, GitHub's clock %s",
 		r.stuck, r.stuckNumber, mergeWaitShort(mergeWaitFirstHead), r.moving, r.movingNumber, mergeWaitShort(mergeWaitMovingHead),
 		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead), r.stuck, r.moving,
 		mergeWaitBase, r.openedAt.Format(time.RFC3339))

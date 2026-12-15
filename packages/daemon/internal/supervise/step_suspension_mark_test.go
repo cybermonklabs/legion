@@ -108,7 +108,7 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 		c.SessionAgent = stepAgentA
 		h := newHarnessOf(t, c)
 		h.reach(StateWorking)
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "its idle pod was released"}); !errors.Is(err, ErrSuspendHeld) {
+		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the issue left the workflow"}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the released suspension mid-turn = %v, want it held", err)
 		}
 		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
@@ -333,7 +333,6 @@ func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 		name  string
 		pause int64
 	}{
-		{name: "an idle release's stop", pause: 0},
 		{name: "a project pause's stop", pause: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -354,65 +353,11 @@ func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 				// its launch was not held while it came up.
 				pause.set(tc.pause)
 			}
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "a weaker stop", Pause: tc.pause})
+			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "a weaker stop", Pause: tc.pause})
 			if got := h.claim(); !got.StepSuspended || got.SuspendedBy != SuspendedByDaemon {
 				t.Fatalf("after %s the claim is %+v, want it still daemon-suspended with the step mark", tc.name, got)
 			}
 		})
-	}
-}
-
-// A held step suspension's source and mark are kept against a weaker stop that lands rather than
-// being held, on the paths a Released stop reaches a claim the step preparation suspended mid-turn
-// (suspendRequest): here the runtime refuses the held stop and it is retried while the claim is idle,
-// and a released stop lands over it. The claim stays suspended for its step's own agent
-// (Claim.StepSuspended) rather than reading the released source with no mark. The fault: the released
-// stop cleared the step mark and took the source, and a resume that names no agent then ran the
-// other agent's session.
-func TestAHeldStepSuspensionIsKeptAgainstAWeakerStopThatLands(t *testing.T) {
-	t.Parallel()
-	c := queuedClaim()
-	c.SessionAgent = stepAgentA
-	h := newHarnessOf(t, c)
-	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
-	}
-	h.rt.FailSuspend(errBoom)
-	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
-		t.Fatalf("the turn's end with a failing stop = %v, want the runtime's error", err)
-	}
-	h.wantState(StateIdle)
-	h.rt.FailSuspend(nil)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "its idle pod was released"})
-	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || !got.StepSuspended {
-		t.Fatalf("after the released stop the claim is %+v, want it still daemon-suspended with the step mark", got)
-	}
-}
-
-// The stop over a process the daemon found gone keeps a held step suspension's source and mark
-// (holdSuspension's dead-process branch, suspendOverADeadProcess). The held step suspension is held
-// through Handle — a daemon step suspension held for the turn's end — and only the gone verdict is
-// set in memory: the harness cannot compose that through events, since a process-gone report on a
-// held suspension lands it through endHeld rather than leaving the claim working over the dead
-// process. A weaker released stop then reaches holdSuspension, which decides it over the dead
-// process; the claim stays daemon-suspended for its step's own agent with the mark. The fault: the
-// released stop cleared the mark and took the source.
-func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
-	t.Parallel()
-	c := queuedClaim()
-	c.SessionAgent = stepAgentA
-	h := newHarnessOf(t, c)
-	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
-	}
-	h.m.mu.Lock()
-	h.m.processGone = true
-	h.m.mu.Unlock()
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "its idle pod was released"})
-	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || !got.StepSuspended {
-		t.Fatalf("after the released stop over the dead process the claim is %+v, want it still daemon-suspended with the step mark", got)
 	}
 }
 
@@ -464,7 +409,7 @@ func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *tes
 // suspension could set the mark, which the fence reads before their hold is answered.
 func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
 	t.Parallel()
-	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByReleased} {
+	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)

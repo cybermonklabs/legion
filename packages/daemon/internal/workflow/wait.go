@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -146,18 +145,6 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	if e.cfg.Pods != nil {
-		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if found {
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, fact.ID)
-			if err != nil || woken {
-				return intake.Result{}, err
-			}
-		}
-	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return intake.Result{}, err
@@ -223,7 +210,7 @@ func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) 
 
 // WaitHoldsSend is asked only after the machine's other send guards permit delivery. The task the
 // declaration took is no new work when it is sent again, whatever entry it carries: a task of no
-// entry, such as a wait time's, has no entry the declaration could compare.
+// entry has no entry the declaration could compare.
 func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (string, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {

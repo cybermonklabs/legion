@@ -81,7 +81,7 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 		}
 		handoffs++
 		if writer != recordtest.LineRole(p) || handoffWord(writer) != word {
-			t.Errorf("phase %s: phase.Handoff names %q written by %q; record.TodaysRole names %q, and handoffWord(%q) is %q", p, word, writer, recordtest.LineRole(p), writer, handoffWord(writer))
+			t.Errorf("phase %s: phase.Handoff names %q written by %q; recordtest.LineRole names %q, and handoffWord(%q) is %q", p, word, writer, recordtest.LineRole(p), writer, handoffWord(writer))
 		}
 	}
 	if handoffs != 4 {

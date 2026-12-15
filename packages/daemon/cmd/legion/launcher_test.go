@@ -457,7 +457,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 
 // The command line the launcher runs its workspace read with is read by `legion launcher
 // workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
-// builds): the cover, in a microVM pod --microvm, the all-head scope, each merged head the read
+// builds): the cover, in a microVM pod --microvm, each merged head the read
 // leaves out, the issue, the workspace and the budget all reach the refusal of a process run by
 // hand, exit 1: a gVisor pod's read is not the init of a PID namespace of its own, and a microVM
 // pod's refuses naming the launcher, which it does only once it has read --microvm. A flag the
@@ -485,7 +485,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, true, mergedHeads)
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, mergedHeads)
 			if err != nil {
 				t.Fatal(err)
 			}

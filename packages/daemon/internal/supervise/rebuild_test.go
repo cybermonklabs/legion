@@ -349,6 +349,7 @@ var rebuildFields = map[string]string{
 	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":              "kept: true only inside a runtime call of the decision",
 	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"lastSend":              "kept: a later send fences an older attempt after its outcome",
 	"goroutines":            "kept: sends and revocations still running report to it",
 	"registrationEvents":    "kept: Taken callbacks of the registration still running report to it",
 	"startMu":               "kept: a start's cancel belongs to the decision that holds mu",
@@ -364,7 +365,6 @@ var rebuildFields = map[string]string{
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
-	"queueTold":             "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":       "kept: goes with previous",
@@ -406,6 +406,7 @@ var rebuildFields = map[string]string{
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
+	"confirmingByQuestion":  built,
 	"carryPending":          built,
 	"askFirst":              built,
 	"unansweredAsks":        built,
@@ -840,40 +841,18 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 }
 
 // The rebuild gives back what the refused decision held of the gates the daemon's machines share:
-// a start parked at the issue pod's gate leaves the gate, and the wake wait the daemon was told of
-// and the paced wake's place in the pacing both go back, so the refusal leaks none of them.
+// a start parked at the issue pod's gate leaves the gate, and the paced wake's place in the pacing
+// goes back, so the refusal leaks none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
-	t.Run("a told wake wait and a paced wake", func(t *testing.T) {
+	t.Run("a paced wake", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
-		var mu sync.Mutex
-		queued, letOut := 0, 0
 		h.deps.Store = s
-		h.deps.WakeQueued = func(token claim.Token, _ string, _ claim.Role) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == h.token {
-				queued++
-			}
-		}
-		h.deps.WakeLetOut = func(token claim.Token, _ string, _ claim.Role, _ time.Time) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == h.token {
-				letOut++
-			}
-		}
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		waiting := h.wantWaitingWake(WakePluginRefresh)
-		mu.Lock()
-		told, endedBefore := queued, letOut
-		mu.Unlock()
-		if told != 1 {
-			t.Fatalf("the daemon was told the wake waits %d times, want once", told)
-		}
 
 		s.refuseCalls("PutClaim")
 		err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 429})
@@ -881,12 +860,6 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 			t.Fatalf("the turn's outcome returned %v, want the store's refusal", err)
 		}
 
-		mu.Lock()
-		ended := letOut - endedBefore
-		mu.Unlock()
-		if ended != 1 {
-			t.Fatalf("the daemon was told the wake's wait ended %d times, want once", ended)
-		}
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}

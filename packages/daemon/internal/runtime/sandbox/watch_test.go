@@ -429,7 +429,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for loc, keeps := range map[runtime.Locator]string{
-		issue:      "the pod keeps it until its idle release, unless the floor rises above the pod's contract",
+		issue:      "the pod keeps it until it is next made, unless the floor rises above the pod's contract",
 		controller: "its next launch that installs no plugin replaces the pod",
 	} {
 		want := "sandbox runtime: " + loc.Sandbox.Name + " runs image " + testImage + ", the configured image is " + nextImage +

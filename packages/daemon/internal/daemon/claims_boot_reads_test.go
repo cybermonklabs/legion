@@ -107,7 +107,7 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	st := tracedStore(t, cfg.PostgresDSN, trace)
 	var logs syncBuffer
 	reportStranded(ctx, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, project,
-		cfg.Gates.Steps(), time.Now, slog.New(slog.NewJSONHandler(&logs, nil)))
+		cfg.Gates.Steps(), slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	lines := loggedLines(t, logs.String(), strandedLine)
 	if len(lines) != 1 {

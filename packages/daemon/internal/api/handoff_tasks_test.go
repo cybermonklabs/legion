@@ -432,9 +432,9 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 // A completion of a task of a plan of several whose agent runs no step is keyed and judged where
 // that task stands (record.StandingOfTask), never where the issue stands: task a of LEGION-219
 // stands at its implementer's step, so the issue stands in implementing, and task b was stopped at
-// its tester's step at pass 2, which holds b from testing for the stop. The tester's report of the
-// run the stop ended, which the tester's claim ran on b's step, is keyed by b's standing, held,
-// and b's pass, and names task b; sent again, it is refused in words that name held and task b.
+// its tester's step at pass 2. The tester's report of the run the stop ended is keyed by b's
+// testing step and pass, and names task b; sent again, it is refused in words that name testing
+// and task b.
 //
 // The fault it catches is a completion of a task whose agent runs no step read at the issue's
 // phase, so its key and its phase checks are those of another task's step (its control:
@@ -494,8 +494,8 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	written := tester.writeHandoff("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
-		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, which its stop holds", key, got, want)
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+		t.Fatalf("the completion keys of %s = %q, want [%q]: task b stopped at its testing step", key, got, want)
 	}
 	applied := facts.recorded()
 	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "b" {
@@ -503,7 +503,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	}
 	request.GrantID = tester.grant(t)
 	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase held of task b (pass 2 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
+		"the tester completion of phase testing of task b (pass 2 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
 }
 
 // A completion of a task that is done, while its issue still runs another task, is refused

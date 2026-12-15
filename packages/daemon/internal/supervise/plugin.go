@@ -488,7 +488,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		return nil
 	}
 	if !installs {
-		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and a new image reaches the issue when its pod is next made",
 			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
 	}

@@ -25,7 +25,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -182,7 +181,7 @@ func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) er
 }
 
 // pauseStopDue is the gate's own stop (TimerPause): the machine posting itself the suspension of
-// the claim whose launch the pause's gate held (decision 7) — By released, the pause's id, and a
+// the claim whose launch the pause's gate held (decision 7) — By the daemon, the pause's id, and a
 // deadline of now. It meets the claim as the pause's own stop meets a parked wake: a claim that
 // records no process is stopped at once (holdSuspendUntilReady), and so is one whose process is
 // registered, ready or idle (suspend) or still booting, since the launch the gate holds was to
@@ -213,7 +212,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.letOutHeldLaunch(ctx)
 	}
 	waiting.pause = pause
-	request := RequestSuspend{Claim: m.claim.Token, By: SuspendedByReleased, Pause: pause, Deadline: m.deps.Clock.Now(),
+	request := RequestSuspend{Claim: m.claim.Token, By: SuspendedByDaemon, Pause: pause, Deadline: m.deps.Clock.Now(),
 		Reason: fmt.Sprintf("the project is paused (pause %d) and its gate held this claim's launch", pause)}
 	var err error
 	switch {
@@ -241,9 +240,8 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 // was held for has ended (decision 7): it joins the queue its claim's class names (WakeQueue), or
 // takes back the position a suspension or stop kept for the claim's launch (placeFor), and its
 // TimerWake is bound to that place, exactly as the wake gate parks a launch (reserveWake, bindWake,
-// waitOnMachine). A launch the pacer lets out at once runs now, and the daemon is told that let-out
-// (wakeLetOut, decision 14); one that waits is told to the daemon as waiting when this decision
-// ends (tellWakeQueue) and of its let-out at its turn (wakeNow). A daemon whose pacing is off runs
+// waitOnMachine). A launch the pacer lets out at once runs now; one that waits runs at its turn
+// (wakeNow). A daemon whose pacing is off runs
 // it now, unpaced. A launch that had its turn from the pacing before the pause's gate held it
 // (wake.paid) runs now with no place of its own: a wake the pacing let out, whose turn met the
 // pause, writes its one wake line now, reporting the whole of its hold from its join (runWake), and
@@ -268,7 +266,7 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	if let, out := m.bindWake(waiting.place); out {
 		waiting.joined = let.JoinedAt
 		m.wake = nil
-		m.wakeLetOut(let.At)
+		m.endKeptPlace()
 		// A place whose turn came before the bind waited a turn: it writes the join line it would
 		// have written parked, from the pacer's own record of the join, so the run line names the
 		// due time that join was given (wakeQueued, runWake). One the burst let out at its join
@@ -432,55 +430,10 @@ func (m *Machine) stopAtResult(ctx context.Context) error {
 	return m.suspendHeld(ctx)
 }
 
-// wakeLetOut handles the pacer's let-out of this claim's paced launch: at the wake's turn
-// (wakeNow), or at once at the wake gate (reserveWake) or the pause's let-out (letOutHeldLaunch).
-// The pacer has spent any kept position the place returned; this ends the machine's copy
-// (Machine.keptPlace), however the turn then ends — the launch, a held suspension's end, a lifecycle
-// refusal — and tells the daemon of it (tellWaitEnded).
-func (m *Machine) wakeLetOut(at time.Time) {
+// endKeptPlace ends the machine's copy of a kept place (Machine.keptPlace) once the pacer lets this
+// claim's paced launch out: at the wake's turn (wakeNow), or at once at the wake gate (reserveWake)
+// or the pause's let-out (letOutHeldLaunch). The pacer has spent any kept position the place
+// returned, however the turn then ends — the launch, a held suspension's end, a lifecycle refusal.
+func (m *Machine) endKeptPlace() {
 	m.keptPlace = wakepace.KeptPlace{}
-	m.tellWaitEnded(at)
-}
-
-// tellWaitEnded tells the daemon the moment a launch of this claim stops waiting for the wake
-// pacing (Deps.WakeLetOut, decision 14). A let-out is told at the let-out itself and never at the
-// join: the pacer's (wakeLetOut), and an operator's request that runs a waiting launch now
-// (runParkedLaunchNow, runDroppedLaunchForRetry), whose let-out is now and whose run spends the kept
-// position itself (runWake). A wait that ends with no let-out is told at the end of its decision
-// (tellWakeQueue), and spends nothing: where a suspension or a stop ended it, the position that
-// suspension or stop kept is the claim's next launch's (keepWakePlace). Either way the daemon has
-// been told the end of the wait it was last told of (Machine.queueTold).
-func (m *Machine) tellWaitEnded(at time.Time) {
-	m.queueTold = false
-	if m.deps.WakeLetOut != nil {
-		m.deps.WakeLetOut(m.claim.Token, m.claim.Issue, m.claim.Role, at)
-	}
-}
-
-// tellWakeQueue tells the daemon that this claim's paced launch began to wait in the pacing's
-// queue in the decision now ending (Deps.WakeQueued), or that a wait the daemon was told of ended
-// in it with no let-out (tellWaitEnded, at the decision's now). It is the end of every decision
-// (Machine.unlock), so no path that parks a wake or takes one off the machine has to name it.
-//
-// A wait begins at the wake gate's park and at the pause's let-out's (reserveWake,
-// letOutHeldLaunch). It ends with no let-out where a request the pacing lets through launched the
-// claim in the waiting wake's place or stopped it (dropWakeFor, reparkWake), where the project
-// pause's gate took the launch (pauseGate), where the process the wake waited over was let go
-// and nothing took its place (letGo), and where a report that found that process running dropped
-// the death's relaunch the wake was, keeping the process (dropOutlivedRelaunch). The resume's
-// stuck clock stops for the wait and starts at its end, so a wait whose end the daemon was never
-// told would leave that clock stopped, and a role no wake brought back would never be reported.
-// A wake that is dropped and taken up again in one decision, or that moves to another place
-// (reparkWake, takeEarlierPlace), waits on, and the daemon is told nothing.
-func (m *Machine) tellWakeQueue() {
-	queued := m.pacedWake() != nil
-	switch {
-	case queued && !m.queueTold:
-		m.queueTold = true
-		if m.deps.WakeQueued != nil {
-			m.deps.WakeQueued(m.claim.Token, m.claim.Issue, m.claim.Role)
-		}
-	case !queued && m.queueTold:
-		m.tellWaitEnded(m.deps.Clock.Now())
-	}
 }

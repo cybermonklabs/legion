@@ -104,7 +104,7 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 			h.advance(0)
 
 			h.wantState(StateSuspended)
-			if got := h.claim().SuspendedBy; got != SuspendedByReleased {
+			if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
 				t.Fatalf("the claim is suspended by %q, want released", got)
 			}
 			stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
@@ -138,7 +138,7 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 		}})
 
 		h.wantState(StateSuspended)
-		if got := h.claim().SuspendedBy; got != SuspendedByReleased {
+		if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
 			t.Fatalf("the claim is suspended by %q, want released", got)
 		}
 		h.wantStarts(h.token, 1)

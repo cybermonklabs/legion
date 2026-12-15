@@ -198,13 +198,11 @@ The daemon starts each phase's worker itself, one phase at a time, and runs only
 steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
 below lists them in the order of the default steps. A role keeps
 its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
-the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
-daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
-minutes and no working copy or bookmark of its workspace holds a commit that origin does not hold,
-nor the working copy a change, and the next wake for one of its roles — a
-task, a notice, a message to the role or to its session, or a CI settlement on a pull request's
-head — brings the pod back and resumes the same sessions where they stopped. A commit that no
-working copy and no bookmark reaches, such as a side head, is not kept.
+the same session.
+Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
+The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where no working copy or bookmark of its workspace holds a commit that origin does not hold, nor the working copy a change.
+The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
+A commit that no working copy and no bookmark reaches, such as a side head, is not kept.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
@@ -593,9 +591,9 @@ task names the version the daemon accepted, which it reads with
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
 Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
 none, and nor does the architect. A step of a role of the deployment writes none either: it
-reports the verdict `pass` or `fail` and the commit its workspace stands on, and the task of the
-step after it, or of the step its fail sends the work back to, names
-`Step <i> (<role>) reported: <verdict>.` with its summary.
+reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
+later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+step's start and at a resume, and so does the task of the step its fail sends the work back to.
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
@@ -746,9 +744,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the planner and the tester, who agree on Envoy a revised plan that answers every finding, and
   the implementer, the tester and the reviewer finish it together on Envoy in place of another
   review round. On a task with no planner step the architect, who writes its plan, revises it.
-  The prompt is kept for that agent's next session, wakes a released one and waits for it, and is
-  dropped once an hour has passed since the round or that agent's last ready, whichever is later;
-  it stops no worker.
+  The prompt waits for a session of that agent to hold its topic, and is dropped once an hour has passed since the round or that agent's last ready, whichever is later; it stops no worker.
   The message and the prompts go once for each value the cap holds, not on every round past it: a
   cap raised in `legion.yaml` tells again at its new number, a lowered one tells once on the next
   counted round, and a new generation tells again from its own first crossing. The architect's
@@ -1211,19 +1207,16 @@ are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
 with it.
-Where a merged child closes while a production check remains open, its waiting checker stays
-messageable. Ordinary idle release frees its unused pod, and a message or scheduled look resumes
-its saved session. When the last check closes, the ordinary close takes the remaining resources.
-Independent operator/controller holds, a project pause, a new run, and failed or retired claims
-keep their existing rules. An open check makes no other role of a done issue wakeable.
+Where a merged child closes while a production check remains open, its waiting checker stays live and messageable, and its pod stays with it.
+When the last check closes, the ordinary close takes the remaining resources.
+Independent operator/controller holds, a project pause, a new run, and failed or retired claims keep their existing rules.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database.
-Its Sandboxes are deleted at the root's close unless an open production check or retro still uses
-that member's session. Ordinary idle release frees such a member's unused pod. A message or
-scheduled look resumes the saved checker without reopening the issue or tree.
+Its Sandboxes are deleted at the root's close unless an open production check or retro still uses that member's session, whose pod then stays until that check or retro ends.
+A message or scheduled look reaches the checker without reopening the issue or tree.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a

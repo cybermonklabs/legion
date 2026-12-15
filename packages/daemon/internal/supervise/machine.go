@@ -94,8 +94,7 @@ func States() []ClaimState {
 // (RequestRuleResume) — unless an operator or the project's controller suspended its agent: that
 // suspension holds until a resume lifts it (SuspendSource.Holds).
 // The boot's resume by rule, which main did not have, acts only on a source ByRule names, so it
-// never overrides a drain recorded before the source existed, and it leaves a released claim to
-// the wake that brings its pod back.
+// never overrides a drain recorded before the source existed.
 type SuspendSource string
 
 const (
@@ -111,24 +110,10 @@ const (
 	// suspension the operator holds (suspensionRank, ErrOperatorHolds).
 	SuspendedByController SuspendSource = "controller"
 	// SuspendedByDaemon: the workflow's own suspend — the issue left the workflow, or its tree
-	// lingers.
+	// lingers — and a project pause's stop of a role, which the pause's resume starts again.
 	SuspendedByDaemon SuspendSource = "daemon"
 	// SuspendedByExit: the tree root's agent reported its own exit, which suspends a root.
 	SuspendedByExit SuspendSource = "exit"
-	// SuspendedByReleased: the daemon released the claim's idle issue pod, whose disk and Sandbox
-	// went with it; a release takes no pod whose workspace holds a commit on a working copy or a
-	// bookmark that origin does not hold, or a working-copy change. The
-	// claim keeps its phase and its pending task, and the next wake for its role resumes the same
-	// session; the boot's resume by rule resumes no such claim, since only that wake brings the pod
-	// back (workflow's booted).
-	// Two other steps can start such a claim: admission's pass sends the work of an entry to a
-	// released claim behind the entry its phases row names (admit's owedEntryRoles), and, once per
-	// project at a boot, the cutover repair owes a start to each merger the `awaiting_merge`
-	// cutover left released with no wake to come (workflow's cutoverMergerRepair). It is no source
-	// ByRule names: the rules that act on a released claim name it themselves — the wake that brings
-	// its pod back, the stranded report once a wake has run out with no turn, and that cutover
-	// repair.
-	SuspendedByReleased SuspendSource = "released"
 )
 
 // allSuspendSources is every SuspendSource, in the order the constants above declare them.
@@ -136,7 +121,7 @@ const (
 // package, so a source added above and left out here fails that test.
 var allSuspendSources = []SuspendSource{
 	SuspendedByUnknown, SuspendedByOperator, SuspendedByController,
-	SuspendedByDaemon, SuspendedByExit, SuspendedByReleased,
+	SuspendedByDaemon, SuspendedByExit,
 }
 
 // SuspendSources is every source a suspended claim can record, in the order they are declared:
@@ -150,10 +135,7 @@ func SuspendSources() []SuspendSource {
 
 // ByRule is whether the source is one the daemon itself recorded as a stop of its own — its own
 // suspend, or a root's exit: the sources a daemon rule resumes with no operator, and the only
-// suspended phase workers the stranded report leaves out. A release is not one of them. It is a
-// stop the daemon recorded too, but no rule here acts on it: the boot's resume by rule leaves it to
-// its role's wake (workflow's booted), and the stranded report holds it to R6's one fact
-// (workflow's stranded).
+// suspended phase workers the stranded report leaves out.
 func (s SuspendSource) ByRule() bool {
 	return s == SuspendedByDaemon || s == SuspendedByExit
 }
@@ -169,13 +151,12 @@ func (s SuspendSource) Holds() bool {
 
 // RetiresPhaseTask is whether a suspension by this source ends the claim's phase, so a task queued
 // for that phase goes with it (settle): a suspension of the daemon's own does — the workflow's (a
-// park, a linger, a close), a root's exit, and one recorded before sources existed (unknown, or
-// none). Every other source does not — the two that hold (Holds), an operator's and the
-// controller's, and a release. Each of those has this same agent resumed in the same phase — the
-// first two by their holder's resume, a released agent at its role's next wake — so the pending
+// park, a linger, a close), a project pause's stop, a root's exit, and one recorded before sources
+// existed (unknown, or none). The two that hold (Holds), an operator's and the controller's, do
+// not: each has this same agent resumed in the same phase by its holder's resume, so the pending
 // task waits through the suspension and is sent on that resume.
 func (s SuspendSource) RetiresPhaseTask() bool {
-	return !s.Holds() && s != SuspendedByReleased
+	return !s.Holds()
 }
 
 // SessionLoss is why a launch forgot the session its claim recorded and started a fresh agent
@@ -1201,19 +1182,12 @@ func (c Claim) RuleMayResume() bool {
 // PassedOverByRound is whether a pod update round passes over this claim by R1's rule, read of
 // the claim alone. The round does not ask such a claim, does not wait for it, and does not wake or
 // resume it (dispatch://INFRA-4109 R1). It is every suspension the rule may resume
-// (RuleMayResume): a suspension by the daemon, by a root's exit, by an idle release, or by an
-// unknown source. Such a claim runs no process and no turn in the pod, so an ask reaches no
-// session. A wake or a resume for the ask would override the reason the daemon stopped the claim.
-// For a released claim that reason is the approved decision of dispatch://INFRA-2981: an
-// idle-released pod is not woken to be asked, because it holds no turn to interrupt.
-//
-// The round makes one exception that the claim does not carry: a claim a project's pause stopped
-// is suspended released too, and the round asks it once its agent is ready and waits for it while
-// the daemon's podHolds.owes in internal/daemon holds (internal/daemon's roundClock.passesOver,
-// which reads this method and that rule). PublishUpdateAsk still refuses an ask to every claim this
-// method names, a claim the pause stopped included: a publish to a role with no holder raises a
-// role wake, and the sweep asks a claim only once its agent is ready, when the claim is no longer
-// suspended.
+// (RuleMayResume): a suspension by the daemon, a project pause's stop among them, by a root's
+// exit, or by an unknown source. Such a claim runs no process and no turn in the pod, so an ask
+// reaches no session, and a wake or a resume for the ask would override the reason the daemon
+// stopped the claim. PublishUpdateAsk refuses an ask to every claim this method names: a publish
+// to a role with no holder raises a role wake, and the sweep asks a claim only once its agent is
+// ready, when the claim is no longer suspended.
 //
 // A suspension that holds (SuspendSource.Holds: the operator's or the controller's) is not passed
 // over. A person's suspend route and the boot's session-conflict suspension record the operator's.
@@ -1225,16 +1199,6 @@ func (c Claim) RuleMayResume() bool {
 // method, so the ask, the wait and the publish state R1's rule once.
 func (c Claim) PassedOverByRound() bool {
 	return c.RuleMayResume()
-}
-
-// Released is whether the claim is the one suspension a wake brings back: the daemon released its
-// idle issue pod, so the claim keeps its session, its phase and its pending task, and the next
-// wake for its role resumes it (SuspendedByReleased). Every rule that acts on a released claim —
-// the wakes, the notice routing, a reader in a transaction and the role-holder publication (each
-// through HoldsRole), the stranded report, a release the store cancelled — reads it here rather
-// than spelling the pair out again.
-func (c Claim) Released() bool {
-	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
 }
 
 // RuleHolds is whether a suspension that holds blocks a daemon rule: the claim is suspended by the
@@ -1414,6 +1378,16 @@ type Clock interface {
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
+// KindClock is a Clock that is also told the kind of each timer a machine arms on it (arm,
+// armAt), for a test's clock: two kinds can be armed for one wait or one moment, so a clock that
+// fires one kind must be told it. A machine whose Clock is not one arms through AfterFunc and At.
+type KindClock interface {
+	// AfterFuncKind is AfterFunc for a timer of kind.
+	AfterFuncKind(kind TimerKind, d time.Duration, f func()) Cancel
+	// AtKind is At for a timer of kind.
+	AtKind(kind TimerKind, at time.Time, f func()) Cancel
+}
+
 // Cancel stops a scheduled callback.
 type Cancel interface{ Stop() bool }
 
@@ -1531,6 +1505,9 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
+	// ControllerOnlyExchange limits exchange registration to the project controller's claim.
+	// Every claim still releases names registered by an earlier daemon.
+	ControllerOnlyExchange bool
 	// ReviewHead is the head of the reviewer's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
 	// task is for. A reviewer's launch is given the head its spec names
@@ -1867,32 +1844,9 @@ type Deps struct {
 	// retirePending, StartedBy's persist). So c can be a claim that is no longer suspended by
 	// then — a later write of a claim whose stop is owed — and the transaction records the stop
 	// all the same. It must therefore be safe to run again for one pause and claim: a commit whose
-	// answer the deadline cut off is owed and made again, and must not open a second stop row, a
-	// second held wake or a second pod hold. nil writes the claim through the plain write and
-	// records nothing of a pause.
+	// answer the deadline cut off is owed and made again, and must not open a second stop row. nil
+	// writes the claim through the plain write and records nothing of a pause.
 	PauseStopped func(ctx context.Context, c Claim, stop PauseStop) error
-	// WakeLetOut is told the moment a launch of the claim token (of issue's role) stops waiting
-	// for the wake pacing (decision 14). That is its let-out, told at the let-out and never at the
-	// join: the pacer's let-out of the launch's place at its turn (wakeNow), a place the pacer
-	// lets out at once at the wake gate (reserveWake) or at the let-out of a launch the pause's
-	// gate held once its pause has ended (letOutHeldLaunch), and an operator's request that runs a
-	// waiting launch now, whose let-out is the request's now (runParkedLaunchNow,
-	// runDroppedLaunchForRetry). It is also the end of a wait the daemon was told of (WakeQueued)
-	// that no let-out ended, told at that decision's now (tellWakeQueue). at is never after the
-	// decision's now. The daemon sets the stuck clock of the role's open resume to it and starts
-	// that clock (store.Store.SetResumeClock on pod_resumes.clock_at, which never moves a clock
-	// back), so a launch that waits its turn in a long queue is not warned stuck for the wait. It
-	// is called inside the machine's decision, so it returns at once and does its write on a
-	// goroutine of its own, as the durable-state report's podResume does in internal/daemon. nil
-	// stamps nothing.
-	WakeLetOut func(token claim.Token, issue string, role claim.Role, at time.Time)
-	// WakeQueued is told when a paced launch of the claim token (of issue's role) begins to wait in
-	// the pacing's queue, at the end of the decision that left it waiting there (tellWakeQueue). It
-	// is the hook the resume's stuck clock reads the wait by: that clock does not run while the
-	// launch's place waits, and starts when the wait ends (WakeLetOut), which every wait told here
-	// is followed by. It is called inside the machine's decision, so it returns at once. nil is
-	// told nothing.
-	WakeQueued func(token claim.Token, issue string, role claim.Role)
 	// Worker is the context a goroutine the machine starts applies its decision on: a timer that
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
@@ -2114,7 +2068,10 @@ type Machine struct {
 	// send is the prompt in flight, from the moment its goroutine starts to the moment its
 	// outcome is handled; helloDuringSend is a shim hello that arrived meanwhile — the trigger for
 	// a re-send, should that send fail.
-	send            *sending
+	send *sending
+	// lastSend keeps an attempt's identity after its outcome or a rebuild clears send, so an
+	// older attempt under the same delivery ID cannot decide the newer attempt's task.
+	lastSend        *sending
 	helloDuringSend bool
 	// heldSend is the delivery id of the send that was in flight when a compaction took the claim
 	// (compactStart): the pinned Oh My Pi parks a prompt that reaches it while a handoff runs, and
@@ -2457,6 +2414,8 @@ type Machine struct {
 	// than guessing one, which is the safe answer — the empty value says "this turn names
 	// no delivery" for both a turn that is no task's and a turn this daemon never saw begin, and
 	// both are lines a reader can trust.
+	// An answer that takes back the confirmation the turn's start took clears it while the turn
+	// runs (disownTurn), so that turn's end names no delivery either.
 	turnsDelivery string
 	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
 	// back from that process (interrupted), and "" while no decision has taken one back from it.
@@ -2658,13 +2617,6 @@ type Machine struct {
 	// gate's grant fires TimerPodStart (askPod, wake.park, podStartDue), and a restart finds it as
 	// it finds a process-less wake.
 	wake *wake
-	// queueTold is whether the daemon was last told that this claim's launch waits in the
-	// pacing's queue (Deps.WakeQueued) and has not been told since that the wait ended
-	// (Deps.WakeLetOut). It is what lets the end of every decision tell the daemon of a wait that
-	// began or ended in it, once (tellWakeQueue). Memory only: a restart loses every wait, and the
-	// daemon starts the stuck clocks the previous one left stopped before it places a launch
-	// (internal/daemon's run).
-	queueTold bool
 	// parkedWake is the record of the last join of this claim's launch that wrote its line: the
 	// wake it was logged for, with the kind, the queue, the due time and the moment of that join
 	// (wakeQueued). It stands until that wake runs (wakeRan) or its drop line is written, once:
@@ -2771,7 +2723,8 @@ type Machine struct {
 // decided first is this prompt's result or its refusal after the acknowledgement (promptResulted,
 // lateRefused), or a result that reports a turn of an earlier prompt of the same task
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
-// task it was sent for (fenceOutcome).
+// task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
+// (startSend).
 type sending struct {
 	id         string
 	generation uint64
@@ -2900,6 +2853,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.confirmingByQuestion = false
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
@@ -3169,7 +3123,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.deps.Registrar != nil {
+		if m.registers() {
 			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
 		}
 	}
@@ -4102,8 +4056,7 @@ func (m *Machine) stoppingProcess() func() {
 // load of a process the decision left registered, or ends the load of one it left no longer
 // booting, which gives its issue pod's start to the next role (endPodLoad), writes the drop line
 // of a launch whose join was logged and which the decision took off the machine without running it
-// (endLoggedWake), tells the daemon of a wait for the wake pacing that began or ended in the
-// decision (tellWakeQueue), publishes the claim, says the machine decides nothing and that no
+// (endLoggedWake), publishes the claim, says the machine decides nothing and that no
 // section holds mu, then releases mu. While a read of the claim's row is owed after a refused
 // claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
 // the view stays the one published before it.
@@ -4130,7 +4083,6 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
-	m.tellWakeQueue()
 	if m.rereadOwed == "" {
 		m.publish()
 	}
@@ -4246,9 +4198,24 @@ func (m *Machine) startTurn(delivery string) {
 // daemon never saw begin — a restart mid-turn, or a turn a busy answer recorded whose own start
 // was never read — holds no identity here, and its end line names no delivery rather than the
 // claim's pending task, which is the safe answer for a turn nobody can say the task of.
+// An answer that took back the task its start confirmed has cleared that name already
+// (disownTurn).
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery = ""
+}
+
+// disownTurn follows an answer of the task's prompt that took back the confirmation the running
+// turn's start took for the task (beginTurn): the prompt that start was taken for ran no turn, was
+// refused, or was never sent, so the turn is another input's, and its end line names no delivery
+// (endTurn), as the end of a turn that started naming none does. The turn itself runs on and still
+// ends through turnEnded. A take-back that kept the confirmation for a prompt of the task still
+// outstanding (takeBackPending) leaves the turn that prompt's, and its name with it. A provider
+// error's take-back does not come here (providerErrored): its turn did run the task's prompt.
+func (m *Machine) disownTurn() {
+	if m.claim.Pending.ConfirmedAt.IsZero() {
+		m.turnsDelivery = ""
+	}
 }
 
 // Wait blocks until every send and registration event the machine started has been handled,
@@ -4348,9 +4315,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 	case PromptAcked:
 		m.keepCarried(ctx, ev)
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.send, false)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.send, errors.Is(ev.Err, errSendAnswered))
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -4442,15 +4409,28 @@ func timesADelivery(kind TimerKind) bool {
 // marks, so a mark that a release older than the column left standing on a later delivery of the
 // claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
 // Delivery.credit).
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string) (bool, error) {
+//
+// An outcome of a send forgotten by a rebuild is also moot if no prompt was written because an
+// answer reached it first (errSendAnswered). It is not a transport loss. The send pointer tells a
+// forgotten send from a newer send of the same stable delivery id and generation.
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, send *sending, unsent bool) (bool, error) {
+	current := m.send
+	if current == nil {
+		current = m.lastSend
+	}
+	if send != nil && current != nil && send != current {
+		m.dropStale(event, "send", deliveryID, current.id)
+		return false, nil
+	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
 		m.send = nil
 	}
+	forgotUnsent := unsent && !own
 	p := m.claim.Pending
 	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
-	if !resulted && !ran && generation == m.claim.Generation && pendingID(p) == deliveryID {
+	if !resulted && !ran && !forgotUnsent && generation == m.claim.Generation && pendingID(p) == deliveryID {
 		return true, nil
 	}
 	if own {
@@ -4462,6 +4442,8 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
 	case ran:
 		m.dropStale(event, "result", deliveryID, "ran")
+	case forgotUnsent:
+		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	default:
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
@@ -7363,14 +7345,26 @@ func (m *Machine) armRegistration() {
 // replaced, or after a relaunch, is fenced out even if stopping it came too late.
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
-	cancel := m.deps.Clock.AfterFunc(after, func() { m.fire(ev) })
+	f := func() { m.fire(ev) }
+	var cancel Cancel
+	if clock, ok := m.deps.Clock.(KindClock); ok {
+		cancel = clock.AfterFuncKind(kind, after, f)
+	} else {
+		cancel = m.deps.Clock.AfterFunc(after, f)
+	}
 	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after)}
 }
 
 // armAt is arm for a timer due at a moment (Clock.At).
 func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
-	cancel := m.deps.Clock.At(at, func() { m.fire(ev) })
+	f := func() { m.fire(ev) }
+	var cancel Cancel
+	if clock, ok := m.deps.Clock.(KindClock); ok {
+		cancel = clock.AtKind(kind, at, f)
+	} else {
+		cancel = m.deps.Clock.At(at, f)
+	}
 	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: at}
 }
 
@@ -7989,32 +7983,23 @@ func RelaunchesWithoutATask(c Claim, started time.Time) bool {
 	return start.Before(started) || c.Pending != nil && !c.Pending.ConfirmedAt.IsZero()
 }
 
-// HoldsRole is whether a claim the store records in state, suspended by by, holds its role: this
-// daemon supervises it (state is not ""), it has not failed or retired, and it is not suspended,
-// unless the suspension is the idle release's (Claim's Released), which a project pause's stop
-// makes too. A claim the outbox has not created yet has no state and holds none: a new child's
-// architect is such a claim until the outbox runs the start its child's first phase start queued,
-// and holds its role from that run on, queued or launching. A released claim keeps its session,
-// its phase and its task, and the next wake for its role resumes the same session, so what it
-// owns is still its own; any other suspension stops the agent until a rule or a resume starts it
-// again, and one the operator or the controller holds (SuspendSource.Holds) until that holder's
-// resume, or one that outranks it, lifts it. A claim launched again over the session it kept, a
-// released one's resume among them, holds its role through the launch, so the resume of a release
-// moves no holder.
+// HoldsRole is whether a claim the store records in state holds its role: this daemon supervises
+// it (state is not ""), and it has not failed, retired or been suspended. A claim the outbox has not
+// created yet has no state and holds none: a new child's architect is such a claim until the outbox
+// runs the start its child's first phase start queued, and holds its role from that run on, queued
+// or launching. A suspension stops the agent until a rule or a resume starts it again, and one the
+// operator or the controller holds (SuspendSource.Holds) until that holder's resume, or one that
+// outranks it, lifts it. A claim launched again over the session it kept holds its role through the
+// launch.
 //
 // It is the one rule for whether a claim holds its role, which HoldsCapability (a running process)
 // is not: the owner walk reads it (record.ArchitectRuns, and the daemon's holdsRole over the
 // machine's live view), and so does the role-holder publication, both the claim write that queues
-// it (internal/store's roleHolder) and the set it sends (record.Postgres.RoleHolders). Were a
-// released architect to lose its role here, a notice for it would walk up to the architect above
-// it, which owns neither the issue nor the answer, and Dispatch would name no architect of its
-// issue until the next wake.
-func HoldsRole(state ClaimState, by SuspendSource) bool {
+// it (internal/store's roleHolder) and the set it sends (record.Postgres.RoleHolders).
+func HoldsRole(state ClaimState) bool {
 	switch state {
-	case "", StateFailed, StateRetired:
+	case "", StateFailed, StateRetired, StateSuspended:
 		return false
-	case StateSuspended:
-		return Claim{State: state, SuspendedBy: by}.Released()
 	}
 	return true
 }

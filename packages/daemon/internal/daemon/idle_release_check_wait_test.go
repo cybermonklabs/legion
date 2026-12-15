@@ -32,13 +32,12 @@ func (s *releaseCheckFaults) IssueReleaseCheck(ctx context.Context, project, iss
 	return s.outboxTrees.IssueReleaseCheck(ctx, project, issue, row)
 }
 
-func (s *releaseCheckFaults) DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline,
-	woken store.ReleaseWokenRow, outOfWorkflow func(status string) bool, paused store.ReleaseCancelPause) (store.ReleaseCancelled, error) {
+func (s *releaseCheckFaults) DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (store.ReleaseCancelled, error) {
 	s.declineTried = true
 	if s.declineErr != nil {
 		return store.ReleaseCancelled{}, s.declineErr
 	}
-	return s.outboxTrees.DeclineIssueRelease(ctx, project, issue, decline, woken, outOfWorkflow, paused)
+	return s.outboxTrees.DeclineIssueRelease(ctx, project, issue, decline)
 }
 
 // pendingCheck is the release's workspace check as the drain left it after one failed attempt:
@@ -57,34 +56,48 @@ func (r *idleRig) pendingCheck(t *testing.T) {
 	}
 }
 
-// A release's teardown waits until the release's own workspace check has left the outbox. A
-// decline that fails and a failed check authorization each leave that row queued while the role
-// stop and the teardown of the same pass go on, so each route must leave the pod and its workspace
-// alone: a teardown that ran ahead of the check would delete a disk whose workspace nobody read.
-// Once the check row leaves on a later pass, the teardown it held back finishes without a pod to
-// take (the check declined the release) or tears the pod down (the check found nothing).
+// The teardown of a pod no claim owns waits until the release's own workspace check, which the
+// pod's launcher reads, has left the outbox. A decline that fails and a failed check authorization
+// each leave that row queued while the teardown of the same pass goes on, so each route must leave
+// the pod and its workspace alone: a teardown that ran ahead of the check would delete a disk whose
+// workspace nobody read. Once the check row leaves on a later pass, the teardown it held back
+// finishes without a pod to take (the check declined the release) or tears the pod down (the check
+// found nothing).
 func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// One drain over what the release queued: the check fails first, and the stop and teardown
-	// listed beside it run in the same pass.
+	// unownedRig is the idle rig whose one claim has failed, so no claim owns the pod.
+	unownedRig := func(t *testing.T) *idleRig {
+		t.Helper()
+		rig := newIdleRig(t)
+		rig.stoppedImplementer(t, false)
+		return rig
+	}
+	// One drain over what the release queued: the check fails first, and the teardown listed beside
+	// it runs in the same pass.
 	runOnce := func(t *testing.T, rig *idleRig) {
 		t.Helper()
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the release once: %v", err)
 		}
 	}
+	release := func(t *testing.T, rig *idleRig) {
+		t.Helper()
+		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: an unowned release reads the disk it deletes (R6)", got)
+		}
+		runOnce(t, rig)
+	}
 	// The loss is a teardown, so that is read first. The pod stays because the teardown waits,
 	// not because the release was cancelled: the mark stands and the teardown row is queued
 	// again with the check as its reason.
 	pendingCheckKeepsPod := func(t *testing.T, rig *idleRig, wantReads int) {
 		t.Helper()
-		read, teardowns := rig.rt.reads()
-		if teardowns != 0 {
+		if _, teardowns := rig.rt.reads(); teardowns != 0 {
 			t.Fatalf("Sandbox teardowns = %d, want none while the workspace check is pending", teardowns)
 		}
-		if len(read) != wantReads {
-			t.Fatalf("workspace reads = %d, want %d", len(read), wantReads)
+		if reads := launcherReads(rig); reads != wantReads {
+			t.Fatalf("launcher reads of the workspace = %d, want %d", reads, wantReads)
 		}
 		rig.pendingCheck(t)
 		if rig.declined(t) {
@@ -128,13 +141,12 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		Commits: []string{"9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c"}}
 
 	t.Run("the check's decline fails", func(t *testing.T) {
-		rig := newIdleRig(t)
+		rig := unownedRig(t)
 		faults := &releaseCheckFaults{outboxTrees: rig.st, declineErr: errors.New("the decline transaction is unavailable")}
 		rig.runner.trees = faults
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, unpushed)
 
-		rig.w.releaseIdlePods(ctx)
-		runOnce(t, rig)
+		release(t, rig)
 
 		if !faults.declineTried {
 			t.Fatal("the check that found work asked to decline nothing")
@@ -143,7 +155,7 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 
 		// The decline answers again. The check's retry reads the same work and now declines the
 		// release, so the teardown it held back reads the release as over and finishes without a
-		// teardown, and the implementer's resume is queued.
+		// teardown.
 		faults.declineErr = nil
 		nextPass(t, rig)
 		if left := releaseRowsLeft(t, rig); left != 0 {
@@ -158,23 +170,14 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		if _, teardowns := rig.rt.reads(); teardowns != 0 {
 			t.Fatalf("Sandbox teardowns = %d, want none: the declined release keeps the pod", teardowns)
 		}
-		var resumes int
-		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' = 'start' and payload->>'role' = 'implementer'`, rig.issue.Key).Scan(&resumes); err != nil {
-			t.Fatal(err)
-		}
-		if resumes != 1 {
-			t.Fatalf("queued resumes of the implementer = %d, want the one the decline queues", resumes)
-		}
 	})
 
 	t.Run("the check's authorization fails once", func(t *testing.T) {
-		rig := newIdleRig(t)
+		rig := unownedRig(t)
 		faults := &releaseCheckFaults{outboxTrees: rig.st, checkErr: errors.New("the check authorization transaction is unavailable")}
 		rig.runner.trees = faults
 
-		rig.w.releaseIdlePods(ctx)
-		runOnce(t, rig)
+		release(t, rig)
 
 		if !faults.checkRefused {
 			t.Fatal("the check authorization fault was not exercised")
@@ -197,46 +200,31 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 	})
 
 	t.Run("control: a clean workspace's check still tears down", func(t *testing.T) {
-		rig := newIdleRig(t)
+		rig := unownedRig(t)
 
-		rig.w.releaseIdlePods(ctx)
-		runOnce(t, rig)
+		release(t, rig)
 
-		if _, teardowns := rig.rt.reads(); teardowns != 1 {
+		read, teardowns := rig.rt.reads()
+		if teardowns != 1 {
 			t.Fatalf("Sandbox teardowns = %d, want the clean release to tear down", teardowns)
+		}
+		if len(read) != 0 || launcherReads(rig) != 1 {
+			t.Fatalf("shim reads = %d and launcher reads = %d, want the one read through the pod's launcher: no role runs in an unowned pod",
+				len(read), launcherReads(rig))
 		}
 	})
 
 	t.Run("control: a check whose decline succeeds keeps the pod", func(t *testing.T) {
-		rig := newIdleRig(t)
+		rig := unownedRig(t)
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, unpushed)
 
-		rig.w.releaseIdlePods(ctx)
-		runOnce(t, rig)
+		release(t, rig)
 
 		if _, teardowns := rig.rt.reads(); teardowns != 0 {
 			t.Fatalf("Sandbox teardowns = %d, want none after the release was declined", teardowns)
 		}
 		if rig.marked(t) {
 			t.Fatal("the decline left the release mark behind")
-		}
-	})
-
-	t.Run("control: an unowned pod's teardown follows its launcher's check", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.stoppedImplementer(t, false)
-
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: an unowned release reads the disk it deletes (R6)", got)
-		}
-		runOnce(t, rig)
-
-		read, teardowns := rig.rt.reads()
-		if teardowns != 1 {
-			t.Fatalf("Sandbox teardowns = %d, want the unowned release to tear down", teardowns)
-		}
-		if len(read) != 0 {
-			t.Fatalf("workspace reads = %d, want none for an unowned pod", len(read))
 		}
 	})
 }

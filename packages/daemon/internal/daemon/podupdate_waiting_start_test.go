@@ -577,3 +577,20 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over drift that only drains", c.UpdateRound, c.UpdateReasons, podUpdateRound)
 	}
 }
+
+// launchKeptLine is what the launch hook logs where it keeps the pod of a round for a launch
+// (keepAtLaunch), with the reason it keeps it.
+const launchKeptLine = "supervise: a launch goes into the pod of an update round that keeps its pod"
+
+// launchKeptBecause is each reason the launch hook logged for keeping the round's pod for role's
+// launch (launchKeptLine), oldest first.
+func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
+	r.t.Helper()
+	var reasons []string
+	for _, line := range loggedLines(r.t, r.logs.String(), launchKeptLine) {
+		if line["claim"] == string(r.tokens[role]) {
+			reasons = append(reasons, fmt.Sprint(line["reason"]))
+		}
+	}
+	return reasons
+}

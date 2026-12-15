@@ -76,12 +76,6 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
-	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
-	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
-	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
-	// in an engine built without it, judges every owner whose report explains no wait silent at
-	// the fire.
-	WorkerSilence time.Duration
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.
@@ -421,16 +415,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		// A settlement on the head of a released pod's pull request wakes that pod before the
-		// settlement is applied, so the woken role's task names the settlement this very
-		// transaction records (wakeOnSettlement).
-		// The claims it woke are told no role message of that settlement: their wake tasks already
-		// name it (tellChecks).
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -510,8 +495,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -540,8 +525,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.backlogSaveFailed(ctx, tx, fact)
 	case intake.BacklogReleased:
 		return e.backlogReleased(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.WorkerSilent:
@@ -4524,11 +4507,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
 	// task, the step waits for it (waitForAgent) and keeps this start whole: the report of the step
-	// that ended and the pull request, the move's reason, and its mark of a move back with the phase
-	// it left, which the start after the wait tells and raises in its turn. The gate's opening of a
-	// next change starts its first phase, whose task names each reason the change carries, whatever
-	// its kind (carriedByChange, D7), and a move back out of the retro or the merge names the
-	// defects it carries (withCarried).
+	// that ended (only the commit of a deployment step whose verdict and summary the standing names,
+	// which the start after the wait reads again: deploymentReportInStanding) and the pull request,
+	// the move's reason, and its mark of a move back with the phase it left, which the start after
+	// the wait tells and raises in its turn. The gate's opening of a next change starts its first
+	// phase, whose task names each reason the change carries, whatever its kind (carriedByChange,
+	// D7), and a move back out of the retro or the merge names the defects it carries (withCarried).
 	starting := w.endingRole(row.To)
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
@@ -4548,7 +4532,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff),
+		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: notice}); err != nil {
 		return err
@@ -4572,13 +4556,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 
 // moveStart is what a caller of startMove says of its move: into, the phase the move entered;
 // role, the role whose handoff startMove clears and whose worker start starts there with start,
-// what the start tells and raises (record.WaitedStart: the report of the step that ended with the
-// pull request, the move's reason, the phase the move left and whether it went back,
-// Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
-// notice, the notice of the move, which Engine.notice sends after the news and which the zero
-// Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
-// stands, where every other move applies the merge policy of the phase it entered
-// (mergeForwardOnEntry).
+// what the start tells and raises (record.WaitedStart: the report of the step that ended as
+// startReport writes it, with the pull request, the move's reason, the phase the move left and
+// whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
+// start after the wait; notice, the notice of the move, which Engine.notice sends after the news
+// and which the zero Notice leaves unsent; and skipsMergeForward, a move that leaves the record's
+// merge forward as it stands, where every other move applies the merge policy of the phase it
+// entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role

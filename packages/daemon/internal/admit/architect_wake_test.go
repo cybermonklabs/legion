@@ -24,12 +24,12 @@ const architectWakeGeneration = 2
 
 // pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
 // about an architect that has had the work long enough: one minute past the bound the two
-// handshake arms read (workflow.StrandedReleaseWake). insideTheHandshake is the other side of
+// handshake arms read (workflow.StrandedWake). insideTheHandshake is the other side of
 // that bound, and pastTheGate and insideTheGate the two sides of the gate arm's own
 // (workflow.ArchitectGateWake).
 var (
-	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
-	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
+	pastTheHandshake   = workflow.StrandedWake + time.Minute
+	insideTheHandshake = workflow.StrandedWake - time.Minute
 	pastTheGate        = workflow.ArchitectGateWake + 30*time.Minute
 	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
 )
@@ -844,7 +844,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			var named []supervise.Claim
 			inTx(t, pool, func(tx pgx.Tx) {
 				var err error
-				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
+				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims)
 				if err != nil {
 					t.Fatalf("read the stranded claims: %v", err)
 				}
@@ -882,7 +882,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 }
 
 // A queued start no lane holds that has not run against the claim is the daemon's next move only
-// for the bound the second arm reads (workflow.StrandedReleaseWake, ten minutes): a start of the
+// for the bound the second arm reads (workflow.StrandedWake, ten minutes): a start of the
 // run that has stood owed longer than that is no next move, and the arm names the failed claim,
 // once (the architect's reading of R7 at dispatch://INFRA-2614). The control is the same start
 // queued inside the bound, which the arm waits for. Each row is dated by its age in the store's own

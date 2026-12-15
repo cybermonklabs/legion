@@ -159,7 +159,7 @@ var agentActionStates = valuesFrom(agentActionsContract,
 // source added later arrives at its own contract.
 var suspendSources = valuesFrom(agentActionsContract,
 	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendSource("released"))
 
 const AnswerAgentAction AnswerID = "agent-action"
 

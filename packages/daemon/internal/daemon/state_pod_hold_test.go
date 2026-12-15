@@ -158,8 +158,8 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	})
 
 	t.Run("released", func(t *testing.T) {
-		hold(t, released, workflow.IdleHoldImage, "", first)
-		shown(t, released, workflow.IdleHoldImage)
+		hold(t, released, workflow.IdleHoldUnownedSuspensionHolds, "", first)
+		shown(t, released, workflow.IdleHoldUnownedSuspensionHolds)
 		if _, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: project, Issue: released, At: first.Add(time.Minute)}); err != nil {
 			t.Fatalf("record the release of %s: %v", released, err)
 		}
@@ -183,10 +183,10 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		hold(t, moved, workflow.IdleHoldInTurn, "", first)
 		shown(t, moved, workflow.IdleHoldInTurn)
 		next := first.Add(30 * time.Minute)
-		hold(t, moved, workflow.IdleHoldReminder, "", next)
+		hold(t, moved, workflow.IdleHoldBackgroundWork, "", next)
 
 		got := servedHolds(t, server, moved)[moved]
-		want := servedHold{Reason: workflow.IdleHoldReminder.String(), FirstAt: next, At: next}
+		want := servedHold{Reason: workflow.IdleHoldBackgroundWork.String(), FirstAt: next, At: next}
 		if got == nil || got.Reason != want.Reason || !got.FirstAt.Equal(want.FirstAt) || !got.At.Equal(want.At) || got.Detail != "" {
 			t.Fatalf("after a pass under another reason the state names %s's hold %+v, want the new one, %+v", moved, got, want)
 		}

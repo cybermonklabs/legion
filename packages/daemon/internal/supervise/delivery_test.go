@@ -206,7 +206,7 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 
 	before := h.generation()
-	h.must(RequestSuspend{Claim: testToken, Reason: "the idle pod was released", By: SuspendedByReleased})
+	h.must(RequestSuspend{Claim: testToken, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 	h.must(RequestRuleResume{Claim: testToken, Reason: "a wake for the retro's finding"})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
@@ -2058,6 +2058,305 @@ func TestAnEarlierPromptsErrorEndsNoDoubtALaterSendLeft(t *testing.T) {
 	h.m.Wait()
 	if p := h.claim().Pending; p == nil || p.ID != second || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the re-send's acknowledgement the claim holds %+v, want %s owed and unconfirmed", p, second)
+	}
+}
+
+// markReadGate holds the issue's branch-start mark read before each prompt. It answers that the
+// mark already stands, so every send reads it rather than carrying the start command.
+type markReadGate struct {
+	entered chan string
+	release chan struct{}
+}
+
+func (g *markReadGate) read(ctx context.Context, _ Claim, d Delivery) (bool, error) {
+	select {
+	case g.entered <- d.ID:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	select {
+	case <-g.release:
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func markGatedReady(t *testing.T) (*harness, *markReadGate, func(Event)) {
+	t.Helper()
+	h := newBareHarness(t)
+	gated := &markReadGate{entered: make(chan string, 2), release: make(chan struct{}, 2)}
+	h.deps.BranchStarted = gated.read
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.reach(StateReady)
+	handle := func(ev Event) {
+		t.Helper()
+		if err := h.m.Handle(h.ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	return h, gated, handle
+}
+
+// A result may arrive after a resend starts but before it writes its prompt. Exercise both a lost
+// first answer and an acknowledged first prompt whose turn wait expired, and the refused-write
+// rebuild that forgets the resend. No second prompt or transport failure may be recorded.
+func TestAResultBeforeTheResendPromptIsWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		lost       bool
+		refuseMark bool
+	}{
+		{name: "first prompt lost", lost: true},
+		{name: "first prompt waited out"},
+		{name: "waited out and result write refused", refuseMark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, gated, handle := markGatedReady(t)
+			if tc.lost {
+				h.conn.FailPrompt(unansweredPrompt)
+			}
+			handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, StartAt: nextChangeAt})
+			waitFor(t, "the first send's mark read", gated.entered)
+			gated.release <- struct{}{}
+			h.m.Wait()
+			id := h.wantPrompts(1)[0].DeliveryID
+			if tc.lost {
+				if lines := h.logs.lines("the prompt was lost to the transport", id); len(lines) != 1 {
+					t.Fatalf("lines of the lost prompt = %v, want one", lines)
+				}
+				h.conn.FailPrompt(nil)
+				handle(StreamTurnStart{Claim: testToken})
+				if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("pending in the late turn = %+v, want %s unconfirmed", p, id)
+				}
+				handle(StreamTurnEnd{Claim: testToken})
+			} else {
+				h.advance(testRPC)
+				if p := h.pending(); p.ID != id {
+					t.Fatalf("pending after the wait = %+v, want id %s", p, id)
+				}
+				handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+			}
+			waitFor(t, "the resend's mark read", gated.entered)
+			if !tc.lost {
+				handle(StreamTurnStart{Claim: testToken})
+				handle(StreamTurnEnd{Claim: testToken})
+			}
+			if tc.refuseMark {
+				h.store.fail("MarkDeliveryRan", checkRefusal())
+				_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
+				h.store.fail("MarkDeliveryRan", nil)
+				if lines := h.logs.lines(RereadLine); len(lines) != 1 {
+					t.Fatalf("lines of the read after the refused write = %v, want one", lines)
+				}
+			} else {
+				handle(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
+				if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+					t.Fatalf("after the result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+				}
+			}
+			var rebuilt Delivery
+			if tc.refuseMark {
+				rebuilt = h.pending()
+				if rebuilt.ID != id || rebuilt.ConfirmedAt.IsZero() || rebuilt.Ran {
+					t.Fatalf("after the rebuild the claim holds %+v, want %s confirmed with no result", rebuilt, id)
+				}
+			}
+			gated.release <- struct{}{}
+			h.m.Wait()
+			if prompts := h.prompts(); len(prompts) != 1 {
+				t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
+			}
+			if tc.refuseMark {
+				p := h.pending()
+				if p.SendFailures != 0 || p.ID != rebuilt.ID || !p.ConfirmedAt.Equal(rebuilt.ConfirmedAt) {
+					t.Fatalf("after the unsent outcome the claim holds %+v, want %+v without send failures", p, rebuilt)
+				}
+				if lines := h.logs.lines("the prompt was lost to the transport"); len(lines) != 0 {
+					t.Fatalf("lines of a lost prompt = %v, want none", lines)
+				}
+			} else if p := h.claim().Pending; p != nil {
+				t.Fatalf("after the unsent outcome the claim holds %+v, want nothing", p)
+			}
+		})
+	}
+}
+
+// A rebuild can forget a send and start another of the same task before the old outcome arrives.
+// That outcome must not clear or decide the newer send.
+func TestAForgottenSendOutcomeDoesNotEndANewerSendOfTheSameTask(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
+	id, generation := h.pending().ID, h.generation()
+	for _, tc := range []struct {
+		name string
+		make func(*sending) Event
+	}{
+		{name: "unsent refusal", make: func(send *sending) Event {
+			return PromptRefused{Claim: testToken, Generation: generation, DeliveryID: id, Err: errSendAnswered, send: send}
+		}},
+		{name: "acknowledgement", make: func(send *sending) Event {
+			return PromptAcked{Claim: testToken, Generation: generation, DeliveryID: id, send: send}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := &sending{id: id, generation: generation}
+			current := &sending{id: id, generation: generation}
+			h.m.mu.Lock()
+			h.m.send = current
+			pass, err := h.m.fence(h.ctx, tc.make(old))
+			kept := h.m.send == current
+			h.m.send = nil
+			h.m.mu.Unlock()
+			if err != nil || pass || !kept {
+				t.Fatalf("old outcome: pass %t, error %v, newer send kept %t; want it dropped and the newer send kept", pass, err, kept)
+			}
+		})
+	}
+}
+
+// A refused claim write forgets send A while its mark read is held. Once the rebuilt
+// confirmation's bound expires, send B takes the same delivery id. A's refusal after B's
+// acknowledgement must not charge B's still-owed task, even across a second rebuild. Without B,
+// A's own refusal must still settle the doubt the rebuild left.
+func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
+	run := func(t *testing.T, rebuild bool) {
+		h, firstMark, id := readingInDoubt(t)
+		wantWindowAnswer(t, "the first turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		wantStillInDoubt(h, id, "the first turn's end")
+
+		// A remains at its mark read. The bound takes back the doubtful confirmation and
+		// sends B through a separate gate, leaving A's original connection captured by A.
+		second := gateConn(h)
+		h.clock.Advance(pastTheWindowsBound)
+		if got := waitFor(t, "the replacement send", second.entered); got != id {
+			t.Fatalf("replacement send = %s, want the original delivery %s", got, id)
+		}
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+			t.Fatalf("the replacement send's turn start: %v", err)
+		}
+		second.release <- struct{}{}
+
+		// Wait for B's actual outcome handler to finish, not merely for Prompt to return.
+		// A is still blocked at its mark read, so B is the only send that can finish.
+		done := make(chan struct{})
+		go func() {
+			h.m.mu.Lock()
+			for h.m.goroutines > 1 {
+				h.m.idle.Wait()
+			}
+			h.m.mu.Unlock()
+			close(done)
+		}()
+		testwait.ReceiveWithin(t, helperWait(t), "the replacement send's outcome", "the replacement send did not finish", done)
+		if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {
+			t.Fatalf("replacement prompt = %+v, want delivery %s", prompts[0], id)
+		}
+		if got := h.outstanding(); !slices.Equal(got, []string{id}) {
+			t.Fatalf("before the old send answers, outstanding = %v, want acknowledged replacement %s", got, id)
+		}
+		if rebuild {
+			// The replacement has answered, but its turn is still running. Refuse another
+			// ready write, and prove that a second read rebuilt the machine from the store.
+			store := h.deps.Store.(*refusingStore)
+			store.refuseCalls("PutClaim")
+			err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+			store.refuseWhere(nil)
+			if !errors.Is(err, store.err) {
+				t.Fatalf("second ready answered %v, want the store's refusal", err)
+			}
+			if lines := h.records.of(RereadLine); len(lines) != 2 {
+				t.Fatalf("refused-write rereads = %d, want two", len(lines))
+			}
+			wantStoredConfirmed(h, id)
+			if got := h.outstanding(); len(got) != 0 {
+				t.Fatalf("after the second rebuild, outstanding = %v, want the rebuilt machine to forget it", got)
+			}
+		}
+		wantWindowAnswer(t, "the replacement send's turn end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		h.wantState(StateIdle)
+		before := h.pending()
+		if before.ID != id || before.ConfirmedAt.IsZero() || before.SendFailures != 0 {
+			t.Fatalf("before the old refusal, pending = %+v, want %s confirmed with no send failures", before, id)
+		}
+		budgets := h.budgets()
+		if budgets.PromptFailures != 0 {
+			t.Fatalf("before the old refusal, prompt budget = %+v, want no prompt failures", budgets)
+		}
+
+		h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
+		firstMark.answer <- nil
+		h.settle(h.m)
+		if prompts := h.wantPrompts(2); prompts[1].DeliveryID != id {
+			t.Fatalf("forgotten prompt = %+v, want delivery %s", prompts[1], id)
+		}
+		after := h.pending()
+		if after.ID != id || !after.ConfirmedAt.Equal(before.ConfirmedAt) {
+			t.Errorf("after the old refusal, pending = %+v, want %s with confirmation %v", after, id, before.ConfirmedAt)
+		}
+		if after.SendFailures != before.SendFailures {
+			t.Errorf("after the old refusal, SendFailures = %d, want %d", after.SendFailures, before.SendFailures)
+		}
+		if got := h.budgets(); got != budgets {
+			t.Errorf("after the old refusal, budgets = %+v, want %+v", got, budgets)
+		}
+		if !rebuild {
+			if got := h.outstanding(); !slices.Equal(got, []string{id}) {
+				t.Errorf("after the old refusal, outstanding = %v, want replacement %s", got, id)
+			}
+		}
+	}
+	t.Run("newer send acknowledged", func(t *testing.T) { run(t, false) })
+	t.Run("rebuild after newer send acknowledged", func(t *testing.T) { run(t, true) })
+
+	t.Run("no replacement", func(t *testing.T) {
+		h, firstMark, id := readingInDoubt(t)
+		wantWindowAnswer(t, "the first turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		wantStillInDoubt(h, id, "the first turn's end")
+		h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
+		firstMark.answer <- nil
+		h.settle(h.m)
+
+		if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {
+			t.Fatalf("forgotten prompt = %+v, want delivery %s", prompts[0], id)
+		}
+		if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
+			t.Fatalf("after the only send's refusal, pending = %+v, want %s unconfirmed with one send failure", p, id)
+		}
+		if got := h.budgets(); got.PromptFailures != 1 {
+			t.Fatalf("after the only send's refusal, budgets = %+v, want one prompt failure", got)
+		}
+	})
+}
+
+// A provider error whose take-back write failed still leaves the task owed. The retry keeps the
+// task's id; the shim has removed the failed prompt's record and can admit that id again.
+func TestARetryWhoseTakeBackWriteFailedKeepsItsID(t *testing.T) {
+	h := workingClaim(t)
+	first := h.pending().ID
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.store.fail("PutDelivery", errBoom)
+	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: first, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	h.store.fail("PutDelivery", nil)
+	if p := h.pending(); p.ID != first {
+		t.Fatalf("after the take-back's write failed the claim holds %+v, want %s", p, first)
+	}
+	h.wantPrompts(1)
+	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	h.m.Wait()
+	prompts := h.wantPrompts(2)
+	if prompts[1].DeliveryID != first {
+		t.Fatalf("the retry went under %s, want the task's id %s", prompts[1].DeliveryID, first)
+	}
+	if p := h.pending(); p.ID != first || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim holds %+v, want %s owed and unconfirmed", p, first)
 	}
 }
 

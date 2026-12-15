@@ -58,8 +58,6 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
 			"resources": map[string]any{"issue": kindSmallResources}, "pod": map[string]any{"env": f.PodEnv},
-			// Above the 90-minute driver deadline, so no idle release takes a pod during capture.
-			"idle_release": map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
 		}},
 	}
 	var body bytes.Buffer
@@ -142,9 +140,6 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 			}
 			if !maps.Equal(k.Pod.Env, f.PodEnv) {
 				t.Errorf("the capture's Claude model environment is %v, want %v", k.Pod.Env, f.PodEnv)
-			}
-			if k.IdleRelease != (config.IdleReleaseConfig{IdleMinutes: 120, BackstopMinutes: 180}) {
-				t.Errorf("the capture's release clocks are %+v, want 120 and 180 minutes", k.IdleRelease)
 			}
 		})
 	}

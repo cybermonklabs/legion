@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The idle view is one read per issue and it reads the four activity columns from the store, not
@@ -66,22 +64,21 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if !view.Found || view.Tree != rootIssue || view.Phase != phase.Implementing || view.Generation != 1 || view.Status != "in_progress" {
 		t.Fatalf("view = %+v, want the running issue", view)
 	}
-	if !view.IsRoot() || view.Root.AwaitingPerson || view.Root.LingerUntil != nil {
+	if !view.IsRoot() || view.Root.Phase == phase.AwaitingPerson || view.Root.LingerUntil != nil {
 		t.Fatalf("root = %+v, want the running root", view.Root)
 	}
 	if len(view.Claims) != 1 {
 		t.Fatalf("claims = %+v, want the one claim", view.Claims)
 	}
 	got := view.Claims[0]
-	if got.Role != claim.RoleImplementer || got.State != supervise.StateIdle || got.PluginContract != 47 || got.ServingGeneration != 1 {
+	if got.Role != claim.RoleImplementer || got.State != supervise.StateIdle {
 		t.Fatalf("claim = %+v, want the stored implementer", got)
 	}
 	if !got.Live() {
 		t.Fatalf("claim %+v reads as not live", got)
 	}
 	if !got.ActivityAt.Equal(reported.At) || !got.ActivityBackground ||
-		len(got.ActivityKinds) != 2 || got.ActivityKinds[0] != "async-job" || got.ActivityKinds[1] != "subagent" ||
-		!got.ActivityNextReminderAt.Equal(reminder) {
+		len(got.ActivityKinds) != 2 || got.ActivityKinds[0] != "async-job" || got.ActivityKinds[1] != "subagent" {
 		t.Fatalf("activity = %+v, want the session's own report", got)
 	}
 	if !got.LastTurnAt.Equal(now.Add(-45 * time.Minute)) {
@@ -138,7 +135,7 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 
 	markRelease(t, st, 18, 20, 22, 12)
 	if declined, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, IdleReleaseDecline{At: now, Role: claim.RoleArchitect,
-		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"}, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: now}); err != nil || !declined.Declined {
+		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"}); err != nil || !declined.Declined {
 		t.Fatalf("decline the release of %s = %+v, %v; want it declined", rootIssue, declined, err)
 	}
 	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unpushed_work", At: now}); err != nil {
@@ -165,109 +162,6 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	}
 }
 
-// The view gives each claim what the reminder hold asks of a claim that works the open phase
-// (record.PhaseOwed): the run and the entry the claim serves, by supervise.Claim.ServingAt's rule
-// (pods.IdleClaim.ReadServing), and, through the record's reader the daemon hands the store
-// (ReadIdleRecordsWith, record.FillIdleClaims), the entry its role stands on, which the run whose
-// start raised it holds (record.RoleEntryRun), whether the row of that run's step records a
-// completion, whether a merge forward of the issue's pull request holds the role, and whether that
-// pull request is merged while the issue stands in merging. A claim that has served no entry, a
-// role with no row and no entry and an issue with no pull request read 0 and false. A claim that
-// has retired no run and holds a task of the issue's run and phase that its agent neither read nor
-// confirmed reads that task's run and entry, where its claims row records run 0.
-func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
-	})
-	moveRunIssue(t, st, rootIssue, phase.Testing, nil)
-	token := claim.Token("legion-legion-legion-208-tester")
-	tester := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle}
-	if err := st.PutClaim(ctx, tester); err != nil {
-		t.Fatal(err)
-	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 0 || got.RowEntry != 0 || got.RowCompleted ||
-		got.MergeForwardHeld || got.MergedInMerging {
-		t.Fatalf("claim = %+v, want no entry served, no phases row, no merge forward and no merged pull request", got)
-	}
-
-	// The tester left entry 2 behind and a turn confirmed the task of entry 3, which is the entry
-	// it serves; its run stands on entry 4 and its row records a completion, and the daemon asked
-	// the implementer in testing to merge the base forward onto the head the pull request stands at.
-	tester.ServedEntry = 2
-	if err := st.PutClaim(ctx, tester); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
-		(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, entry)
-		values ($1, 'd-3', 'test it', $2, $2, $2, 'testing', 1, 3)`, string(token), now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleTester, Claim: token,
-			HandoffCommit: "c0de"}); err != nil {
-			return err
-		}
-		if _, err := recordtest.SeedEntry(ctx, tx, records, rootIssue, claim.RoleTester, record.RunEntry{Entry: 4}, time.Time{}); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rootIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
-	}); err != nil {
-		t.Fatalf("record the tester's row, its entry and the pull request of %s: %v", rootIssue, err)
-	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 3 || got.RowEntry != 4 || !got.RowCompleted ||
-		!got.MergeForwardHeld || got.MergedInMerging {
-		t.Fatalf("claim = %+v, want entry 3 served, its row on entry 4 with its completion, the merge forward holding it and the pull request open", got)
-	}
-
-	// The issue moves into merging and its pull request merges: the claim reads the merging
-	// finished (record.MergedInMerging), and the ask made in testing does not hold the tester,
-	// which works no phase in merging.
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := moveIssueTx(ctx, tx, rootIssue, phase.Merging, nil); err != nil {
-			return err
-		}
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: rootIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
-	}); err != nil {
-		t.Fatalf("move %s into merging on its merged pull request: %v", rootIssue, err)
-	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; !got.MergedInMerging || got.MergeForwardHeld {
-		t.Fatalf("claim = %+v, want the merging finished by the merged pull request and no merge forward holding it", got)
-	}
-
-	// The merger has retired no run, and holds the task of run 1 and merging at entry 2 that its
-	// agent neither read nor confirmed, as a send that failed before any turn leaves it.
-	merger := claim.Token("legion-legion-legion-208-merger")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleMerger, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
-		(claim_token, delivery_id, task, queued_at, phase, generation, entry)
-		values ($1, 'd-merge', 'merge it', $2, 'merging', 1, 2)`, string(merger), now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	var read *pods.IdleClaim
-	for _, c := range idleViewOf(t, st, rootIssue).Claims {
-		if c.Role == claim.RoleMerger {
-			read = &c
-		}
-	}
-	if read == nil || read.ServingGeneration != 1 || read.ServingEntry != 2 {
-		t.Fatalf("the merger = %+v, want run 1 and entry 2 served: it has retired no run and holds the task of that run, phase and entry", read)
-	}
-}
-
 // idleViewOf is the pod's view as the release's own transaction reads it (readIdleView, which
 // ReleaseIdleIssue hands to the rule): the store serves no view of its own, because nothing but
 // that decision reads one.
@@ -277,7 +171,7 @@ func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	var view pods.IdleView
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, "legion", issue, st.idleRecordsOf())
+		view, err = readIdleView(ctx, tx, "legion", issue)
 		return err
 	}); err != nil {
 		t.Fatalf("read the idle view of %s: %v", issue, err)
@@ -345,7 +239,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	var seen pods.IdleView
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
-		return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
+		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
@@ -395,7 +289,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		if !view.Releasing {
 			t.Error("the second decision was handed a view that does not report the release in progress")
 		}
-		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
+		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
 		}}, nil
 	}, nil)
@@ -429,7 +323,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	ctx := context.Background()
 	const theirs = "OTHERPROJECT-9"
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: 1, Role: claim.RoleArchitect, Rows: []IdleReleaseRow{
+		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
 		}}, nil
@@ -449,11 +343,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	releaseThroughTheStore(t, st, rootIssue)
 }
 
-// The release of a pod no role can use (workflow.UnownedPodRelease) suspends no role and reads
-// no workspace, so its mark names no role and records the rule that wrote it instead: every row of
-// that release, and the cancel that ends it, read the kind to know what the release did. A mark
-// that names no role and is not that release is the rule's own fault, and is refused before
-// anything is written.
+// An unowned release keeps the rollback-compatible mark kind and names no role.
 func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -463,22 +353,8 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
 		Boundary: true}
 
-	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
-	}, nil)
-	if err == nil || refused {
-		t.Fatalf("a mark naming neither a role nor the second rule = %t, %v; want it refused before anything is written", refused, err)
-	}
-	var rows int
-	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 0 {
-		t.Fatalf("outbox rows = %d, want none written by a mark the store refused", rows)
-	}
-
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{teardown}}, nil
+		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no role can use marked", marked, err)
@@ -493,46 +369,15 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		t.Fatalf("mark = kind %q role %q, want the unowned kind and no role: that release suspends none", kind, role)
 	}
 
-	// Every row of the release reads the kind back out of the mark, whatever the fences then
-	// decide for the row itself.
 	decision, err := st.IssueRelease(ctx, "legion",
 		IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last},
 		record.OutOfWorkflow)
-	if err != nil || !decision.SuspendsNoRole {
-		t.Fatalf("the teardown's decision = %+v, %v; want it to carry the release that suspends no role", decision, err)
+	if err != nil || decision.Act != ReleaseActs {
+		t.Fatalf("the teardown's decision = %+v, %v; want the unowned release authorized", decision, err)
 	}
 
-	cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()})
-	if err != nil || !cancelled.SuspendsNoRole || len(cancelled.Resumed) != 0 {
-		t.Fatalf("the cancel = %+v, %v; want no role resumed and the release named as the one that suspends none",
-			cancelled, err)
-	}
-}
-
-// IdlePods is the tick's candidate list: every issue of the project with a live claim, and no
-// issue whose roles have all stopped — there is no role there to read the workspace through and
-// no claim to suspend.
-func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	for _, c := range []supervise.Claim{
-		{Token: claim.Token("legion-legion-legion-208-implementer"), Issue: rootIssue, Role: claim.RoleImplementer, State: supervise.StateIdle},
-		{Token: claim.Token("legion-legion-legion-208-tester"), Issue: rootIssue, Role: claim.RoleTester, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-209-implementer"), Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateRetired},
-	} {
-		c.Project, c.Tree, c.TreeEpoch, c.Generation = "legion", rootIssue, 1, 1
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pods, err := st.IdlePods(ctx, "legion")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pods) != 1 || pods[0] != rootIssue {
-		t.Fatalf("pods = %v, want %s alone", pods, rootIssue)
+	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil {
+		t.Fatalf("the cancel of the release that suspends no role: %v", err)
 	}
 }
 
@@ -648,221 +493,6 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	}
 }
 
-// A cancel and a park of the same issue in flight together cannot end with a resume standing
-// above the close. The park is the act production runs: one fact transaction that takes the
-// issue out of the workflow and queues the close's own row together, under the shared
-// serializer. The cancel reads the issue's standing and takes its resume's id from the same
-// outbox sequence, so with no lock of its own it can read the status from before that
-// transaction and still insert above the row it queued. The resume then supersedes the close:
-// the close's suspension finishes without acting, the issue's Sandbox is never deleted, and the
-// roles of a parked issue run on in it with their launcher tokens and `gh` credentials.
-//
-// The interleaving is driven, not hoped for: the park holds its transaction open with its row
-// already queued while the cancel runs, which is the whole window. Without
-// treelifecycle.Serialize at the head of the cancel's transaction the cancel runs straight
-// through it — nothing it reads or writes meets a row the park holds — and the close stops
-// acting; with it the cancel waits for the park's commit and reads the issue as one that left.
-// Both outcomes are read here rather than only the wait, so the failure the lock prevents is
-// reported as the end state it leaves.
-func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
-	t.Parallel()
-	const first, boundary, last = 18, 20, 22
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	releasedClaim(t, st, claim.RoleImplementer)
-	markRelease(t, st, first, boundary, last, 0, claim.RoleImplementer)
-
-	park, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = park.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, park); err != nil {
-		t.Fatal(err)
-	}
-	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
-	// the park's own transaction.
-	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
-		until := time.Now().Add(time.Hour)
-		root.Status, root.LingerUntil = "backlog", &until
-	}); err != nil {
-		t.Fatalf("park the root: %v", err)
-	}
-	var closeRow int64
-	if err := park.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ('issue_suspend', $1, '{"tree":"LEGION-208","generation":1,"treeGeneration":1}', 0, now(), '', '')
-		returning id`, rootIssue).Scan(&closeRow); err != nil {
-		t.Fatalf("queue the close's own row: %v", err)
-	}
-
-	type cancelled struct {
-		roles []claim.Role
-		err   error
-	}
-	done := make(chan cancelled, 1)
-	go func() {
-		answer, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()})
-		done <- cancelled{roles: answer.Resumed, err: err}
-	}()
-
-	var got cancelled
-	var finished bool
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		select {
-		case got = <-done:
-			finished = true
-		default:
-		}
-		if finished || waitingOnTheSerializer(t, st) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the cancel neither finished nor waited for the park's serializer")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err := park.Commit(ctx); err != nil {
-		t.Fatalf("commit the park: %v", err)
-	}
-	if !finished {
-		got = <-done
-	}
-	if got.err != nil {
-		t.Fatalf("carry the cancel out: %v", got.err)
-	}
-
-	if len(got.roles) != 0 {
-		t.Fatalf("resumed = %v, want none: the claims of an issue a park took out of the workflow are its close's", got.roles)
-	}
-	var above int
-	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and id > $2`, rootIssue, closeRow).Scan(&above); err != nil {
-		t.Fatal(err)
-	}
-	if above != 0 {
-		t.Fatalf("%d resume rows stand above the close's row %d; the close is superseded, its Sandbox is never deleted, and the parked issue's roles run on in it", above, closeRow)
-	}
-	if releaseMarked(t, st) {
-		t.Fatal("the cancel left its mark behind; every later decision would read a release that is over")
-	}
-
-	// The consequence itself: the close's own suspension acts, which is what deletes the issue's
-	// Sandbox and takes the pod's role Secrets with it.
-	act, err := st.IssueSuspension(ctx, "legion",
-		IssueClose{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: closeRow},
-		record.OutOfWorkflow)
-	if err != nil || !act {
-		t.Fatalf("the close after the race = %t, %v; want it to act", act, err)
-	}
-}
-
-// A paused cancel whose ReleaseCancelPause carries a backstop and lacks a rule of who gets it, the
-// workflow's open steps' workers (OpenWorkers) or whether such a worker gets one (GetsBackstop), is
-// refused with an error that names each rule it lacks, before it reads or writes anything
-// (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop, decline or start
-// is recorded. Where the cancel skipped the backstop in silence instead, it armed none for a worker
-// that gets one (dispatch://INFRA-2746 R1). A workspace check's decline is a cancel
-// (DeclineIssueRelease), and it is refused the same way. The control is the same cancel, and the
-// same decline, with both rules: each records the implementer stopped by the pause, holds the pod
-// and arms the implementer's backstop.
-func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing.T) {
-	t.Parallel()
-	const openWorkerRule, getsBackstopRule = "ReleaseCancelPause.OpenWorkers", "ReleaseCancelPause.GetsBackstop"
-	at := pausedAt.Add(time.Minute)
-	for _, act := range []struct {
-		name     string
-		declines bool
-		run      func(st *Store, paused ReleaseCancelPause) (ReleaseCancelled, error)
-	}{
-		{name: "a cancel", run: func(st *Store, paused ReleaseCancelPause) (ReleaseCancelled, error) {
-			return st.CancelIssueRelease(context.Background(), "legion", rootIssue, resumeRow, record.OutOfWorkflow, paused)
-		}},
-		{name: "a decline", declines: true, run: func(st *Store, paused ReleaseCancelPause) (ReleaseCancelled, error) {
-			return st.DeclineIssueRelease(context.Background(), "legion", rootIssue, IdleReleaseDecline{At: at,
-				Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"},
-				resumeRow, record.OutOfWorkflow, paused)
-		}},
-	} {
-		t.Run(act.name, func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
-			openRunningTree(t, st)
-			servingReleasedClaim(t, st, claim.RoleImplementer)
-			markRelease(t, st, 18, 20, 22, 0, claim.RoleImplementer)
-			pause, _ := pauseLegion(t, st, pausedAt)
-
-			for _, refused := range []struct {
-				name    string
-				paused  ReleaseCancelPause
-				missing []string
-			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers},
-					missing: []string{getsBackstopRule}},
-				{name: "no OpenWorkers", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
-					missing: []string{openWorkerRule}},
-				{name: "neither rule", paused: ReleaseCancelPause{At: at, Backstop: time.Hour},
-					missing: []string{openWorkerRule, getsBackstopRule}},
-			} {
-				_, err := act.run(st, refused.paused)
-				if err == nil {
-					t.Fatalf("%s with a backstop and %s while paused went through, want it refused naming the rule it lacks",
-						act.name, refused.name)
-				}
-				for _, rule := range []string{openWorkerRule, getsBackstopRule} {
-					if named, want := strings.Contains(err.Error(), rule), slices.Contains(refused.missing, rule); named != want {
-						t.Fatalf("%s with a backstop and %s = %v; names %s %t, want %t", act.name, refused.name, err, rule, named, want)
-					}
-				}
-				if !releaseMarked(t, st) {
-					t.Fatalf("%s with a backstop and %s was refused and deleted the release's mark, want it standing",
-						act.name, refused.name)
-				}
-				for what, n := range map[string]int{
-					"stops":     pauseCount(t, st, `select count(*) from project_pause_stops where issue = $1`, rootIssue),
-					"backstops": pauseCount(t, st, `select count(*) from pod_wake_backstops where issue = $1`, rootIssue),
-					"declines":  pauseCount(t, st, `select count(*) from idle_release_declines where issue = $1`, rootIssue),
-					"starts":    len(startRows(t, st)),
-				} {
-					if n != 0 {
-						t.Fatalf("%s with a backstop and %s was refused and recorded %d %s, want none: a refused cancel writes nothing",
-							act.name, refused.name, n, what)
-					}
-				}
-				if hold, held, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || held {
-					t.Fatalf("%s with a backstop and %s was refused and the pod's hold = %+v, %t, %v; want none",
-						act.name, refused.name, hold, held, err)
-				}
-			}
-
-			// The control: the same act with both rules records the implementer stopped by the
-			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers,
-				GetsBackstop: getsBackstop})
-			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
-				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
-				t.Fatalf("%s with both rules while paused = %+v, %v; want pause %d, the implementer stopped and declined %t",
-					act.name, cancelled, err, pause.ID, act.declines)
-			}
-			if releaseMarked(t, st) {
-				t.Fatalf("%s with both rules left the release's mark standing", act.name)
-			}
-			if n := pauseCount(t, st, `select count(*) from project_pause_stops where pause_id = $1 and issue = $2
-				and role = 'implementer' and ended_as = 'stopped'`, pause.ID, rootIssue); n != 1 {
-				t.Fatalf("%s with both rules recorded %d stops of the implementer by pause %d, want 1", act.name, n, pause.ID)
-			}
-			if n := pauseCount(t, st, `select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer'
-				and not fired and due_at = $2`, rootIssue, at.Add(time.Hour)); n != 1 {
-				t.Fatalf("%s with both rules armed %d backstops of the implementer due an hour after it, want 1", act.name, n)
-			}
-			if hold, held, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || !held || hold.Pause != pause.ID {
-				t.Fatalf("%s with both rules left the pod's hold = %+v, %t, %v; want pause %d's", act.name, hold, held, err, pause.ID)
-			}
-		})
-	}
-}
-
 // The idle rule holds an issue's pod for every row of the role-message lane: each of those rows
 // speaks to a role of that pod, and a release stops the role that the row was written for. The
 // lane's own list is record.LaneKinds(record.LaneRoleMessage) and idleWaitingKinds writes its
@@ -879,13 +509,11 @@ func TestEveryRoleMessageKindWaitsForARoleOfThePod(t *testing.T) {
 }
 
 // A start queued for news of the approved design alone (record.SuperviseRequest.News) holds no
-// pod and cancels no release (idleWaitingRow). It reaches only a claim already given its phase,
-// and a claim an idle release suspended is one: the start resumes it, so the role comes back with
-// its news. It can also wait for a long time: a merger's waits for the whole time its tree's design
-// gate stays closed. So a pod whose only queued row for a role is such a start reads nothing
-// waiting, and such a start queued after the release was marked does not cancel it at its
-// boundary. A start that carries a task of the phase still does both.
-func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
+// pod (idleWaitingRow). It reaches only a claim already given its phase, and it can wait for a
+// long time: a merger's waits for the whole time its tree's design gate stays closed. So a pod
+// whose only queued row for a role is such a start reads nothing waiting. A start that carries a
+// task of the phase still holds the pod.
+func TestAStartQueuedForNewsAloneHoldsNoPod(t *testing.T) {
 	t.Parallel()
 	const newsOnly = `{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"news":true}`
 	st := migratedStore(t)
@@ -909,22 +537,9 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 		t.Fatal("the view reads a row waiting for a role of the pod, though the only one queued is a start of news alone")
 	}
 
-	_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-	queue(newsOnly)
-	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-	if err != nil {
-		t.Fatalf("IssueReleaseStop: %v", err)
-	}
-	if decision.Act != ReleaseActs {
-		t.Fatalf("the boundary = %s for %s with only starts of news alone queued beside the release, want %s", decision.Act, decision.Cause, ReleaseActs)
-	}
-
 	queue(`{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"task":"Continue."}`)
 	if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 		t.Fatal("the view reads nothing waiting, though a start carrying a task is queued for the pod's architect")
-	}
-	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary); err != nil || decision.Act != ReleaseCancel {
-		t.Fatalf("the boundary = %s (%v) with a start carrying a task queued after the mark, want %s", decision.Act, err, ReleaseCancel)
 	}
 }
 
@@ -1005,7 +620,6 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 			holds     bool
 		}{
 			{name: "an idle claim", state: supervise.StateIdle, holds: true},
-			{name: "a claim an idle release suspended", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, holds: true},
 			{name: "no claim", unclaimed: true},
 			{name: "a claim the daemon suspended", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 			{name: "a failed claim", state: supervise.StateFailed},
@@ -1031,18 +645,6 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 
 				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s with %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
-				}
-				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-				if err != nil {
-					t.Fatalf("IssueReleaseStop: %v", err)
-				}
-				want := ReleaseActs
-				if tc.holds {
-					want = ReleaseCancel
-				}
-				if decision.Act != want {
-					t.Fatalf("the boundary = %s for %s, with %s to a %s with %s queued before the mark, want %s", decision.Act, decision.Cause, message.kind, message.role, tc.name, want)
 				}
 			})
 		}
@@ -1218,26 +820,13 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 				if view := idleViewOf(t, st, rootIssue); view.Waiting != holds {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, holds)
 				}
-				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-				if err != nil {
-					t.Fatalf("IssueReleaseStop: %v", err)
-				}
-				want := ReleaseActs
-				if holds {
-					want = ReleaseCancel
-				}
-				if decision.Act != want {
-					t.Fatalf("the boundary = %s for %s, with %s to a %s where %s queued before the mark, want %s", decision.Act, decision.Cause, message.kind, message.role, tc.name, want)
-				}
 			})
 		}
 	}
 }
 
-// All open runs remain visible through their actual claims, even when a role works two tasks.
-// The store's batched run order stays task-first; the idle view never collapses it to one worker.
-func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
+// The record reads open runs in task order, including when a role works more than one task.
+func TestOpenRunsKeepTaskOrder(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
 	keyed := claim.Token("legion-legion-legion-208-implementer-2")
@@ -1259,9 +848,6 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-				return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
-			})
 			openRunningTreeOnRuns(t, st, claim.RoleImplementer, tc.runs...)
 			for _, c := range []supervise.Claim{
 				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
@@ -1272,27 +858,6 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 				if err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}
-			}
-			view := idleViewOf(t, st, rootIssue)
-			expected := 0
-			for _, run := range tc.runs {
-				if !run.open {
-					continue
-				}
-				expected++
-				index := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Token == run.claim })
-				if index < 0 || view.Claims[index].WorkTask != run.task || view.Claims[index].WorkRole != claim.RoleImplementer {
-					t.Fatalf("the idle claims %+v lost the open run of task %s on %s", view.Claims, run.task, run.claim)
-				}
-			}
-			actual := 0
-			for _, c := range view.Claims {
-				if c.WorkTask != "" {
-					actual++
-				}
-			}
-			if actual != expected {
-				t.Fatalf("the idle view projects %d open runs, want all %d: %+v", actual, expected, view.Claims)
 			}
 			first, err := ReadOnly(ctx, st.Pool(), "read the open runs of "+rootIssue, func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 				open, err := record.NewStore().OpenRuns(ctx, tx, []string{rootIssue})
@@ -1356,18 +921,6 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t where %s, want %t", view.Waiting, tc.name, tc.holds)
 				}
-				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-				if err != nil {
-					t.Fatalf("IssueReleaseStop: %v", err)
-				}
-				want := ReleaseActs
-				if tc.holds {
-					want = ReleaseCancel
-				}
-				if decision.Act != want {
-					t.Fatalf("the boundary = %s for %s where %s, want %s", decision.Act, decision.Cause, tc.name, want)
-				}
 			})
 		}
 	}
@@ -1425,18 +978,6 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
 				}
-				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-				if err != nil {
-					t.Fatalf("IssueReleaseStop: %v", err)
-				}
-				want := ReleaseActs
-				if tc.holds {
-					want = ReleaseCancel
-				}
-				if decision.Act != want {
-					t.Fatalf("the boundary = %s for %s, with %s to a %s where %s queued before the mark, want %s", decision.Act, decision.Cause, message.kind, message.role, tc.name, want)
-				}
 			})
 		}
 	}
@@ -1458,7 +999,6 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 		by    supervise.SuspendSource
 		holds bool
 	}{
-		{name: "the tester's claim an idle release suspended", by: supervise.SuspendedByReleased, holds: true},
 		{name: "the tester's claim the daemon suspended", by: supervise.SuspendedByDaemon},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1491,102 +1031,6 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 			}
 		})
 	}
-}
-
-// A worker start that waits for its issue's admission slot (record.SuperviseRequest.NeedsSlot)
-// holds no pod and cancels no release while no slot of its issue stands (idleWaitingRow). The
-// outbox holds such a start back until then (record's outboxInOrder), and an issue whose work came
-// back waits in the admission line for as long as its blocker stays open or the line is ahead of
-// it: hours, and for a blocked issue days. A pod held for it would stand idle all that time. Once
-// the slot comes the start runs, and it wakes the worker a release suspended as any start does. So
-// with the slot given, the same row holds the pod and cancels a release as any start that carries
-// a task does: at the boundary when the slot comes before it, and at the teardown when it comes
-// after the boundary ran, since a start left out there that has come due since is the pod about
-// to be used again.
-func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
-	t.Parallel()
-	type release struct {
-		st                    *Store
-		ctx                   context.Context
-		worker                supervise.Claim
-		first, boundary, last int64
-	}
-	// setUp is an issue whose one live role is its implementer, idle in the pod, owed a start of
-	// its phase that waits for the issue's admission slot, and the release of that pod marked.
-	setUp := func(t *testing.T) release {
-		st := migratedStore(t)
-		ctx := context.Background()
-		openRunningTree(t, st)
-		worker := supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"), Project: "legion",
-			Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}
-		if err := st.PutClaim(ctx, worker); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('supervise', $1, '{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Continue.","needsSlot":true}', 0, now(), '')`,
-			rootIssue); err != nil {
-			t.Fatal(err)
-		}
-		if view := idleViewOf(t, st, rootIssue); view.Waiting {
-			t.Fatal("the view reads a row waiting for a role of the pod, though the only one queued is a start that waits for an admission slot the issue does not hold")
-		}
-		first, boundary, last := releaseRoleThroughTheStore(t, st, rootIssue, claim.RoleImplementer)
-		return release{st: st, ctx: ctx, worker: worker, first: first, boundary: boundary, last: last}
-	}
-	// stopRan is the release's check and its role stop having run: the lane finished both rows,
-	// and the stop suspended the worker as released.
-	stopRan := func(t *testing.T, r release) {
-		if _, err := r.st.Pool().Exec(r.ctx, `delete from outbox where id in ($1, $2)`, r.first, r.boundary); err != nil {
-			t.Fatal(err)
-		}
-		r.worker.State, r.worker.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		if err := r.st.PutClaim(r.ctx, r.worker); err != nil {
-			t.Fatal(err)
-		}
-	}
-	slotComes := func(t *testing.T, r release) {
-		if _, err := r.st.Pool().Exec(r.ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rootIssue); err != nil {
-			t.Fatal(err)
-		}
-		if view := idleViewOf(t, r.st, rootIssue); !view.Waiting {
-			t.Fatal("the view reads nothing waiting, though the issue now holds its slot and its start is due for a role of the pod")
-		}
-	}
-	boundaryDecides := func(t *testing.T, r release, act ReleaseAct, cause ReleaseCause) {
-		decision, err := r.st.IssueReleaseStop(r.ctx, "legion", rootIssue, r.boundary)
-		if err != nil || decision.Act != act || decision.Cause != cause {
-			t.Fatalf("the boundary = %s for %s, %v; want %s for %s", decision.Act, decision.Cause, err, act, cause)
-		}
-	}
-	teardownDecides := func(t *testing.T, r release, act ReleaseAct, cause ReleaseCause) {
-		decision, err := r.st.IssueRelease(r.ctx, "legion",
-			IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: r.last}, record.OutOfWorkflow)
-		if err != nil || decision.Act != act || decision.Cause != cause {
-			t.Fatalf("the teardown = %s for %s, %v; want %s for %s", decision.Act, decision.Cause, err, act, cause)
-		}
-	}
-
-	t.Run("no slot comes", func(t *testing.T) {
-		t.Parallel()
-		r := setUp(t)
-		boundaryDecides(t, r, ReleaseActs, ReleaseCauseNone)
-		stopRan(t, r)
-		teardownDecides(t, r, ReleaseActs, ReleaseCauseNone)
-	})
-	t.Run("the slot comes before the boundary runs", func(t *testing.T) {
-		t.Parallel()
-		r := setUp(t)
-		slotComes(t, r)
-		boundaryDecides(t, r, ReleaseCancel, ReleaseCauseOvertaken)
-	})
-	t.Run("the slot comes after the boundary ran", func(t *testing.T) {
-		t.Parallel()
-		r := setUp(t)
-		boundaryDecides(t, r, ReleaseActs, ReleaseCauseNone)
-		stopRan(t, r)
-		slotComes(t, r)
-		teardownDecides(t, r, ReleaseCancel, ReleaseCauseOvertaken)
-	})
 }
 
 // The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
@@ -1728,17 +1172,6 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			if view := idleViewOf(t, st, rootIssue); view.Waiting {
 				t.Fatal("the idle view reads a step record as waiting for a role of the pod, which would keep the idle pod standing")
 			}
-			candidates, err := st.IdlePods(ctx, "legion")
-			if err != nil || !slices.Contains(candidates, rootIssue) {
-				t.Fatalf("IdlePods = %v, %v; want %s, whose claim is live, a candidate", candidates, err, rootIssue)
-			}
-			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-			queueRecord()
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-			if err != nil || decision.Act != ReleaseActs {
-				t.Fatalf("the boundary with step records queued below and above the release's rows = %s for %s, %v; want %s",
-					decision.Act, decision.Cause, err, ReleaseActs)
-			}
 
 			if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('supervise', $1, '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '')`,
@@ -1747,11 +1180,6 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			}
 			if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 				t.Fatal("control: the idle view reads nothing waiting, though a start of the pod's tester is queued")
-			}
-			decision, err = st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-			if err != nil || decision.Act != ReleaseCancel || decision.Cause != ReleaseCauseOvertaken {
-				t.Fatalf("control: the boundary with a start of the tester queued = %s for %s, %v; want %s for %s",
-					decision.Act, decision.Cause, err, ReleaseCancel, ReleaseCauseOvertaken)
 			}
 		})
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -138,75 +137,6 @@ func strandedIssue(key, tree string, p phase.Phase) record.Issue {
 	return issue
 }
 
-// strandedNow is the moment every Stranded test judges a released claim's wake at. It is far
-// past the rule's bound, so a test that hands Stranded no resume records sees the same answer it
-// saw before R6.
-var strandedNow = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-
-// INFRA-945 R6: a released claim is the one claim Stranded judges on its pod's wakes. Nothing
-// woke it, so it waits for a delivery as a released pod is meant to and is not stranded; a wake
-// that ran out of StrandedReleaseWake with no turn of the woken role is the pod that never came
-// back, and nothing else will take that wake again.
-func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *testing.T) {
-	t.Parallel()
-	issues := []record.Issue{
-		strandedIssue("LEGION-1", "LEGION-1", phase.Implementing),
-		strandedIssue("LEGION-2", "LEGION-2", phase.Testing),
-		strandedIssue("LEGION-3", "LEGION-3", phase.Reviewing),
-		strandedIssue("LEGION-4", "LEGION-4", phase.Planning),
-		strandedIssue("LEGION-5", "LEGION-5", phase.Merging),
-	}
-	released := func(tree, issue string, role claim.Role) supervise.Claim {
-		c := strandedClaim(t, tree, issue, role, supervise.StateSuspended)
-		c.SuspendedBy = supervise.SuspendedByReleased
-		return c
-	}
-	never := released("LEGION-1", "LEGION-1", claim.RoleImplementer)
-	fresh := released("LEGION-2", "LEGION-2", claim.RoleTester)
-	stuck := released("LEGION-3", "LEGION-3", claim.RoleReviewer)
-	marked := released("LEGION-4", "LEGION-4", claim.RolePlanner)
-	back := released("LEGION-5", "LEGION-5", claim.RoleMerger)
-	// A released architect is held to the same one fact: its tree's admission would start it, but
-	// the wake its pod was taken for is the thing that did not land.
-	architect := released("LEGION-3", "LEGION-3", claim.RoleArchitect)
-	claims := []supervise.Claim{never, fresh, stuck, marked, back, architect}
-	stored := map[claim.Token]supervise.Claim{}
-	for _, c := range claims {
-		stored[c.Token] = c
-	}
-	s := &strandedStore{issues: issues, claims: stored,
-		slots: slotsOf("LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5")}
-
-	resumes := []ReleasedWake{
-		// Woken a minute ago: the replacement pod is still being built.
-		{Claim: fresh.Token, ClockAt: strandedNow.Add(-time.Minute)},
-		// Woken well past the bound with no turn, for both claims of LEGION-3's pod.
-		{Claim: stuck.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
-		{Claim: architect.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
-		// The same fact already recorded by the stuck pass, whatever the wake's age reads as now.
-		{Claim: marked.Token, ClockAt: strandedNow, Stuck: true},
-	}
-
-	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, resumes, strandedNow)
-	if err != nil {
-		t.Fatalf("Stranded: %v", err)
-	}
-	want := []supervise.Claim{architect, stuck, marked}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("stranded = %v, want %v", names(got), names(want))
-	}
-
-	// A wake exactly at the bound has not run out of it.
-	atTheBound := []ReleasedWake{{Claim: never.Token, ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
-	got, err = Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{never}, atTheBound, strandedNow)
-	if err != nil {
-		t.Fatalf("Stranded at the bound: %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("stranded at the bound = %v, want none", names(got))
-	}
-}
-
 // Two claims of the tester's role on an issue at testing, both failed: the claim of the open run
 // of the tester's step, an agent that started as the implementer, and the tester's own claim. Only
 // the step's worker is a worker a start of the phase brings back, so only it is stranded; the other
@@ -228,7 +158,7 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 		runs:   strandedRuns(t, "LEGION-1", issue.Generation, keyedToken),
 		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
 	}
-	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed})
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -272,7 +202,7 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 				tc.worker.Token, step, works, err, tc.task, tc.place)
 		}
 	}
-	got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{own, implB, implA}, nil, strandedNow)
+	got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{own, implB, implA})
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -452,7 +382,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		},
 	}
 
-	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -473,9 +403,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 //
 // A retired worker is stranded whatever its row's suspendedBy says (INFRA-1480): the rule that
 // leaves out a worker the daemon or its own exit suspended reads the suspended state itself, and
-// nothing resumes a retired claim. The one a release suspended and a close then retired keeps
-// `suspendedBy: released` on its row, so the report both names it and names its move as the
-// workflow start it needs, never as a pod still coming back from a wake.
+// nothing resumes a retired claim.
 func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	t.Parallel()
 	issues := []record.Issue{
@@ -484,7 +412,6 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 		strandedIssue("LEGION-3", "LEGION-3", phase.Reviewing),
 		strandedIssue("LEGION-4", "LEGION-4", phase.Merging),
 		strandedIssue("LEGION-5", "LEGION-5", phase.Testing),
-		strandedIssue("LEGION-6", "LEGION-6", phase.Testing),
 		strandedIssue("LEGION-7", "LEGION-7", phase.Merging),
 	}
 	by := func(c supervise.Claim, source supervise.SuspendSource) supervise.Claim {
@@ -497,46 +424,25 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	exitWorker := by(strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleMerger, supervise.StateSuspended), supervise.SuspendedByExit)
 	daemonArchitect := by(strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByDaemon)
 	unknownStarted := by(strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleTester, supervise.StateSuspended), supervise.SuspendedByUnknown)
-	releasedThenRetired := by(strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleTester, supervise.StateRetired), supervise.SuspendedByReleased)
 	daemonRetired := by(strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleMerger, supervise.StateRetired), supervise.SuspendedByDaemon)
-	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, unknownStarted,
-		releasedThenRetired, daemonRetired}
+	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, unknownStarted, daemonRetired}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {
 		stored[c.Token] = c
 	}
 
-	store := &strandedStore{issues: issues, slots: slotsOf("LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6", "LEGION-7"), claims: stored,
+	store := &strandedStore{issues: issues, slots: slotsOf("LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-7"), claims: stored,
 		queued: map[claim.Token][]record.QueuedSupervise{
 			unknownStarted.Token: {{ID: 21, Request: record.SuperviseRequest{Op: "start", Tree: "LEGION-5", Role: claim.RoleTester, Generation: 2, Phase: phase.Testing}}},
 		}}
-	got, err := Stranded(context.Background(), nil, store, "LEGION", nil, claims, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, store, "LEGION", nil, claims)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
 
-	want := []supervise.Claim{daemonArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
+	want := []supervise.Claim{daemonArchitect, operatorWorker, unknownWorker, daemonRetired}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("stranded = %v, want %v", names(got), names(want))
-	}
-
-	// The move the state states for the released claim a close then retired: the operator claim
-	// list still names it released, and the report must answer the workflow start that relaunches
-	// it rather than the released claim's "the pod never came back".
-	suspenders := api.SuspendersOfOperatorClaims([]api.OperatorClaim{{
-		Token: releasedThenRetired.Token, Issue: releasedThenRetired.Issue, Role: releasedThenRetired.Role,
-		State: string(releasedThenRetired.State), SuspendedBy: string(supervise.SuspendedByReleased),
-	}})
-	views := api.StrandedClaimsOf(got)
-	index := slices.IndexFunc(views, func(v api.StrandedClaim) bool {
-		return v.Issue == releasedThenRetired.Issue && v.Role == releasedThenRetired.Role
-	})
-	if index < 0 {
-		t.Fatalf("the stranded claims %v name no entry for the released claim its close retired", views)
-	}
-	if move := views[index].Move(suspenders.Of(views[index])); move != api.StrandedWorkflowStart {
-		t.Fatalf("the move of %+v, released and then retired, = %q, want %q and never %q",
-			views[index], move, api.StrandedWorkflowStart, api.StrandedReleasedNoResume)
 	}
 }
 
@@ -573,7 +479,7 @@ func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 		claims = append(claims, current)
 	}
 
-	got, err := Stranded(context.Background(), nil, store, "LEGION", nil, claims, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, store, "LEGION", nil, claims)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}

@@ -10,10 +10,10 @@ import (
 // The workspace read: the shim of one role answers whether the workspace every role of its issue
 // shares holds work that no branch or tag on origin holds (workspace.ReadWork, which counts
 // workspace.WorkRevset less the issue's merged heads the daemon names). A pod update round that
-// replaces the pod without waiting for every role reads it to name what goes with the pod, and the
-// idle release reads it to take the pod only when it holds no work. The shim runs the jj of the
-// workspace it already works in; where no role process runs, the pod's launcher makes the same read
-// (internal/launcher's readWorkspace).
+// replaces the pod without waiting for every role reads it to name what goes with the pod. The
+// shim runs the jj of the workspace it already works in; where no role process runs, the pod's
+// launcher makes the same read (internal/launcher's readWorkspace), which the release of a pod no
+// claim owns asks before it deletes the disk.
 
 // workspaceWork answers `workspace-work`: the read of the work the workspace this shim runs in
 // holds that origin does not, answered as the pod's launcher answers the same read

@@ -147,15 +147,15 @@ func aRetirementOfTheWaitingClaim(t *testing.T) {
 	h.wantStarts(second.token, 0)
 }
 
-// aReleaseOfThePodDuringAWait: a release of the pod during a wait does not wait.
+// aReleaseOfThePodDuringAWait: a stop of every role of the pod during a wait does not wait.
 func aReleaseOfThePodDuringAWait(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	// The idle release of the pod suspends every claim of the pod, one role stop at a time:
+	// The daemon's suspension of the issue stops every claim of the pod, one role stop at a time:
 	// the waiting one, then the loading one.
 	release := func(r *podRole) Event {
-		return RequestSuspend{Claim: r.token, By: SuspendedByReleased, Reason: "the issue's idle pod is released"}
+		return RequestSuspend{Claim: r.token, By: SuspendedByDaemon, Reason: "the issue left the workflow"}
 	}
 	h.stopsWithoutWaiting(second, release(second), StateSuspended)
 
@@ -178,8 +178,8 @@ func aReleaseOfThePodDuringAWait(t *testing.T) {
 	h.wantGrantedStart(third, 1)
 	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "suspension"})
 	for _, r := range []*podRole{first, second} {
-		if by := r.m.View().Claim.SuspendedBy; by != SuspendedByReleased {
-			t.Fatalf("%s is suspended by %q, want %q", r.token, by, SuspendedByReleased)
+		if by := r.m.View().Claim.SuspendedBy; by != SuspendedByDaemon {
+			t.Fatalf("%s is suspended by %q, want %q", r.token, by, SuspendedByDaemon)
 		}
 	}
 	h.wantNoStartsAfter(first, second)
@@ -511,7 +511,7 @@ func aGrantWhileTheProjectIsPaused(t *testing.T) {
 
 	h.clock.Advance(0)
 	second.m.Wait()
-	if c := second.m.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByReleased || c.Locator != nil {
+	if c := second.m.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon || c.Locator != nil {
 		t.Fatalf("the second is %s by %q recording %+v, want it stopped for the pause with no process", c.State, c.SuspendedBy, c.Locator)
 	}
 	h.wantStarts(second.token, 0)

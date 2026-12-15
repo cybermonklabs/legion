@@ -171,9 +171,11 @@ func codelessBusy() mintedRefusal {
 // the words: its own record holding the claim working — here the turn the stream saw start under
 // the prompt, which confirmed the task — or, where the record holds the claim ready, the agent
 // saying it is streaming when asked. Either way nothing is charged, the task goes back unconfirmed
-// and unread, a ready claim is recorded working, and the turn's end sends the task again. Where
-// neither fact holds — the agent says it is in no turn, or does not answer get_state — the answer
-// is charged as the stream minted it, and a result that ran no turn keeps the task's read mark.
+// and unread, a ready claim is recorded working, and the turn's end sends the task again. That
+// turn is the agent's own, so its end line names no delivery, though a start seen under the
+// prompt named the task it was taken for (disownTurn). Where neither fact holds — the agent says
+// it is in no turn, or does not answer get_state — the answer is charged as the stream minted it,
+// and a result that ran no turn keeps the task's read mark.
 func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 	paths := []struct {
 		name string
@@ -278,6 +280,7 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 				conn.SetStreaming(false)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
 				h.m.Wait()
+				wantTurnLine(t, h, endedLine, h.generation(), "")
 				if sent := conn.Prompts(); len(sent) != 2 || sent[1].Message != "the task" || sent[1].DeliveryID != h.pending().ID {
 					t.Fatalf("sends after the turn ended = %+v, want the task sent once more, under its pending id %s", sent, h.pending().ID)
 				}
@@ -297,6 +300,9 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 // is charged. The earlier pin's busy answer, which carries no code, is read by the same rule as on
 // a prompt still waited on (agentRefusalOutcome): the agent says it is streaming when asked, so
 // the claim is recorded working the same way.
+//
+// Where a busy answer arrives after a turn was taken for the prompt, the confirmation goes back
+// and the turn's end names no delivery (disownTurn).
 func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 	// waitedOut delivers the task of run 7 to a ready worker whose agent is in a prompt, has Oh
 	// My Pi acknowledge it, and lets the wait for its turn run out. It returns the prompt's id.
@@ -362,6 +368,42 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 			sent := h.prompts()
 			if len(sent) != 2 || sent[1].Message != "the task" || sent[1].DeliveryID != h.pending().ID {
+				t.Fatalf("sends after the turn ended = %+v, want the task sent once more, under its pending id %s", sent, h.pending().ID)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		answer func(first string) Event
+	}{
+		{name: "its result answering busy in the turn taken for it", answer: func(first string) Event {
+			return StreamPromptResult{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy}
+		}},
+		{name: "a late refusal answering busy in the turn taken for it", answer: func(first string) Event {
+			return StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			first := waitedOut(t, h)
+			h.must(StreamTurnStart{Claim: testToken})
+			task := h.pending().ID
+			if p := h.pending(); p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending in the late turn = %+v, want it confirmed for the outstanding prompt %s", p, first)
+			}
+			wantTurnLine(t, h, startedLine, h.generation(), task)
+
+			h.must(tc.answer(first))
+			if p := h.pending(); !p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending after the busy answer = %+v, want the confirmation the turn took back", p)
+			}
+			h.wantState(StateWorking)
+
+			h.conn.SetStreaming(false)
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			wantTurnLine(t, h, endedLine, h.generation(), "")
+			if sent := h.prompts(); len(sent) != 2 || sent[1].DeliveryID != h.pending().ID {
 				t.Fatalf("sends after the turn ended = %+v, want the task sent once more, under its pending id %s", sent, h.pending().ID)
 			}
 		})

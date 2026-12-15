@@ -108,7 +108,7 @@ func TestStopTaskStopsTheStep(t *testing.T) {
 			var got []supervise.Claim
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				got, err = Stranded(ctx, tx, engine.store, "LEGION", nil, []supervise.Claim{tester}, nil, stepClock.Add(time.Hour))
+				got, err = Stranded(ctx, tx, engine.store, "LEGION", nil, []supervise.Claim{tester})
 				return err
 			})
 

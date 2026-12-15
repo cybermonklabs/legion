@@ -144,7 +144,6 @@ function recordingDaemon(options: {
     "intakeReplay",
     "intakeDiscard",
     "handoffComplete",
-    "releaseRecords",
   ];
   const daemon = {
     grant: async (input: object) => {
@@ -288,7 +287,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "close_root",
         "rerun_child",
         "read_record",
-        "read_release_records",
         "handoff_complete",
         "ready_for_update",
         "declare_wait",
@@ -312,7 +310,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
       ],
     },
     issue: { type: "string" },
-    since: { type: "string" },
     artifactId: { type: "string" },
     version: { type: "number" },
     step: { type: "string", enum: ["criteria", "spec"] },
@@ -765,11 +762,13 @@ test("retry_or_escalate takes a reason", async () => {
   });
   expect(calls).toHaveLength(before);
 });
-// The owner-acts-task contract entry: where two or more tasks of the issue's plan stand at the act
-// a call answers, the architect names the task with `task`: sign_off's and request_backward_move's
-// task at accepting, and retry_or_escalate's held task. The tool carries it to the daemon as given,
-// a call that names none carries no key at all, so the one task at the act is the daemon's to read,
-// and a blank one is refused before the grant is minted.
+// The owner-acts-task contract entry: the architect names the task with `task` where two or more
+// tasks of the issue's plan stand at the act a call answers (sign_off's and request_backward_move's
+// task at accepting, retry_or_escalate's held task), and for sign_off and request_backward_move
+// also where two or more tasks of the issue each have a step that started and has not ended (entry
+// 20261214162916). The tool carries it to the daemon as given, a call that names none carries no
+// key at all, so the one task at the act is the daemon's to read, and a blank one is refused before
+// the grant is minted.
 test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>
@@ -892,110 +891,6 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     });
   }
   expect(calls).toEqual([]);
-});
-// The records the production check of a deployment's idle release counts, read by the pod's own
-// claim: the daemon takes the claim token and the claim's secret, which stay in this process.
-test("read_release_records reads the window with this session's claim, and reports a refusal as read_record does", async () => {
-  const records = {
-    releases: [
-      {
-        id: 1,
-        issue: "LEGION-208",
-        generation: 2,
-        roles: ["tester"],
-        at: "2026-11-01T12:00:00Z",
-        bundleBytes: 64,
-      },
-    ],
-    resumes: [
-      {
-        id: 1,
-        release: 1,
-        issue: "LEGION-208",
-        role: "tester",
-        kind: "task",
-        at: "2026-11-01T12:30:00Z",
-        podReadyAt: "2026-11-01T12:31:00Z",
-        firstTurnAt: "2026-11-01T12:32:00Z",
-        stuck: false,
-      },
-    ],
-    holds: [],
-  };
-  const { calls, daemon } = recordingDaemon({ answers: { releaseRecords: records } });
-  const toolFor = (session: LegionToolSession, answering = daemon) =>
-    createLegionTool({
-      pi,
-      daemon: answering,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => session,
-    });
-  const window = { op: "read_release_records", since: "2026-11-01T00:00:00Z" };
-
-  for (const session of [claimSession("tester"), claimSession("architect")]) {
-    await expect(
-      toolFor(session).execute("", window, undefined, undefined, context())
-    ).resolves.toMatchObject({
-      details: {
-        counts: { releases: 1, resumes: 1, resumesByKind: { task: 1 }, holds: 0 },
-        wokenWithinTenMinutes: { releases: 0, share: 0 },
-        wakeToFirstTurnSeconds: { measured: 1, median: 120, p90: 120, max: 120 },
-      },
-    });
-    expect(calls.at(-1)).toEqual([
-      "releaseRecords",
-      {
-        claimToken: roleToken(
-          "omp",
-          "LEGION-208",
-          session.kind === "architect" ? "architect" : "tester"
-        ),
-        secret: CLAIM_SECRET,
-        since: "2026-11-01T00:00:00Z",
-      },
-    ]);
-  }
-
-  // A window the route could not read is refused here, before the request, as a field problem of
-  // any other op is; a refusal from the daemon reaches the agent as its own sentence.
-  const before = calls.length;
-  await expect(
-    toolFor(claimSession("tester")).execute(
-      "",
-      { op: "read_release_records", since: "yesterday" },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text: "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
-      },
-    ],
-  });
-  expect(calls).toHaveLength(before);
-  const refusing = recordingDaemon({
-    answers: { releaseRecords: new Error("the daemon keeps no release records") },
-  });
-  await expect(
-    toolFor(claimSession("tester"), refusing.daemon).execute(
-      "",
-      window,
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "the daemon keeps no release records" }],
-  });
 });
 
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
@@ -3617,10 +3512,6 @@ test("the controller reads the state without a grant and sets an issue's status 
       'read_state does not accept field "to"; it takes issue, issues, phase, settings',
     ],
     [{ op: "read_record", issue: "LEGION-208" }, "not available to a controller session"],
-    [
-      { op: "read_release_records", since: "2026-11-01T00:00:00Z" },
-      "not available to a controller session",
-    ],
     [{ op: "handoff_complete", summary: "Done." }, "not available to a controller session"],
     [{ op: "sign_off", issue: "LEGION-208" }, "not available to a controller session"],
   ] as const;
@@ -3972,7 +3863,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "close_root",
       "rerun_child",
       "read_record",
-      "read_release_records",
       "handoff_complete",
       "ready_for_update",
       "declare_wait",
@@ -4316,9 +4206,9 @@ test("the read_state summary gives the P0 holders and the P0 bound in force", as
 });
 
 // The daemon's refusals reach the controller as every other write's do: the code, then the
-// daemon's sentence, which names the pause that stands, the last pause, or the setting that
-// turns the pause off. The bodies are the daemon's goldens, which carry that pause beside the
-// sentence; the client reads the code and the sentence.
+// daemon's sentence, which names the pause that stands or the last pause. The bodies are the
+// daemon's goldens, which carry that pause beside the sentence; the client reads the code and the
+// sentence.
 test("a refused pause and a refused resume tell the controller the daemon's code and its sentence", async () => {
   const refusals = [
     [
@@ -4326,12 +4216,6 @@ test("a refused pause and a refused resume tell the controller the daemon's code
       "/legion/v1/project/pause",
       "project-pause-refused.json",
       "PROJECT_ALREADY_PAUSED",
-    ],
-    [
-      { op: "pause", reason: "a pause under tmux" },
-      "/legion/v1/project/pause",
-      "project-pause-unavailable.json",
-      "PAUSE_UNAVAILABLE",
     ],
     [
       { op: "resume" },

@@ -56,8 +56,14 @@ import (
 // superseded or never queued here costs nothing (dispatch://INFRA-3276 R3).
 func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if issue == nil {
+		if fact.Role != claim.RoleArchitect {
+			e.gaveNoTask(ctx, fact, "", ReadyNoTaskUnrecorded)
+		}
+		return intake.Result{}, nil
 	}
 	if fact.Role == claim.RoleArchitect {
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
@@ -93,6 +99,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			works = ran && last.Ref.Generation() == issue.Generation && last.Role == fact.Role
 		}
 		if !works {
+			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNotWorker)
 			return intake.Result{}, nil
 		}
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
@@ -111,6 +118,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 		if !stepped {
+			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNoStep)
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
@@ -228,6 +236,28 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 	return stop != 0 || queuedStartActs(run, stop, current)
 }
 
+// ReadyNoTaskLine is the message a phase worker's ready logs when it queues the worker no task,
+// with the rule that decided so as its reason (the ReadyNoTask values). Such a worker waits for
+// something else to prompt it, and the reason is what tells a wait the workflow meant from one no
+// rule answered.
+const ReadyNoTaskLine = "workflow: a ready phase worker is given no phase task"
+
+// The reasons ReadyNoTaskLine carries: one for each rule of claimReady and readyWorkerTask that
+// queues a phase worker's ready nothing.
+const (
+	ReadyNoTaskUnrecorded    = "the issue is not recorded"
+	ReadyNoTaskNotWorker     = "another claim works the role's step"
+	ReadyNoTaskNoStep        = "the role has no open step"
+	ReadyNoTaskOutOfWorkflow = "the issue is out of the workflow"
+	ReadyNoTaskNoRoot        = "the tree root is not recorded"
+	ReadyNoTaskLingers       = "the tree lingers"
+	ReadyNoTaskPhaseFinished = "the phase's terminating fact has come"
+	ReadyNoTaskNoClaim       = "the daemon holds no claim row of the worker"
+	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
+	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
+	ReadyNoTaskCompleted     = "this session completed the assignment"
+)
+
 // readyWorkerTask gives a phase worker its owed entry, or its phase resume when this session has
 // no recorded completion of that assignment.
 //
@@ -300,6 +330,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
 	rows []record.PhaseRow) error {
 	if record.OutOfWorkflow(issue.Status) {
+		e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskOutOfWorkflow)
 		return nil
 	}
 	role := fact.Role
@@ -308,12 +339,24 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// the phase the worker works takes.
 	issue, at := scope.issue, scope.at()
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil || root.Lingers() {
+	if err != nil {
 		return err
 	}
+	if root == nil {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoRoot)
+		return nil
+	}
+	if root.Lingers() {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskLingers)
+		return nil
+	}
 	finished, err := phaseFinishedByRun(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
-	if err != nil || finished != nil {
+	if err != nil {
 		return err
+	}
+	if finished != nil {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskPhaseFinished)
+		return nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
 	if err != nil {
@@ -324,15 +367,21 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// look that no longer holds (heldLookEnded).
 	held := run.Claim
 	if held == nil {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoClaim)
 		return nil
 	}
 	if supervise.HoldsWork(held.Pending) {
 		ended, err := e.heldLookEnded(ctx, tx, issue, *held.Pending)
-		if err != nil || !ended {
+		if err != nil {
 			return err
+		}
+		if !ended {
+			e.gaveNoTask(ctx, fact, at, ReadyNoTaskHoldsWork)
+			return nil
 		}
 	}
 	if queuedRowCovers(run, *root, at) {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskQueuedRow)
 		return nil
 	}
 	entry, err := e.entryRunOn(ctx, tx, issue, scope.walk, role)
@@ -348,6 +397,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	if held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), scope.workPhase(), scope.pullRequestTask(), entry.Entry.Entry, held.WorkRevision) {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskCompleted)
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
@@ -392,6 +442,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", at, "launch", fact.Launch)
 	return nil
+}
+
+// gaveNoTask logs, once the ready's fact commits, the rule that queued fact's phase worker no task
+// (ReadyNoTaskLine), at the phase the issue or its step stands in, "" where no issue is recorded.
+func (e *Engine) gaveNoTask(ctx context.Context, fact intake.ClaimReady, at phase.Phase, reason string) {
+	e.logOnCommit(ctx, ReadyNoTaskLine, "issue", fact.Issue, "role", fact.Role, "phase", at, "launch", fact.Launch, "reason", reason)
 }
 
 // readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),

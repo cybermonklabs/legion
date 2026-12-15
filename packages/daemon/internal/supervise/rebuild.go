@@ -206,7 +206,7 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
 // lands (awaitRead). What the refused decision held is given back all the same, and that
-// decision's end gives back the rest (unlock's dropPluginIntent, endPodPark and tellWakeQueue); it
+// decision's end gives back the rest (unlock's dropPluginIntent and endPodPark); it
 // publishes nothing, so every reader reads the claim as it was published before that decision.
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
@@ -285,15 +285,16 @@ func (m *Machine) rereadWait() error {
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
-// the outcome moot; one of that delivery at its generation with no result recorded is taken, and
-// it settles the confirmation the rebuild leaves in doubt as before a rebuild
-// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
-// takes the confirmation back.
+// stale, as are one of that delivery after its result was recorded (Delivery.Ran) and a refusal
+// of a send that wrote no prompt because an answer reached it first (errSendAnswered). An outcome
+// whose send pointer differs from the machine's latest send is stale too (fence=send), even after
+// that send's outcome. Any other outcome of that delivery at its generation with no result
+// recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
+// an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
 //
-// The start parked at the issue pod's gate, the wake wait the daemon was told of and the record of
-// a logged join stay in their fields: unlock gives them back against the claim the decision
-// leaves, as it does at the end of every decision (endPodPark, endLoggedWake, tellWakeQueue).
+// The start parked at the issue pod's gate and the record of a logged join stay in their fields:
+// unlock gives them back against the claim the decision leaves, as it does at the end of every
+// decision (endPodPark, endLoggedWake).
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
@@ -322,6 +323,7 @@ func (m *Machine) giveBackHeld() {
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
+//   - lastSend: a later send still fences an older attempt after its own acknowledgement.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
 //   - turnOutcomeDecided: a test's hook.
@@ -333,7 +335,7 @@ func (m *Machine) giveBackHeld() {
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
-//   - podPark, queueTold, parkedWake: kept to the end of the decision, and settled
+//   - podPark, parkedWake: kept to the end of the decision, and settled
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.

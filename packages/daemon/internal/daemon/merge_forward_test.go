@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -66,13 +65,12 @@ func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase,
 }
 
 // The merge forward is a message, not a phase start (dispatch://INFRA-4374 R1), so nothing else
-// brings the implementer to the merge: its row wakes a released implementer, waits while no
-// session holds the role, and publishes once one does, on the role's own topic under the row's
-// key. A message about an ask the record no longer holds at that head (a newer ask replaced it,
-// or the workflow dropped it), an ask or a hold still queued once the merge landed, a message of a
-// pull request that is not open, and a message to a claim that will never hold its role again end
-// with nothing published (workflow.MergeForwardAt); a landed still queued once the merge landed is
-// delivered.
+// brings the implementer to the merge: its row waits while no session holds the role, and
+// publishes once one does, on the role's own topic under the row's key. A message about an ask the
+// record no longer holds at that head (a newer ask replaced it, or the workflow dropped it), an ask
+// or a hold still queued once the merge landed, a message of a pull request that is not open, and a
+// message to a claim that will never hold its role again end with nothing published
+// (workflow.MergeForwardAt); a landed still queued once the merge landed is delivered.
 func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	t.Parallel()
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
@@ -80,36 +78,22 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 
-	t.Run("a released implementer is woken, waited for, and told once its session holds the role", func(t *testing.T) {
+	t.Run("an implementer is waited for, and told once its session holds the role", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
 		publisher.setAbsent(topic)
-		machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
 
 		drainAt(t, runner, 0, "the row's first attempt")
-		if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 1 {
-			t.Fatalf("the first attempt published %d times and left %d rows, want nothing published and the row waiting for the woken pod",
-				attempts, outboxRows(t, pool))
-		}
-		if held := machine.Claim(); held.Released() {
-			t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
-		}
-
-		// The woken launch comes up and registers the session the claim records, which holds
-		// nothing yet: the publish finds no holder, and the row waits. A message to the role's
-		// launch is published only once that launch registered its session (deliverHeld).
-		sup.deps.Conns.(*fake.Conns).Register(mustClaimToken(t, "LEGION-208", claim.RoleImplementer), fake.NewConn())
-		comesUp(t, machine, false)
-		drainAt(t, runner, 2*time.Minute, "the row's second attempt")
 		if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 || outboxRows(t, pool) != 1 {
-			t.Fatalf("the second attempt made %d publishes, delivered %v and left %d rows; want one refused publish and the row waiting",
+			t.Fatalf("the first attempt made %d publishes, delivered %v and left %d rows; want one refused publish and the row waiting",
 				attempts, delivered, outboxRows(t, pool))
 		}
 
 		publisher.setAbsent()
-		publisher.holdBy(func() string { return machine.View().Claim.Session })
+		publisher.holdBy(func() string { return "ses-" + string(claim.RoleImplementer) })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
@@ -252,13 +236,12 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 // A merge forward's hold or landed to a role of the deployment, queued by the daemon before a
 // restart whose settings no longer define that role, ends undelivered at the restarted daemon's
-// attempt, its released claim not woken: the boot stopped that role's task (the workflow's
-// stopLostRoles), so the message is no work of the issue's, and its wake would resume a claim
-// whose launch then fails for want of the role (specs' rolePromptPaths). The restarted daemon's
-// outbox is built with the deployment its settings read (attach), which is what the restart
-// changes here; the row is in the store from before it. The control is the same row under the
-// deployment of the daemon before the restart, which defines the role: its attempt wakes the
-// released claim, as every held message does.
+// attempt, its suspended claim left suspended: the boot stopped that role's task (the workflow's
+// stopLostRoles), so the message is no work of the issue's. The restarted daemon's outbox is built
+// with the deployment its settings read (attach), which is what the restart changes here; the row
+// is in the store from before it. The control is the same row under the deployment of the daemon
+// before the restart, which defines the role: its attempt publishes to the role, which no session
+// holds, and the row waits for one, as every held message does.
 func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
@@ -271,16 +254,16 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 	told := record.MergeForwardMessage{Role: deploymentChecker, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: phase.Step, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 	for _, tc := range []struct {
-		name      string
-		roles     []config.Role
-		asked     *record.MergeForward
-		message   record.MergeForwardMessage
-		delivered bool
+		name    string
+		roles   []config.Role
+		asked   *record.MergeForward
+		message record.MergeForwardMessage
+		waits   bool
 	}{
 		{name: "a hold to the checker the restart dropped ends undelivered", roles: withoutChecker, asked: asked, message: hold},
 		{name: "a landed to the checker the restart dropped ends undelivered", roles: withoutChecker, asked: &landed, message: told},
-		{name: "control: a hold to the checker the deployment defines wakes it", roles: roles, asked: asked, message: hold, delivered: true},
-		{name: "control: a landed to the checker the deployment defines wakes it", roles: roles, asked: &landed, message: told, delivered: true},
+		{name: "control: a hold to the checker the deployment defines waits for its role", roles: roles, asked: asked, message: hold, waits: true},
+		{name: "control: a landed to the checker the deployment defines waits for its role", roles: roles, asked: &landed, message: told, waits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -298,18 +281,20 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 			}); err != nil {
 				t.Fatalf("seed the pull request: %v", err)
 			}
-			// The claim's row is in the store the runner reads, since a delivery wake takes nothing
-			// for a claim the record holds no row of (store.Store.TakeDeliveryWake).
-			machine := recordedReleasedClaim(t, runner, deploymentChecker)
+			machine := recordedSuspendedClaim(t, runner, deploymentChecker)
+			publisher.setAbsent(notify.RoleTopicPrefix + string(machine.Claim().Token))
 			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.message, time.Now().Add(-time.Minute)))
 
 			drainAt(t, runner, 0, "the row's attempt")
 			attempts, _ := publisher.snapshot()
-			woken := !machine.Claim().Released()
-			if !tc.delivered {
-				if attempts != 0 || outboxRows(t, pool) != 0 || woken {
-					t.Fatalf("the row made %d publishes, left %d rows and woke the checker: %t; want the row finished with nothing published and the checker still released",
-						attempts, outboxRows(t, pool), woken)
+			still := machine.Claim()
+			if still.State != supervise.StateSuspended {
+				t.Fatalf("the row left the checker %s, want it still suspended: a message starts no role", still.State)
+			}
+			if !tc.waits {
+				if attempts != 0 || outboxRows(t, pool) != 0 {
+					t.Fatalf("the row made %d publishes and left %d rows; want the row finished with nothing published",
+						attempts, outboxRows(t, pool))
 				}
 				const why = "the deployment no longer defines the role checker"
 				if lines := loggedLines(t, logs.String(), mergeForwardLeftLine); len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["why"]), why) {
@@ -317,8 +302,8 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 				}
 				return
 			}
-			if !woken || outboxRows(t, pool) != 1 {
-				t.Fatalf("the row woke the checker: %t and left %d rows, want the checker woken and the row waiting for its pod", woken, outboxRows(t, pool))
+			if attempts != 1 || outboxRows(t, pool) != 1 {
+				t.Fatalf("the row made %d publishes and left %d rows, want one publish and the row waiting for the role", attempts, outboxRows(t, pool))
 			}
 		})
 	}

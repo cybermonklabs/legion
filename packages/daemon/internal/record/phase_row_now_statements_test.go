@@ -110,7 +110,7 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 			must(t, err)
 			row := recordtest.RowNow(read, runs, want.issue, want.role)
 			if row.Claim != want.claim {
-				t.Fatalf("RoleRowNow(%s's %s) = the row of %q, want %q", want.issue, want.role, row.Claim, want.claim)
+				t.Fatalf("RoleRowNowRun(%s's %s) = the row of %q, want %q", want.issue, want.role, row.Claim, want.claim)
 			}
 			now[want.issue] = row
 		}

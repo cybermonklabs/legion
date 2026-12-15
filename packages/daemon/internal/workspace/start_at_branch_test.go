@@ -232,7 +232,7 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 		if err == nil {
 			t.Fatalf("StartAtBranch = %+v, want a refusal: the move leaves %s to no working copy and no bookmark", started, work)
 		}
-		for _, want := range []string{"reaches work that no bookmark and no tag holds: 1 commit, " + work + ".", "The working copy did not move.", "bookmark create", "then start again"} {
+		for _, want := range []string{"reaches work that no bookmark and no tag holds: 1 commit, " + work + ".", "The working copy did not move.", "bookmark create", "owning architect", "before moving or retrying"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("the refusal %q does not say %q", err, want)
 			}

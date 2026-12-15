@@ -420,7 +420,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // them, and operatorClaimState's and
 // stateCarryingTheRestOfTheShape's are a tmux file's. They carry `dispatch_token_broker` too,
 // turned on in the loaded configuration, since the file names `dispatch_token_file`, which the
-// loader refuses beside the setting.
+// loader refuses beside the setting, and `start_paused`, which no other body turns on.
 func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	t.Helper()
 	at := time.Date(2026, 9, 22, 9, 30, 0, 0, time.UTC)
@@ -558,7 +558,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
-	settings.DispatchTokenBroker = true
+	settings.DispatchTokenBroker, settings.StartPaused = true, true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
 	for _, state := range cacheWords {
@@ -622,11 +622,12 @@ var describedWatchedWorkflows = []WatchedWorkflow{
 	{Owner: "acme", Repo: "widgets", Workflow: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
 }
 
-// answerFixtures is one fixture per answer of the table. Every answer needs one: a row with no
-// body here is an answer no record can be taken of, which the cases below fail by name. The
-// numbered entries' fixtures are written below, and then each entry's test file adds, in the
-// build's order, the fixture of an answer it adds and the roots and bodies of a key it adds to an
-// older answer (entryTestRows.answers).
+// answerFixtures is one fixture per answer of the table that a route still writes. Every such
+// answer needs one: a row with no body here is an answer no record can be taken of, which the
+// cases below fail by name. A retired answer (answerRetired) is served to no contract and needs
+// none. The numbered entries' fixtures are written below, and then each entry's test file adds, in
+// the build's order, the fixture of an answer it adds and the roots and bodies of a key it adds to
+// an older answer (entryTestRows.answers).
 func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	t.Helper()
 	states := stateFixtures(t)
@@ -647,7 +648,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	// (carriedShapes), so it adds nothing to them.
 	older, _ := withoutRepositoriesLive(states[0])
 	bodies = append(bodies, older)
-	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	// The controller's pause, standing, and once the controller's resume ended it
 	// (controllerPause).
 	standing, ended := pauseViewOf(controllerPause(false)), pauseViewOf(controllerPause(true))
@@ -690,33 +690,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// package's claim tests hold each to a 204 with an empty body, so the fixture holds no
 		// body for them and the record says there is none.
 		AnswerNoContent: {},
-		// The release-records golden's own value (TestReleaseRecordsResponseGolden), built
-		// through releaseRecordsBody from the store's rows as the route builds it. Its third
-		// resume is a wake a project pause held, the one resume that carries `pause` (contract
-		// 178), which the record of every contract below 178 describes no key of.
-		AnswerReleaseRecords: {roots: typesOf(ReleaseRecordsResponse{}), bodies: []any{releaseRecordsBody(store.PodReleaseRecords{
-			Releases: []store.PodRelease{
-				{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-					At: released, BundleBytes: 4096},
-				{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
-			},
-			Resumes: []store.PodResume{
-				{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
-					At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
-					FirstTurnAt: released.Add(32 * time.Minute)},
-				{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
-					At: released.Add(45 * time.Minute), PodReadyAt: released.Add(46 * time.Minute), Stuck: true},
-				{ID: 203, Issue: "LEGION-210", Role: "implementer", Kind: "pause",
-					At: released.Add(50 * time.Minute), PodReadyAt: released.Add(80 * time.Minute),
-					FirstTurnAt: released.Add(81 * time.Minute), Pause: 7},
-			},
-			Holds: []store.PodHold{
-				{ID: 301, Issue: "LEGION-210", Reason: "background_work", Detail: "subagent,async-job",
-					FirstAt: released.Add(time.Hour), At: released.Add(70 * time.Minute), Passes: 11},
-				{ID: 302, Issue: "LEGION-211", Reason: "overtaken",
-					FirstAt: released.Add(65 * time.Minute), At: released.Add(65 * time.Minute), Passes: 1},
-			},
-		})}},
 		// The grant golden's own value (TestTask310RouteGoldens).
 		AnswerGrant: {roots: typesOf(GrantResponse{}), bodies: []any{GrantResponse{
 			GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
@@ -759,22 +732,16 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// names beside it (contract 178); and api.PlanRefusal, the Failure with one reason for
 		// each cause of a refused plan beside it (contract 219). A client parses any of them on
 		// every answer that is not a success, so the fixture holds each and the record is the keys
-		// of the four read as one set. The pause refusals are the three the goldens hold
-		// (TestPauseRouteGoldens): the setting that turns the pause off, the pause that stands,
-		// and the last pause, ended, which between them carry every key of a PauseFailure. Their
-		// pause is the controller's, richer than the goldens' operator's (controllerPause). The
-		// plan refusal names a cause of the whole plan and a cause of one task, the two kinds a
-		// reason takes.
+		// of the four read as one set. The pause refusals are two the goldens hold
+		// (TestPauseRouteGoldens): the pause that stands and the last pause, ended, which between
+		// them carry every key of a PauseFailure. Their pause is the controller's, richer than the
+		// goldens' operator's (controllerPause). The plan refusal names a cause of the whole plan
+		// and a cause of one task, the two kinds a reason takes.
 		AnswerRefusal: {
 			roots: typesOf(claim.Refusal{}, Failure{}, PauseFailure{}, PlanRefusal{}),
 			bodies: []any{
 				claim.SameAgentRefusal,
 				Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"},
-				PauseFailure{
-					Failure: Failure{Code: pause.CodeUnavailable,
-						Error: "this daemon cannot pause its project under runtime: tmux: a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes; nothing was paused"},
-					Setting: string(pause.SettingTmux),
-				},
 				PauseFailure{
 					Failure: Failure{Code: pause.CodeAlreadyPaused,
 						Error: "the project is already paused (" + describePause(controllerPause(false)) + "); this pause changed nothing"},
@@ -828,6 +795,44 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}
 	}
 	return fixtures
+}
+
+// answerRetired is whether every route that writes answer is one RemovedRoutes declares removed.
+// A removed route answers every call with its refusal, so the daemon serves such an answer to no
+// contract: the records of the contracts before the removal keep the shape their readers were
+// served, and the fixture of the entry that removed the last route writes the answer's record out.
+// The refusal, which no route of its own writes, is never retired.
+func answerRetired(answer Answer) bool {
+	removed := RemovedRoutes()
+	return len(answer.Routes) > 0 && !slices.ContainsFunc(answer.Routes, func(route string) bool {
+		_, gone := removed[route]
+		return !gone
+	})
+}
+
+// The release records' answer is retired: the idle-release-removed entry removed its one route.
+// An answer with a route left is not, nor is the refusal, which no route of its own writes, nor
+// any other answer of this daemon's table.
+func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
+	for _, tc := range []struct {
+		name    string
+		answer  Answer
+		retired bool
+	}{
+		{"every route removed", Answer{ID: "every-route-removed", Routes: []string{removed, "POST /legion/v1/children/park"}}, true},
+		{"a route left", Answer{ID: "a-route-left", Routes: []string{removed, live}}, false},
+		{"no route of its own", Answer{ID: AnswerRefusal, Routes: []string{}}, false},
+	} {
+		if got := answerRetired(tc.answer); got != tc.retired {
+			t.Errorf("%s: answerRetired = %t, want %t", tc.name, got, tc.retired)
+		}
+	}
+	for _, answer := range Answers() {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords; got != want {
+			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
+		}
+	}
 }
 
 // controllerPause is the goldens' pause (apifixture.Pause) begun by the controller from its
@@ -1256,7 +1261,7 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 			return restore, strip
 		}
 		for _, answer := range Answers() {
-			if answer.Since > contract {
+			if answer.Since > contract || answerRetired(answer) {
 				continue
 			}
 			fixture, held := fixtures[answer.ID]
@@ -1500,7 +1505,7 @@ func shapeGate(t *testing.T, dir string) {
 					continue
 				}
 				for _, answer := range Answers() {
-					if answer.Since > contract {
+					if answer.Since > contract || answerRetired(answer) {
 						continue
 					}
 					key := shapeKey{contract: contract, answer: answer.ID}
@@ -1571,14 +1576,14 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		carried[path] = true
 	}
 	// A band or a stand-in is written in the row of shapeAnswer of an answer a pod places: the
-	// state's and the record's take theirs from stateNarrowings, and the release records' and the
-	// refusal's write theirs in the row itself. A refusal is many bodies, and placedByPod answers
-	// true for a PauseFailure alone, so a band for a key of any other refusal body reaches the
-	// caller of a pod only once placedByPod answers true for that body too (carriedShapes places
-	// each body as writeAnswer does). Every other row is the identity and placedByPod answers
-	// false for it, so the advice for those answers is what both need.
+	// state's and the record's take theirs from stateNarrowings, and the refusal's writes its own
+	// in the row itself. A refusal is many bodies, and placedByPod answers true for a PauseFailure
+	// alone, so a band for a key of any other refusal body reaches the caller of a pod only once
+	// placedByPod answers true for that body too (carriedShapes places each body as writeAnswer
+	// does). Every other row is the identity and placedByPod answers false for it, so the advice
+	// for those answers is what both need.
 	shaped := key.answer == AnswerState || key.answer == AnswerIssueRecord
-	ownRow := key.answer == AnswerReleaseRecords || key.answer == AnswerRefusal
+	ownRow := key.answer == AnswerRefusal
 	for _, path := range served.paths {
 		if !described[path] {
 			advice := "Write a band that leaves the key out below the contract that adds it (shaping.go's stateNarrowings)."
@@ -1594,7 +1599,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
+		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1619,6 +1624,45 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 	return problems
 }
 
+// answerKeyPath is one key path of one answer.
+type answerKeyPath struct {
+	answer AnswerID
+	path   string
+}
+
+// optionalKeysNoLongerWritten is each key path the records of older contracts describe that no
+// body of the answer carries any more and that no reader of those contracts requires, with the
+// entry that stopped writing it and why no reader requires it. A record holds the union of its
+// answer's bodies, so it describes a key that only some bodies carry as it describes one that
+// every body carries, and the removed-key half of the gate asks a stand-in for both; a key no
+// reader requires needs none.
+var optionalKeysNoLongerWritten = map[answerKeyPath]string{
+	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261214082110): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
+		"a setting, every other refusal of every contract since pauseContract left the key out, and no daemon refuses a pause for a configuration now",
+}
+
+// Each row of optionalKeysNoLongerWritten is a key path a record describes and no body carries,
+// so a key that a body writes again, or that no record ever described, is no row of it.
+func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	onFile, written := readContractShapes(t)
+	if !written {
+		t.Fatal(frozenRecordsMissing())
+	}
+	served := servedShapes(t, callerKinds[0])
+	for exempt := range optionalKeysNoLongerWritten {
+		if !slices.ContainsFunc(onFile, func(record contractShape) bool {
+			return record.Answer == exempt.answer && slices.Contains(record.KeyPaths, exempt.path)
+		}) {
+			t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which no record describes", exempt.path, exempt.answer)
+		}
+		for key, shape := range served {
+			if key.answer == exempt.answer && slices.Contains(shape.paths, exempt.path) {
+				t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which a body served at contract %d carries", exempt.path, exempt.answer, key.contract)
+			}
+		}
+	}
+}
+
 // unshapedServingDown is what a serving-down of kind, a band or a stand-in, needs before it
 // reaches the answer id, one whose row of shapeAnswer is the identity and for which placedByPod
 // answers false, so writeAnswer hands contractsFor no claims. Written in that row alone, it would
@@ -1638,7 +1682,7 @@ func allShapeProblems(records map[shapeKey]contractShape, served map[shapeKey]an
 	problems := []string{}
 	for _, contract := range contracts {
 		for _, answer := range Answers() {
-			if answer.Since > contract {
+			if answer.Since > contract || answerRetired(answer) {
 				continue
 			}
 			key := shapeKey{contract: contract, answer: answer.ID}

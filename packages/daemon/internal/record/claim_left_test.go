@@ -25,7 +25,7 @@ func sameClaimLeft(a, b *ClaimLeft) bool {
 // and a copy carrying an older entry would write the older one back. A nil entry clears it, and a
 // key with no record writes nothing and is no error: the release runs for an issue the daemon may
 // not record, which has no record to write into.
-func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
+func TestPutStandingKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -40,7 +40,7 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	})
 	stale := read()
 	if stale.ClaimLeft != nil {
-		t.Fatalf("the record PutIssue first wrote carries claimLeft %+v, want none: its insert names no claim_left", *stale.ClaimLeft)
+		t.Fatalf("the record PutStanding first wrote carries claimLeft %+v, want none: its insert names no claim_left", *stale.ClaimLeft)
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -56,10 +56,10 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	})
 	got := read()
 	if got.Title != stale.Title {
-		t.Fatalf("PutIssue of the copy read before the entry wrote title %q, want %q", got.Title, stale.Title)
+		t.Fatalf("PutStanding of the copy read before the entry wrote title %q, want %q", got.Title, stale.Title)
 	}
 	if !sameClaimLeft(got.ClaimLeft, &left) {
-		t.Fatalf("PutIssue of a copy read before RecordClaimLeft left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got.ClaimLeft, left)
+		t.Fatalf("PutStanding of a copy read before RecordClaimLeft left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got.ClaimLeft, left)
 	}
 
 	carrying := *got
@@ -68,7 +68,7 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 		must(t, writeIssue(ctx, tx, records, carrying))
 	})
 	if got := read().ClaimLeft; !sameClaimLeft(got, &left) {
-		t.Fatalf("PutIssue of a copy carrying another entry left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got, left)
+		t.Fatalf("PutStanding of a copy carrying another entry left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got, left)
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
