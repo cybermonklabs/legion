@@ -1113,7 +1113,7 @@ func identifierCursorBound(horizon *identifierTableImage) int64 {
 // cursor's position moves backwards. The fill's reach never decreases, its rules stays or becomes
 // the build's own (identifierFillRulesVersion), and a row the fill wrote names the live fill hold's
 // holder and moved updated_at, which each of its writes stamps with now(). An updated_at that moved
-// lies in the window by the clock rule; a facts row other than the observations and change cursors
+// passes identifierCursorStamp; a facts row other than the observations and change cursors
 // (identifierFactsStampedOnRead) that moved also moved updated_at.
 func identifierCursorViolations(table string, before, after, horizonBefore, horizonAfter *identifierTableImage, fillHolder string, window identifierTimeWindow) []string {
 	var violations []string
@@ -1188,8 +1188,10 @@ func identifierCursorViolations(table string, before, after, horizonBefore, hori
 			continue
 		}
 		stamped := !had || slices.Contains(moved, "updated_at")
-		if updated, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["updated_at"])); stamped && (fill || had) && (err != nil || !window.contains(updated)) {
-			refuse("row %s updated_at=%v lies outside the window %s..%s", name, next["updated_at"], window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		if stamped && (fill || had) {
+			if err := identifierCursorStamp(old, next, had, position, name == eventsRow, identifierCursorBound(horizonBefore), window); err != nil {
+				refuse("row %s %v", name, err)
+			}
 		}
 		if !stamped && (fill || !identifierFactsStampedOnRead[name]) {
 			refuse("row %s moved %s without moving updated_at, which each write of it stamps", name, strings.Join(moved, ", "))
@@ -1210,6 +1212,41 @@ func identifierCursorViolations(table string, before, after, horizonBefore, hori
 		}
 	}
 	return violations
+}
+
+// identifierCursorStamp is the check of a cursor row's updated_at where it moved (next, against old
+// where the row stood before the window): later than the stamp before, and at or before the
+// window's end. A stamp is the time its pass or batch began (the fill's now(), its transaction's
+// start; the facts' ran, its pass's), so one that began before the window and committed inside it
+// stamps a time before the window's start. Such an early stamp holds only where the row carries no
+// progress made inside the window: an event cursor (eventCursor) stands at most at the last event
+// committed before the window (settledBefore), and any other cursor's position did not move.
+func identifierCursorStamp(old, next map[string]any, had bool, position string, eventCursor bool, settledBefore int64, window identifierTimeWindow) error {
+	updated, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["updated_at"]))
+	if err != nil {
+		return fmt.Errorf("updated_at=%v is no time", next["updated_at"])
+	}
+	if had {
+		if was, err := time.Parse(time.RFC3339Nano, fmt.Sprint(old["updated_at"])); err != nil || !updated.After(was) {
+			return fmt.Errorf("updated_at=%v is not after the stamp %v before the window", next["updated_at"], old["updated_at"])
+		}
+	}
+	if updated.After(window.End) {
+		return fmt.Errorf("updated_at=%v lies after the window's end %s", next["updated_at"], window.End.Format(time.RFC3339Nano))
+	}
+	if !updated.Before(window.Start) {
+		return nil
+	}
+	at, err := strconv.ParseInt(fmt.Sprint(next[position]), 10, 64)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s=%v is no position", position, next[position])
+	case eventCursor && at > settledBefore:
+		return fmt.Errorf("updated_at=%v, before the window's start %s, stamps event %d, past the last event %d committed before the window", next["updated_at"], window.Start.Format(time.RFC3339Nano), at, settledBefore)
+	case !eventCursor && had && !jsonEqualExact(old[position], next[position]):
+		return fmt.Errorf("updated_at=%v, before the window's start %s, stamps a position moved in the window", next["updated_at"], window.Start.Format(time.RFC3339Nano))
+	}
+	return nil
 }
 
 // identifierSuggestionSettle is how old an event or a suggestion must be before the suggestion
@@ -2299,12 +2336,14 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 // TestIdentifierCursorRuleHoldsEachSideToItsOwnLog holds identifierCursorViolations to each
 // condition of the worker cursors' rule, on one side alone. A one-sided rewrite of the fill row or
 // the facts rows, a row the window did not touch, a cursor advancing over the window's own
-// events, a first creation and the facts observations cursor moving without its stamp pass. A
-// cursor behind an event its window wrote, one that moved backwards, one past its side's largest
-// event id, another column moving, a fill holder of another process, a rules version that is
-// neither the build's nor the stored one, a reach that decreased, a sixth facts row, a missing
-// one, a deleted fill row, a second creation, a fill row or a facts events row moving without its
-// updated_at and an updated_at outside the window fail.
+// events, a first creation, the facts observations cursor moving without its stamp, and an early
+// stamp of a pass that began before the window and carried no progress past the events committed
+// before it pass. A cursor behind an event its window wrote, one that moved backwards, one past its
+// side's largest event id, another column moving, a fill holder of another process, a rules version
+// that is neither the build's nor the stored one, a reach that decreased, a sixth facts row, a
+// missing one, a deleted fill row, a second creation, a fill row or a facts events row moving
+// without its updated_at, an updated_at after the window's end, one not after the stamp before the
+// window, and an early stamp carrying progress made inside the window fail.
 func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -2376,7 +2415,13 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 		{"a fill row moving without its updated_at", fillTable, fill(nil), fill(map[string]any{"reach": at(time.Second)}), 5, 5, true},
 		{"a facts events row moving without its updated_at", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"position": json.Number("5")}}), 3, 5, true},
 		{"an updated_at outside the window where the row changed", fillTable, fill(nil), fill(map[string]any{"updated_at": at(10 * time.Second)}), 5, 5, true},
-		{"a facts updated_at outside the window", factsTable, facts(nil), facts(map[string]map[string]any{"stamped_builds_roll": {"updated_at": at(-10 * time.Second)}}), 5, 5, true},
+		{"a facts stamp before the before-image's", factsTable, facts(nil), facts(map[string]map[string]any{"stamped_builds_roll": {"updated_at": at(-40 * time.Second)}}), 5, 5, true},
+		{"a fill stamp before the before-image's", fillTable, fill(nil), fill(map[string]any{"updated_at": at(-40 * time.Second)}), 5, 5, true},
+		{"an early fill stamp with in-window progress", fillTable, fill(nil), fill(map[string]any{"event_id": json.Number("7"), "event_at": at(time.Second), "updated_at": at(-time.Second)}), 5, 7, true},
+		{"an early facts stamp with in-window progress", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"position": json.Number("7"), "updated_at": at(-time.Second)}}), 5, 7, true},
+		{"an early stamp moving another facts cursor", factsTable, facts(nil), facts(map[string]map[string]any{"legion_observations_ahead": {"position": json.Number("4"), "at": at(-time.Second), "updated_at": at(-time.Second)}}), 5, 5, true},
+		{"an early fill stamp with no progress past the pre-window events", fillTable, fill(nil), fill(map[string]any{"reach": at(-time.Second), "updated_at": at(-time.Second)}), 5, 5, false},
+		{"an early facts stamp with no progress past the pre-window events", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"position": json.Number("5"), "updated_at": at(-time.Second)}, "stamped_builds_roll": {"updated_at": at(-time.Second)}}), 5, 5, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := identifierCursorViolations(c.table, c.before, c.after, horizon(c.horizonBefore), horizon(c.horizon), "holder-own", window)
