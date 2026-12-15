@@ -25,7 +25,7 @@ import (
 type SessionGroup struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
-	Sessions  []string    `json:"sessions" sight:"session"`
+	Sessions  []string    `json:"sessions"`
 	CreatedBy model.Actor `json:"created_by"`
 	CreatedAt time.Time   `json:"created_at"`
 	UpdatedBy model.Actor `json:"updated_by"`

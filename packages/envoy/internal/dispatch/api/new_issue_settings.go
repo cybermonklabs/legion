@@ -20,7 +20,7 @@ import (
 // the only thing the configuration adds to the API.
 type newIssueSettings struct {
 	Label   string `json:"label"`
-	Session string `json:"session" sight:"session"`
+	Session string `json:"session"`
 }
 
 // newIssueSettingsFrom trims the two settings and answers them with the name of the first field

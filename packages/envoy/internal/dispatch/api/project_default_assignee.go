@@ -28,7 +28,7 @@ import (
 
 type projectDefaultAssignee struct {
 	Project  string `json:"project"`
-	Assignee string `json:"assignee" sight:"person"`
+	Assignee string `json:"assignee"`
 }
 
 // projectDefaultAssigneeUpdated is the payload of settings.project_default_assignee.updated:
@@ -42,7 +42,7 @@ type projectDefaultAssignee struct {
 // movedLogins carries each login no more than once.
 type projectDefaultAssigneeUpdated struct {
 	projectDefaultAssignee
-	ThreadLogins []string `json:"thread_logins" sight:"person"`
+	ThreadLogins []string `json:"thread_logins"`
 }
 
 // listProjectDefaultAssignees answers every project with the person it defaults to, by project

@@ -904,11 +904,11 @@ type openAsk struct {
 	WaitingOn        string              `json:"waiting_on"`
 	// WaitingOnPerson is the explicit recipient, else the issue's assignee, else the project's
 	// default assignee (askedOfPersonExpression).
-	WaitingOnPerson string `json:"waiting_on_person" sight:"person"`
+	WaitingOnPerson string `json:"waiting_on_person"`
 }
 
 type openAsksResponse struct {
-	SessionID      string    `json:"session_id" sight:"session"`
+	SessionID      string    `json:"session_id"`
 	AsOf           string    `json:"as_of"`
 	OpenedSince    bool      `json:"opened_since"`
 	Count          int       `json:"count"`

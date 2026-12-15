@@ -192,7 +192,7 @@ type HistoricalTreeAsk struct {
 	Answer     *string           `json:"answer"`
 	AnswerTree DisplayTree       `json:"answer_tree,omitempty"`
 	Selected   []string          `json:"selected"`
-	AnsweredBy *string           `json:"answered_by" sight:"person"`
+	AnsweredBy *string           `json:"answered_by"`
 	AnsweredAt *time.Time        `json:"answered_at"`
 }
 

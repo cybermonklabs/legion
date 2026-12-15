@@ -101,7 +101,7 @@ type projectV2 struct {
 	// RankOrder is model.Project's read-only delivery-rank setting.
 	RankOrder       string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
 	CreatedAt       time.Time `json:"created_at"`
-	DefaultAssignee *string   `json:"default_assignee,omitempty" sight:"person"`
+	DefaultAssignee *string   `json:"default_assignee,omitempty"`
 }
 
 // projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open

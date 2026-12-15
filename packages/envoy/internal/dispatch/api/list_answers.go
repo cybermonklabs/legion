@@ -229,18 +229,6 @@ func encodeListAnswer(body any) (listAnswerBytes, error) {
 	return encoded.Bytes(), nil
 }
 
-// encodeHeldListAnswer is encodeListAnswer of body held to what r's caller sees of the writers
-// it names (heldAnswer): a list answer goes out as bytes of its own and is kept as them, so
-// WriteJSON's writer pass never reads it. The bytes are kept under a key that names that caller's
-// whole sight (listAnswerSight), so they are handed again only to a caller the hold reads alike.
-func (s *server) encodeHeldListAnswer(r *http.Request, body any) (listAnswerBytes, error) {
-	held, err := s.heldAnswer(r, body)
-	if err != nil {
-		return nil, err
-	}
-	return encodeListAnswer(held)
-}
-
 // gzipListAnswer is encoded compressed as the compression layer would have compressed it on its
 // way out: the same encoding, the same level and the same pool of compressors, which is that
 // layer's own (acquireGzip), so the kept bytes are the bytes that layer would have sent.
@@ -278,10 +266,8 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 // a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
 // otherwise a hash of the viewer as every clause binds it (access.VisibilityArgument): its person,
 // its session, whether it is open, the projects it sees, whether any project is private and the
-// projects its credential lists. So two viewers share an answer only where each clause, and the
-// writer pass, which reads the viewer's own session and whether it is open beside what it sees,
-// reads them alike. A request that carries no viewer (viewerFrom) keys its answer apart from every
-// viewer's.
+// projects its credential lists. So two viewers share an answer only where each clause reads them
+// alike. A request that carries no viewer (viewerFrom) keys its answer apart from every viewer's.
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
 	switch {
