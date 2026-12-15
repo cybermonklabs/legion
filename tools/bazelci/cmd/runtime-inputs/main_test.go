@@ -129,11 +129,13 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := runnerIdentity(t, host)
-	// The golden is of a runner with no program and no PostgreSQL, which this machine may have.
+	// The golden is of a runner with no program, no PostgreSQL and no known image, any of which
+	// this machine may have.
 	bare := host
 	bare.Path = root
 	bare.PostgreSQLPrefix = ""
-	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:f1335fcf2cf9ead9792f1070d9409bd8638a5ccf2483185398e4cf7550ca85c0" {
+	bare.Image = ""
+	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:6a518edc4477cb748bf03b0dfea38d0409be5ed5190f38e874267b35363cbea8" {
 		t.Errorf("bare runner identity %s differs from Python's", got)
 	}
 	var stdout, stderr bytes.Buffer
