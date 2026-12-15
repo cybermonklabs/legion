@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
 
 // cutMargin is added to every cut the bus gives: Postgres stamps a row's write and the stream a
@@ -29,11 +30,13 @@ const (
 
 // The names a page binds its cuts by (historyTable.args), besides its key and its page's size.
 const (
-	// The cuts cutSources give, each the publish time of the oldest stored message on its subjects
-	// plus cutMargin.
+	// dispatchLanesCut is the cut cutSources gives: the publish time of the oldest stored message
+	// on Dispatch's lanes, plus cutMargin.
 	dispatchLanesCut = "dispatch_lanes"
-	stepRecordedCut  = "step_recorded"
-	planRecordedCut  = "plan_recorded"
+	// The step, run and plan tables' cut and the windows a rollback opens in it (historyBuilds).
+	serverStartedCut = "server_started"
+	rollbackOpens    = "rollback_opens"
+	rollbackCloses   = "rollback_closes"
 	// copyStartCut is the copy's start on Dispatch's clock: the cut of the rows no bus event
 	// carries.
 	copyStartCut = "copy_start"
@@ -78,8 +81,10 @@ func clickHouseString(s string) string {
 }
 
 // dispatchLanes are the subjects Dispatch's outbox publishes its events on: an issue's lanes, a
-// document's and a project's (outbox's envelope). Its other subjects, notifications.dispatch.server.started
-// among them, carry no write of a table the copy reads.
+// document's and a project's (outbox's envelope), which carry the writes of the tables cut at
+// dispatchLanesCut. notifications.dispatch.server.started is not among them: it carries no row of
+// a table the copy reads, and its announcements cut the step, run and plan tables instead
+// (historyBuilds), by the build whose emits lists step.recorded and plan.recorded.
 var dispatchLanes = "(" + natsMatch(bus.DispatchTopicPrefix+"issue.>") + " OR " +
 	natsMatch(bus.DispatchTopicPrefix+"document.>") + " OR " + natsMatch(bus.DispatchTopicPrefix+"project.>") + ")"
 
@@ -88,10 +93,16 @@ var dispatchLanes = "(" + natsMatch(bus.DispatchTopicPrefix+"issue.>") + " OR " 
 // the wake reports, the hand-offs to a session and the controller's notices, carry no observation.
 var stateLane = natsMatch(contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix)
 
+// serverStartedLane is the subject Dispatch announces its fleet's build on (startup's Subject).
+var serverStartedLane = natsMatch(startup.Subject)
+
 // cutSources are the subjects the copy waits for, in the order the refusal and the log name them.
-// Three of them cut a page's rows. The three capture families only gate the start, as the writer's
-// stream carries each, and so does the state lane, which legion_observations is cut from per
-// project (observationCuts).
+// One of them cuts a page's rows by its oldest stored message. The three capture families only
+// gate the start, as the writer's stream carries each; so does the state lane, which
+// legion_observations is cut from per project (observationCuts); so do step.recorded and
+// plan.recorded, which the timeline reads a copied node once by and which the step, run and plan
+// tables' cut needs a build to publish; and so does server.started, whose announcements give that
+// cut and the windows a rollback opens in it (historyBuilds).
 var cutSources = []cutSource{
 	{name: "legion_family", subjects: natsMatch(legionFamily), lacking: "message of " + legionFamily},
 	{name: "dispatch_family", subjects: natsMatch(dispatchFamily), lacking: "message of " + dispatchFamily},
@@ -100,10 +111,12 @@ var cutSources = []cutSource{
 		lacking: "state message (" + contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix + "), which cuts legion_observations"},
 	{name: dispatchLanesCut, subjects: dispatchLanes, cuts: true,
 		lacking: "message on Dispatch's issue, document or project lanes, which cut the event log, the handoffs and the versions"},
-	{name: stepRecordedCut, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + stepRecorded + "')", cuts: true,
-		lacking: stepRecorded + ", Dispatch's event of a step's write, which cuts the step nodes and tuples"},
-	{name: planRecordedCut, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + planRecorded + "')", cuts: true,
-		lacking: planRecorded + ", Dispatch's event of a plan's write, which cuts the plan nodes and tuples"},
+	{name: "step_recorded", subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + stepRecorded + "')",
+		lacking: stepRecorded + ", Dispatch's event of a step's write, which a reader takes a copied step once by"},
+	{name: "plan_recorded", subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + planRecorded + "')",
+		lacking: planRecorded + ", Dispatch's event of a plan's write, which a reader takes a copied plan once by"},
+	{name: "server_started", subjects: serverStartedLane,
+		lacking: startup.Subject + ", Dispatch's announcement of the build its fleet serves, which cuts the step, run and plan tables"},
 }
 
 // cuts reads, for each of cutSources, the publish time of the oldest message events.bus holds on

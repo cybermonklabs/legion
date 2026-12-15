@@ -226,8 +226,9 @@ func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 		{"github_family"},
 		{"state_lane"},
 		{dispatchLanesCut},
-		{stepRecordedCut, planRecordedCut},
-		{planRecordedCut},
+		{"step_recorded", "plan_recorded"},
+		{"plan_recorded"},
+		{"server_started"},
 	} {
 		store.sources = without(missing...)
 		err := h.run(context.Background(), unreachable)
@@ -267,7 +268,7 @@ func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 			t.Errorf("cut of %s %s, want the oldest stored message's publish time plus 10 minutes, %s", source.name, got, want)
 		}
 	}
-	if want := []string{dispatchLanesCut, stepRecordedCut, planRecordedCut}; !slices.Equal(slices.Sorted(maps.Keys(cuts)), slices.Sorted(slices.Values(want))) {
+	if want := []string{dispatchLanesCut}; !slices.Equal(slices.Sorted(maps.Keys(cuts)), want) {
 		t.Errorf("the cuts given are %v, want those of %v alone", slices.Sorted(maps.Keys(cuts)), want)
 	}
 	err = h.run(context.Background(), unreachable)
@@ -314,11 +315,13 @@ func TestHistoryCutSourcesReadTheLanesThatCarryWrites(t *testing.T) {
 		{dispatchLanesCut, "notifications.dispatch.document.HIST.spec.artifact.version", true},
 		{dispatchLanesCut, "notifications.dispatch.project.HIST.project.updated", true},
 		{dispatchLanesCut, "notifications.dispatch.server.started", false},
-		{stepRecordedCut, "notifications.dispatch.issue.HIST-4.step.recorded", true},
-		{stepRecordedCut, "notifications.dispatch.issue.HIST.HIST-4.step.recorded", true},
-		{stepRecordedCut, "notifications.dispatch.issue.HIST-4.plan.recorded", false},
-		{planRecordedCut, "notifications.dispatch.issue.HIST.HIST-5.plan.recorded", true},
-		{planRecordedCut, "notifications.dispatch.server.plan.recorded", false},
+		{"step_recorded", "notifications.dispatch.issue.HIST-4.step.recorded", true},
+		{"step_recorded", "notifications.dispatch.issue.HIST.HIST-4.step.recorded", true},
+		{"step_recorded", "notifications.dispatch.issue.HIST-4.plan.recorded", false},
+		{"plan_recorded", "notifications.dispatch.issue.HIST.HIST-5.plan.recorded", true},
+		{"plan_recorded", "notifications.dispatch.server.plan.recorded", false},
+		{"server_started", "notifications.dispatch.server.started", true},
+		{"server_started", "notifications.dispatch.issue.HIST-4.step.recorded", false},
 		{"legion_family", "notifications.legion.wake", true},
 		{"dispatch_family", "notifications.dispatch.server.started", true},
 		{"github_family", "notifications.github.acme.widgets.pull_request", true},

@@ -25,9 +25,25 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg"
 )
+
+// creditView answers repo (the repository in lower case), number, issue_key (empty where the pull
+// request is credited to nobody) and decided_by (pull_request_heads, delivery_pull_requests, event
+// or branch, which this seed has no case of).
+//
+// creditView is slice 2's rule for the issue a pull request belongs to, over the copied credit
+// rows and the attribution events after them (theorem-labs/agent-infra#12344,
+// events_0002_timeline.sql). It is the only such rule: this command copies Dispatch's rows and
+// states none of its own, and the acceptance runs the view the store ships, loaded with the rest
+// of the schema through EVENTSTORE_SCHEMA_FILES.
+const creditView = "events.pull_request_issue"
+
+// attributionChanged is the type of Dispatch's event of a pull request's move
+// (delivery.AttributionEventType).
+const attributionChanged = "issue.pull_request_attribution_changed"
 
 // The history copy against Dispatch's migrated schema in PostgreSQL, read through a login that
 // holds the read-only login's settings, and the replicated store behind the stand-in door, signed
@@ -36,29 +52,41 @@ import (
 func TestHistoryAcceptance(t *testing.T) {
 	f := newHistoryFixture(t)
 	f.refusesUntilEveryCutSourceIsStored()
-	f.refusesOnClockSkewAndAMissingGrant()
+	f.refusesOnClockSkew()
+	f.refusesOnNoStepEventsBuild()
+	f.refusesOnAMissingGrant()
 	f.survivesKillsAndAnExpiredToken()
 	f.storesEveryRowBeforeItsCut("after the kills and the expiry")
 	f.decidesEachCutRowByName()
 	f.marksEachWholeReadsRows()
+	f.walksTheObservationsInAnyPageSize()
 	f.creditsEachPullRequest()
 	f.stopsOnAnAttributeTextThatIsNotJSON()
 	f.rereadsAMovedCredit()
 	f.reachesTheSecondReplica()
 	f.holdsTheHistoryProfile()
+	f.copiesARollbackWindowAlone()
 	f.storesEveryRowUnderASmallerLimitAndAnIdleTimeout()
 	t.Logf("history acceptance took %s", time.Since(f.start).Round(time.Second))
 }
 
-// historyTimes are the seed's times. Each cut is the publish time of the oldest stored message on
-// the subjects that carry a table's writes, plus the 10-minute margin. The oldest message on
-// Dispatch's lanes carries HIST-1 999, written at t0, 25 days and 0.654321 s into the seed's 30, and
-// published 90 s later; the first plan.recorded is published 25 days 12 hours in and the first
-// step.recorded 27 days in. legion_observations is cut per project: HIST 10 minutes after its first
-// good whole read after its oldest stored state message, HOLD, which has no such read, at the
-// copy's start.
+// historyTimes are the seed's times. The Dispatch lanes' cut is the publish time of the oldest
+// stored message on them, plus the 10-minute margin: that message carries HIST-1 999, written at
+// t0, 25 days and 0.654321 s into the seed's 30, and published 90 s later. The first plan.recorded
+// is published 25 days 12 hours in and the first step.recorded 27 days in; neither cuts anything.
+// legion_observations is cut per project: HIST 10 minutes after its first good whole read after its
+// oldest stored state message, HOLD, which has no such read, at the copy's start.
 type historyTimes struct {
 	base, t0, dispatchPublished, planPublished, stepPublished time.Time
+	// Dispatch's announcements of the build its fleet serves, each found at that time by its
+	// database clock: a build before emits on day 15; an old build at noon on day 26, whose row
+	// also lists no event; at six that evening a build whose emits lists step.recorded alone; the
+	// build whose emits lists both at noon on day 27, which cuts the step, run and plan tables 10
+	// minutes later; the old build again at midnight on day 28, a rollback below that release; and
+	// another build whose emits lists both at noon that day, which closes the rollback's window 10
+	// minutes later. The window opens at the build cut: the announcement before the rollback, less
+	// the margin, falls before the cut.
+	olderAnnounced, oldAnnounced, halfAnnounced, buildAnnounced, rollbackAnnounced, rolledForwardAnnounced time.Time
 	// HIST's oldest state message commits at stateCommit and is published 30 s later; one commits
 	// 20 minutes in and is published 15 minutes after its commit.
 	stateCommit, lateCommit time.Time
@@ -72,6 +100,17 @@ type historyTimes struct {
 
 const historyMargin = 10 * time.Minute
 
+// The commits Dispatch's announcements name in this test: two builds that publish neither event, a
+// build that publishes step.recorded alone, the build that publishes both, and the next one after
+// it.
+const (
+	olderBuildCommit   = "0000000000000000000000000000000000000000"
+	oldBuildCommit     = "0000000000000000000000000000000000000001"
+	halfBuildCommit    = "0000000000000000000000000000000000000004"
+	stepEventsBuild    = "0000000000000000000000000000000000000002"
+	rolledForwardBuild = "0000000000000000000000000000000000000003"
+)
+
 func newHistoryTimes() historyTimes {
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
@@ -81,6 +120,9 @@ func newHistoryTimes() historyTimes {
 	return historyTimes{
 		base: base, t0: t0, dispatchPublished: t0.Add(90 * time.Second),
 		planPublished: base.Add(days(25) + 12*time.Hour), stepPublished: base.Add(days(27)),
+		olderAnnounced: base.Add(days(15) + time.Hour), oldAnnounced: base.Add(days(26) + 12*time.Hour),
+		halfAnnounced: base.Add(days(26) + 18*time.Hour), buildAnnounced: base.Add(days(27) + 12*time.Hour),
+		rollbackAnnounced: base.Add(days(28)), rolledForwardAnnounced: base.Add(days(28) + 12*time.Hour),
 		stateCommit: stateCommit, lateCommit: stateCommit.Add(20 * time.Minute),
 		wholeRead19: base.Add(days(19)), failedRead: stateCommit.Add(5 * time.Minute),
 		emptyRead: stateCommit.Add(29*time.Minute + 30*time.Second), behindRead: stateCommit.Add(30 * time.Minute),
@@ -111,20 +153,26 @@ type historyFixture struct {
 	scoped   map[string][]string
 	physical int
 	marks    map[string]map[string]any
+	// nodeMade is when each step, run and plan node was made, by its source_id.
+	nodeMade map[string]time.Time
 	// oldestID and marginID are the events whose stored messages are the oldest on Dispatch's lanes
 	// and one inside the margin.
 	oldestID, marginID int64
+	// announced is each row of server_build_announcements the seed writes, by its started_at.
+	announced map[time.Time]seededAnnouncement
 
 	door       *standInDoor
 	tokens     *kubelet
 	doorServer *httptest.Server
 	binary     string
 	// fresh precedes each run by a listener's wake report published now, as a live stream holds
-	// one every few minutes, so the copy's clocks agree.
-	fresh  bool
-	mu     sync.Mutex
-	child  *exec.Cmd
-	exited chan struct{}
+	// one every few minutes, so the copy's clocks agree; windows runs the copy of the rollback
+	// windows alone.
+	fresh   bool
+	windows bool
+	mu      sync.Mutex
+	child   *exec.Cmd
+	exited  chan struct{}
 }
 
 func newHistoryFixture(t *testing.T) *historyFixture {
@@ -260,6 +308,7 @@ func (f *historyFixture) migrateAndSeedDispatch() {
 		t.Fatalf("seed: %v", err)
 	}
 	f.seedLegion()
+	f.seedBuildAnnouncements()
 	for _, sql := range []string{
 		"CREATE ROLE " + f.reader + " LOGIN PASSWORD 'reader' CONNECTION LIMIT 2",
 		"ALTER ROLE " + f.reader + " SET default_transaction_read_only = on",
@@ -356,9 +405,14 @@ func (f *historyFixture) seedLegion() {
 	intake("HIST", observation{"HIST-3", "review", at.daemonAhead})
 	read("HIST", at.emptyRead, true)
 	read("HIST", at.behindRead, true, observation{"HIST-4", "testing", at.behindStamp})
+	// The intake then applies a message the daemon committed at that very stamp: its row lies above
+	// the read's run and carries the read's stamp, but another transaction wrote it, so it is no
+	// row of the read and carries no mark.
+	intake("HIST", observation{"HIST-9", "review", at.behindStamp})
 	series(at.stateCommit.Add(29*time.Minute), at.base.Add(31*24*time.Hour))
-	// HOLD: one whole read on day 21, before HOLD's oldest stored state message, then the intake's.
-	read("HOLD", at.holdRead, true, observation{"HOLD-1", "planning", at.holdRead})
+	// HOLD: one whole read on day 21, before HOLD's oldest stored state message, writing two rows,
+	// then the intake's.
+	read("HOLD", at.holdRead, true, observation{"HOLD-1", "planning", at.holdRead}, observation{"HOLD-2", "planning", at.holdRead})
 	for _, row := range []observation{
 		{"HOLD-1", "implementing", at.base.Add(22*24*time.Hour + 12*time.Hour)},
 		{"HOLD-1", "testing", at.base.Add(23 * 24 * time.Hour)},
@@ -369,6 +423,87 @@ func (f *historyFixture) seedLegion() {
 	}
 }
 
+// seededAnnouncement is one row of server_build_announcements the seed writes.
+type seededAnnouncement struct {
+	commit string
+	seq    int64
+	at     time.Time
+}
+
+// seedBuildAnnouncements writes the announcements Dispatch made, in the order it made them, as
+// rows of server_build_announcements, each with the event types its build publishes: two builds
+// whose rows list none (written before the column), one whose row lists step.recorded alone, the
+// build whose row lists both, the old one again (a rollback), and the next one whose row lists
+// both. Their stored messages come later (refusesUntilEveryCutSourceIsStored), so a refusal is read
+// before any of them is on the bus.
+//
+// The column emits is cybermonklabs/legion#9599's (its round 2), not yet in this branch's
+// migrations; the seed adds it, as text[] as tuple_kinds is, and IF NOT EXISTS makes that a no-op
+// once the migration is here.
+func (f *historyFixture) seedBuildAnnouncements() {
+	at := f.times
+	f.exec(`ALTER TABLE server_build_announcements ADD COLUMN IF NOT EXISTS emits text[]`)
+	both := []string{"issue.created", stepRecorded, planRecorded}
+	f.announced = map[time.Time]seededAnnouncement{}
+	for _, a := range []struct {
+		commit    string
+		announced time.Time
+		emits     []string
+	}{
+		{olderBuildCommit, at.olderAnnounced, nil},
+		{oldBuildCommit, at.oldAnnounced, nil},
+		{halfBuildCommit, at.halfAnnounced, []string{"issue.created", stepRecorded}},
+		{stepEventsBuild, at.buildAnnounced, both},
+		{oldBuildCommit, at.rollbackAnnounced, nil},
+		{rolledForwardBuild, at.rolledForwardAnnounced, both},
+	} {
+		var seq int64
+		if err := f.dispatch.QueryRow(f.ctx, `INSERT INTO server_build_announcements (commit, announced_at, published_at, emits)
+			VALUES ($1, $2, $2, $3) RETURNING seq`, a.commit, a.announced, a.emits).Scan(&seq); err != nil {
+			f.t.Fatal(err)
+		}
+		f.announced[a.announced] = seededAnnouncement{commit: a.commit, seq: seq, at: a.announced}
+	}
+}
+
+// buildCut is the step, run and plan tables' cut, and inWindow whether at falls in the window the
+// rollback opened, each read here from the seed's times rather than from the copy.
+func (f *historyFixture) buildCut() time.Time {
+	return f.times.buildAnnounced.Add(historyMargin)
+}
+
+func (f *historyFixture) inWindow(at time.Time) bool {
+	opens := f.times.buildAnnounced.Add(-historyMargin)
+	if opens.Before(f.buildCut()) {
+		opens = f.buildCut()
+	}
+	return !at.Before(opens) && at.Before(f.times.rolledForwardAnnounced.Add(historyMargin))
+}
+
+// nodeCutOf is the cut of the node source_id names, from the time it was made, which readExpected
+// read before the copy ran.
+func (f *historyFixture) nodeCutOf(node string) (time.Time, bool) {
+	// A tuple of a node no row holds has no node's cut; the tuple's own time decides it.
+	made, held := f.nodeMade[node]
+	if !held {
+		return time.Time{}, false
+	}
+	return f.nodeCut(made)
+}
+
+// nodeCut is the cut of a step, run or plan row written at: the build cut for a row before it, the
+// close of the rollback's window for a row inside it, and none for any other row, which the bus
+// carries.
+func (f *historyFixture) nodeCut(at time.Time) (time.Time, bool) {
+	if at.Before(f.buildCut()) {
+		return f.buildCut(), true
+	}
+	if f.inWindow(at) {
+		return f.times.rolledForwardAnnounced.Add(historyMargin), true
+	}
+	return time.Time{}, false
+}
+
 // readExpected reads what the copy must store: each row written before its cut that a reader
 // beyond its parties may read, read here by key and time and compared at the nanosecond; and what
 // it must not, the party-scoped rows before the cut. The copy starts after this reading, so a row
@@ -376,9 +511,25 @@ func (f *historyFixture) seedLegion() {
 // their rows carry.
 func (f *historyFixture) readExpected() {
 	t, at := f.t, f.times
-	f.rowCuts = map[string]time.Time{"dispatch": at.dispatchPublished.Add(historyMargin), "step": at.stepPublished.Add(historyMargin),
-		"plan": at.planPublished.Add(historyMargin), "obs_hist": at.emptyRead.Add(historyMargin), "start": time.Now()}
+	f.rowCuts = map[string]time.Time{"dispatch": at.dispatchPublished.Add(historyMargin),
+		"obs_hist": at.emptyRead.Add(historyMargin), "start": time.Now()}
 	f.want, f.scoped = map[string][]string{}, map[string][]string{}
+	f.nodeMade = map[string]time.Time{}
+	nodes, err := f.dispatch.Query(f.ctx, "SELECT kind || '/' || id, made_at FROM workflow_nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for nodes.Next() {
+		var node string
+		var made time.Time
+		if err := nodes.Scan(&node, &made); err != nil {
+			t.Fatal(err)
+		}
+		f.nodeMade[node] = made
+	}
+	if err := nodes.Err(); err != nil {
+		t.Fatal(err)
+	}
 	total, after, scopedTotal := 0, 0, 0
 	for _, table := range historyTablesCopied {
 		rows, err := f.dispatch.Query(f.ctx, table.keyTimeSharedCut)
@@ -393,6 +544,14 @@ func (f *historyFixture) readExpected() {
 				t.Fatal(err)
 			}
 			cut, named := f.rowCuts[cutName]
+			if cutName == "nodes" {
+				// A step, run or plan row is cut by the build announcements, not by one time: a row
+				// the bus carries has no cut here, and `written` is its own, so it counts as after.
+				named = true
+				if cut, named = f.nodeCut(written); !named {
+					cut, named = written, true
+				}
+			}
 			if !named {
 				t.Fatalf("%s %s: no cut named %q", table.name, key, cutName)
 			}
@@ -412,8 +571,8 @@ func (f *historyFixture) readExpected() {
 		}
 		slices.Sort(f.want[table.name])
 	}
-	// The pull requests are copied whole at every run; every other table once.
-	f.physical = total - len(f.want["pull_requests"])
+	// The credit tables are copied whole at every run; every other table once.
+	f.physical = total - len(f.want["pull_request_heads"]) - len(f.want["delivery_pull_requests"])
 	t.Logf("the seed holds %d rows before their cuts, %d party-scoped rows before them and %d rows at or after them", total, scopedTotal, after)
 	if total < 10000 || after == 0 || len(f.scoped["events"]) == 0 || len(f.scoped["artifact_versions"]) == 0 {
 		t.Fatalf("the seed holds %d rows before their cuts, %d after, and %d party-scoped events and %d party-scoped versions before them: want at least 10,000, some after and some of each party-scoped kind",
@@ -431,6 +590,7 @@ func (f *historyFixture) readExpected() {
 		{"HIST", "HIST-5", at.wholeRead19, at.wholeRead19, nil},
 		{"HIST", "HIST-4", at.behindStamp, at.behindRead, &at.emptyRead},
 		{"HOLD", "HOLD-1", at.holdRead, at.holdRead, nil},
+		{"HOLD", "HOLD-2", at.holdRead, at.holdRead, nil},
 	} {
 		var id, readAt string
 		var previous *string
@@ -501,7 +661,11 @@ func (f *historyFixture) runCopy(name string, server *httptest.Server, tokenFile
 		f.insertBus("notifications.legion.wake", time.Now(), wakeReport(time.Now()))
 	}
 	var output bytes.Buffer
-	cmd := exec.Command(f.binary, "history")
+	args := []string{"history"}
+	if f.windows {
+		args = append(args, "windows")
+	}
+	cmd := exec.Command(f.binary, args...)
 	cmd.Env = append(os.Environ(), "DISPATCH_DATABASE_URL="+f.readerURL, "HISTORY_URL="+server.URL+"/history/", "HISTORY_TOKEN_FILE="+tokenFile)
 	cmd.Stdout, cmd.Stderr = &output, &output
 	done := make(chan struct{})
@@ -522,6 +686,14 @@ func (f *historyFixture) runCopy(name string, server *httptest.Server, tokenFile
 // run is runCopy through the door the fixture started.
 func (f *historyFixture) run(name string) (string, error) {
 	f.t.Helper()
+	return f.runCopy(name, f.doorServer, f.tokens.path)
+}
+
+// runWindows runs `event-store history windows`, the daily run of the rollback windows alone.
+func (f *historyFixture) runWindows(name string) (string, error) {
+	f.t.Helper()
+	f.windows = true
+	defer func() { f.windows = false }()
 	return f.runCopy(name, f.doorServer, f.tokens.path)
 }
 
@@ -572,7 +744,8 @@ func (f *historyFixture) stored(endpoint string) map[string][]string {
 // storedCount counts the rows of the tables copied once, as they are stored, every duplicate
 // included.
 func (f *historyFixture) storedCount() int {
-	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget+" WHERE source_table != 'pull_requests'"))
+	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget+
+		" WHERE source_table NOT IN ('pull_request_heads', 'delivery_pull_requests')"))
 	return n
 }
 
@@ -628,11 +801,12 @@ func (f *historyFixture) refusesUntilEveryCutSourceIsStored() {
 	f.insertRaw("notifications.legion.HIST.agents.session-1", at.base.Add(days(15)+time.Hour), map[string]any{
 		"original_topic": "notifications.role.HIST.reviewer", "target_session": "session-1", "role_token": "legion-HIST-reviewer",
 		"project": "HIST", "envelope": map[string]any{"event_id": "handoff-1"}})
-	f.insertBus("notifications.dispatch.server.started", at.base.Add(days(15)+2*time.Hour), map[string]any{"commit": "abc123",
-		"started_at": at.base.Add(days(15) + 2*time.Hour).Format(time.RFC3339Nano)})
+	f.announce(at.olderAnnounced)
 	f.insertBus("notifications.github.acme.widgets.pull_request", at.base.Add(days(26)), map[string]any{"kind": "review", "action": "submitted",
 		"repo": "acme/widgets", "number": "7", "head_ref": "legion/HIST-3"})
-	f.refuses("refusal-no-carrying-lane", "state_lane", dispatchLanesCut, stepRecordedCut, planRecordedCut)
+	// An announcement is stored, so the copy waits for no more of them; it still waits for a build
+	// that publishes the step and plan events, which refusesOnNoStepEventsBuild reads.
+	f.refuses("refusal-no-carrying-lane", "state_lane", dispatchLanesCut, "step_recorded", "plan_recorded")
 	// The daemons' state lanes (packages/contracts' legionStateMessage), each message's `at` its
 	// commit time: HIST's oldest, published 30 s after its commit; one published 15 minutes after
 	// its commit; and HOLD's.
@@ -652,31 +826,90 @@ func (f *historyFixture) refusesUntilEveryCutSourceIsStored() {
 	f.insertBus("notifications.dispatch.issue.HIST-1.comment.created", at.dispatchPublished, dispatchEvent(f.oldestID, "HIST-1", "comment.created", at.t0, nil))
 	f.insertBus("notifications.dispatch.issue.HIST.HIST-3.comment.created", at.dispatchPublished.Add(6*time.Minute),
 		dispatchEvent(f.marginID, "HIST-3", "comment.created", at.dispatchPublished.Add(5*time.Minute), nil))
-	f.refuses("refusal-nodes", stepRecordedCut, planRecordedCut)
+	f.refuses("refusal-nodes", "step_recorded", "plan_recorded")
 	// Dispatch's event of a step's write, carrying the step's record and its id.
 	f.insertBus("notifications.dispatch.issue.HIST-4.step.recorded", at.stepPublished,
 		dispatchEvent(1_000_001, "HIST-4", stepRecorded, at.stepPublished.Add(-time.Second), map[string]any{"id": "HIST-4/overlap", "issue": "HIST-4"}))
-	f.refuses("refusal-plans", planRecordedCut)
+	f.refuses("refusal-plans", "plan_recorded")
 	// Dispatch's event of a plan's write, in the other subject form of an issue's lane, with the
 	// project before the key, its payload the record the plan route answers.
 	f.insertBus("notifications.dispatch.issue.HIST.HIST-5.plan.recorded", at.planPublished,
 		dispatchEvent(1_000_002, "HIST-5", planRecorded, at.planPublished.Add(-time.Second), map[string]any{"id": "HIST-5/plan", "issue": "HIST-5", "generation": 1,
 			"source": "owner", "artifact_id": nil, "version": 1, "tasks": []string{}, "changed": true}))
+	f.announce(at.oldAnnounced)
+	f.announce(at.halfAnnounced)
 }
 
-// refusesOnClockSkewAndAMissingGrant: the newest stored message was published weeks before
-// Dispatch's clock, so the copy refuses; from then on the stream is fresh. A Dispatch login that
-// cannot read the table a pull request's credit comes from is refused before the copy copies
-// anything, naming the table and asking for the reader role.
-func (f *historyFixture) refusesOnClockSkewAndAMissingGrant() {
-	t := f.t
+// announce stores the message of the seeded announcement made at announced, as Dispatch builds it
+// (startup's Envelope), published a second later.
+func (f *historyFixture) announce(announced time.Time) {
+	f.t.Helper()
+	a, held := f.announced[announced]
+	if !held {
+		f.t.Fatalf("the seed made no announcement at %s", announced)
+	}
+	item, err := startup.Envelope(a.commit, a.seq, a.at)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	text, err := json.Marshal(item)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(text, &raw); err != nil {
+		f.t.Fatal(err)
+	}
+	f.insertRaw(startup.Subject, announced.Add(time.Second), raw)
+}
+
+// refusesOnNoStepEventsBuild: with no row of server_build_announcements listing both events, the
+// copy refuses, naming the column it read. With the rows back, every announcement stored so far is
+// of a build whose emits lists neither or step.recorded alone, so the step, run and plan tables
+// still have no cut, and the copy refuses, naming the first announcement of a build that lists
+// both, which the stream does not hold. Then that build's announcement is stored, with the
+// rollback below it and the roll forward that closes the rollback's window.
+func (f *historyFixture) refusesOnNoStepEventsBuild() {
+	at := f.times
+	f.exec(`ALTER TABLE server_build_announcements RENAME COLUMN emits TO emits_held`)
+	f.exec(`ALTER TABLE server_build_announcements ADD COLUMN emits text[]`)
+	out, err := f.run("refusal-no-emitting-build")
+	if want := "Dispatch has announced no build whose emits lists " + stepRecorded + " and " + planRecorded; err == nil || !strings.Contains(out, want) {
+		f.t.Fatalf("copy with no announcement whose emits lists the step and plan events = %v, want the refusal %q:\n%s", err, want, out)
+	}
+	f.exec(`ALTER TABLE server_build_announcements DROP COLUMN emits`)
+	f.exec(`ALTER TABLE server_build_announcements RENAME COLUMN emits_held TO emits`)
+	out, err = f.run("refusal-no-step-events-build")
+	built := f.announced[at.buildAnnounced]
+	if want := fmt.Sprintf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s",
+		startup.Subject, stepRecorded, planRecorded, built.commit, built.seq, built.at.UTC().Format(time.RFC3339)); err == nil || !strings.Contains(out, want) {
+		f.t.Fatalf("copy with no stored announcement of a build that publishes the step and plan events = %v, want the refusal %q:\n%s", err, want, out)
+	}
+	if n := f.anyStored(); n != 0 {
+		f.t.Fatalf("the refused copies stored %d rows", n)
+	}
+	f.announce(at.buildAnnounced)
+	f.announce(at.rollbackAnnounced)
+	f.announce(at.rolledForwardAnnounced)
+}
+
+// refusesOnClockSkew: the newest stored message was published weeks before Dispatch's clock, so
+// the copy refuses; from then on each run is preceded by a fresh wake report.
+func (f *historyFixture) refusesOnClockSkew() {
 	out, err := f.run("refusal-skew")
 	if err == nil || !strings.Contains(out, "more than half the 10m0s margin") {
-		t.Fatalf("copy whose newest stored message is weeks old = %v, want the refusal for the clocks' skew:\n%s", err, out)
+		f.t.Fatalf("copy whose newest stored message is weeks old = %v, want the refusal for the clocks' skew:\n%s", err, out)
 	}
 	f.fresh = true
+}
+
+// refusesOnAMissingGrant: a Dispatch login that cannot read the table a pull request's credit
+// comes from is refused before the copy copies anything, naming the table and asking for the
+// reader role.
+func (f *historyFixture) refusesOnAMissingGrant() {
+	t := f.t
 	f.exec("REVOKE SELECT ON pull_request_heads FROM " + f.reader)
-	out, err = f.run("refusal-grant")
+	out, err := f.run("refusal-grant")
 	if err == nil || !strings.Contains(out, "cannot read pull_request_heads") || !strings.Contains(out, "ask for the reader role") {
 		t.Fatalf("copy whose login cannot read pull_request_heads = %v, want the refusal naming it and the reader role:\n%s", err, out)
 	}
@@ -733,6 +966,24 @@ func (f *historyFixture) survivesKillsAndAnExpiredToken() {
 	}
 }
 
+// firstKeyDifference names the first key the store and the source disagree on, since two lists of
+// one length can still hold different keys, as a copy that keys a row by another name does.
+func firstKeyDifference(got, want []string) string {
+	for i := 0; i < max(len(got), len(want)); i++ {
+		g, w := "none", "none"
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			return fmt.Sprintf("; the first key they differ on is %q, want %q", g, w)
+		}
+	}
+	return ""
+}
+
 // storesEveryRowBeforeItsCut holds the store to the rows read before the copy ran: each table holds
 // exactly the rows written before its cut that its parties do not alone read, each once, and each
 // stored row equals its source (checkRows).
@@ -742,7 +993,8 @@ func (f *historyFixture) storesEveryRowBeforeItsCut(label string) {
 	got := f.stored(f.first)
 	for _, table := range historyTablesCopied {
 		if !slices.Equal(got[table.name], f.want[table.name]) {
-			t.Errorf("%s: %s holds %d rows, want the %d written before its cut that its parties do not alone read", label, table.name, len(got[table.name]), len(f.want[table.name]))
+			t.Errorf("%s: %s holds %d rows, want the %d written before its cut that its parties do not alone read%s",
+				label, table.name, len(got[table.name]), len(f.want[table.name]), firstKeyDifference(got[table.name], f.want[table.name]))
 		}
 		for _, key := range f.scoped[table.name] {
 			if _, found := slices.BinarySearch(got[table.name], key); found {
@@ -753,7 +1005,7 @@ func (f *historyFixture) storesEveryRowBeforeItsCut(label string) {
 	if n := f.storedCount(); n != f.physical {
 		t.Errorf("%s: %d physical rows of the tables copied once, want %d: none lost or doubled", label, n, f.physical)
 	}
-	checkRows(t, f.dispatch, f.rowCuts, f.marks, func(sql string) string { return f.admin(f.first, sql) })
+	checkRows(t, f.dispatch, f.rowCuts, f.nodeCutOf, f.marks, func(sql string) string { return f.admin(f.first, sql) })
 }
 
 func (f *historyFixture) storedOne(sql string) string {
@@ -802,6 +1054,16 @@ func (f *historyFixture) decidesEachCutRowByName() {
 	if got := f.storedOne("SELECT JSONExtractString(row, 'id') FROM " + historyTarget + " FINAL WHERE source_table = 'workflow_nodes' AND source_id = 'step/HIST-4/overlap'"); got != "HIST-4/overlap" {
 		t.Errorf("the step whose step.recorded is stored carries id %q, want HIST-4/overlap, the record's", got)
 	}
+	// The step an old process wrote during the roll, after the first step.recorded and before the
+	// announcement that every live process serves the build that publishes it; the one an old
+	// process wrote during the roll back, after the build cut and before the rollback's own
+	// announcement; and the one written after that announcement, inside the window. No event
+	// carries any of them, so all three are the copy's.
+	for _, node := range []string{"step/HIST-6/rolling", "step/HIST-8/rolling-back", "step/HIST-7/rolled-back"} {
+		if got := f.storedOne("SELECT count() FROM " + historyTarget + " FINAL WHERE source_table = 'workflow_nodes' AND source_id = '" + node + "'"); got != "1" {
+			t.Errorf("%s, which no event carries, is stored %s times, want once", node, got)
+		}
+	}
 	// HIST's observations are cut 10 minutes after its first good whole read after its oldest
 	// stored state message, the read that wrote nothing: the intake's rows of kind 'events' before
 	// it are no whole read, so the row the daemon committed a minute ahead is stored.
@@ -815,7 +1077,8 @@ func (f *historyFixture) decidesEachCutRowByName() {
 // read wrote carries the read's time and the time of the project's good whole read before it, null
 // for its project's first; the read behind the daemon's clock, whose row is stamped 1 µs past the
 // project's newest observation, names the read before it that wrote nothing; and no other row is
-// marked, not the intake's rows at a time an 'events' row of legion_reads names.
+// marked, not the intake's rows at a time an 'events' row of legion_reads names, nor the intake's
+// row after a read that carries that read's stamp from another transaction.
 func (f *historyFixture) marksEachWholeReadsRows() {
 	t := f.t
 	got := map[string]map[string]any{}
@@ -841,19 +1104,96 @@ func (f *historyFixture) marksEachWholeReadsRows() {
 	}
 }
 
-// creditsEachPullRequest checks each pull request once, credited as Dispatch's issue read credits
-// it: the head row's issue where a head row exists, matched without case, the newest-heard head row
-// among several, else the merged population row's; stamped at the copy's start.
+// walksTheObservationsInAnyPageSize walks the observations for the whole reads' rows in pages of
+// one row and of seven, as the read-only login, and holds each to the walk the copy makes, in one
+// page: each page carries the project's newest observation and last transaction to the next, so a
+// read whose two rows a page's edge splits (HOLD's), and a read stamped behind the daemon's clock
+// whose run starts a page (HIST's), are found as in one page.
+func (f *historyFixture) walksTheObservationsInAnyPageSize() {
+	t := f.t
+	config, err := pgx.ParseConfig(f.readerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["timezone"] = "UTC"
+	db, err := connectDispatch(f.ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.conn.Close(context.Background()) }()
+	var observations int
+	if err := db.conn.QueryRow(f.ctx, "SELECT count(*) FROM legion_observations").Scan(&observations); err != nil {
+		t.Fatal(err)
+	}
+	whole, err := walkWholeReads(f.ctx, db, wholeReadPageRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := map[int]map[string]any{}
+	for _, size := range []int{1, 7} {
+		if pages[size], err = walkWholeReads(f.ctx, db, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// HIST's day-19 read, HOLD's day-21 read and HIST's read behind the daemon's clock wrote rows.
+	if marked := len(whole[wholeReadProjects].([]string)); marked != 3 {
+		t.Errorf("the walk in one page marks %d reads, want the 3 whole reads that wrote rows", marked)
+	}
+	for size, paged := range pages {
+		if !reflect.DeepEqual(paged, whole) {
+			t.Errorf("the walk over %d observations in pages of %d rows marks %v, want what one page marks, %v", observations, size, paged, whole)
+		}
+	}
+}
+
+// creditsEachPullRequest checks the copy of Dispatch's credit rows and the rule that reads them.
+// The copy stores one row a source row, under the repository GitHub spelled, so an attribution
+// event names one stored row: both head rows of acme/tools#5, acme/parts#7 and acme/gears#9 are
+// stored, and the population rows beside them. Slice 2's view then answers one row a pull
+// request, and these rows hold a case of each part of its rule: a head row before a population row
+// (acme/widgets#1 is HIST-1 though its population row was written later), the newest move among the
+// head rows (acme/tools#5 is HIST-4, of the row Dispatch does not follow), the population row's
+// spelling on a tie (acme/parts#7 is HIST-13) and byte order where no population row holds one
+// (acme/gears#9 is HIST-10), and an attribution event published after the copy over all of them
+// (acme/widgets#4 moves to HIST-7).
 func (f *historyFixture) creditsEachPullRequest() {
-	credits := f.storedOne("SELECT source_id, issue_key, project, JSONExtractString(row, 'credited_by'), at >= toDateTime64('" +
-		f.rowCuts["start"].UTC().Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000") + "', 3, 'UTC') FROM " + historyTarget +
-		" FINAL WHERE source_table = 'pull_requests' ORDER BY source_id")
-	if want := "acme/gadgets#3\tHIST-2\tHIST\tpull_request_heads\t1\n" +
-		"acme/tools#5\tHIST-5\tHIST\tpull_request_heads\t1\n" +
-		"acme/widgets#1\tHIST-1\tHIST\tpull_request_heads\t1\n" +
-		"acme/widgets#2\t\t\tpull_request_heads\t1\n" +
-		"acme/widgets#4\tHIST-3\tHIST\tdelivery_pull_requests\t1"; credits != want {
-		f.t.Errorf("pull requests stored as\n%s\nwant\n%s", credits, want)
+	at := f.rowCuts["start"].UTC().Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000")
+	stored := f.storedOne("SELECT source_table, source_id, issue_key, project, at >= toDateTime64('" + at + "', 3, 'UTC') FROM " +
+		historyTarget + " FINAL WHERE source_table IN ('pull_request_heads', 'delivery_pull_requests') ORDER BY source_table, source_id")
+	if want := "delivery_pull_requests\tacme/parts#7\tHIST-14\tHIST\t1\n" +
+		"delivery_pull_requests\tacme/tools#5\tHIST-8\tHIST\t1\n" +
+		"delivery_pull_requests\tacme/widgets#1\tHIST-9\tHIST\t1\n" +
+		"delivery_pull_requests\tacme/widgets#4\tHIST-3\tHIST\t1\n" +
+		"pull_request_heads\tAcme/Gears#9\tHIST-10\tHIST\t1\n" +
+		"pull_request_heads\tAcme/Parts#7\tHIST-12\tHIST\t1\n" +
+		"pull_request_heads\tAcme/Tools#5\tHIST-4\tHIST\t1\n" +
+		"pull_request_heads\tAcme/Widgets#1\tHIST-1\tHIST\t1\n" +
+		"pull_request_heads\tacme/gadgets#3\tHIST-2\tHIST\t1\n" +
+		"pull_request_heads\tacme/gears#9\tHIST-11\tHIST\t1\n" +
+		"pull_request_heads\tacme/parts#7\tHIST-13\tHIST\t1\n" +
+		"pull_request_heads\tacme/tools#5\tHIST-5\tHIST\t1\n" +
+		"pull_request_heads\tacme/widgets#2\t\t\t1"; stored != want {
+		f.t.Errorf("credit rows stored as\n%s\nwant\n%s", stored, want)
+	}
+	// Dispatch's event of a move after the copy, on the issue the pull request reached.
+	f.insertBus("notifications.dispatch.issue.HIST.HIST-7.issue.pull_request_attribution_changed", time.Now(),
+		dispatchEvent(1_000_003, "HIST-7", attributionChanged, time.Now(), map[string]any{
+			"repo": "acme/widgets", "number": 4, "url": "https://github.com/acme/widgets/pull/4",
+			"from": "HIST-3", "to": "HIST-7", "source": "link", "reason": "the issue names it"}))
+	if f.storedOne("SELECT count() FROM system.tables WHERE database = 'events' AND name = 'pull_request_issue'") != "1" {
+		f.t.Errorf("the store's schema holds no %s: load theorem-labs/agent-infra#12344's events_0002_timeline.sql, "+
+			"which holds slice 2's rule for the issue a pull request belongs to, through EVENTSTORE_SCHEMA_FILES", creditView)
+		return
+	}
+	credits := f.storedOne("SELECT repo, number, issue_key, decided_by FROM " + creditView + " ORDER BY repo, number")
+	if want := "acme/gadgets\t3\tHIST-2\tpull_request_heads\n" +
+		"acme/gears\t9\tHIST-10\tpull_request_heads\n" +
+		"acme/parts\t7\tHIST-13\tpull_request_heads\n" +
+		"acme/tools\t5\tHIST-4\tpull_request_heads\n" +
+		"acme/widgets\t1\tHIST-1\tpull_request_heads\n" +
+		"acme/widgets\t2\t\tpull_request_heads\n" +
+		"acme/widgets\t4\tHIST-7\tevent"; credits != want {
+		f.t.Errorf("%s answers\n%s\nwant\n%s", creditView, credits, want)
 	}
 }
 
@@ -869,7 +1209,7 @@ func (f *historyFixture) stopsOnAnAttributeTextThatIsNotJSON() {
 	f.exec(`INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) VALUES
 		('step', 'zz-not-json', 'generation', 'value', 'three', $1, '{"kind":"session","id":"daemon"}', 0),
 		('step', 'zz-not-json', 'generation', 'value', '3', $2, '{"kind":"session","id":"daemon"}', 0)`,
-		at.base.Add(3*24*time.Hour), at.stepPublished.Add(historyMargin+time.Hour))
+		at.base.Add(3*24*time.Hour), f.buildCut().Add(time.Hour))
 	out, err := f.run("refusal-not-json")
 	if want := "workflow_nodes step/zz-not-json cannot be copied: its attribute generation, which is no string, holds the text 'three' before its cut, which is not JSON"; err == nil || !strings.Contains(out, want) {
 		t.Errorf("copy of a node whose number attribute's text is not JSON = %v, want it to stop with %q:\n%s", err, want, out)
@@ -888,7 +1228,8 @@ func (f *historyFixture) rereadsAMovedCredit() {
 	if out, err := f.run("credit-moved"); err != nil {
 		f.t.Fatalf("copy after a credit moved: %v\n%s", err, out)
 	}
-	if got := f.storedOne("SELECT argMax(issue_key, at), count() FROM " + historyTarget + " FINAL WHERE source_table = 'pull_requests' AND source_id = 'acme/gadgets#3'"); got != "HIST-6\t2" {
+	if got := f.storedOne("SELECT argMax(issue_key, at), count() FROM " + historyTarget +
+		" FINAL WHERE source_table = 'pull_request_heads' AND source_id = 'acme/gadgets#3'"); got != "HIST-6\t2" {
 		f.t.Errorf("the pull request whose credit moved reads, newest first, %q, want HIST-6 over two rows", got)
 	}
 }
@@ -913,6 +1254,58 @@ func (f *historyFixture) holdsTheHistoryProfile() {
 			f.t.Errorf("%s through the door: answered, want refused", sql)
 		}
 	}
+}
+
+// copiesARollbackWindowAlone runs `event-store history windows`, which the deployment runs daily:
+// over an empty table it stores the step, run and plan rows of the rollback's window and nothing
+// else, by the same keys, so a day's run stores no row the one-time copy stored twice.
+func (f *historyFixture) copiesARollbackWindowAlone() {
+	t := f.t
+	f.admin(f.first, "TRUNCATE TABLE "+historyTarget+" SYNC")
+	out, err := f.runWindows("windows")
+	if err != nil {
+		t.Fatalf("copy of the rollback windows alone: %v\n%s", err, out)
+	}
+	want := map[string][]string{}
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		for _, key := range f.want[table] {
+			at, held := f.windowRow(table, key)
+			if held && f.inWindow(at) {
+				want[table] = append(want[table], key)
+			}
+		}
+	}
+	if len(want["workflow_nodes"]) == 0 || len(want["workflow_tuples"]) == 0 {
+		t.Fatalf("the seed holds %d nodes and %d tuples inside the rollback's window: want some of each",
+			len(want["workflow_nodes"]), len(want["workflow_tuples"]))
+	}
+	if got := f.stored(f.first); !reflect.DeepEqual(got, want) {
+		for table, keys := range got {
+			if !slices.Equal(keys, want[table]) {
+				t.Errorf("the windows run stored %d rows of %s, want the %d inside the rollback's window", len(keys), table, len(want[table]))
+			}
+		}
+		for table, keys := range want {
+			if _, stored := got[table]; !stored {
+				t.Errorf("the windows run stored no row of %s, want %d", table, len(keys))
+			}
+		}
+	}
+	t.Logf("the windows run stored %d nodes and %d tuples", len(want["workflow_nodes"]), len(want["workflow_tuples"]))
+}
+
+// windowRow is when the row of table source_id names was written.
+func (f *historyFixture) windowRow(table, key string) (time.Time, bool) {
+	f.t.Helper()
+	if table == "workflow_nodes" {
+		at, held := f.nodeMade[key]
+		return at, held
+	}
+	var at time.Time
+	if err := f.dispatch.QueryRow(f.ctx, "SELECT at FROM workflow_tuples WHERE seq = $1::bigint", key).Scan(&at); err != nil {
+		f.t.Fatalf("the tuple %s: %v", key, err)
+	}
+	return at, true
 }
 
 // storesEveryRowUnderASmallerLimitAndAnIdleTimeout copies everything again through a login whose

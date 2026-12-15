@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
+)
+
+// A step's, a run's and a plan's write reaches the bus only from a build that publishes
+// step.recorded and plan.recorded, so those tables are cut where every live server process serves
+// such a build, not at the first stored event of either kind: Dispatch announces server.started
+// once every live process serves one commit (cmd/dispatch/README.md, "server.started names the
+// build every live process serves"), and until that announcement an old process of a roll keeps
+// writing with no event, after the new processes have published their first.
+//
+// A build publishes them when its own row of server_build_announcements says so: the announcing
+// process writes the event types its build publishes into that row's emits (cybermonklabs/legion
+// #9599), and a row with no list, written by a build before that column, publishes none. The copy
+// reads every announcement Dispatch ever made from that table, in the order it made them, and the
+// stored server.started messages from the stream, each naming its row by its event id,
+// dispatch-server-started-<commit>-<seq> (startup's Envelope).
+//
+// So the cut is the time the first stored announcement of a build that publishes both found the
+// fleet serving it (its started_at, Dispatch's own database clock), plus cutMargin: everything after
+// it reaches the store as an event, since the writer stored that announcement and every message
+// after it. A rollback below that release opens a window in the cut. During a roll back an old
+// process writes with no event from the moment it starts, and its build is announced only once
+// every process serves it; the only time that bounds its start is the announcement before it, when
+// every live process still served a build that publishes the events. So a window opens at the
+// announcement before the first one of a build that publishes none, less cutMargin and never
+// before the cut, and the next announcement of a build that publishes both closes it, plus
+// cutMargin; one still open at the copy's start closes there. The copy takes a step, run or plan
+// row written before the cut or inside a window, by the same keys as any other row, so a rerun
+// stores none of them twice, and a row the bus carries too is read once, from the bus.
+
+// buildWindows are the step, run and plan tables' cut and the windows a rollback opens in it.
+type buildWindows struct {
+	cut    time.Time
+	opens  []time.Time
+	closes []time.Time
+}
+
+// bind is the cut and its windows by the names a page binds them by.
+func (w buildWindows) bind() map[string]any {
+	return map[string]any{serverStartedCut: w.cut, rollbackOpens: w.opens, rollbackCloses: w.closes}
+}
+
+// buildAnnouncement is one row of server_build_announcements: the announcement's place in the order
+// Dispatch made them, the commit every live process served, the time its database clock showed
+// the fleet serving it, to the second as the message's started_at carries it, and whether that
+// build publishes step.recorded and plan.recorded.
+type buildAnnouncement struct {
+	Seq       int64
+	Commit    string
+	StartedAt time.Time
+	Emits     bool
+}
+
+// eventID is the event id of the server.started message Dispatch publishes for the row, from the
+// envelope Dispatch builds for it, so the two cannot name a row differently.
+func (a buildAnnouncement) eventID() (string, error) {
+	item, err := startup.Envelope(a.Commit, a.Seq, a.StartedAt)
+	if err != nil {
+		return "", fmt.Errorf("build the %s envelope of announcement %d: %w", startup.Subject, a.Seq, err)
+	}
+	return item.EventID, nil
+}
+
+// historyBuilds answers the step, run and plan tables' cut and the windows a rollback opens in it.
+// started is the copy's start, which closes a window no later announcement closes.
+func (h *history) historyBuilds(ctx context.Context, db *dispatchDB, started time.Time) (buildWindows, error) {
+	made, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]buildAnnouncement, error) {
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[buildAnnouncement])
+	}, `SELECT seq, commit, date_trunc('second', announced_at),
+		coalesce(to_jsonb(emits) @> jsonb_build_array($1::text, $2::text), false)
+		FROM server_build_announcements ORDER BY seq`, stepRecorded, planRecorded)
+	if err != nil {
+		return buildWindows{}, fmt.Errorf("read the builds Dispatch announced and the events each publishes: %w", err)
+	}
+	stored, err := h.storedAnnouncements(ctx)
+	if err != nil {
+		return buildWindows{}, err
+	}
+	isStored := make([]bool, len(made))
+	for i, a := range made {
+		id, err := a.eventID()
+		if err != nil {
+			return buildWindows{}, err
+		}
+		isStored[i] = stored[id]
+	}
+	first := slices.IndexFunc(made, func(a buildAnnouncement) bool { return a.Emits })
+	if first < 0 {
+		return buildWindows{}, fmt.Errorf("Dispatch has announced no build whose emits lists %s and %s (server_build_announcements), so the step, run and plan tables have no cut: until every live server process serves such a build, an old process still writes them with no event",
+			stepRecorded, planRecorded)
+	}
+	cutAt := -1
+	for i := first; i < len(made) && cutAt < 0; i++ {
+		if made[i].Emits && isStored[i] {
+			cutAt = i
+		}
+	}
+	if cutAt < 0 {
+		return buildWindows{}, fmt.Errorf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s, and the copy starts once the writer has stored such an announcement, since every write after it then reaches the store as an event",
+			startup.Subject, stepRecorded, planRecorded, made[first].Commit, made[first].Seq, made[first].StartedAt.UTC().Format(time.RFC3339))
+	}
+	var windows buildWindows
+	windows.cut = microsecondAfter(made[cutAt].StartedAt.Add(cutMargin))
+	slog.Info("history build cut", "commit", made[cutAt].Commit, "announcement", made[cutAt].Seq,
+		"started_at", made[cutAt].StartedAt.UTC().Format(time.RFC3339Nano), "cut", windows.cut.Format(time.RFC3339Nano))
+	var open *time.Time
+	for i := cutAt + 1; i < len(made); i++ {
+		a := made[i]
+		slog.Info("history build announcement", "commit", a.Commit, "announcement", a.Seq,
+			"started_at", a.StartedAt.UTC().Format(time.RFC3339Nano), "emits_the_events", a.Emits)
+		switch {
+		case !a.Emits && open == nil:
+			opened := made[i-1].StartedAt.Add(-cutMargin)
+			if opened.Before(windows.cut) {
+				opened = windows.cut
+			}
+			open = &opened
+		case a.Emits && open != nil:
+			windows.opens, windows.closes = append(windows.opens, *open), append(windows.closes, microsecondAfter(a.StartedAt.Add(cutMargin)))
+			open = nil
+		}
+	}
+	if open != nil {
+		windows.opens, windows.closes = append(windows.opens, *open), append(windows.closes, started)
+	}
+	for i, from := range windows.opens {
+		slog.Info("history rollback window", "from", from.Format(time.RFC3339Nano), "to", windows.closes[i].Format(time.RFC3339Nano))
+	}
+	slog.Info("history rollback windows", "count", len(windows.opens))
+	return windows, nil
+}
+
+// storedAnnouncements are the event ids of the server.started messages events.bus holds.
+func (h *history) storedAnnouncements(ctx context.Context) (map[string]bool, error) {
+	rows, err := queryRows[struct{ ID string }](ctx, h.door,
+		"SELECT DISTINCT JSONExtractString(raw, 'event_id') AS ID FROM events.bus WHERE "+serverStartedLane+" FORMAT JSONEachRow")
+	if err != nil {
+		return nil, fmt.Errorf("read the stored %s messages: %w", startup.Subject, err)
+	}
+	stored := map[string]bool{}
+	for _, row := range rows {
+		stored[row.ID] = true
+	}
+	return stored, nil
+}

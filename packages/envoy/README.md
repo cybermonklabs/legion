@@ -105,7 +105,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse; `event-store history` copies Dispatch's history from before them once
+- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse; `event-store history` copies Dispatch's history from before them once, and `event-store history windows` the rows a rollback wrote with no event
 
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker, `agent-secrets` and event-store; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
@@ -179,7 +179,9 @@ carrying their writes into `events.dispatch_history_by_issue`, each row's JSON, 
 after its cut left out or taken as they stood at it (below), beside its source table, id, write
 time, project and issue: the event log, the daemon's field changes (`legion_observations`), the
 handoffs, the steps and plans (`workflow_nodes` and `workflow_tuples`), the document versions less
-their text and bytes, and each pull request's credited issue (`pull_requests`).
+their text and bytes, and Dispatch's credit rows (`pull_request_heads` and
+`delivery_pull_requests`), which slice 2's `events.pull_request_issue` reads as each pull request's
+issue.
 The store's schema change that orders history by issue creates that table and grants the history
 login its reads and inserts there; this command runs only once that change is applied.
 Rows Dispatch keeps for their parties alone are not copied: the versions and events of a document a
@@ -206,11 +208,50 @@ The subjects:
   Dispatch's issue, document and project lanes (`notifications.dispatch.issue.>`, `.document.>`,
   `.project.>`), never `notifications.dispatch.server.started`;
 
-- a step's node and tuples: the first stored `step.recorded`, and a plan's the first stored
-  `plan.recorded`, each a subject under `notifications.dispatch.issue.` that ends in its type;
-
 - the three kinds of event with no owner the copy keeps reach no bus event at all: they are cut at
   the copy's own start, on Dispatch's clock, and one written after it reaches no store.
+
+The step, run and plan tables (`workflow_nodes` and `workflow_tuples`) are cut where Dispatch's
+fleet began serving a build that publishes `step.recorded` and `plan.recorded`, not at the first
+stored event of either kind: during a roll an old process keeps writing them with no event after
+the new processes have published their first, and Dispatch announces `server.started` only once
+every live process serves one commit (`cmd/dispatch/README.md`, "server.started names the build
+every live process serves").
+A build publishes them when its own row of `server_build_announcements` says so: the announcing
+process writes the event types its build publishes into that row's `emits`
+(cybermonklabs/legion#9599), and a row with no list, written by a build before that column,
+publishes none.
+So their cut is the `started_at` of the first stored announcement of a build whose `emits` lists
+both, plus the margin; a stored `server.started` names its row by its event id,
+`dispatch-server-started-<commit>-<seq>`.
+The copy refuses to start while Dispatch has announced no such build, and while the stream holds
+no announcement of one, naming the first one Dispatch made: every write after a stored
+announcement reaches the store as an event, and one after an announcement the stream no longer
+held might not.
+
+A rollback below that release opens a window in the cut, since an old process writes those
+tables with no event for its whole length.
+During a roll back an old process writes from the moment it starts, and its build is announced
+only once every process serves it, so the only time that bounds its start is the announcement
+before, when every live process still served a build that publishes the events.
+So a window opens at the announcement before the first one of a build that publishes none, less
+the margin and never before the cut, and the next announcement of a build that publishes both
+closes it, plus the margin; the copy's start closes a window still open.
+The copy reads every announcement Dispatch ever made from `server_build_announcements`, whatever
+the stream still holds.
+A row written before the cut or inside a window is the copy's, by the same keys as any other row,
+so a rerun stores none of them twice, and its attributes are read as they stood at the cut or at
+that window's close; a row the bus carries too is read once, from the bus.
+
+`event-store history windows` copies the rows of those windows alone, and nothing else, reading
+the step, run and plan tables whole rather than resuming: a deployment runs it daily beside the
+one-time copy, since a rollback can happen any day.
+It reads each window's rows by the same keys as the one-time copy, so a row stored twice is one
+row in the store, and a run that finds no window logs `windows=0` and exits 0.
+It needs what the one-time copy needs, for as long as it runs: the same three settings
+(`DISPATCH_DATABASE_URL`, `HISTORY_URL`, `HISTORY_TOKEN_FILE`), the read-only Dispatch login, the
+history login's projected token, and the front door's `/history/` route left open after the
+one-time copy finishes.
 
 `legion_observations` is the reverse: Dispatch writes each row after the daemon publishes, from
 its state intake or from a whole read of the daemon's state, which it makes when a project owes
@@ -242,7 +283,13 @@ newest observation before the read: `xmin` is a 32-bit transaction id that wraps
 transaction with the same `xmin` counts for no read.
 The stamp check decides: a read marks its rows only when the run's first row carries the stamp
 the rule gives from the rows before it, so a read that wrote nothing, or wrote nothing while
-Dispatch's clock was behind the project's newest observation, never claims another's rows.
+Dispatch's clock was behind the project's newest observation, never claims another's rows; the
+read after it still names it as `previous_whole_read_at`, since that is the project's previous good
+whole read whether or not it wrote a row.
+Finding a run needs each project's newest observation before it and the transaction of the row
+before it, so the copy walks the observations in pages of 100,000 ids, each its own statement
+that reads one page and looks its run starts up in the reads' transactions by hash, carrying both
+from page to page, so no statement grows with the table.
 The reader role reads `xmin` through its table `SELECT` on `legion_observations` and
 `legion_reads`; a `SELECT` on columns alone would not read it.
 A database restored from a dump loses the link, since the restore writes every row again in its
@@ -270,15 +317,22 @@ Some writes reach no bus event at all; each has its ruling:
   reaches the store;
 
 - a pull request's credited issue, which Dispatch re-resolved with no event until its attribution
-  fix: copied as it stands at the copy, as `pull_requests`, one row a pull request stamped with the
-  copy's start and written again at every run, so a reader takes each pull request's newest row; it
-  is keyed by its repository in lower case, `#` and its number; the credit is the one Dispatch's
-  issue read answers, `pull_request_heads.issue_key`, where Dispatch holds a head row (the one it
-  heard of last, then the repository's exact name, among several), else
-  `delivery_pull_requests.issue_key`, the two matched without case; the attribution fix appends an
-  event for every later move, of a head row or of a merged pull request's row with no head row, and
-  the copy runs in production only once that fix is deployed, so each move after the copy reaches
-  the store as an event.
+  fix: Dispatch's rows are copied as Dispatch holds them, one stored row a source row, every
+  `pull_request_heads` row under `source_table` `pull_request_heads` and every
+  `delivery_pull_requests` row under `delivery_pull_requests`, each keyed by the repository GitHub
+  spelled, `#` and the number, stamped with the copy's start and written again at every run, so a
+  reader takes each key's newest row. The attribution fix appends an event for every later move, of
+  a head row or of a merged population row, and each event carries its own row's spelling, so it
+  names one stored row; the copy runs in production only once that fix is deployed, so each move
+  after the copy reaches the store as an event. The copy chooses nothing among the rows of one
+  pull request: which issue a pull request belongs to is one rule, and it lives in the store, not
+  here, as the view `events.pull_request_issue` (theorem-labs/agent-infra#12344,
+  `events_0002_timeline.sql`) over these rows and the attribution events after them: a head row
+  before a population row, the newest move among them (a head row's `event_at`, a population row's
+  `updated_at`, an event's `created_at`), and on a tie the head row Dispatch's population row
+  follows, the one whose repository is that row's exactly and else the first by repository in byte
+  order. The acceptance runs that view, so this command states no rule of its own to drift from
+  it.
 
 A row written before its cut can change after it, and the bus carries what changes then, so the
 copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's

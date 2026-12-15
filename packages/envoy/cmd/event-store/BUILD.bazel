@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "checkpoint.go",
         "history.go",
+        "history_builds.go",
         "history_cuts.go",
         "history_observations.go",
         "history_tables.go",
@@ -16,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/natsgrant",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

@@ -86,7 +86,7 @@ func (h *history) observationCuts(ctx context.Context, db *dispatchDB) ([]string
 	return cutProjects, cuts, nil
 }
 
-// wholeReadStampsSQL finds the rows each good whole read wrote, and the stamp they carry.
+// The rows of a good whole read, and the stamp they carry.
 //
 // recordObservations (legion's store.go) stamps every row of one whole read with the greater of the
 // read's read_at and the project's newest observation before the read plus 1 µs, and writes the
@@ -103,56 +103,162 @@ func (h *history) observationCuts(ctx context.Context, db *dispatchDB) ([]string
 // gives, from the rows before that run, or that wrote no row, marks nothing. So a database restored
 // from a dump, which writes every row again in the restore's own transactions, marks nothing but
 // by a coincidence the stamp check still holds to the rule.
-const wholeReadStampsSQL = `
-WITH reads AS (
-	SELECT r.project, r.read_at, r.xmin::text::bigint AS tx,
-		lag(r.read_at) OVER (PARTITION BY r.project ORDER BY r.recorded_at, r.id) AS previous
-	FROM legion_reads r
-	WHERE r.kind = 'read' AND r.ok
-), ordered AS (
-	SELECT o.project, o.id, o.observed_at, o.xmin::text::bigint AS tx,
-		max(o.observed_at) OVER (PARTITION BY o.project ORDER BY o.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before,
-		lag(o.xmin::text::bigint) OVER (PARTITION BY o.project ORDER BY o.id) AS tx_before
+//
+// Finding a run needs the project's newest observation before it and the transaction of the row
+// before it, which depend on every earlier row, so the copy walks the observations in pages of
+// wholeReadPageRows ids, each one statement bounded by its page alone: it carries, from page to
+// page, each project's newest observation so far and the transaction of its last row, and answers
+// the run starts of the reads' transactions and each project's last row of the page.
+
+// wholeReadsSQL is the good whole reads, with the read_at of each one's project's good whole read
+// before it, null when Dispatch holds none (legion_reads keeps a week).
+const wholeReadsSQL = `
+SELECT r.project, r.xmin::text::bigint, r.read_at,
+	lag(r.read_at) OVER (PARTITION BY r.project ORDER BY r.recorded_at, r.id)
+FROM legion_reads r
+WHERE r.kind = 'read' AND r.ok
+ORDER BY r.project, r.recorded_at, r.id`
+
+// wholeReadPageSQL reads the observations after the id @after, at most @rows of them. @projects,
+// @befores and @last_txs carry each project's newest observation and its last row's transaction
+// from the pages before; @read_projects and @read_txs are the reads' projects and transactions.
+// It answers each row that starts a run of a read's transaction, marked by starts, and each
+// project's last row of the page, marked by last, each with the project's newest observation
+// before the row.
+const wholeReadPageSQL = `
+WITH page AS (
+	SELECT o.project, o.id, o.observed_at, o.xmin::text::bigint AS tx
 	FROM legion_observations o
-	WHERE o.project IN (SELECT project FROM reads)
-), runs AS (
-	SELECT DISTINCT ON (project, tx) project, tx, id, observed_at, before
-	FROM ordered
-	WHERE tx_before IS DISTINCT FROM tx
-	ORDER BY project, tx, id DESC
+	WHERE o.id > @after
+	ORDER BY o.id
+	LIMIT @rows
+), walked AS (
+	SELECT p.project, p.id, p.observed_at, p.tx,
+		greatest(s.before, max(p.observed_at) OVER (PARTITION BY p.project ORDER BY p.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)) AS before,
+		coalesce(lag(p.tx) OVER (PARTITION BY p.project ORDER BY p.id), s.last_tx) AS tx_before,
+		row_number() OVER (PARTITION BY p.project ORDER BY p.id DESC) = 1 AS last
+	FROM page p
+	LEFT JOIN unnest(@projects::text[], @befores::timestamptz[], @last_txs::bigint[]) AS s(project, before, last_tx) ON s.project = p.project
+), marked AS (
+	SELECT w.*, w.tx_before IS DISTINCT FROM w.tx
+		AND (w.project, w.tx) IN (SELECT r.project, r.tx FROM unnest(@read_projects::text[], @read_txs::bigint[]) AS r(project, tx)) AS starts
+	FROM walked w
 )
-SELECT r.project, run.tx, run.id, run.observed_at, r.read_at, r.previous
-FROM reads r
-JOIN runs run ON run.project = r.project AND run.tx = r.tx
-WHERE run.observed_at = greatest(r.read_at, run.before + interval '1 microsecond')
-ORDER BY r.project, run.id`
+SELECT m.project, m.id, m.observed_at, m.tx, m.before, m.starts, m.last
+FROM marked m
+WHERE m.starts OR m.last
+ORDER BY m.id`
+
+// wholeReadPageRows is how many observations one page of wholeReadPageSQL walks.
+const wholeReadPageRows = 100000
 
 // wholeReads answers the rows of each good whole read as six lists, a read's at the same place in
 // each: its project, its transaction, the first id of its run, the stamp its rows carry, its
 // read_at, and the read_at of the project's good whole read before it, null when Dispatch holds
-// none (legion_reads keeps a week). A copied observation of that project, transaction and run that
-// carries the stamp is marked with the two times (historyTables): a whole read can record a change
-// its stored message carried long before, when the intake was down, so a reader matches such a row
-// against the state messages stored between the two reads.
+// none. A copied observation of that project, transaction and run that carries the stamp is marked
+// with the two times (historyTables): a whole read can record a change its stored message carried
+// long before, when the intake was down, so a reader matches such a row against the state messages
+// stored between the two reads. A read whose run is not found, or whose run's first row does not
+// carry the stamp, marks nothing, and so does a read that wrote no row; the read after it still
+// names it as its previous read.
 func (h *history) wholeReads(ctx context.Context, db *dispatchDB) (map[string]any, error) {
+	return walkWholeReads(ctx, db, wholeReadPageRows)
+}
+
+// walkWholeReads is wholeReads, walking pageRows observations a statement.
+func walkWholeReads(ctx context.Context, db *dispatchDB, pageRows int) (map[string]any, error) {
 	type read struct {
 		Project  string
 		Tx       int64
-		FirstID  int64
-		Stamp    time.Time
 		ReadAt   time.Time
 		Previous pgtype.Timestamptz
 	}
-	reads, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]read, error) { return pgx.CollectRows(rows, pgx.RowToStructByPos[read]) }, wholeReadStampsSQL)
+	reads, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]read, error) { return pgx.CollectRows(rows, pgx.RowToStructByPos[read]) }, wholeReadsSQL)
 	if err != nil {
-		return nil, fmt.Errorf("read the rows of each good whole read: %w", err)
+		return nil, fmt.Errorf("read the good whole reads: %w", err)
+	}
+	type key struct {
+		project string
+		tx      int64
+	}
+	type run struct {
+		first      int64
+		observedAt time.Time
+		before     pgtype.Timestamptz
+	}
+	type state struct {
+		before pgtype.Timestamptz
+		lastTx int64
+	}
+	type row struct {
+		Project    string
+		ID         int64
+		ObservedAt time.Time
+		Tx         int64
+		Before     pgtype.Timestamptz
+		Starts     bool
+		Last       bool
+	}
+	var readProjects []string
+	var readTxs []int64
+	for _, r := range reads {
+		readProjects, readTxs = append(readProjects, r.Project), append(readTxs, r.Tx)
+	}
+	// newest is each read transaction's newest run start; carried is each project's newest
+	// observation and last row's transaction after the pages walked so far.
+	newest := map[key]run{}
+	carried := map[string]state{}
+	var after int64
+	pages, slowest := 0, time.Duration(0)
+	for len(reads) > 0 {
+		projects, befores, lastTxs := []string{}, []pgtype.Timestamptz{}, []int64{}
+		for project, s := range carried {
+			projects, befores, lastTxs = append(projects, project), append(befores, s.before), append(lastTxs, s.lastTx)
+		}
+		began := time.Now()
+		rows, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]row, error) { return pgx.CollectRows(rows, pgx.RowToStructByPos[row]) },
+			wholeReadPageSQL, pgx.StrictNamedArgs{"after": after, "rows": pageRows, "projects": projects, "befores": befores,
+				"last_txs": lastTxs, "read_projects": readProjects, "read_txs": readTxs})
+		if err != nil {
+			return nil, fmt.Errorf("walk the observations after id %d for the whole reads' rows: %w", after, err)
+		}
+		slowest = max(slowest, time.Since(began))
+		if len(rows) == 0 {
+			break
+		}
+		pages++
+		for _, r := range rows {
+			if r.Starts {
+				newest[key{r.Project, r.Tx}] = run{first: r.ID, observedAt: r.ObservedAt, before: r.Before}
+			}
+			if r.Last {
+				held := r.Before
+				if !held.Valid || r.ObservedAt.After(held.Time) {
+					held = pgtype.Timestamptz{Time: r.ObservedAt, Valid: true, InfinityModifier: pgtype.Finite}
+				}
+				carried[r.Project] = state{before: held, lastTx: r.Tx}
+				after = max(after, r.ID)
+			}
+		}
 	}
 	projects, txs, firsts, stamps, times, previous := []string{}, []int64{}, []int64{}, []time.Time{}, []time.Time{}, []pgtype.Timestamptz{}
 	for _, r := range reads {
-		projects, txs, firsts = append(projects, r.Project), append(txs, r.Tx), append(firsts, r.FirstID)
-		stamps, times, previous = append(stamps, r.Stamp), append(times, r.ReadAt), append(previous, r.Previous)
+		found, ok := newest[key{r.Project, r.Tx}]
+		if !ok {
+			continue
+		}
+		stamp := r.ReadAt
+		if found.before.Valid && found.before.Time.Add(time.Microsecond).After(stamp) {
+			stamp = found.before.Time.Add(time.Microsecond)
+		}
+		if !found.observedAt.Equal(stamp) {
+			continue
+		}
+		projects, txs, firsts = append(projects, r.Project), append(txs, r.Tx), append(firsts, found.first)
+		stamps, times, previous = append(stamps, found.observedAt), append(times, r.ReadAt), append(previous, r.Previous)
 	}
-	slog.Info("history whole reads", "with_rows_marked", len(reads))
+	slog.Info("history whole reads", "good_reads", len(reads), "with_rows_marked", len(projects), "pages", pages,
+		"slowest_page", slowest.Round(time.Millisecond).String())
 	return map[string]any{wholeReadProjects: projects, wholeReadTxs: txs, wholeReadFirstIDs: firsts, wholeReadStamps: stamps,
 		wholeReadTimes: times, wholeReadPrevious: previous}, nil
 }

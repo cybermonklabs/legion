@@ -105,13 +105,14 @@ func nodeAtCut(cut string) string {
 // historyTables are the tables the copy reads, in the order it copies them, each cut where the bus
 // began carrying its writes. Dispatch publishes each owned event on its lanes, the event log
 // itself; a handoff with handoff.recorded and a document version with artifact.version, both on
-// its lanes; a step's write, its node and tuples, with step.recorded, and a plan's with
-// plan.recorded. A node of another kind has no cut and is not copied; workflow_nodes holds steps
-// and plans alone. The daemon's field changes are the one table Dispatch writes after the daemon
-// publishes (observationCuts); a row a whole read wrote carries the read's time and the time of
-// the project's whole read before it (wholeReads). The columns of artifact_versions are read from
-// the catalogue, so a column a later migration adds is copied unless it is one of
-// historyBodyColumns.
+// its lanes. A step's, a run's and a plan's write reaches the bus only from a build that publishes
+// step.recorded and plan.recorded, so workflow_nodes and workflow_tuples are cut where the fleet
+// began serving such a build, with a window for each rollback below it (historyBuilds). A node of
+// another kind has no cut and is not copied; workflow_nodes holds steps and plans alone. The
+// daemon's field changes are the one table Dispatch writes after the daemon publishes
+// (observationCuts); a row a whole read wrote carries the read's time and the time of the
+// project's whole read before it (wholeReads). The columns of artifact_versions are read from the
+// catalogue, so a column a later migration adds is copied unless it is one of historyBodyColumns.
 //
 // Every caller of the store reads the history table, so the copy leaves out the rows Dispatch keeps
 // for their parties alone, which the bus never carries either: a document a session owns, with no
@@ -134,22 +135,32 @@ func nodeAtCut(cut string) string {
 //
 // A pull request's credited issue is the one source here no bus event carried the history of:
 // Dispatch re-resolved it with no event until its attribution fix, which appends an event for every
-// move, of a head row or of a merged pull request's row with no head row. So the copy writes, as
-// pull_requests, one row a pull request with the issue it is credited to as it stands at the copy,
-// stamped with the copy's start, at every run, so a reader takes each pull request's newest row; a
-// move after the copy reaches the store as an event, since the copy runs in production only once
-// that fix is deployed. The credit is the one Dispatch's issue read answers,
-// pull_request_heads.issue_key, where Dispatch holds a head row, and
-// delivery_pull_requests.issue_key for a merged pull request it holds no head row of. Each table
-// keeps GitHub's spelling of the repository, so the two are matched without case, a pull request's
-// key is its repository in lower case, '#', and its number, and among several rows of one key the
-// head row Dispatch heard of last, then the repository's exact name, decides.
+// move, of a head row or of a merged pull request's row with no head row. Those events are each
+// row's own and carry that row's spelling of the repository, so the copy stores Dispatch's rows as
+// Dispatch holds them, one stored row a source row: every pull_request_heads row, keyed by the
+// repository GitHub spelled and the number, and every delivery_pull_requests row, keyed the same
+// way. An event then names one stored row, and the copy decides nothing among them. Both tables
+// are written again at every run, stamped with the copy's start, since no cut bounds them and a
+// row changes with no event of its own; a reader takes each key's newest row.
+//
+// Which issue a pull request belongs to is one rule over those rows and the events after the copy,
+// and it lives in the store, not here: the view events.pull_request_issue (theorem-labs/agent-infra
+// #12344, events_0002_timeline.sql), which the README names and the acceptance runs. A head row
+// before a delivery row, the newest move among them, and the row Dispatch's delivery row follows
+// on a tie.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
 	owned := "coalesce(e.issue_key, e.project_key, e.artifact_id::text) IS NOT NULL"
 	eventCut := "(CASE WHEN " + owned + " THEN @" + dispatchLanesCut + "::timestamptz ELSE @" + copyStartCut + "::timestamptz END)"
-	nodeCut := func(kind string) string {
-		return "(CASE " + kind + " WHEN 'step' THEN @" + stepRecordedCut + "::timestamptz WHEN 'plan' THEN @" + planRecordedCut + "::timestamptz END)"
+	// A step, run or plan row written before the build cut is the copy's; one written inside a
+	// rollback's window is the copy's until that window closes, which is also when the bus began
+	// carrying its changes again, so the row's attributes are read as they stood then. A row
+	// written after the cut and outside every window has no cut here: the bus carries it.
+	nodeCut := func(at string) string {
+		return "(CASE WHEN " + at + " < @" + serverStartedCut + "::timestamptz THEN @" + serverStartedCut + "::timestamptz ELSE " +
+			"(SELECT w.close FROM unnest(@" + rollbackOpens + "::timestamptz[], @" + rollbackCloses + "::timestamptz[]) AS w(open, close) " +
+			"WHERE " + at + " >= w.open AND " + at + " < w.close ORDER BY w.close LIMIT 1) END)"
 	}
+	nodeArgs := []string{serverStartedCut, rollbackOpens, rollbackCloses}
 	metadata, err := metadataColumns(ctx, db)
 	if err != nil {
 		return nil, err
@@ -192,17 +203,17 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 	}, {
 		// The node's key is two columns, read as one text key in byte order, which is the order
 		// ClickHouse compares the stored source_id in.
-		name: "workflow_nodes", args: []string{stepRecordedCut, planRecordedCut}, start: "", resume: true,
-		page: pageSQL{key: "n.kind || '/' || n.id", at: "n.made_at", cut: nodeCut("n.kind"),
+		name: "workflow_nodes", args: nodeArgs, start: "", resume: true,
+		page: pageSQL{key: "n.kind || '/' || n.id", at: "n.made_at", cut: nodeCut("n.made_at"),
 			line: historyLine("workflow_nodes", "n.kind || '/' || n.id", "n.made_at",
 				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')",
 				"(to_jsonb(n) || jsonb_build_object('attributes', at_cut.attributes))"),
 			refusal: "at_cut.refusal",
-			from:    "workflow_nodes n CROSS JOIN " + nodeAtCut(nodeCut("n.kind")),
+			from:    "workflow_nodes n CROSS JOIN " + nodeAtCut(nodeCut("n.made_at")),
 			after:   `(n.kind || '/' || n.id) COLLATE "C" > @after::text`, order: `(n.kind || '/' || n.id) COLLATE "C"`}.sql(),
 	}, {
-		name: "workflow_tuples", args: []string{stepRecordedCut, planRecordedCut}, numeric: true, start: "0", resume: true,
-		page: pageSQL{key: "t.seq::text", at: "t.at", cut: nodeCut("t.from_kind"),
+		name: "workflow_tuples", args: nodeArgs, numeric: true, start: "0", resume: true,
+		page: pageSQL{key: "t.seq::text", at: "t.at", cut: nodeCut("t.at"),
 			line: historyLine("workflow_tuples", "t.seq::text", "t.at", "coalesce(n.attributes ->> 'project', '')",
 				"coalesce(n.attributes ->> 'issue', CASE WHEN t.to_kind = 'issue' THEN t.to_id END, '')", "row_to_json(t)"),
 			from:  "workflow_tuples t LEFT JOIN workflow_nodes n ON n.kind = t.from_kind AND n.id = t.from_id",
@@ -214,20 +225,25 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 			from:  "artifact_versions v LEFT JOIN artifacts ar ON ar.id = v.artifact_id CROSS JOIN LATERAL (SELECT " + metadata + ") m",
 			after: "v.id > @after::text::uuid", order: "v.id"}.sql(),
 	}, {
-		// Every pull request is copied: its time is the copy's start and its cut 'infinity', so
-		// every row is before its cut, stamped with the copy's start.
-		name: "pull_requests", args: []string{copyStartCut}, start: "",
-		page: pageSQL{key: "p.key", at: "@" + copyStartCut + "::timestamptz", cut: "'infinity'::timestamptz",
-			line: historyLine("pull_requests", "p.key", "@"+copyStartCut+"::timestamptz", "coalesce(i.project_key, '')", "coalesce(p.issue_key, '')",
-				"json_build_object('repo', p.repo, 'number', p.number, 'url', p.url, 'issue_key', p.issue_key, 'credited_by', p.credited_by)"),
-			from: `(SELECT DISTINCT ON (key) lower(coalesce(h.repo, d.repo)) || '#' || coalesce(h.number, d.number) AS key,
-				coalesce(h.repo, d.repo) AS repo, coalesce(h.number, d.number) AS number, coalesce(nullif(h.url, ''), d.url) AS url,
-				CASE WHEN h.repo IS NOT NULL THEN h.issue_key ELSE d.issue_key END AS issue_key,
-				CASE WHEN h.repo IS NOT NULL THEN 'pull_request_heads' ELSE 'delivery_pull_requests' END AS credited_by
-			FROM pull_request_heads h FULL JOIN delivery_pull_requests d ON lower(d.repo) = lower(h.repo) AND d.number = h.number
-			ORDER BY key, h.repo IS NULL, h.event_at DESC NULLS LAST, h.repo COLLATE "C", d.updated_at DESC NULLS LAST, d.repo COLLATE "C"
-			) p LEFT JOIN issues i ON i.key = p.issue_key`,
-			after: `p.key COLLATE "C" > @after::text`, order: `p.key COLLATE "C"`}.sql(),
+		// Every head row is copied as Dispatch holds it, under the repository GitHub spelled: its
+		// time is the copy's start and its cut 'infinity', so every row is before its cut, stamped
+		// with the copy's start.
+		name: "pull_request_heads", args: []string{copyStartCut}, start: "",
+		page: pageSQL{key: "h.repo || '#' || h.number", at: "@" + copyStartCut + "::timestamptz", cut: "'infinity'::timestamptz",
+			line: historyLine("pull_request_heads", "h.repo || '#' || h.number", "@"+copyStartCut+"::timestamptz",
+				"coalesce(i.project_key, '')", "coalesce(h.issue_key, '')", "row_to_json(h)"),
+			from:  "pull_request_heads h LEFT JOIN issues i ON i.key = h.issue_key",
+			after: `(h.repo || '#' || h.number) COLLATE "C" > @after::text`, order: `(h.repo || '#' || h.number) COLLATE "C"`}.sql(),
+	}, {
+		// Every merged population row, under its own spelling, the same way: a pull request with no
+		// head row is credited by this row, and one with head rows is decided among them by the
+		// spelling this row carries.
+		name: "delivery_pull_requests", args: []string{copyStartCut}, start: "",
+		page: pageSQL{key: "d.repo || '#' || d.number", at: "@" + copyStartCut + "::timestamptz", cut: "'infinity'::timestamptz",
+			line: historyLine("delivery_pull_requests", "d.repo || '#' || d.number", "@"+copyStartCut+"::timestamptz",
+				"coalesce(i.project_key, '')", "coalesce(d.issue_key, '')", "row_to_json(d)"),
+			from:  "delivery_pull_requests d LEFT JOIN issues i ON i.key = d.issue_key",
+			after: `(d.repo || '#' || d.number) COLLATE "C" > @after::text`, order: `(d.repo || '#' || d.number) COLLATE "C"`}.sql(),
 	}}, nil
 }
 

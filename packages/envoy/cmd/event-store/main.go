@@ -24,8 +24,10 @@ func main() {
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "history":
 		command = runHistory
+	case len(os.Args) == 3 && os.Args[1] == "history" && os.Args[2] == "windows":
+		command = runHistoryWindows
 	case len(os.Args) > 1:
-		fmt.Fprintln(os.Stderr, "usage: event-store [history]")
+		fmt.Fprintln(os.Stderr, "usage: event-store [history [windows]]")
 		os.Exit(2)
 	}
 	if err := command(ctx); err != nil {

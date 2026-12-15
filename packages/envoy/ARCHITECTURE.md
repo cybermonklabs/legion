@@ -44,7 +44,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `cmd/event-store` copies the retained Legion, Dispatch and GitHub notification messages to ClickHouse.
   It acknowledges each batch only after the insert and records potentially expired sequence ranges.
-  Its `history` subcommand copies, once, the rows Dispatch's database wrote before the bus began carrying each table's writes (the oldest stored message on the lanes that carry them, plus a clock margin), reading Dispatch's database and writing through the store's front door alone.
+  Its `history` subcommand copies, once, the rows Dispatch's database wrote before the bus began carrying each table's writes (the oldest stored message on the lanes that carry them, plus a clock margin; for the step, run and plan tables the announcement that every live server process serves a build publishing their events), reading Dispatch's database and writing through the store's front door alone, and `history windows` copies the rows a rollback below that build wrote, for a daily run.
 
 - `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
 

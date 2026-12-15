@@ -19,9 +19,10 @@ import (
 // events, and an event with no owner (a session's message or state) are Dispatch's for their
 // parties alone, and the bus never carries them. Three kinds of event with no owner belong to no
 // party: a priority's change, a group's change, and the published references of a document that
-// no session owns; the bus never carries them either, so their cut is the copy's start. A step's
-// node and tuples are cut at the first stored step.recorded and a plan's at the first stored
-// plan.recorded, each plus the margin.
+// no session owns; the bus never carries them either, so their cut is the copy's start. The step,
+// run and plan tables are cut where Dispatch's fleet began serving a build that publishes
+// step.recorded and plan.recorded, with a window for the rollback below it, which the fixture's
+// nodeCut gives.
 var historyTablesCopied = []struct{ name, keyTimeSharedCut string }{
 	{"events", `SELECT e.id::text, e.created_at, CASE
 		WHEN e.issue_key IS NOT NULL OR e.project_key IS NOT NULL THEN true
@@ -35,13 +36,14 @@ var historyTablesCopied = []struct{ name, keyTimeSharedCut string }{
 	// message; HOLD, with no such read, at the copy's start.
 	{"legion_observations", "SELECT id::text, observed_at, true, CASE project WHEN 'HIST' THEN 'obs_hist' ELSE 'start' END FROM legion_observations"},
 	{"handoffs", "SELECT id::text, created_at, true, 'dispatch' FROM handoffs"},
-	{"workflow_nodes", "SELECT kind || '/' || id, made_at, true, kind FROM workflow_nodes"},
-	{"workflow_tuples", "SELECT seq::text, at, true, from_kind FROM workflow_tuples"},
+	{"workflow_nodes", "SELECT kind || '/' || id, made_at, true, 'nodes' FROM workflow_nodes"},
+	{"workflow_tuples", "SELECT seq::text, at, true, 'nodes' FROM workflow_tuples"},
 	{"artifact_versions", `SELECT v.id::text, v.created_at, a.session_id IS NULL, 'dispatch'
 		FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id`},
-	// Every pull request of either table, once, as it stands at the copy, so before every cut.
-	{"pull_requests", `SELECT DISTINCT lower(repo) || '#' || number, timestamptz '2000-01-01', true, 'start'
-		FROM (SELECT repo, number FROM pull_request_heads UNION ALL SELECT repo, number FROM delivery_pull_requests) p`},
+	// Every credit row of either table, as it stands at the copy, so before every cut, under the
+	// repository GitHub spelled.
+	{"pull_request_heads", `SELECT repo || '#' || number, timestamptz '2000-01-01', true, 'start' FROM pull_request_heads`},
+	{"delivery_pull_requests", `SELECT repo || '#' || number, timestamptz '2000-01-01', true, 'start' FROM delivery_pull_requests`},
 }
 
 // checkRows compares every stored row with its source: the row's JSON, less the body columns of a
@@ -49,7 +51,8 @@ var historyTablesCopied = []struct{ name, keyTimeSharedCut string }{
 // with a node's attributes as they stood at its cut, each read here from its value tuples, and with
 // a whole read's two times on each observation marks names; its write time at milliseconds; and
 // its project and issue, derived here from the source rows by the copy's rules.
-func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, marks map[string]map[string]any, query func(string) string) {
+func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, nodeCut func(string) (time.Time, bool),
+	marks map[string]map[string]any, query func(string) string) {
 	t.Helper()
 	ctx := context.Background()
 	lookup := func(sql string) map[string][2]string {
@@ -73,7 +76,7 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, mark
 	issues := lookup("SELECT key, project_key, '' FROM issues")
 	artifacts := lookup("SELECT id::text, coalesce(project_key, ''), coalesce(issue_key, '') FROM artifacts")
 	nodes := lookup("SELECT kind || '/' || id, coalesce(attributes ->> 'project', ''), coalesce(attributes ->> 'issue', '') FROM workflow_nodes")
-	settings := attributeSettings(t, dispatch, cuts)
+	settings := attributeSettings(t, dispatch, nodeCut)
 	lateCompared, markedCompared := 0, 0
 	sources := map[string]string{
 		"events":              "SELECT id::text, row_to_json(e)::text FROM events e",
@@ -199,8 +202,9 @@ type setting struct {
 	text   string
 }
 
-// attributeSettings reads each node attribute's settings, by the node's kind/id and the attribute.
-func attributeSettings(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time) map[string]map[string]*setting {
+// attributeSettings reads each node attribute's settings, by the node's kind/id and the attribute,
+// against the cut of the node nodeCut gives.
+func attributeSettings(t *testing.T, dispatch *pgx.Conn, nodeCut func(string) (time.Time, bool)) map[string]map[string]*setting {
 	t.Helper()
 	settings := map[string]map[string]*setting{}
 	setAt, err := dispatch.Query(context.Background(), "SELECT from_kind || '/' || from_id, kind, at, seq, to_id FROM workflow_tuples WHERE to_kind = 'value'")
@@ -222,12 +226,9 @@ func attributeSettings(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Ti
 			s = &setting{}
 			settings[node][attribute] = s
 		}
-		cut := cuts["step"]
-		if strings.HasPrefix(node, "plan/") {
-			cut = cuts["plan"]
-		}
+		cut, copied := nodeCut(node)
 		switch {
-		case !at.Before(cut):
+		case !copied || !at.Before(cut):
 			s.late = true
 		case !s.before || at.After(s.at) || at.Equal(s.at) && seq > s.seq:
 			s.before, s.at, s.seq, s.text = true, at, seq, text

@@ -2,20 +2,11 @@ kind: Added
 body: |-
   `event-store history` copies, once, the rows Dispatch's Postgres wrote before the bus began
   carrying each table's writes into ClickHouse through the store's front door: the event log, the
-  daemon's field changes, the handoffs, the steps and plans, the document versions' metadata and
-  each pull request's credited issue, each row as its JSON with its table, id, project and issue,
-  into the history table ordered by issue that the store's schema change creates, which must be
-  applied first. A table's cut is the publish time of the oldest stored message on the subjects that
-  carry its writes, plus a 10-minute clock margin: Dispatch's issue, document and project lanes for
-  its tables, the first stored `step.recorded` and `plan.recorded` for steps and plans. The daemon's
-  field changes are cut per project at its first good whole read (`kind = 'read'`) after its oldest
-  stored state message, plus the margin, and each row a whole read wrote carries that read's time and
-  the time of the project's whole read before it. Rows Dispatch keeps for their parties alone are not
-  copied; the three kinds of event with no owner it keeps are copied up to the copy's start; an
-  event's outbox delivery state is left out. Each pull request's credited issue is copied as it
-  stands at every run. It refuses to start while a lane that carries a table's writes holds no
-  message, while the stream's clock and Dispatch's disagree by more than half the margin, or while
-  its login cannot read a table, and stops on a node attribute's text that is not JSON where
-  Dispatch writes JSON; it rereads its projected token before every request, halves an insert the
-  history profile's limits stop, connects again when Postgres ends an idle session, and resumes
-  after the last row it stored.
+  daemon's field changes, the handoffs, the steps and plans, the document versions and Dispatch's
+  pull request credit rows, one stored row a source row. The step, run and plan tables are cut
+  where the fleet began serving a build that publishes their events, and `event-store history
+  windows` copies, for a daily run, the rows a rollback below that build wrote with no event.
+  The store's view `events.pull_request_issue` reads the credit rows and the attribution events
+  after them as each pull request's issue. The copy reads its projected token before every request,
+  halves an insert the history profile's limits stop, connects again when Postgres ends an idle
+  session, and resumes after the last row it stored.
