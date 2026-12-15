@@ -207,11 +207,11 @@ type scanTally struct {
 // scanRecoveries counts, for one pass, what each fallback scan stored that neither an event nor an
 // owed read had brought: a merged pull request of the population the merged-PR search found with no
 // row stored and no read owed, and a run a listing named whose attempt, or whose completion, no
-// stored row and no owed read held. It counts each such fact whatever its age, as the scan is
-// about to store it, so a fact whose write then fails is counted again at the pass that stores it:
-// the counts err high and never low. Each fact counted is logged as it is (noteMerge, noteRun),
-// with its age, and the pass logs every scan's tally once (log), with the scan's status, so a scan
-// that failed, or did not run, never reads as one that found nothing. The first pass of a
+// stored row and no owed read held. Snapshot the whole window in one statement before
+// writing it. An event arriving during the write, or a failed write, can overcount
+// a recovery. This is conservative: the counts decide when a scan may stop.
+// Each recovery log includes the fact's age. The summary distinguishes
+// a failed or skipped scan from one that found nothing. The first pass of a
 // deployment backfills BackfillWindow and counts what it imports; the passes after it are the
 // comparison a scan is removed on. Each PR-checks run of a pull request of the deploy repository's
 // own is counted, since the listener publishes no envelope of a run that names a pull request.
@@ -224,7 +224,6 @@ type scanRecoveries struct {
 	scans [scanKinds]scanTally
 }
 
-// newScanRecoveries is the tally of a pass whose moment is until, every scan skipped until it ends.
 func newScanRecoveries(until time.Time) *scanRecoveries {
 	s := &scanRecoveries{until: until}
 	for kind := range s.scans {
@@ -233,14 +232,12 @@ func newScanRecoveries(until time.Time) *scanRecoveries {
 	return s
 }
 
-// skipAll marks every scan skipped, for reason.
 func (s *scanRecoveries) skipAll(reason string) {
 	for kind := range scanKinds {
 		s.skip(kind, reason)
 	}
 }
 
-// skip marks scan skipped, for reason.
 func (s *scanRecoveries) skip(scan scanKind, reason string) {
 	if s == nil {
 		return
@@ -250,7 +247,6 @@ func (s *scanRecoveries) skip(scan scanKind, reason string) {
 	s.scans[scan].status, s.scans[scan].reason = "skipped", reason
 }
 
-// finish marks scan ended: finished where err is nil, and failed with err otherwise.
 func (s *scanRecoveries) finish(scan scanKind, err error) {
 	if s == nil {
 		return
@@ -264,7 +260,6 @@ func (s *scanRecoveries) finish(scan scanKind, err error) {
 	s.scans[scan].status, s.scans[scan].reason = "finished", ""
 }
 
-// reads notes that scan reads from since.
 func (s *scanRecoveries) reads(scan scanKind, since time.Time) {
 	if s == nil {
 		return
@@ -276,7 +271,6 @@ func (s *scanRecoveries) reads(scan scanKind, since time.Time) {
 	}
 }
 
-// visited notes that scan visited a window holding facts facts.
 func (s *scanRecoveries) visited(scan scanKind, facts int) {
 	if s == nil {
 		return
@@ -287,44 +281,66 @@ func (s *scanRecoveries) visited(scan scanKind, facts int) {
 	s.scans[scan].examined += int64(facts)
 }
 
-// noteMerge counts a merged pull request of the population the merged-PR search is about to store
-// (scanRecoveries), merged at mergedAt.
-func (s *scanRecoveries) noteMerge(ctx context.Context, q store.Queryer, repoFull string, number int, mergedAt time.Time) {
-	if s == nil {
-		return
-	}
-	var alone bool
-	err := q.QueryRow(ctx, `
-		select not exists (select 1 from delivery_pull_requests where repo = $1 and number = $2)
-			and not exists (select 1 from delivery_reads_owed where repo = $1 and subject = 'merge' and number = $2)`,
-		repoFull, number).Scan(&alone)
-	s.note(scanMergedPullRequests, alone, err, mergedAt, "repo", repoFull, "number", number)
+// The boolean array follows the listing order, including repeated IDs. A
+// failed comparison makes every visited fact unknown, not a zero recovery.
+type scanWindow struct {
+	finds *scanRecoveries
+	kind  scanKind
+	alone []bool
+	err   error
 }
 
-// noteRun counts a run of kind a run listing is about to store (scanRecoveries): its completion, or
-// its start while it runs, is the fact's time.
-func (s *scanRecoveries) noteRun(ctx context.Context, q store.Queryer, repoFull string, kind DeliveryRunKind, run FetchedRun) {
-	if s == nil {
-		return
+func (s *scanRecoveries) mergeWindow(ctx context.Context, q store.Queryer, repos []string, numbers []int) scanWindow {
+	w := scanWindow{finds: s, kind: scanMergedPullRequests}
+	if s != nil && len(repos) > 0 {
+		w.err = q.QueryRow(ctx, `
+			select array(
+				select not exists (select 1 from delivery_pull_requests p where p.repo = x.repo and p.number = x.number)
+					and not exists (select 1 from delivery_reads_owed o where o.repo = x.repo and o.subject = 'merge' and o.number = x.number)
+				from unnest($1::text[], $2::bigint[]) with ordinality as x(repo, number, pos)
+				order by x.pos)`, repos, numbers).Scan(&w.alone)
 	}
+	return w
+}
+
+func (s *scanRecoveries) runWindow(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, runs []FetchedRun) scanWindow {
+	w := scanWindow{finds: s, kind: runScan(kind)}
+	if s == nil || len(runs) == 0 {
+		return w
+	}
+	ids := make([]int64, len(runs))
+	attempts := make([]*int, len(runs))
+	completed := make([]bool, len(runs))
+	for i := range runs {
+		ids[i], attempts[i], completed[i] = runs[i].RunID, runs[i].RunAttempt, runs[i].CompletedAt != nil
+	}
+	w.err = q.QueryRow(ctx, `
+		select array(
+			select not exists (
+					select 1 from delivery_runs r
+					where r.repo = $1 and r.run_id = x.id and r.run_attempt is not distinct from x.attempt
+						and (r.completed_at is not null or not x.completed))
+				and not exists (select 1 from delivery_reads_owed o where o.repo = $1 and o.subject = 'run' and o.number = x.id)
+			from unnest($2::bigint[], $3::integer[], $4::boolean[]) with ordinality as x(id, attempt, completed, pos)
+			order by x.pos)`, repo, ids, attempts, completed).Scan(&w.alone)
+	return w
+}
+
+func (w scanWindow) noteRun(i int, repoFull string, run FetchedRun) {
 	at := run.StartedAt
 	if run.CompletedAt != nil {
 		at = *run.CompletedAt
 	}
-	var alone bool
-	err := q.QueryRow(ctx, `
-		select not exists (
-				select 1 from delivery_runs
-				where repo = $1 and run_id = $2 and run_attempt is not distinct from $3 and (completed_at is not null or not $4))
-			and not exists (select 1 from delivery_reads_owed where repo = $1 and subject = 'run' and number = $2)`,
-		repoFull, run.RunID, run.RunAttempt, run.CompletedAt != nil).Scan(&alone)
-	s.note(runScan(kind), alone, err, at, "repo", repoFull, "run_id", run.RunID, "run_attempt", attemptText(run.RunAttempt),
+	w.note(i, at, "repo", repoFull, "run_id", run.RunID, "run_attempt", attemptText(run.RunAttempt),
 		"completed", run.CompletedAt != nil)
 }
 
-// note counts, for scan, a fact of time at whose check answered alone, or failed with err, and logs
-// it, named by fields, where it is counted.
-func (s *scanRecoveries) note(scan scanKind, alone bool, err error, at time.Time, fields ...any) {
+func (w scanWindow) note(i int, at time.Time, fields ...any) {
+	if w.finds == nil {
+		return
+	}
+	s, scan, err := w.finds, w.kind, w.err
+	alone := err == nil && w.alone[i]
 	age := s.until.Sub(at)
 	s.mu.Lock()
 	tally := &s.scans[scan]
@@ -348,7 +364,6 @@ func (s *scanRecoveries) note(scan scanKind, alone bool, err error, at time.Time
 	}
 }
 
-// log writes the pass's one line of every scan's tally, a group for each named by scanNames.
 func (s *scanRecoveries) log() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -183,11 +183,14 @@ type Tokens interface {
 	Token(ctx context.Context, role AppRole, owner string) (Lease, error)
 	// ReadToken is the App's installation token for owner narrowed to reading: readPermissions,
 	// which is contents, metadata, pull requests, issues, Actions, checks, commit statuses and
-	// attestations, each at read. Two callers ask for it and no role's bundle does: a controller,
-	// which works no repository and holds one for every owner its App is installed on
-	// (ControllerCredential), and the Kubernetes runtime's provisioning token, one of the implement
-	// App for the issue's own owner, which every issue pod's workspace-init and every repository
-	// cache clone with (implementTokens, internal/daemon). A workflow role's directories hold that
+	// attestations, each at read. No role's bundle asks for it. A controller does, which works no
+	// repository and holds one for every owner its App is installed on (ControllerCredential), and
+	// so do the reads that write nothing: this package's installation listing (listInstallation),
+	// and in internal/daemon the Kubernetes runtime's provisioning token, one of the implement App
+	// for the issue's own owner, which every issue pod's workspace-init and every repository cache
+	// clone with (implementTokens), the review-object fetch (ensureReviewObjects), the role-file
+	// read (repositoryRoles.fetch), the shared repository-visibility read (projectVisibility.fetch)
+	// and the rate reading (readCounters). A workflow role's directories hold that
 	// owner's own lease at the role's permissions instead (Token, GitHubCredential). An App on
 	// token_command gets what its command's release of the read profile holds instead, which the
 	// deployment's profiles file decides and the broker cuts to what the installation holds; the

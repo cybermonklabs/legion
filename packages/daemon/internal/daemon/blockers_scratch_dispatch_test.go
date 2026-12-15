@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -985,15 +985,17 @@ func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, 
 	return session, registered.Secret
 }
 
-// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends. The
-// daemon migrates it itself at boot. It matters because of one table: processed_events, keyed by
-// (source, event_id) alone. The scratch Dispatch numbers its own events from one in a database of
-// its own, so every run publishes `dispatch-1` again, and a daemon sharing the test server's
-// database with every other test would take this run's events for ones already processed and skip
-// them. The admission slot index, unique across the whole database, is a second reason.
+// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends: a fresh
+// clone of the package's migrated template on each call (testpg.Clone), so the daemon's boot finds
+// nothing left to migrate, and two daemons a test boots on two calls hold a database each. It
+// matters because of one table: processed_events, keyed by (source, event_id) alone. The scratch
+// Dispatch numbers its own events from one in a database of its own, so every run publishes
+// `dispatch-1` again, and a daemon sharing a database with another daemon would take this run's
+// events for ones already processed and skip them. The admission slot index, unique across the
+// whole database, is a second reason.
 func blockersDatabase(t *testing.T) string {
 	t.Helper()
-	return testdb.Database(t, "legion_blockers_test")
+	return testpg.Clone(t, "legion_blockers_test")
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's

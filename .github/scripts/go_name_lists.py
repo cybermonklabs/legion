@@ -22,11 +22,17 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
    package whose names match it. The populations are read from .github/ci/configurations.json
-   through bazel_patterns.pattern_sets;
-   a race configuration has --config=race in its flags.
+   through bazel_patterns.pattern_sets; a wildcard leaves a manual target out, while a positive
+   explicit label in any pattern set of its configuration opts it in, and a subtraction in the
+   evaluated set still removes it. A race configuration has --config=race in its flags.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
-   skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
+   run by another Go test target of the package by its `-test.run` and not excluded by its
+   `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
+   or dropped in one would run nowhere.
+
+The public service and tools wrappers of a Go test are read as that test, with the arguments
+the wrapper actually runs. Their manual inner Go targets are not separate test targets here.
+Shell service tests are not Go tests.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -197,16 +203,53 @@ def bazel_query(text: str, output: str = "label") -> list:
         raise SystemExit(f"go_name_lists.py: {error}") from None
 
 
-def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
-    rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+def go_tests() -> tuple:
+    """Each public Go test label -> (package, name, arguments passed to its executable), and the
+    manual labels among them."""
+    targets = {}
+    query = ('kind("(go_test|service_test|sh_test) rule", '
+             '//packages/... + //tools/...)')
+    for line in bazel_query(query, "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "")
-        args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
+        label = rule.get("name", "").removeprefix("@@")
+        attrs = {a["name"]: a for a in rule.get("attribute", [])}
+        targets[label] = (rule.get("ruleClass"), attrs)
+
+    def values(attrs, name):
+        return [value.removeprefix("@@") for value in attrs.get(name, {}).get("stringListValue", [])]
+
+    go = {label for label, (kind, _) in targets.items() if kind == "go_test"}
+    wrapped = {}
+    for label, (kind, attrs) in targets.items():
+        inner = label + "_inner"
+        if inner not in go:
+            continue
+        if kind == "service_test":
+            runner_label = attrs.get("test", {}).get("stringValue", "").removeprefix("@@")
+            runner_kind, runner = targets.get(runner_label, (None, {}))
+            if (runner_label != label + "_run" or runner_kind != "sh_test"
+                    or values(runner, "srcs") != ["//bazel/go:service-test-run.sh"]
+                    or inner not in values(runner, "data")):
+                continue
+        elif kind == "sh_test":
+            if (values(attrs, "srcs") != ["//bazel/tools:with-tools.sh"]
+                    or inner not in values(attrs, "data")):
+                continue
+        else:
+            continue
+        wrapped[inner] = label
+
+    rules, manual = {}, set()
+    for inner in go:
+        label = wrapped.get(inner, inner)
+        attrs = targets[label][1]
+        args = attrs.get("args", {}).get("stringListValue", [])
+        tags = attrs.get("tags", {}).get("stringListValue", [])
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)
-    return rules
+        if "manual" in tags:
+            manual.add(label)
+    return rules, manual
 
 
 def alternatives(pattern: str) -> list:
@@ -230,12 +273,13 @@ def named(pattern: str, have: set) -> list:
 
 
 def units():
-    """Every configured pattern set that Bazel tests, with its invocation's flags. A native
-    configuration runs no Bazel test and a build configuration runs no test, so neither is a unit
-    here. A tagged configuration runs only the tests of its tag: the planner computes its
-    --test_filter at plan time (configurations.TaggedFilter), so the marker stands for that filter."""
+    """Every configured pattern set that Bazel tests, its flags and all its configuration's patterns.
+    A native configuration runs no Bazel test and a build configuration runs no test. A tagged
+    configuration runs only the tests of its tag: the planner computes its --test_filter at plan
+    time (configurations.TaggedFilter), so the marker stands for that filter."""
     try:
-        return [(patterns, configuration["flags"] + (["--test_filter"] if configuration.get("tag") else []))
+        return [(patterns, configuration["flags"] + (["--test_filter"] if configuration.get("tag") else []),
+                 [p for item in configuration["pattern_sets"] for p in item["patterns"]])
                 for _, _, patterns, _, configuration
                 in bazel_patterns.pattern_sets(REPO_ROOT)
                 if configuration["execution"] == "bazel" and configuration["command"] == "test"]
@@ -244,24 +288,27 @@ def units():
         return None
 
 
-def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+def reached(patterns: list, graph: Graph, named_patterns: list) -> set:
+    """The public Go test labels the patterns reach, read left to right, with manual opt-ins from
+    the whole configuration.
+
+    Graph handles ordinary patterns without a query. For other patterns Bazel expands test suites;
+    intersecting with the public Go labels excludes shell tests and manual wrapper internals, and a
+    manual label stays only where a positive pattern of the configuration names it.
+    """
     if not any(not p.startswith("-") for p in patterns):
         return set()
-    found = graph.evaluate(patterns)
+    found = graph.evaluate(patterns, named_patterns=named_patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    found = {label.removeprefix("@@") for label in bazel_query(f'tests({expression(patterns)})')} & graph.labels
+    return graph.filter_manual(found, named_patterns)
 
 
 def main():
     if len(sys.argv) != 1:
         raise SystemExit("usage: go_name_lists.py")
-    rules = go_tests()
+    rules, manual = go_tests()
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     needed = {
         package
@@ -280,7 +327,8 @@ def main():
                 problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
-            names_of.setdefault(label, set()).update(hit)
+            skip = flag_value(args, "-test.skip")
+            names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
     # Rule 1, over each test_groups.bzl: every name of its lists, the last group's among them.
     for groups in group_files:
         package = groups.parent.as_posix()
@@ -311,9 +359,9 @@ def main():
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other go_test target of {package} "
-                                "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
-                                "take it out of the skip")
+                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
+                                "runs by its -test.run without skipping it, so no target runs it: name it in the "
+                                "part that runs it, or take it out of the skip")
     # Rule 3.
     every = units()
     if every is None:
@@ -323,9 +371,9 @@ def main():
         problems.append("no configuration in .github/ci/configurations.json runs with --config=race, so the "
                         "rule of the tests only a plain run covers reads no race unit")
     plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
-    graph = Graph(rules)
-    race_reached = set().union(*(reached(u[0], graph) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[0], graph) for u in plain)) if plain else set()
+    graph = Graph(rules, manual=manual)
+    race_reached = set().union(*(reached(u[0], graph, u[2]) for u in race)) if race else set()
+    plain_reached = set().union(*(reached(u[0], graph, u[2]) for u in plain)) if plain else set()
     for package in sorted({rules[label][0] for label in race_reached if label in rules}):
         try:
             only_plain = set()
@@ -354,7 +402,8 @@ def main():
                             "a plain part of the package (its _norace_test) that a plain unit runs")
 
 
-main()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+if __name__ == "__main__":
+    main()
+    for problem in problems:
+        print(problem)
+    sys.exit(1 if problems else 0)

@@ -519,7 +519,9 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 	visit := func(installation githubapp.Installation, windowUntil time.Time, prs []FetchedPullRequest) error {
 		finds.visited(scanMergedPullRequests, len(prs))
 		var windowFailures []error
-		for _, pr := range prs {
+		repos := make([]string, len(prs))
+		numbers := make([]int, len(prs))
+		for i, pr := range prs {
 			if pr.MergedAt == nil {
 				continue
 			}
@@ -529,7 +531,15 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 				windowFailures = append(windowFailures, fmt.Errorf("pull request #%d: %w", pr.Number, err))
 				continue
 			}
-			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until, finds); err != nil {
+			repos[i], numbers[i] = repoFull, pr.Number
+		}
+		window := finds.mergeWindow(ctx, r.pool, repos, numbers)
+		for i, pr := range prs {
+			repoFull := repos[i]
+			if repoFull == "" {
+				continue
+			}
+			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until, window, i); err != nil {
 				slog.Warn("dispatch delivery: reconcile pull request", "repo", repoFull, "number", pr.Number, "error", err)
 				windowFailures = append(windowFailures, fmt.Errorf("%s#%d: %w", repoFull, pr.Number, err))
 			}
@@ -585,9 +595,8 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // since the search itself filtered on it)/repository/task-label, then the row. A deploy-repo PR
 // the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
 // later pass. now is the pass's moment (runOnce, on r.clock): the window the classification reads
-// ends an hour past it. A pull request of the population is counted in finds before its row is
-// written, where no event or owed read brought it, whatever its age (scanRecoveries.noteMerge).
-func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, finds *scanRecoveries) error {
+// ends an hour past it. The comparison uses the window's snapshot before any row is stored.
+func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, window scanWindow, index int) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
 	if err != nil {
@@ -596,7 +605,7 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	if !isPopulation {
 		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
 	}
-	finds.noteMerge(ctx, r.pool, repoFull, pr.Number, *pr.MergedAt)
+	window.note(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
 	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
 		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
 		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
@@ -955,9 +964,10 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			return fmt.Errorf("list %s runs whose jobs the pass skips: %w", kind, err)
 		}
 		windowFailed := false
-		for _, run := range runs {
+		window := finds.runWindow(ctx, r.pool, repoFull, kind, runs)
+		for i, run := range runs {
 			attempted++
-			finds.noteRun(ctx, r.pool, repoFull, kind, run)
+			window.noteRun(i, repoFull, run)
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs)
 			if err == nil {
 				continue

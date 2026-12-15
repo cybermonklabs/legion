@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -68,14 +69,9 @@ const owedReadBackoffLimit = 6 * time.Hour
 // 5xx, a label the classifier adds a minute after the merge) lasts minutes; a cause that lasts
 // costs a few reads in its first hours and at most four a day after that.
 func owedReadBackoff(reads int64) time.Duration {
-	wait := ReconcileInterval
-	for range reads {
-		wait *= 2
-		if wait >= owedReadBackoffLimit {
-			return owedReadBackoffLimit
-		}
-	}
-	return wait
+	// Saturate before converting or adding one. Even a one-nanosecond
+	// initial delay would reach the cap within 63 doublings.
+	return (retry.Backoff{Base: ReconcileInterval, Cap: owedReadBackoffLimit}).Ceiling(int(min(reads, 63)) + 1)
 }
 
 // owedReadKey names one owed read: the repository as the envelope names it, which
