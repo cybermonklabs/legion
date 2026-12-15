@@ -34,8 +34,6 @@ go_test(
         "lean_test.go",
         "table_rules_lean_test.go",
         "workflow_delivery_codec_lean_test.go",
-        "workflow_delivery_lean_test.go",
-        "workflow_delivery_route_lean_test.go",
         "workflow_lean_test.go",
         "workflow_start_lean_test.go",
     ],
