@@ -567,7 +567,14 @@ func groupMemberBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) 
 func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	if entry.Branch != "daemon" {
-		return keyedRefusalOrdinary(t, rig, entry)
+		request := keyedRefusalOrdinary(t, rig, entry)
+		if entry.Row == 1 {
+			// The ordinary request clears the controller, which only the project's daemon or a
+			// credential holding the person scope may do (putProjectController), so the actor's
+			// session is named under alice's personal token rather than the shared agent token.
+			request.As = tourBearer(rig.approveToken)
+		}
+		return request
 	}
 	n := rig.sequence.Add(1)
 	return tourRequest{
