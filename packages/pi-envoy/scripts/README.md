@@ -118,11 +118,12 @@ predecessor that is gone or is the claimant's own client instance (dispatch://IN
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as a step of the `envoy-session-stall` job.
+runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
-the directory `LEGION_ENVOY_STACK_BIN` names. It provisions the local NATS server with the copied
-buckets before starting the listener, as
+the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
+(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
+provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
 
@@ -144,7 +145,8 @@ stack `envoy-stack.ts` starts with the listener's Slack webhook on: it posts sig
 Slack events and reads which sessions were shown them (`ENVOY_ROLE_TOPICS`, in the package
 README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim` records among
 them, so that test compares the client instance id a claim recorded with the one the listener's
-role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, in the envoy-session-stall job.
+role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, which the env of its target
+`//packages/pi-envoy:bun_test_role_topics` sets, in the `test-arm64` leg.
 
 [`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/docs/nats-callout-sessions.md#nats-callout-sessionssh)
 drives the same two clients as the sessions of its stack behind the NATS auth service, with no
@@ -246,18 +248,15 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
 
-`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. The
-`envoy-session-stall` job's target gives Bazel's build of them, `//packages/envoy:stack_binaries`,
-by its runfiles path, which the smoke reads under `TEST_SRCDIR`
-(`packages/envoy/stack_binaries.bzl`). Outside Bazel, build them in `packages/envoy`:
+`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
+`packages/envoy`, as the `test-arm64` leg's prepare step does in CI:
 
 ```bash
 go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
 ```
 
 The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
-exit 2 if the directory is a relative path with no `TEST_SRCDIR`, or any of the three files is
-missing or not executable.
+exit 2 if the directory is not absolute or any of the three files is missing or not executable.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows

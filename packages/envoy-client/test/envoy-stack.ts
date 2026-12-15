@@ -7,12 +7,13 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN names the directory of the Go commands the stacks start, each built from
-// this checkout ({@link checkoutBinaries}). A Bazel target that starts a stack holds Bazel's build
-// of them, //packages/envoy:stack_binaries, and names it by its runfiles path, which this file
-// reads under TEST_SRCDIR (packages/envoy/stack_binaries.bzl); another caller names an absolute
-// directory. With it, no stack runs Go, so none compiles beside rows that read real clocks.
-const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN, TEST_SRCDIR } = process.env;
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the Go
+// commands the stacks start, each built from this checkout ({@link checkoutBinaries}): each stack
+// uses those binaries without running Go. In CI the test-arm64 leg's prepare step
+// (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
+// before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
+// inherit it, so no suite compiles them beside rows that read real clocks.
+const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
  * Whether to run the live stack tests: `LEGION_E2E_ENVOY_STACK=1` requires either prebuilt
@@ -159,19 +160,14 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
 
 /**
  * The directory LEGION_ENVOY_STACK_BIN names, which holds each of `names` as a regular file, or
- * undefined when the variable is unset. A relative value is a runfiles path, read under
- * TEST_SRCDIR. A value that names no such directory throws, naming what it lacks.
+ * undefined when the variable is unset. A value that is no absolute directory holding them throws,
+ * naming what it lacks.
  */
 export function prebuiltStackBin(names: readonly string[]): string | undefined {
   if (!LEGION_ENVOY_STACK_BIN) return undefined;
-  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(LEGION_ENVOY_STACK_BIN)}`;
-  let bin = LEGION_ENVOY_STACK_BIN;
-  if (!path.isAbsolute(bin)) {
-    if (!TEST_SRCDIR) {
-      throw new Error(`${setting} is a runfiles path, and no TEST_SRCDIR names the runfiles`);
-    }
-    bin = path.join(TEST_SRCDIR, bin);
-  }
+  const bin = LEGION_ENVOY_STACK_BIN;
+  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+  if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
   const missing = names.filter(
     (name) => statSync(path.join(bin, name), { throwIfNoEntry: false })?.isFile() !== true
   );

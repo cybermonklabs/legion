@@ -39,8 +39,8 @@ dispatch's run builds the branch head its tag names: a pull request's run builds
 `refs/pull/<n>/merge`, not its head, and release-envoy-listener.yaml has no `pull_request` trigger,
 so such a run would come only from an edited copy; no merge group's or push's run is a candidate
 either. The last three terms and the absence of any checkout are rule 9 of
-.github/scripts/check-release-credentials.sh, so dropping one fails the
-lint job. A branch whose head is a commit main has published, such as a branch made at main's tip,
+.github/scripts/check-release-credentials.sh, so dropping one fails that checker target and its CI leg.
+A branch whose head is a commit main has published, such as a branch made at main's tip,
 is admitted too: its candidate then moves `envoy:<that commit>` to an unattested index of the same
 source, which a consumer that verifies the attestation refuses. A dispatch from such a branch did
 the same before this workflow existed, through its own image_index.

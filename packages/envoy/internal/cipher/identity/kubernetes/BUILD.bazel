@@ -39,6 +39,7 @@ go_test(
         "settings_test.go",
     ],
     embed = [":kubernetes"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",

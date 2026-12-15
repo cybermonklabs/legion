@@ -287,7 +287,9 @@ go_test(
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":store"],
+    race = "on",  # keep
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
@@ -359,6 +361,8 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    deadline = 1800,
+    race = "on",
     services = ["postgres"],
 )
 

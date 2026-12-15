@@ -7,9 +7,7 @@
 # and the session listing name the same holder (INFRA-2747).
 #
 # It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
-# directory LEGION_ENVOY_STACK_BIN names: an absolute directory, or, under Bazel, a runfiles path
-# read under TEST_SRCDIR (packages/envoy/stack_binaries.bzl). --base-rev and --listener-bin still
-# choose the listener.
+# directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
 # It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
 # on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
 # address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
@@ -230,14 +228,10 @@ if [[ -n "$listener_bin" ]]; then
 fi
 readonly listener_bin
 
-stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
-if [[ -n "$stack_bin" && "$stack_bin" != /* ]]; then
-  [[ -n "${TEST_SRCDIR:-}" ]] ||
-    refuse "LEGION_ENVOY_STACK_BIN=${stack_bin} is a runfiles path, and no TEST_SRCDIR names the runfiles"
-  stack_bin="${TEST_SRCDIR}/${stack_bin}"
-fi
-readonly stack_bin
+readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
 if [[ -n "$stack_bin" ]]; then
+  [[ "$stack_bin" == /* ]] ||
+    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
   missing_stack_bins=()
   for binary in natsd fixturebuckets listener; do
     if [[ ! -f "${stack_bin}/${binary}" || ! -x "${stack_bin}/${binary}" ]]; then

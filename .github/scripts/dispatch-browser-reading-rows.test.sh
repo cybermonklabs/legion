@@ -51,7 +51,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The merge job's call must match the call that the cases below drive.
+# The one `run:` line of the workflow that calls the script (its merge job), so the call cannot
+# drift from what the cases below drive.
 mapfile -t step_runs < <(
   grep -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
     sed -E 's/^ +run: //'
