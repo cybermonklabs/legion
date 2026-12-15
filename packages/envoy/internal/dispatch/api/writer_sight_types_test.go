@@ -12,8 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// sessionNamed is a field name or JSON key that says its field may hold a session or a writer.
-var sessionNamed = regexp.MustCompile(`(?i)session|actor|writer`)
+// sightNamed are the field names and JSON keys that say a string field may hold what the writer
+// pass hides, each with what it says: a session or a writer, and a person's login.
+var sightNamed = []struct {
+	pattern *regexp.Regexp
+	says    string
+}{
+	{regexp.MustCompile(`(?i)session|actor|writer`), "a session or a writer"},
+	{regexp.MustCompile(`(?i)login|assignee|person|email|asked_of|owner`), "a person"},
+}
 
 // TestEverySessionStringOfAnAnswerIsTagged walks the Go type of every body the route table says a
 // route writes - each route's success answer, its other answers, the advice beside each and its
@@ -22,11 +29,13 @@ var sessionNamed = regexp.MustCompile(`(?i)session|actor|writer`)
 // unjudged or misread:
 //
 //   - (a) a string, *string or []string field whose Go name or JSON key says session, actor or
-//     writer and that carries no `sight` tag: `sight:"session"` where it holds a session's id,
-//     which the pass blanks for a caller who does not see that session, `sight:"session:<Field>"`
-//     where it holds one only while its sibling string field <Field> holds "session",
-//     `sight:"target"` where it holds a route target, which names a session as "session:<id>", and
-//     `sight:"-"` where it holds none;
+//     writer, or says login, assignee, person, email, asked_of or owner, and that carries no
+//     `sight` tag: `sight:"session"` where it holds a session's id, which the pass blanks for a
+//     caller who does not see that session, `sight:"session:<Field>"` where it holds one only
+//     while its sibling string field <Field> holds "session", `sight:"target"` where it holds a
+//     route target, which names a session as "session:<id>", `sight:"person"` where it holds a
+//     person's login, which the pass blanks for a restricted reader who does not see that person
+//     (access.PersonClause), and `sight:"-"` where it holds none of them;
 //   - (b) an embedded pointer to an unexported struct type that holds a model.Actor or a session
 //     tagged field, which the pass does not follow;
 //   - (c) a `sight` tag of any other value, on a field that holds no string and is no map keyed by
@@ -97,9 +106,11 @@ func (w *sightTypeWalk) walk(typ reflect.Type, path string) {
 			}
 			at := path + "." + field.Name
 			tag, tagged := field.Tag.Lookup("sight")
-			if !tagged && holdsString(field.Type) && (sessionNamed.MatchString(field.Name) || sessionNamed.MatchString(key)) {
-				w.faults = append(w.faults, fmt.Sprintf("%s (%s.%s, json %q): a string named for a session or a writer carries no sight tag",
-					at, typ, field.Name, key))
+			for _, named := range sightNamed {
+				if !tagged && holdsString(field.Type) && (named.pattern.MatchString(field.Name) || named.pattern.MatchString(key)) {
+					w.faults = append(w.faults, fmt.Sprintf("%s (%s.%s, json %q): a string named for %s carries no sight tag",
+						at, typ, field.Name, key, named.says))
+				}
 			}
 			if problem := sightTagProblem(typ, field, tag); tagged && problem != "" {
 				w.faults = append(w.faults, fmt.Sprintf("%s (%s.%s): its tag sight:%q %s", at, typ, field.Name, tag, problem))
@@ -171,15 +182,15 @@ func holdsString(typ reflect.Type) bool {
 	return false
 }
 
-// sessionTag is whether a sight tag says its field can hold a session's id: `session`,
-// `session:<Field>`, or `target`.
+// sessionTag is whether a sight tag says its field can hold what the pass hides: a session's id
+// (`session`, `session:<Field>`, `target`) or a person's login (`person`).
 func sessionTag(tag string) bool {
 	return tag == "session" || tag == "target" || tag == "person" || strings.HasPrefix(tag, "session:")
 }
 
 // sightTagProblem is what is wrong with the sight tag tag of typ's field, "" for a tag the pass
-// reads: `-` on any field, and `session`, `session:<Field>` or `target` on a field that holds text
-// or is a map keyed by text, `session:<Field>` naming a string field of typ itself.
+// reads: `-` on any field, and `session`, `session:<Field>`, `target` or `person` on a field that
+// holds text or is a map keyed by text, `session:<Field>` naming a string field of typ itself.
 func sightTagProblem(typ reflect.Type, field reflect.StructField, tag string) string {
 	if tag == "-" {
 		return ""

@@ -138,7 +138,7 @@ type definitionAgent struct {
 // asking session's answer, and each model call.
 type definitionRead struct {
 	ID          string                `json:"id"`
-	Person      string                `json:"person"`
+	Person      string                `json:"person" sight:"person"`
 	AskID       *string               `json:"ask_id"`
 	ArtifactID  *string               `json:"artifact_id"`
 	Version     *int                  `json:"version"`

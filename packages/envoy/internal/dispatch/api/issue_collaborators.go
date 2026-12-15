@@ -79,7 +79,7 @@ type issueCollaborators struct {
 // collaboratorPerson is one person, by canonical login.
 type collaboratorPerson struct {
 	Kind    string   `json:"kind" enum:"user"`
-	Login   string   `json:"login"`
+	Login   string   `json:"login" sight:"person"`
 	Reasons []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
 	// LastAt is the newest event that made them a collaborator; null for an assignee who did
 	// nothing else on the issue.
@@ -113,7 +113,7 @@ type collaboratorLegion struct {
 	Role       string  `json:"role"`
 	RoleToken  string  `json:"role_token"`
 	StartedAt  string  `json:"started_at"`
-	ReplacedBy *string `json:"replaced_by"`
+	ReplacedBy *string `json:"replaced_by" sight:"session"`
 	ReplacedAt *string `json:"replaced_at"`
 }
 

@@ -128,7 +128,7 @@ func defaultAssignee(actor model.Actor, parent *string, projectDefault string) *
 }
 
 type dispatchUser struct {
-	Login string `json:"login"`
+	Login string `json:"login" sight:"person"`
 }
 
 // listUsersResponse is the body GET /api/v1/users answers.
@@ -174,7 +174,7 @@ func (s *server) signedInUsers(ctx context.Context, viewer model.Viewer) ([]disp
 
 type directoryPerson struct {
 	Name  *string `json:"name"`
-	Email string  `json:"email"`
+	Email string  `json:"email" sight:"person"`
 }
 
 // listPeople is the people directory, each person the caller sees (access.PersonClause) with the
@@ -209,7 +209,7 @@ func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
 type whoamiUser struct {
 	// Always "user": whoami writes this body for a person at a browser alone.
 	Kind   string   `json:"kind" enum:"user"`
-	Login  string   `json:"login"`
+	Login  string   `json:"login" sight:"person"`
 	Scopes []string `json:"scopes"`
 	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
 	// where it names none.
@@ -235,7 +235,7 @@ type whoamiAgent struct {
 	// Always "agent": whoami writes this body for every credential that is not a person's
 	// browser session, the personal token holding the person scope included.
 	Kind    string   `json:"kind" enum:"agent"`
-	Owner   *string  `json:"owner"`
+	Owner   *string  `json:"owner" sight:"person"`
 	Project *string  `json:"project"`
 	Scopes  []string `json:"scopes"`
 	Service *string  `json:"service"`

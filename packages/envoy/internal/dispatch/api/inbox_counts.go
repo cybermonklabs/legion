@@ -21,7 +21,7 @@ type inboxCountRow struct {
 	Author          inboxCountsAuthor `json:"author"`
 	IssueKey        *string           `json:"issue_key"`
 	WaitingOn       string            `json:"waiting_on"`
-	WaitingOnPerson string            `json:"waiting_on_person"`
+	WaitingOnPerson string            `json:"waiting_on_person" sight:"person"`
 	SnoozedUntil    *time.Time        `json:"snoozed_until"`
 }
 

@@ -369,7 +369,7 @@ type issueCollaboratorsV2Query struct {
 type collaboratorV2 struct {
 	Kind string `json:"kind" enum:"user,session"`
 	// Login is a person's canonical login.
-	Login string `json:"login,omitempty"`
+	Login string `json:"login,omitempty" sight:"person"`
 	// SessionID is a session's id, and Title the newest title the session stamped on what it wrote.
 	SessionID string   `json:"session_id,omitempty" sight:"session"`
 	Title     *string  `json:"title,omitempty"`

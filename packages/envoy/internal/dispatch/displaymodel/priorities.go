@@ -33,7 +33,7 @@ type Priority struct {
 	Description          string      `json:"description"`
 	DescriptionTree      DisplayTree `json:"description_tree,omitempty"`
 	DescriptionTreeExact *bool       `json:"description_tree_exact,omitempty" description:"Whether the server's parser takes description whole, so a writer's editor may take its markdown: false where it refuses a block of it or the whole of it, which description_tree draws as no write would store it. description_tree still resets the attributes the server owns either way, so it is drawn and never written back. Present exactly where description_tree is."`
-	Owner                string      `json:"owner"`
+	Owner                string      `json:"owner" sight:"person"`
 	Rank                 string      `json:"rank"`
 	State                string      `json:"state"`
 	MadeAt               time.Time   `json:"made_at"`
