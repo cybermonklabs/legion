@@ -58,6 +58,7 @@ go_test(
     # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
     # trees outside the runfiles, with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep
@@ -68,14 +69,14 @@ go_test(
     ],
 )
 
-# The baseline that check and prove read, for the step target of lint's boundary step
-# (//.github/ci/jobs:lint_boundary_steps).
+# The baseline that check and prove read, for the boundary check
+# (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
         "baseline.txt",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )
