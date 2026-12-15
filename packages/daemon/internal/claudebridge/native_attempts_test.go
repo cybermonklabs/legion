@@ -832,3 +832,120 @@ func TestAtAnUnjournaledStartACardIsTakenByTheRestoredRowOfItsWords(t *testing.T
 		writtenOnce(t, r, card)
 	})
 }
+
+// upgradeSend is the current plugin's line of attempt 1 of message's person's Send of words, as it
+// hands it to this bridge: the attempt's row ids, the message, take_receipts and rehand_uuid, and,
+// where issued is set, published_at, the time of the frame's envelope floored to the second, as the
+// plugin writes it (inboundTimestamp in packages/envoy-client).
+func upgradeSend(t *testing.T, message, words string, issued time.Time) map[string]any {
+	t.Helper()
+	line, _ := guardedSend(t, message, message, 1, words)
+	line["rehand_uuid"] = true
+	if !issued.IsZero() {
+		line["published_at"] = issued.UTC().Truncate(time.Second).Format(time.RFC3339)
+	}
+	return line
+}
+
+// The upgrade once more, for a person's Send rather than its card: a bridge that kept no journal
+// and passed Claude Code no UUID handed it claude-envoy 7.3.0's line of the Send, which Claude Code
+// wrote at 14:27:45.661 under a UUID of its own, and the pod went before the model answered it,
+// taking the plugin's record of the Send with it. The current plugin accepts the Send again and
+// hands this bridge the Send's own line, with the time of the frame's envelope, issued at
+// 14:27:27.816, as published_at. At this bridge's first start, which found no journal of the
+// session, the line is taken by the restored row whose words are the Send's, as the line rule reads
+// both, written no earlier than 2 s before that time: it is not written, its take is recorded
+// resting on that row, and the model reads the Send once; after a restart, when a journal exists
+// and the rule is off, the line is answered from the journal and still not written. A line that
+// gives no time, as an older plugin's, is handed over as before. A row 1.5 s before the message
+// takes the line; one 3 s before takes none, nor does a row a journal record names. Each row takes
+// one Send: of two Sends of the same words, only one of which Claude Code took, one is taken and
+// the other written once. Any row at a start that found a journal takes no line.
+func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRowOfItsWords(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
+	rowAt := time.Date(2026, 12, 15, 14, 27, 45, 661_000_000, time.UTC)
+	const words = "Upgrade row case K, Send S3: reply with URKS3."
+	const minted, other = "a46d4cc9-1f3e-4c2a-9b7d-5e6f708192a3", "dd0d3c7b-5b0e-4f1e-9c6a-2a3b4c5d6e7f"
+	send := upgradeSend(t, releasedCardMessage, words, issued)
+	sendUUID := send["uuid"].(string)
+	row := mintedRow(t, minted, "", rowAt, textBlock(words))
+	taken := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(line)
+		r.takenOnceSynced(inbox, line["id"].(string))
+	}
+	handedOver := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(line)
+		r.stepEnds()
+		r.takenOnceSynced(inbox, line["id"].(string))
+		r.quiet()
+		if n := r.writes(line["uuid"].(string)); n != 1 {
+			t.Fatalf("the Send was written %d times, want once:\n%s", n, r.recorded())
+		}
+	}
+	seenOnce := func(t *testing.T, r *rig) {
+		t.Helper()
+		if recorded := r.recorded(); userWritesIn(recorded) != 0 || strings.Contains(recorded, words) {
+			t.Fatalf("Claude Code read the Send a second time:\n%s", recorded)
+		}
+		if h := r.journalHolds(JournalHandover, sendUUID); h != nil {
+			t.Fatalf("the journal holds a handover of the Send: %+v", h)
+		}
+	}
+	t.Run("Claude Code's own row of the Send, and a restart", func(t *testing.T) {
+		r := relaunchedRig(t, nil, row, nil)
+		taken(t, r, send)
+		r.quiet()
+		seenOnce(t, r)
+		if take := r.journalHolds(JournalTake, sendUUID); take == nil || take.Row != minted {
+			t.Fatalf("the journal's take of the Send is %+v, want one resting on row %s", take, minted)
+		}
+		again := r.restartedWith(func(config string) {
+			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), row)
+		})
+		taken(t, again, send)
+		again.quiet()
+		seenOnce(t, again)
+	})
+	t.Run("a line that gives no time", func(t *testing.T) {
+		r := relaunchedRig(t, nil, row, nil)
+		handedOver(t, r, upgradeSend(t, releasedCardMessage, words, time.Time{}))
+	})
+	t.Run("a row 1.5 s before the message", func(t *testing.T) {
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "", issued.Add(-1500*time.Millisecond), textBlock(words)), nil)
+		taken(t, r, send)
+		r.quiet()
+		seenOnce(t, r)
+	})
+	t.Run("a row 3 s before the message", func(t *testing.T) {
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "", issued.Add(-3*time.Second), textBlock(words)), nil)
+		handedOver(t, r, send)
+	})
+	t.Run("a row a journal record names", func(t *testing.T) {
+		r := relaunchedRig(t, nil, row, nil)
+		inbox := r.dialInbox()
+		inbox.writeLine(map[string]any{"id": "agent", "uuid": minted, "content": "a line of the row's own UUID"})
+		inbox.deliveryAnswer("agent", "", "")
+		if take := r.journalHolds(JournalTake, minted); take == nil {
+			t.Fatalf("the journal holds no take of the line of row %s", minted)
+		}
+		handedOver(t, r, send)
+	})
+	t.Run("two Sends of the same words, one taken", func(t *testing.T) {
+		r := relaunchedRig(t, nil, row, nil)
+		second := upgradeSend(t, other, words, issued)
+		taken(t, r, send)
+		handedOver(t, r, second)
+		if n := r.writes(sendUUID); n != 0 {
+			t.Fatalf("the Send the row took was written %d times, want never:\n%s", n, r.recorded())
+		}
+	})
+	t.Run("a start that found a journal", func(t *testing.T) {
+		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+		r := relaunchedRig(t, []JournalRecord{start}, row, nil)
+		handedOver(t, r, send)
+	})
+}

@@ -76,6 +76,7 @@ interface Line {
   readonly content?: string
   readonly of?: string
   readonly legacy_uuid?: string
+  readonly published_at?: string
   readonly reads?: readonly string[]
 }
 
@@ -399,6 +400,31 @@ test("a receipt-capable bridge's take of a person's Send records the take but no
       ["accept", MESSAGE, 1],
       ["written", MESSAGE, 1],
     ])
+  } finally {
+    await session.close()
+  }
+})
+
+// A bridge that found no journal of the session takes a person's Send on a restored row of its
+// words that Claude Code wrote under a row id of its own only where the row came after the
+// message, less a skew of clocks: the line gives the time of the frame's envelope as published_at,
+// to the second as the frame's card writes it.
+test("a person's Send's line gives the bridge the time of the frame's envelope as published_at, to the second as the frame's card writes it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  try {
+    const frame = personSend(MESSAGE, 1)
+    session.nats.emitRelay(SESSION, {
+      ...frame,
+      raw: JSON.stringify({ ...JSON.parse(frame.raw), issued_at: 1_760_000_000_750 }),
+      seq: 1,
+      reply: "_INBOX.send",
+    })
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
+    expect(inbox.send()?.published_at).toBe("2025-10-09T08:53:20Z")
   } finally {
     await session.close()
   }
