@@ -604,7 +604,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 
 	// The daemon's suspension is resumed by the start the sweep wrote.
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-805"]]; c.SuspendedBy != supervise.SuspendedByDaemon || !c.RuleMayResume() {
+	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon {
 		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the daemon's suspension: the start the sweep wrote resumes it",
 			c.State, c.SuspendedBy)
 	}
