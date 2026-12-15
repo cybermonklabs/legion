@@ -14,9 +14,13 @@ body: |-
   `ENVOY_CI_EVENTS`' info, which the webhook listener's grant holds
   (`$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`): while the stream still captures its subject, as during
   that stream's leader change, the publish is sent again within its bound, and while the stream is
-  absent it is sent once, so the route answers 503 after that send rather than at the bound. The
-  route counts each delivery in `envoy_webhook_ci_lane_total{result}` as stored, duplicate, full,
-  refused or failed. Only the webhook listener's NATS user may publish `notifications.ci.>`
+  absent it is sent once, so the route answers 503 after that send rather than at the bound. A user
+  whose grant lacks that read has the publish sent once too, and its connection logs the refusal as
+  one ERROR line naming `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`; under such a user a leader change of
+  the stream answers each delivery 503, so the auth service and the hub's rendered users move to
+  this release with the listener or before it. The route counts each delivery in
+  `envoy_webhook_ci_lane_total{result}` as stored, duplicate, full, refused or failed. Only the
+  webhook listener's NATS user may publish `notifications.ci.>`
   directly: every other grant built on the listener grant denies it, and `/v1/messages/publish`
   refuses it by name. A host's shared user, which its sessions hold, may not subscribe to it, and
   its `notifications.>` subscription receives no CI message. These grant changes rewrite the

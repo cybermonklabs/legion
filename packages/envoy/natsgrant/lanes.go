@@ -77,9 +77,10 @@ func WebhookListenerHost(machineID string) Permissions {
 // stream's info ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS) added last to its publish. A CI publish that
 // draws "no responders" reads that info (bus.Client.sendStored): a stream there whose subjects
 // capture the publish's, as during its leader change, has it sent again, and a stream that is gone
-// has it fail after that one send. Refused the read, the publish is sent again until its bound, so
-// each delivery while the stream is absent waits the whole bound before its 503. The read answers
-// the stream's configuration and state, no message, and creates or changes nothing.
+// has it fail after that one send. Refused the read, the publish fails after that one send as
+// well, with the refusal logged as one ERROR line, and a leader change of the stream then fails
+// each delivery 503 rather than sending it again. The read answers the stream's configuration and
+// state, no message, and creates or changes nothing.
 func webhookListener(grant Permissions) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+bus.CIEventsStream)

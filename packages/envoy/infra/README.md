@@ -6227,8 +6227,10 @@ publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` last in its publish. A `
 publish that draws "no responders" reads that stream's info: while the stream is there and
 captures the subject, as during its leader change, the publish is sent again within its 5 s bound,
 and while the stream is absent it is sent once and the route answers `503` after that send. A user
-refused the read has the publish sent again until the bound, with the refusal logged at each
-send. The read answers the stream's configuration and state, no message. The set still denies
+refused the read, one whose grant lacks it, has the publish sent once too, and its connection logs
+the refusal as one ERROR line naming `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`: no send again can
+change a grant, so under such a user a leader change of the stream answers each delivery `503`.
+The read answers the stream's configuration and state, no message. The set still denies
 Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
