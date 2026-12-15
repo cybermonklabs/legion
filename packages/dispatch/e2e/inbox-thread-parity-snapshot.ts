@@ -74,6 +74,7 @@ import {
   endTrace,
   type FrameSettlement,
   recordFrameStall,
+  STALL_TRACE_CATEGORIES,
   startTrace,
   TRACE_CATEGORIES,
 } from "./native-paint-stall";
@@ -1704,13 +1705,14 @@ export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] a
 export async function launchPaintBrowsers(
   stages: PaintStages
 ): Promise<readonly [Browser, Browser]> {
+  const extraFlags = [process.env.DISPATCH_E2E_HANG_EXTRA_FLAGS ?? ""].filter(Boolean);
   // External BeginFrames from different targets overlap in a browser's shared GPU process.
   const selected = await stages.run("selected/browser-launch", () =>
-    chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+    chromium.launch({ args: [...PAINT_BROWSER_FLAGS, ...extraFlags] })
   );
   try {
     const control = await stages.run("control/browser-launch", () =>
-      chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+      chromium.launch({ args: [...PAINT_BROWSER_FLAGS, ...extraFlags] })
     );
     return [selected, control];
   } catch (error) {
@@ -1877,6 +1879,8 @@ export interface ControlledPaintPair {
   /** Runs a setup step that needs the setup frame pump, and fails it as soon as the pump fails:
    *  a page waits for animation frames that no stalled pump commands. */
   whilePumping: <T>(operation: () => Promise<T>) => Promise<T>;
+  /** Resolves once a frame commanded after this call is answered by both sides. */
+  nextFrame: () => Promise<void>;
   /** Traces each side's browser until `stopTrace` or `stop`, into `<name>-<side>.json.gz`. */
   startTrace: (info: TestInfo, name: string) => Promise<void>;
   stopTrace: () => Promise<void>;
@@ -1996,6 +2000,42 @@ export async function controlledPaintPair(
     await send(side, "HeadlessExperimental.enable", () => cdp.send("HeadlessExperimental.enable"));
     await send(side, "Performance.enable", () => cdp.send("Performance.enable"));
     await stages.run(`${side}/without-rum`, () => withoutRum(page));
+    if (process.env.DISPATCH_E2E_HANG_COMPOSITE_SCROLLERS === "1")
+      await page.addInitScript(() => {
+        const style = document.createElement("style");
+        style.textContent =
+          ".overflow-auto,.overflow-y-auto,.overflow-x-auto,.overflow-scroll,.overflow-y-scroll," +
+          "[data-inbox-pane-scroller],[data-kept-scroller],[data-scroller]{will-change:transform}";
+        document.addEventListener("DOMContentLoaded", () => document.head.append(style));
+      });
+    if (process.env.DISPATCH_E2E_HANG_TRANSITIONS === "1")
+      await page.addInitScript(() => {
+        const seen: unknown[] = [];
+        Reflect.set(window, "__hangTransitions", seen);
+        for (const type of ["transitionstart", "animationstart"])
+          document.addEventListener(
+            type,
+            (event) => {
+              const target = event.target instanceof Element ? event.target : null;
+              seen.push({
+                at: Math.round(performance.now()),
+                type,
+                property:
+                  event instanceof TransitionEvent
+                    ? event.propertyName
+                    : event instanceof AnimationEvent
+                      ? event.animationName
+                      : "",
+                tag: target?.tagName ?? null,
+                attributes: target
+                  ? [...target.attributes].map((a) => `${a.name}=${a.value.slice(0, 100)}`)
+                  : [],
+                text: target?.textContent?.trim().slice(0, 40) ?? null,
+              });
+            },
+            true
+          );
+      });
     return { page, cdp, side };
   };
   let targets: [
@@ -2075,6 +2115,7 @@ export async function controlledPaintPair(
   };
   const lastAnswered: (AnsweredFrame | null)[] = [null, null];
   let stall: Promise<void> | undefined;
+  let frameWaiters: { after: number; resolve: () => void }[] = [];
   const command = async (capture: boolean): Promise<NativePaintResult[] | undefined> => {
     if (failure !== undefined) throw failure;
     frameIndex += 1;
@@ -2201,6 +2242,9 @@ export async function controlledPaintPair(
     const values = outcomes.flatMap((outcome) =>
       outcome.status === "fulfilled" ? [outcome.value] : []
     );
+    const waiting = frameWaiters;
+    frameWaiters = waiting.filter((waiter) => waiter.after >= index);
+    for (const waiter of waiting) if (waiter.after < index) waiter.resolve();
     return capture ? (values as NativePaintResult[]) : undefined;
   };
   const pump = () => {
@@ -2241,12 +2285,24 @@ export async function controlledPaintPair(
     index: () => frameIndex,
     readActivity: () => [activity[0].read(), activity[1].read()],
     whilePumping: (operation) => Promise.race([operation(), pumpFailed.promise]),
+    nextFrame: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      frameWaiters.push({ after: frameIndex, resolve });
+      return Promise.race([promise, pumpFailed.promise]);
+    },
     startTrace: async (info, name) => {
       if (tracing !== undefined) throw new Error("a trace of this pair is already running");
       await Promise.all(
         roots.map((root, index) =>
           stages.run(`trace/${index === 0 ? "selected" : "control"}/start`, () =>
-            startTrace(root, TRACE_CATEGORIES)
+            startTrace(
+              root,
+              process.env.DISPATCH_E2E_HANG_TRACE_CATEGORIES
+                ? process.env.DISPATCH_E2E_HANG_TRACE_CATEGORIES.split(",")
+                : process.env.DISPATCH_E2E_HANG_VARIANT === "T"
+                  ? STALL_TRACE_CATEGORIES
+                  : TRACE_CATEGORIES
+            )
           )
         )
       );

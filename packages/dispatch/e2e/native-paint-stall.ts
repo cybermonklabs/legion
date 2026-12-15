@@ -246,7 +246,7 @@ async function sample(sides: readonly StalledSide[]) {
   return { at: Date.now(), host, browsers, pages };
 }
 
-const STALL_TRACE_CATEGORIES = [
+export const STALL_TRACE_CATEGORIES = [
   ...TRACE_CATEGORIES,
   "headless",
   "ipc",
