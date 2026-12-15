@@ -117,11 +117,12 @@ For each verified delivery with a valid JSON body, the listener logs `github del
 with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id` and
 `payload_digest`. The digest is SHA-256 of the raw signed body with its top-level `installation`
 member and its comma removed. Each successful CI observation store logs `github recorded` with
-`delivery`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`. A delivery
-that finishes successfully logs `github delivery outcome` with `delivery`, `target_id` and
-`effect`: `published`, `ci-recorded` or `ignored`. A failed delivery logs no outcome, though it
-can have recorded or published some observations before the failure. Fields in these lines are
-quoted.
+`delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
+and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
+number of successful stores, including zero when all observations were ignored. A failed delivery
+logs no outcome, though it can have recorded or published some observations before the failure.
+Fields in these lines are quoted except the numeric `records`.
 
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as

@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -779,6 +781,7 @@ func TestGitHubRecordedLinesFollowSuccessfulCIStores(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
 				req.Header.Set("X-GitHub-Delivery", "ci-delivery")
 				req.Header.Set("X-GitHub-Event", event)
+				req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "101")
 				req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, req)
@@ -789,14 +792,79 @@ func TestGitHubRecordedLinesFollowSuccessfulCIStores(t *testing.T) {
 					}
 					return
 				}
-				want := fmt.Sprintf("github recorded delivery=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
-					"ci-delivery", event, "scrubbed-login-2/Hello-World", "1000001",
+				want := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					"ci-delivery", "101", event, "scrubbed-login-2/Hello-World", "1000001",
 					"ec26c3e57ca3a959ca5aad62de7213c562f8c821", "completed", "success")
 				if response.Code != http.StatusOK || len(lines) != 2 || lines[0] != want || lines[1] != want {
 					t.Fatalf("successful stores: status=%d recorded=%q, want two %q", response.Code, lines, want)
 				}
 			})
 		}
+	}
+}
+
+type failNthCIRecorder struct {
+	calls, failAt int
+}
+
+func (r *failNthCIRecorder) Record(_ context.Context, _ contracts.CIObservation) error {
+	r.calls++
+	if r.calls == r.failAt {
+		return fmt.Errorf("store unavailable")
+	}
+	return nil
+}
+
+func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
+	return r.Record(ctx, o)
+}
+
+func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		prs, failAt, success int
+	}{
+		{"one", 1, 0, 1},
+		{"several", 3, 0, 3},
+		{"failure after one", 3, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			recorder := &failNthCIRecorder{failAt: tc.failAt}
+			body := githubFixture(t, "recorded/check_run-completed")
+			prs := make([]any, tc.prs)
+			for i := range prs {
+				prs[i] = map[string]any{"number": i + 1}
+			}
+			body["check_run"].(map[string]any)["pull_requests"] = prs
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+			req.Header.Set("X-GitHub-Delivery", "counted")
+			req.Header.Set("X-GitHub-Event", "check_run")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "202")
+			req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			lines := linesStarting(logged.String(), "github recorded ")
+			if len(lines) != tc.success {
+				t.Fatalf("record lines = %d, want %d: %q", len(lines), tc.success, lines)
+			}
+			outcomes := linesStarting(logged.String(), "github delivery outcome ")
+			if tc.failAt != 0 {
+				if response.Code != http.StatusServiceUnavailable || len(outcomes) != 0 {
+					t.Fatalf("failed store: status=%d outcomes=%q", response.Code, outcomes)
+				}
+				return
+			}
+			want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", "counted", "202", "ci-recorded", tc.success)
+			if response.Code != http.StatusOK || len(outcomes) != 1 || outcomes[0] != want {
+				t.Fatalf("status=%d outcomes=%q, want %q", response.Code, outcomes, want)
+			}
+		})
 	}
 }
 
@@ -841,6 +909,9 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 			if tc.untrustedVerdict && (len(recorder.calls) != 0 || len(recorder.suiteCalls) != 0 || len(publisher.published) != 0 || !strings.Contains(logged.String(), "github ci verdict ignored:")) {
 				t.Fatal("untrusted verdict did not take the CI ignore branch")
 			}
+			if tc.untrustedVerdict && len(linesStarting(logged.String(), "github recorded ")) != 0 {
+				t.Fatal("ignored CI delivery logged a stored record")
+			}
 			lines := linesStarting(logged.String(), "github delivery outcome ")
 			if tc.effect == "" {
 				if len(lines) != 0 {
@@ -849,6 +920,12 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 				return
 			}
 			want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", "outcome-delivery", "101", tc.effect)
+			if tc.effect == "ci-recorded" {
+				want += " records=1"
+			}
+			if tc.untrustedVerdict {
+				want += " records=0"
+			}
 			if len(lines) != 1 || lines[0] != want {
 				t.Fatalf("outcome lines = %q, want %q", lines, want)
 			}

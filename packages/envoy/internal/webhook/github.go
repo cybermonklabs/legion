@@ -172,10 +172,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
-			recorded := false
+			recorded := 0
 			logRecorded := func(o contracts.CIObservation) {
-				log.Printf("github recorded delivery=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
-					delivery, event, repository, objectID, o.SHA, o.Status, o.Conclusion)
+				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					delivery, targetID, event, repository, objectID, o.SHA, o.Status, o.Conclusion)
 			}
 			for _, o := range obs {
 				if o.CheckName == "" {
@@ -184,7 +184,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 						return
 					}
 					logRecorded(o)
-					recorded = true
+					recorded++
 					continue
 				}
 				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
@@ -203,13 +203,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					return
 				}
 				logRecorded(o)
-				recorded = true
+				recorded++
 			}
 			effect := "ignored"
-			if recorded {
+			if recorded > 0 {
 				effect = "ci-recorded"
 			}
-			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 			return
