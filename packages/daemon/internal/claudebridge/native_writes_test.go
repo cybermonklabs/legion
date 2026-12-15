@@ -2184,3 +2184,67 @@ func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 		})
 	}
 }
+
+// A restart decides a take whose row its read of the restored transcript finds taken, and its
+// decided record settles the take in a rewrite (row_found) only once that read has synced the
+// file it found the row in, as every read of the transcript does before a row settles a take: a
+// power loss on a disk that survives then keeps the row, though the rewrite dropped the take, and
+// the next restart answers the Send's redelivery taken from the row. Where that sync fails the
+// decided record has no row_found, the rewrite keeps the take, and the next restart answers the
+// redelivery from it. Neither restart hands the Send over again: its turn had output.
+func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	for _, row := range []struct {
+		name string
+		fail error
+	}{
+		{name: "the sync succeeds"},
+		{name: "the sync fails", fail: errors.New("input/output error")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
+				[]JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho},
+					{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}}, nil)
+			files, loss := &journalFiles{}, &powerLoss{fail: row.fail}
+			r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+				cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+				writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+				seedJournal(t, *cfg, seed)
+			}, "-p", "--resume", sessionID)
+			transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+			r.logged("the restart takes attempt " + dispatchUUID + ": the journal holds a take of it, and the restored transcript holds it or a turn it began")
+			take := func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil }
+			if row.fail == nil {
+				r.waitFor("a rewrite to settle the take by its decided record", func() bool { return !take() })
+			} else {
+				// The journal writes the later Send's handover only once the rewrite after the
+				// decided record has ended.
+				later := r.dialInbox()
+				later.writeLine(marked("later", otherUUID, script))
+				if got := later.answer(); got != (InboxAnswer{ID: "later", OK: true}) {
+					t.Fatalf("the later Send got %+v, want taken", got)
+				}
+				if !take() {
+					t.Fatal("a rewrite settled the take by a row whose sync failed")
+				}
+				if record := r.journalHolds(JournalDecided, dispatchUUID); record.RowFound {
+					t.Fatalf("the restart decided the take with row_found from a file whose sync failed: %+v", record)
+				}
+			}
+			again := r.crashed(files, nil, func(cfg *Config) {
+				if data, kept := loss.after(transcript); kept {
+					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
+				}
+			})
+			offered := again.dialInbox()
+			offered.writeLine(marked("send", dispatchUUID, script))
+			if got := offered.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the Send's redelivery got %+v, want taken", got)
+			}
+			if n := again.writes(dispatchUUID); n != 0 {
+				t.Fatalf("after the power loss the restart handed the Send over %d times: its take and its row were both lost", n)
+			}
+			again.quiet()
+		})
+	}
+}

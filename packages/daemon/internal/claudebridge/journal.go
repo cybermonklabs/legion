@@ -37,12 +37,13 @@ package claudebridge
 // names, and the newest capture_start, whose capture may still be running and hand over later. A
 // delivery is settled for good when a read of the transcript that succeeded found its row (the
 // predicate answers true), a decided record says not_taken, a decided record says taken with
-// row_found (the restart's read found the take's own row), or a withdrawn record names its
-// message. A take settles nothing, even in a sealed turn, since Claude Code can drop a transcript
-// append that fails: the journal keeps it taken but not yet saved until its row is found. Nor does
-// a decided take without row_found, which a restart recorded with the turn incomplete or with only
-// a descendant of the take found: its handover and output records stay for the next restart to
-// judge. An owed record settles nothing.
+// row_found (the restart's read found the take's own row in a file it then synced), or a withdrawn
+// record names its message. A take settles nothing, even in a sealed turn, since Claude Code can
+// drop a transcript append that fails: the journal keeps it taken but not yet saved until its row
+// is found. Nor does a decided take without row_found, which a restart recorded with the turn
+// incomplete, with only a descendant of the take found, or with its row in a file whose sync
+// failed: its handover and output records stay for the next restart to judge. An owed record
+// settles nothing.
 // A withdrawn record stays. A held record goes with its settled delivery, and once a withdrawn
 // record names its message.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
@@ -105,7 +106,7 @@ const (
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
 	// JournalDecided is a recorded decision: ID, UUID, Outcome, and RowFound where the restart's
-	// read found the take's own row or a fold naming it.
+	// read found the take's own row or a fold naming it in a file it then synced.
 	JournalDecided JournalKind = "decided"
 	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
