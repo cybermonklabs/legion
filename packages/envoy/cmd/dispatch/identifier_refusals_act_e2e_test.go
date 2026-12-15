@@ -829,6 +829,9 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 						actRowAssertAccessLogNote(t, stack, ua, ans.status, credKind, ownSess, val)
 					}
 				}
+				if req.ExchangeHook.Read == nil {
+					req.ExchangeHook = actRowAgentPinHook(entry, env.Seq)
+				}
 				if req.AfterComparison == nil {
 					bindFn := actRowBindRouteComparison(entry, env.Seq)
 					req.AfterComparison = func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {

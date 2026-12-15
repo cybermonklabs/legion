@@ -643,6 +643,10 @@ func fieldRowObjectResource(obj map[string]any, parent fieldRowBindingResource) 
 	return parent
 }
 
+// fieldRowSingletonTimes is each time column of a row its table holds alone, by table.column, as one
+// exchange hook read it; a row not yet written holds none.
+type fieldRowSingletonTimes map[string]time.Time
+
 func fieldRowTimestampSource(t testing.TB, stack *identifierRoleStack, built *identifierBuiltRequest, obj map[string]any, res fieldRowBindingResource, key string) (time.Time, string, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -663,13 +667,15 @@ func fieldRowTimestampSource(t testing.TB, stack *identifierRoleStack, built *id
 		query = `SELECT created_at FROM message_deliveries WHERE message_id = $1::uuid AND attempt = $2`
 		args = []any{res.Value, obj["attempt"].(json.Number).String()}
 		table = "message_deliveries"
+	case res.Table != "" && res.Key == "" && fieldRowIsTimestampKey(key):
+		// A resource with no key is the one row its table holds, which every form of the stack
+		// rewrites: its time binds as the row stood right after the side's own request, which the
+		// case's exchange hook read (fieldRowDeliverySettingsHook), never as a later form left it.
+		at, ok := identifierBoundExchangeRead[fieldRowSingletonTimes](stack, built)[table+"."+column]
+		return at, table + "." + column, ok
 	case res.Table != "" && fieldRowIsTimestampKey(key):
-		if res.Key == "" {
-			query = fmt.Sprintf(`SELECT %s FROM %s`, column, table)
-		} else {
-			query = fmt.Sprintf(`SELECT %s FROM %s WHERE %s::text = $1`, column, table, res.Key)
-			args = []any{fmt.Sprint(res.Value)}
-		}
+		query = fmt.Sprintf(`SELECT %s FROM %s WHERE %s::text = $1`, column, table, res.Key)
+		args = []any{fmt.Sprint(res.Value)}
 	case key == "since" && strings.Contains(built.Path, "/followers/"):
 		query = `SELECT since FROM ask_followers WHERE session_id = $1 ORDER BY since DESC LIMIT 1`
 		args = []any{obj["session_id"]}

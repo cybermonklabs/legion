@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -377,6 +379,7 @@ func fieldRowBuildDeliverySettings(t *testing.T, env *identifierCaseEnv, entry i
 		ExpectedWarningRoute: "PUT " + entry.Pattern,
 		ExpectedWarningField: warnField,
 		AfterComparison:      fieldRowBindDynamicResponse,
+		ExchangeHook:         fieldRowDeliverySettingsHook(env.Seq),
 	}
 	compatOnly := form == "only" && (entry.Field == "deploy_workflow_path" || entry.Field == "pr_checks_workflow_path" || entry.Field == "production_job_names[]")
 	if fieldRowIsLoneCRForm(form) && !compatOnly {
@@ -404,6 +407,37 @@ func fieldRowBuildDeliverySettings(t *testing.T, env *identifierCaseEnv, entry i
 		}
 	}
 	return req
+}
+
+// fieldRowDeliverySettingsTimes are the time columns of the delivery_settings row its answer
+// carries.
+var fieldRowDeliverySettingsTimes = []string{"updated_at", "last_event_at", "last_reconcile_at"}
+
+// fieldRowDeliverySettingsHook is the exchange hook of the delivery settings case keyed seq: it
+// reads each time of the one delivery_settings row, which every form of the stack rewrites, by
+// table.column.
+func fieldRowDeliverySettingsHook(seq int64) identifierExchangeHook {
+	return identifierExchangeHook{Key: strconv.FormatInt(seq, 10), Read: func(ctx context.Context, at identifierExchangePoint) (any, error) {
+		held := make([]*time.Time, len(fieldRowDeliverySettingsTimes))
+		dest := make([]any, len(held))
+		for i := range held {
+			dest[i] = &held[i]
+		}
+		times := fieldRowSingletonTimes{}
+		err := at.Stack.Pool.QueryRow(ctx, `SELECT `+strings.Join(fieldRowDeliverySettingsTimes, ", ")+` FROM delivery_settings`).Scan(dest...)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return nil, err
+		default:
+			for i, column := range fieldRowDeliverySettingsTimes {
+				if held[i] != nil {
+					times["delivery_settings."+column] = *held[i]
+				}
+			}
+		}
+		return times, nil
+	}}
 }
 
 func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
@@ -989,4 +1023,85 @@ func TestFieldRowBroadcastEnvelopesBindTheirOwnDeliveries(t *testing.T) {
 		}
 		t.Logf("rejected an unheld event_id: %v", res.Differences)
 	})
+}
+
+// TestFieldRowSingletonTimesBindTheirOwnRequestsRead holds the updated_at a delivery settings answer
+// carries to the one delivery_settings row, which every form of a stack rewrites, as the case's
+// exchange hook read it on each side's own stack right after that side's own request. The time a
+// later form wrote, the other side's time, and a time no read or only a failed read holds each
+// leave it unbound or unmatched, a difference.
+func TestFieldRowSingletonTimesBindTheirOwnRequestsRead(t *testing.T) {
+	t.Parallel()
+	const seq = 3242040
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	lAt, rAt := lWin.Start.Add(time.Second), rWin.Start.Add(time.Second)
+	lLater, rLater := lAt.Add(30*time.Minute), rAt.Add(30*time.Minute)
+	hook := fieldRowDeliverySettingsHook(seq)
+	own := func(at time.Time) []identifierExchangeRead {
+		return []identifierExchangeRead{{Method: http.MethodPut, Moment: identifierAfterExchange, Value: fieldRowSingletonTimes{"delivery_settings.updated_at": at}}}
+	}
+	failed := own(rAt)
+	failed[0].Err = errors.New("read failed")
+	answer := func(at time.Time) []byte {
+		body := fieldRowDeliverySettingsPayload("deploy_workflow_path", ".github/workflows/deploy.yml")
+		delete(body, "actor")
+		body["last_event_at"], body["last_reconcile_at"], body["last_error"] = nil, nil, nil
+		body["updated_by"] = map[string]string{"kind": "user", "id": idRefPersonEmail}
+		body["updated_at"] = at.Format(time.RFC3339Nano)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(b, '\n')
+	}
+	// compare binds the two answers from the reads each stack holds for the case. Each stack also
+	// holds what a later form left in the row, under that form's own key, which a read when the
+	// comparison runs would find.
+	compare := func(t *testing.T, lReads, rReads []identifierExchangeRead) identifierComparisonResult {
+		t.Helper()
+		lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
+		for _, side := range []struct {
+			stack *identifierRoleStack
+			reads []identifierExchangeRead
+			later time.Time
+		}{{lStack, lReads, lLater}, {rStack, rReads, rLater}} {
+			side.stack.keepExchangeRead(strconv.Itoa(seq+1), own(side.later)[0])
+			for _, read := range side.reads {
+				side.stack.keepExchangeRead(hook.Key, read)
+			}
+		}
+		lBody, rBody := answer(lAt), answer(rAt)
+		built := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/settings/delivery", ExchangeHook: hook}
+		binder := newIdentifierIDBinder()
+		fieldRowBindDynamicResponse(t, &built, lStack, rStack, httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder)
+		return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, nil, nil), actRowEffectAnswer(rBody, nil, rWin, nil, nil), built, binder)
+	}
+
+	t.Run("each-side's-own-read-binds", func(t *testing.T) {
+		res := compare(t, own(lAt), own(rAt))
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "$.updated_at" && b.Source == "delivery_settings.updated_at"
+		}) {
+			t.Fatalf("the time each side's own request left in the row must bind $.updated_at: %v", res.Differences)
+		}
+	})
+	for _, c := range []struct {
+		name        string
+		left, right []identifierExchangeRead
+		want        string
+	}{
+		{"a-later-form's-time-fails", own(lLater), own(rAt), "left timestamp"},
+		{"the-other-side's-time-fails", own(lAt), own(lAt), "right timestamp"},
+		{"no-read-fails", own(lAt), nil, "value mismatch"},
+		{"a-failed-read-fails", own(lAt), failed, "value mismatch"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(t, c.left, c.right)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "$.updated_at "+c.want) }) {
+				t.Fatalf("$.updated_at must stay a difference (%s): %v", c.want, res.Differences)
+			}
+		})
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -48,6 +49,11 @@ type actRowCaseRecord struct {
 	// SeedTimes is each time a row the case seeded held right after its seed, keyed table.column
 	// (actRowNoteSeedTimes).
 	SeedTimes map[string]time.Time
+	// AgentPins is the person's pins as the case's exchange hook (actRowAgentPinHook) read them on
+	// the side's own stack right after the exchange whose answer the binder binds: every form of a
+	// stack pins the one row of the person's broker session, so a read when the comparison runs
+	// finds a later form's pin.
+	AgentPins actRowAgentPins
 }
 
 var (
@@ -197,6 +203,8 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 		ctx := context.Background()
 		lRec := actRowGetCase(seq, leftStack)
 		rRec := actRowGetCase(seq, rightStack)
+		lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](leftStack, built)
+		rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](rightStack, built)
 		actRowBindCasePathIDs(lRec, rRec, binder)
 		actRowBindSeedTimes(lRec, rRec, built)
 		actRowBindSeededTokenSecret(ctx, leftStack.Pool, rightStack.Pool, lRec, rRec, binder)
@@ -468,7 +476,7 @@ func actRowBindExplicit(
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.node.address", "graph_nodes.address", lRec.NodeAddress, rRec.NodeAddress)
 
 	case strings.Contains(pattern, "/me/agents/{session_id}/state"):
-		actRowBindAgentPinRow(ctx, lPool, rPool, idRefBrokerSession, lRoot, rRoot, built)
+		actRowBindAgentPinRow(lRec.AgentPins, rRec.AgentPins, idRefBrokerSession, lRoot, rRoot, built)
 
 	case strings.Contains(pattern, "/me/documents/{id}/read"):
 		actRowBindDocumentReadRow(ctx, lPool, rPool, lRec.ArtifactID, rRec.ArtifactID, lRoot, rRoot, built, binder)
@@ -1150,14 +1158,67 @@ func actRowBindProjectRow(
 	}
 }
 
-func actRowBindAgentPinRow(
-	ctx context.Context, lPool, rPool *pgxpool.Pool,
-	sessionID string, lRoot, rRoot any, built *identifierBuiltRequest,
-) {
-	var lt, rt time.Time
-	lErr := lPool.QueryRow(ctx, `SELECT pinned_at FROM user_agent_pin WHERE login = $1 AND session_id = $2`, idRefPersonEmail, sessionID).Scan(&lt)
-	rErr := rPool.QueryRow(ctx, `SELECT pinned_at FROM user_agent_pin WHERE login = $1 AND session_id = $2`, idRefPersonEmail, sessionID).Scan(&rt)
-	if lErr == nil && rErr == nil {
+// actRowAgentPins is the person's user_agent_pin rows, each pinned_at by session.
+type actRowAgentPins map[string]time.Time
+
+// actRowAgentPinHook is the exchange hook of an entry whose binder binds a pinned_at: the pin
+// write, the mark write of an agent, and the agent state and mark list reads. Every form of a
+// stack pins the one row of the person's broker session, so each side's pin binds as that side's
+// own exchange left it (actRowCaseRecord.AgentPins). Any other entry's hook reads nothing.
+func actRowAgentPinHook(entry identifierInventoryEntry, seq int64) identifierExchangeHook {
+	read := entry.Method == http.MethodGet || entry.Method == http.MethodHead
+	switch {
+	case strings.Contains(entry.Pattern, "/me/agents/{session_id}/state"),
+		strings.Contains(entry.Pattern, "/me/marks/{kind}/{id}") && strings.HasPrefix(entry.Branch, "kind:agent/"),
+		read && (entry.Pattern == "/api/v1/me/agents/state" || entry.Pattern == "/api/v2/me/marks"):
+		return identifierExchangeHook{Key: strconv.FormatInt(seq, 10), Read: actRowReadAgentPins}
+	}
+	return identifierExchangeHook{}
+}
+
+// actRowReadAgentPins reads every pin of the person: a mark list binds the pin of each agent its
+// answer names, which no request names in advance.
+func actRowReadAgentPins(ctx context.Context, at identifierExchangePoint) (any, error) {
+	rows, err := at.Stack.Pool.Query(ctx, `SELECT session_id, pinned_at FROM user_agent_pin WHERE login = $1`, idRefPersonEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	pins := actRowAgentPins{}
+	for rows.Next() {
+		var session string
+		var pinnedAt time.Time
+		if err := rows.Scan(&session, &pinnedAt); err != nil {
+			return nil, err
+		}
+		pins[session] = pinnedAt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return pins, nil
+}
+
+// identifierBoundExchangeRead is what built's exchange hook read on stack right after the exchange
+// whose answer a case binder binds, the request's own or, for a HEAD, its paired GET's, whose
+// answer the comparison binds in the HEAD's place: the zero T where that read failed, was never
+// made or read no T.
+func identifierBoundExchangeRead[T any](stack *identifierRoleStack, built *identifierBuiltRequest) T {
+	method := built.Method
+	if strings.EqualFold(method, http.MethodHead) {
+		method = http.MethodGet
+	}
+	var value T
+	if read, ok := stack.exchangeReads(built.ExchangeHook.Key).value(method, identifierAfterExchange); ok {
+		value, _ = read.(T)
+	}
+	return value
+}
+
+func actRowBindAgentPinRow(lPins, rPins actRowAgentPins, sessionID string, lRoot, rRoot any, built *identifierBuiltRequest) {
+	lt, lok := lPins[sessionID]
+	rt, rok := rPins[sessionID]
+	if lok && rok {
 		actRowBindExactTS(built, lRoot, rRoot, "$.pinned_at", "user_agent_pin.pinned_at", &lt, &rt, false)
 	}
 }
@@ -1194,7 +1255,7 @@ func actRowBindMarkRow(
 			actRowBindExactTS(built, lRoot, rRoot, "$.read_at", "user_document_reads.read_at", &lt, &rt, false)
 		}
 	case "agent":
-		actRowBindAgentPinRow(ctx, lPool, rPool, idRefBrokerSession, lRoot, rRoot, built)
+		actRowBindAgentPinRow(lRec.AgentPins, rRec.AgentPins, idRefBrokerSession, lRoot, rRoot, built)
 	case "thread":
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "comments.id", lRec.MarkTargetID, rRec.MarkTargetID)
 		var lt, rt time.Time
@@ -1969,4 +2030,136 @@ func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
 			t.Fatal("an envelope id no delivery row holds must fail")
 		}
 	})
+}
+
+// TestActRowAgentPinsBindTheirOwnRequestsRead holds each pinned_at an agent pin route answers to the
+// pin the case's exchange hook read on the answering side's own stack right after that side's own
+// exchange, the paired GET's for a HEAD. Every form of a stack pins the one row of the person's
+// broker session again, so the pin a later form wrote, the other side's pin, and a pin no read or
+// only a failed read holds each leave pinned_at unbound, a difference.
+func TestActRowAgentPinsBindTheirOwnRequestsRead(t *testing.T) {
+	t.Parallel()
+	const seq = 3242038
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	pinnedAt := func(at time.Time) string { return `"pinned_at":"` + at.Format(time.RFC3339Nano) + `"` }
+	agent := `"kind":"agent","id":"` + idRefBrokerSession + `","pinned":true,`
+	inWindow := func(win identifierTimeWindow) time.Time { return win.Start.Add(time.Second) }
+	routes := []struct {
+		name  string
+		entry identifierInventoryEntry
+		rec   actRowCaseRecord
+		// read is the method of the exchange whose answer the binder binds.
+		read   string
+		path   string
+		pinned func(win identifierTimeWindow) time.Time
+		body   func(at time.Time) []byte
+	}{
+		{
+			name: "agent-state-write", read: http.MethodPut, path: "$.pinned_at", pinned: inWindow,
+			entry: identifierInventoryEntry{Method: http.MethodPut, Pattern: "/api/v1/me/agents/{session_id}/state", Branch: "person-token"},
+			body:  func(at time.Time) []byte { return []byte(`{"unread_replies":0,` + pinnedAt(at) + "}\n") },
+		},
+		{
+			name: "agent-mark-write", read: http.MethodPatch, path: "$.pinned_at", pinned: inWindow,
+			entry: identifierInventoryEntry{Method: http.MethodPatch, Pattern: "/api/v2/me/marks/{kind}/{id}", Branch: "kind:agent/person-token"},
+			rec:   actRowCaseRecord{MarkKind: "agent", MarkTargetID: idRefBrokerSession},
+			body:  func(at time.Time) []byte { return []byte("{" + agent + pinnedAt(at) + "}\n") },
+		},
+		{
+			name: "mark-list-head", read: http.MethodGet, path: "$.items[0].pinned_at",
+			entry:  identifierInventoryEntry{Method: http.MethodHead, Pattern: "/api/v2/me/marks", Version: 2, Branch: "person-token"},
+			pinned: func(win identifierTimeWindow) time.Time { return win.Start.Add(-time.Hour) },
+			body:   func(at time.Time) []byte { return []byte(`{"items":[{` + agent + pinnedAt(at) + "}]}\n") },
+		},
+		{
+			name: "agent-state-read", read: http.MethodGet, path: "$." + idRefBrokerSession + ".pinned_at",
+			entry:  identifierInventoryEntry{Method: http.MethodGet, Pattern: "/api/v1/me/agents/state", Branch: "person-token"},
+			pinned: func(win identifierTimeWindow) time.Time { return win.Start.Add(-time.Hour) },
+			body: func(at time.Time) []byte {
+				return []byte(`{"` + idRefBrokerSession + `":{"unread_replies":0,` + pinnedAt(at) + "}}\n")
+			},
+		},
+	}
+	t.Run("only-an-entry-whose-binder-binds-a-pin-reads-pins", func(t *testing.T) {
+		for _, route := range routes {
+			if hook := actRowAgentPinHook(route.entry, seq); hook.Read == nil || hook.Key != strconv.Itoa(seq) {
+				t.Errorf("%s: hook key %q reads=%t, want key %d and a read", route.name, hook.Key, hook.Read != nil, seq)
+			}
+		}
+		for _, entry := range []identifierInventoryEntry{
+			{Method: http.MethodPatch, Pattern: "/api/v2/me/marks/{kind}/{id}", Branch: "kind:issue/person-token"},
+			{Method: http.MethodPatch, Pattern: "/api/v2/me/marks", Branch: "items/person-token"},
+			{Method: http.MethodGet, Pattern: "/api/v1/me/agent-tokens", Branch: "person-token"},
+		} {
+			if hook := actRowAgentPinHook(entry, seq); hook.Read != nil || hook.Key != "" {
+				t.Errorf("%s %s (%s) binds no pin, yet its hook reads under key %q", entry.Method, entry.Pattern, entry.Branch, hook.Key)
+			}
+		}
+	})
+	for _, route := range routes {
+		lAt, rAt := route.pinned(lWin), route.pinned(rWin)
+		lLater, rLater := lAt.Add(30*time.Minute), rAt.Add(30*time.Minute)
+		pins := func(at time.Time) actRowAgentPins { return actRowAgentPins{idRefBrokerSession: at} }
+		own := func(at time.Time) []identifierExchangeRead {
+			return []identifierExchangeRead{{Method: route.read, Moment: identifierAfterExchange, Value: pins(at)}}
+		}
+		failed := own(rAt)
+		failed[0].Err = errors.New("read failed")
+		// compare binds the two answers from the reads each stack holds for the case. Each stack
+		// also holds what a later form pinned, under that form's own key, and for a HEAD the HEAD's
+		// own read, which holds the later pin too: neither is the exchange whose answer binds.
+		compare := func(t *testing.T, lReads, rReads []identifierExchangeRead) identifierComparisonResult {
+			t.Helper()
+			hook := actRowAgentPinHook(route.entry, seq)
+			lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
+			for _, side := range []struct {
+				stack *identifierRoleStack
+				reads []identifierExchangeRead
+				later time.Time
+			}{{lStack, lReads, lLater}, {rStack, rReads, rLater}} {
+				side.stack.keepExchangeRead(strconv.Itoa(seq+1), identifierExchangeRead{Method: route.read, Moment: identifierAfterExchange, Value: pins(side.later)})
+				if route.entry.Method == http.MethodHead {
+					side.stack.keepExchangeRead(hook.Key, identifierExchangeRead{Method: http.MethodHead, Moment: identifierAfterExchange, Value: pins(side.later)})
+				}
+				for _, read := range side.reads {
+					side.stack.keepExchangeRead(hook.Key, read)
+				}
+				actRowUpdateCase(seq, side.stack, func(r *actRowCaseRecord) { *r = route.rec })
+			}
+			built := identifierBuiltRequest{Method: route.entry.Method, ExchangeHook: hook}
+			binder := newIdentifierIDBinder()
+			lBody, rBody := route.body(lAt), route.body(rAt)
+			actRowBindRouteComparison(route.entry, seq)(t, &built, lStack, rStack,
+				httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder)
+			return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, nil, nil), actRowEffectAnswer(rBody, nil, rWin, nil, nil), built, binder)
+		}
+		t.Run(route.name, func(t *testing.T) {
+			t.Run("each-side's-own-read-binds", func(t *testing.T) {
+				res := compare(t, own(lAt), own(rAt))
+				if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+					return b.Path == route.path && b.Source == "user_agent_pin.pinned_at"
+				}) {
+					t.Fatalf("each side's pin as its own exchange left it must bind %s: %v", route.path, res.Differences)
+				}
+			})
+			for _, c := range []struct {
+				name        string
+				left, right []identifierExchangeRead
+			}{
+				{"a-later-form's-pin-fails", own(lLater), own(rAt)},
+				{"the-other-side's-pin-fails", own(lAt), own(lAt)},
+				{"no-read-fails", own(lAt), nil},
+				{"a-failed-read-fails", own(lAt), failed},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					res := compare(t, c.left, c.right)
+					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, route.path+" ") }) {
+						t.Fatalf("%s must stay a difference: %v", route.path, res.Differences)
+					}
+				})
+			}
+		})
+	}
 }
