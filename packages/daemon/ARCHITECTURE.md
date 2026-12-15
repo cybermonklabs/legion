@@ -72,31 +72,32 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 ## Task state and API
 
-- Concurrent task state (`.dispatch/architecture/daemon-state.md`): `plan_tasks` stores each task's state, place, needs, branch and pending join or agent wait within an issue generation.
+- `plan_tasks` stores each task's state, place, needs, branch and pending join, agent or attestation wait within an issue generation (`internal/record/plan.go`, `internal/record/plan_tasks.go`).
   Independent tasks can run concurrently; the issue's phase summarizes their standing rather than selecting one task as the issue's only active work.
   `AssignTaskBranch` locks the generation's task rows before assigning a branch.
   The first task to start takes the issue branch, and other tasks take distinct branches derived from their task slugs.
   `plan_branches` retains assigned names when a task is removed, so a replacement in a plan of several tasks cannot reuse its branch.
   A replacement of the sole task in a plan that has only given branches to sole tasks continues on the issue branch.
 
-- Step runs (`.dispatch/architecture/daemon-state.md`): `step_starts` records each step run's task, generation, place and start count as its `StepRef`.
+- `step_starts` records each step run's task, generation, place and start count as its `StepRef` (`internal/record/step_starts.go`).
 
-- Task records (`.dispatch/architecture/daemon-api.md`): Plan registration accepts independent tasks and their declared dependencies.
-  State and issue records expose each task's position, attempt, working copy, worker and pull request.
+- Plan registration accepts several tasks and their declared needs.
+  `plan.Supported` refuses a plan with more than one task that no task needs, or with more than one task that merges, so one last task needs every other task, directly or through the tasks it needs, and only its work merges (`internal/plan/validate.go`).
+  State and issue records expose each task's state, needs, position, branch, worker (its role, agent and claim) and pull request (`api.TaskView`, `internal/api/state.go`).
   Run-specific answers use the stored run rather than another task's latest role report.
   Contract entries narrow additive fields for older callers.
 
-- Wait declarations (`.dispatch/architecture/daemon-api.md`): `POST /legion/v1/claims/wait` authenticates the claim's own session and secret.
+- `POST /legion/v1/claims/wait` authenticates the claim's own session and secret (`internal/api/wait.go`).
   It accepts `waitingOn` and an RFC 3339 `wakeAt` and declares a wait on that claim's current stored run.
   The response identifies the declaration, issue, generation, task, step kind, position, attempt and claim.
   It includes declaration and wake times plus the entry and delivery of the taken work.
   Invalid text, time, session or run produces no declaration or time wake.
+  The Oh My Pi and Claude Code tools map `declare_wait`, `waiting_on` and `wake_at` to this route.
 
-- Wait news (`.dispatch/architecture/daemon-api.md`): `POST /legion/v1/claims/wait-news` reports actual session news for one declaration id.
+- `POST /legion/v1/claims/wait-news` reports actual session news for one declaration id (`internal/api/wait.go`, `internal/workflow/wait.go`).
   A pod-update message does not end the declaration.
   The owed answer exposes the declaring session's current wait.
-  State, issue records and the CLI expose the recorded wait facts.
-  The Oh My Pi and Claude Code tools map `declare_wait`, `waiting_on` and `wake_at` to this API.
+  State, issue records and the CLI show each standing wait (`internal/projection/project.go`).
 
 ## Role prompts
 
@@ -144,21 +145,23 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - The plan is the issue's `plan.md` document, not its primary document or its plan handoff receipt.
   `register_plan` reads one version of a document's `plan_task` blocks (`internal/api/plan.go`, `internal/plan/blocks.go`).
   The planner's elements guide later steps but are not tasks Legion carries out (`internal/plan/plan.go`, `Element`).
-  The plan validator refuses a tester, reviewer or owner-acceptance step with no implementer before it, because those steps read the pull request the implementer opens (`internal/plan/validate_steps.go`).
+  In a task with an implementer, the plan validator refuses a tester, reviewer or owner-acceptance step before the implementer's step, because those steps read the pull request the implementer opens (`stepReasons` in `internal/plan/validate_steps.go`).
+  It refuses a task with no implementer that needs no task or has a step of the type implementation.
+  A task with no implementer that needs other tasks and has no step of the type implementation is accepted: its steps read the pull request Legion opens for it, and their work attests the work of the tasks it needs.
 
-- Task execution (`.dispatch/architecture/daemon-workflow.md`): The workflow accepts a plan with several tasks through the normal registration route.
+- The workflow accepts a plan with several tasks through the normal registration route.
   Independent tasks run concurrently in separate working copies within one issue pod.
-  A dependent task joins its inputs before its first step starts.
+  A dependent task joins its inputs before its first step starts (`moveTask` in `internal/workflow/line.go`).
   An input's own final-step pass permits that start but does not attest the input's merge.
-  Tester and reviewer attestations record the input commits they actually read.
+  Tester and reviewer attestations record the input commits they actually read (`internal/workflow/attestation.go`).
   A failed attestation returns only its named inputs and rejoins their corrected work.
 
-- Stored runs (`.dispatch/architecture/daemon-workflow.md`): Task effects use the store's `record.TaskID`.
+- The store's `MoveTask`, `StopTask`, `HoldTask`, `ReleaseTask` and `AssignTaskBranch` take the task as a `record.TaskID` (`record.Store` in `internal/record/record.go`).
   Run effects use `record.StepRef` from an insert or a store read.
   The run retains its claim, immutable role, entry, task text, attempt and pull request.
   Late reports retain their original reference.
   No reader infers a worker from the number of tasks or the role's latest report.
-  A promoted task uses the same logical-agent and actual-claim busy checks as any other start.
+  A promoted worker's start (`StartPromotedWorker`) uses the same logical-agent and actual-claim busy checks as any other start (`waitForAgent` in `internal/workflow/effects.go`).
 
 - `plan.Places` distinguishes top-level tasks, parts and planner elements (`internal/plan/place.go`).
   A part is a `plan_task` whose `parent` names a task with `owner`.
@@ -175,7 +178,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - `intake.PullRequestReview.LegionHead` reads the head in the review's last Legion footer; `workflow.refusesRound` checks that it is the pull request's current head.
   `record.Run.Entry` records the round's entry, and `PhaseRow.ReviewedHead` records the reviewed head; `namingTheReviewRound` in `internal/workflow/review_round.go` writes the round and head into the reviewer's task.
 
-- Declared waits (`.dispatch/architecture/daemon-workflow.md`): A phase worker can declare a wait on its own current stored run.
+- A phase worker can declare a wait on its own current stored run (`internal/workflow/wait.go`, `internal/record/run_waits.go`).
   The declaration contains a daemon-generated id, text, wake time, session and taken-work stamps.
   The bounds are one minute through 24 hours after the daemon records the declaration.
   The wait suppresses ordinary phase reminders, silence repair and backstop wakes.
@@ -185,7 +188,6 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The lifecycle outbox delivers the time wake under both Kubernetes and tmux.
   Session plugins persist unsent news reports and send them after a relaunch.
   A failed report does not keep ordinary reminders quiet.
-  WAITING-line recognition and quiet handling of the worker's own background work remain.
   Text-shaped tool calls still receive their special correction during a declared wait.
   Their architect notice identifies that cause rather than an unanswered completion.
 
@@ -208,13 +210,13 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
 
-- Task working copies (`.dispatch/architecture/workspace.md`): Each issue pod provisions one clone that the issue's working copy and every task working copy share.
+- Each issue pod provisions one clone that the issue's working copy and every task working copy share (`internal/workspace/provision.go`).
   `Location` places the clone at `<state>/repos/github.com/<owner>/<repo>` and the issue's working copy at `<state>/workspaces/<owner>/<repo>/<issue>`.
   Every role receives that issue working copy as `LEGION_WORKSPACE`.
-  The shim's `adoptionDir` derives the step's working copy from its branch through `TaskDir`.
+  The shim's `adoptionDir` derives the step's working copy from its branch through `TaskDir` (`internal/shim/commands.go`).
   The issue's own branch uses the issue working copy; another task branch uses a sibling directory named for the lower-case branch without `legion/`.
 
-- Task provisioning (`.dispatch/architecture/workspace.md`): `ProvisionTask` fetches the task's branch and registers its working copy as a jj workspace of the existing clone.
+- `ProvisionTask` fetches the task's branch and registers its working copy as a jj workspace of the existing clone (`internal/workspace/provision.go`).
   Each adoption provisions it again so an interrupted checkout can finish before the step runs.
   Changes to the shared clone take its clone lock.
   Each task checkout holds its own working-copy lock and releases the clone lock before writing files, so another task's checkout need not wait for it.
