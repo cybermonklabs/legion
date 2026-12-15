@@ -55,9 +55,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. Each test's estimate: with the test times, its uncached_seconds; a test
      without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
-     names it; without the test times, 60 seconds each. The test times are --times's
-     test-times.json, the table .github/scripts/test-times.sh fetch downloads from main's newest
-     test-times artifact, with beside it the file run, the run that artifact is of, which
+     names it; without the test times, its deadline: tag's seconds, or 60 where it has none, so
+     tests that each need a leg, as the exclusive browser shards do, are packed apart. The test
+     times are --times's test-times.json, the table .github/scripts/test-times.sh fetch downloads
+     from main's newest test-times artifact, or main's last committed table where it cannot, with
+     beside it the file run, the run that artifact is of (seed-<commit> for that table), which
      selection.json records as times_run; a directory holding no table, or one that cannot be read,
      is no test times, after a notice, never a refusal. A class takes one leg for each LEG_SECONDS of
      its estimated work, or of its longest test's where that is longer, since no leg ends before
@@ -372,16 +374,20 @@ def nearest_rank_p90(values):
     return ordered[math.ceil(0.9 * len(ordered)) - 1]
 
 
-def estimates(labels, table, job):
+def estimates(labels, table, job, tests):
     """Each selected test's estimated uncached seconds. A test the table holds no row for runs: it
     is estimated at the nearest-rank 90th percentile of the job's measured tests, or of all measured
     rows, or at 60 seconds if neither exists, and a notice names each estimated test. Without test
-    times each test is estimated at 60 seconds. A row whose test is gone is never selected."""
+    times each test is estimated at its deadline: tag where it has one, else 60 seconds, so tests
+    that each need a leg of their own, as the exclusive browser shards do, are packed apart. A row
+    whose test is gone is never selected."""
     if table is None:
+        times = {label: deadline_of(label, tests[label]["tags"]) or 60 for label in labels}
         if labels:
-            print(f"::notice::{job}: no test times; the default estimate is 60 s for each selected test: "
-                  f"{', '.join(sorted(labels))}", file=sys.stderr)
-        return {label: 60 for label in labels}
+            print(f"::notice::{job}: no test times; each selected test is packed at its deadline, or at 60 s "
+                  f"where it has none: {', '.join(f'{label} {times[label]:g} s' for label in sorted(labels))}",
+                  file=sys.stderr)
+        return times
     rows = table["targets"]
     times = {label: measured(table, label) for label in labels}
     missing = sorted(label for label, seconds in times.items() if seconds is None)
@@ -566,7 +572,7 @@ def select(args):
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
-        times = estimates(chosen[job], table, job)
+        times = estimates(chosen[job], table, job, tests)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
         parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
@@ -625,7 +631,7 @@ def select(args):
     if measured_long:
         print(f"select: {len(measured_long)} test(s) measured above {SLOW_SECONDS} s uncached run in the merge group, "
               f"not on this pull request: {', '.join(measured_long)}", file=sys.stderr)
-    print(f"partition: {f'packed by the test times of run {times_run}' if table is not None else 'dealt in turn (no test times)'}",
+    print(f"partition: {f'packed by the test times of run {times_run}' if table is not None else 'packed by deadlines, 60 s where none (no test times)'}",
           file=sys.stderr)
 
 

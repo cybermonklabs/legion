@@ -250,12 +250,15 @@ func familyOf(name string) string {
 	return ""
 }
 
-// legTimes reads each run's jobs and returns, per family, the longest successful leg in seconds
-// (its start to its end), the longest time a leg spent outside its ordinary test step, and the runs
-// with a successful leg of the family. A limit is a maximum, not a p90, so the p90's rule of
-// success or failure does not apply: a leg that failed may have ended early, so it reads only the
-// legs that concluded success.
-func legTimes(artifacts string, ids []string, events ...string) (longest, setup map[string]float64, runs map[string][]string, err error) {
+// legTimes reads each run's jobs and returns, per family, the longest counted leg in seconds (its
+// start to its end), the longest time a successful leg spent outside its ordinary test step, and
+// the runs with a counted leg of the family. A limit is a maximum, not a p90, so the p90's rule of
+// success or failure does not apply: a leg that failed may have ended early, so a leg counts where
+// it concluded success, or where it was cancelled or timed out after at least cutAt[family] minutes
+// (less a minute for the clocks of its start and end): the limit it ran under cut it, so its time
+// is a lower bound of the work, and counting it raises the limit rather than leaving it to cut
+// every later run. warn names each such leg.
+func legTimes(artifacts string, ids []string, cutAt map[string]int, warn io.Writer, events ...string) (longest, setup map[string]float64, runs map[string][]string, err error) {
 	longest, setup, runs = map[string]float64{}, map[string]float64{}, map[string][]string{}
 	for _, id := range ids {
 		if err := checkRun(artifacts, id, events...); err != nil {
@@ -267,19 +270,26 @@ func legTimes(artifacts string, ids []string, events ...string) (longest, setup 
 		}
 		for _, j := range jobs {
 			family := familyOf(j.Name)
-			if family == "" || j.Conclusion != "success" {
+			cut := j.Conclusion == "cancelled" || j.Conclusion == "timed_out"
+			if family == "" || (j.Conclusion != "success" && !(cut && cutAt[family] > 0)) {
 				continue
 			}
 			if j.StartedAt.IsZero() || j.CompletedAt.Before(j.StartedAt) {
 				return nil, nil, nil, fmt.Errorf("run %s: job %q has no start before its end", id, j.Name)
 			}
 			seconds := j.CompletedAt.Sub(j.StartedAt).Seconds()
+			if cut {
+				if seconds < float64(cutAt[family]*60-60) {
+					continue
+				}
+				fmt.Fprintf(warn, "test-times: run %s: %s was %s after %.0f s, at its %d-minute limit; its time bounds the limit\n", id, j.Name, j.Conclusion, seconds, cutAt[family])
+			}
 			longest[family] = max(longest[family], seconds)
 			if !slices.Contains(runs[family], id) {
 				runs[family] = append(runs[family], id)
 			}
 			for _, step := range j.Steps {
-				if step.Name != ordinaryStep || step.StartedAt.IsZero() || step.CompletedAt.Before(step.StartedAt) {
+				if cut || step.Name != ordinaryStep || step.StartedAt.IsZero() || step.CompletedAt.Before(step.StartedAt) {
 					continue
 				}
 				setup[family] = max(setup[family], seconds-step.CompletedAt.Sub(step.StartedAt).Seconds())

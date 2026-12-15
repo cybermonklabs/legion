@@ -17,9 +17,10 @@ import (
 	"strings"
 )
 
-// table is the test-times artifact. runs names the runs this write read; each row names the runs
-// its value was kept from and holds its recent samples, and each family's limits the runs that
-// bound them, so a later write that does not read those runs keeps them.
+// table is the test-times artifact. runs names the runs this write read, and runs.read every run
+// recent writes read; each row names the runs its value was kept from and holds its recent
+// samples, and each family's limits the runs that bound them, so a later write that does not read
+// those runs keeps them.
 type table struct {
 	Runs    tableRuns         `json:"runs"`
 	Targets map[string]*row   `json:"targets"`
@@ -27,11 +28,20 @@ type table struct {
 }
 
 type tableRuns struct {
-	Group    []string `json:"group"`
-	Fresh    []string `json:"fresh"`
-	Ordinary []string `json:"ordinary"`
-	Pair     []string `json:"pair"`
+	Group      []string `json:"group"`
+	Fresh      []string `json:"fresh"`
+	Ordinary   []string `json:"ordinary"`
+	Pair       []string `json:"pair"`
+	Unmeasured []string `json:"unmeasured"`
+	// Read is the readKeep newest of the group, fresh and unmeasured runs this write and earlier
+	// ones read: a later write reads the runs it does not hold, whatever order they ended in.
+	Read []string `json:"read"`
 }
+
+// readKeep is how many run ids runs.read keeps: more than the successful runs of ci.yaml that the
+// newest 100 of each event a write lists can hold, so no run a write can list is read twice for
+// having fallen out of it.
+const readKeep = 500
 
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
@@ -61,8 +71,8 @@ type limit struct {
 }
 
 type options struct {
-	group, fresh, ordinary, pair []string
-	artifacts, popFile           string
+	group, fresh, ordinary, pair, unmeasured []string
+	artifacts, popFile                       string
 	// previous is the table already at the output path, or nil where there is none.
 	previous *table
 }
@@ -70,19 +80,20 @@ type options struct {
 func runTable(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("test-times table", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var group, fresh, ordinary, pair runIDs
+	var group, fresh, ordinary, pair, unmeasured runIDs
 	flags.Var(&group, "group-runs", "completed merge-group runs, train dispatches and scheduled runs of ci.yaml; the median of their executed test times packs the legs")
 	flags.Var(&fresh, "fresh-runs", "full named-job dispatches whose legs ran every test; they measure a test fewer than 3 group runs executed")
 	flags.Var(&ordinary, "ordinary-runs", "named-job dispatches whose successful legs set ordinary limits")
-	flags.Var(&pair, "pair-runs", "named-job dispatches and scheduled runs whose successful legs set scheduled pair limits")
+	flags.Var(&pair, "pair-runs", "named-job dispatches and scheduled runs whose successful legs, and legs cut at the pair limit, set scheduled pair limits")
+	flags.Var(&unmeasured, "unmeasured-runs", "group runs read that kept no build events; they are recorded as read and measure nothing")
 	artifacts := flags.String("artifacts", "", "directory containing each run's run.json, jobs.json and BEP artifacts")
 	population := flags.String("population", "", "labels expected in the measured population, one per line")
 	out := flags.String("out", "", "the table: read where it exists, then rewritten")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || len(group)+len(fresh)+len(pair) == 0 || *artifacts == "" || *out == "" {
-		fmt.Fprint(stderr, "test-times table: requires --group-runs, --fresh-runs or --pair-runs, --artifacts and --out\n"+usage)
+	if flags.NArg() != 0 || len(group)+len(fresh)+len(pair)+len(unmeasured) == 0 || *artifacts == "" || *out == "" {
+		fmt.Fprint(stderr, "test-times table: requires --group-runs, --fresh-runs, --pair-runs or --unmeasured-runs, --artifacts and --out\n"+usage)
 		return 2
 	}
 	target := fromWorkingDirectory(*out)
@@ -91,7 +102,7 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
 	}
-	t, err := buildTable(options{group: group, fresh: fresh, ordinary: ordinary, pair: pair, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population), previous: previous}, stderr)
+	t, err := buildTable(options{group: group, fresh: fresh, ordinary: ordinary, pair: pair, unmeasured: unmeasured, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population), previous: previous}, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
@@ -143,10 +154,10 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	for _, list := range []struct {
 		name string
 		ids  []string
-	}{{"--group-runs", o.group}, {"--fresh-runs", o.fresh}, {"--ordinary-runs", o.ordinary}, {"--pair-runs", o.pair}} {
+	}{{"--group-runs", o.group}, {"--fresh-runs", o.fresh}, {"--unmeasured-runs", o.unmeasured}, {"--ordinary-runs", o.ordinary}, {"--pair-runs", o.pair}} {
 		for _, id := range list.ids {
 			if other, ok := named[id]; ok {
-				if (other == "--group-runs" || other == "--fresh-runs") && list.name == "--pair-runs" {
+				if (other == "--group-runs" || other == "--fresh-runs" || other == "--unmeasured-runs") && list.name == "--pair-runs" {
 					continue
 				}
 				return nil, fmt.Errorf("run %s is in %s and in %s", id, other, list.name)
@@ -211,7 +222,12 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 			}
 		}
 	}
-	t := &table{Runs: tableRuns{Group: nonNil(o.group), Fresh: nonNil(o.fresh), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
+	var read []string
+	if o.previous != nil {
+		read = o.previous.Runs.Read
+	}
+	read = sortedRuns(slices.Concat(read, o.group, o.fresh, o.unmeasured))
+	t := &table{Runs: tableRuns{Group: nonNil(o.group), Fresh: nonNil(o.fresh), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair), Unmeasured: nonNil(o.unmeasured), Read: read[len(read)-min(len(read), readKeep):]}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
 	var few []string
 	for _, label := range slices.Sorted(maps.Keys(samples)) {
 		r := medianRow(label, samples[label], warn)
@@ -254,11 +270,21 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	if len(unmeasured) > 0 {
 		fmt.Fprintf(warn, "test-times: %d targets have no executed measurement and use the selector's default: %s\n", len(unmeasured), sample10(unmeasured))
 	}
-	ordinaryLongest, setup, ordinaryRuns, err := legTimes(o.artifacts, o.ordinary, "workflow_dispatch")
+	ordinaryLongest, setup, ordinaryRuns, err := legTimes(o.artifacts, o.ordinary, nil, warn, "workflow_dispatch")
 	if err != nil {
 		return nil, err
 	}
-	pairLongest, _, pairRuns, err := legTimes(o.artifacts, o.pair, pairEvents...)
+	// A pair leg cut at the family's pair limit bounds it as a successful leg would, so a limit
+	// that cuts the daily run's legs rises with them.
+	cutAt := map[string]int{}
+	if o.previous != nil {
+		for family, l := range o.previous.Limits {
+			if l != nil && l.PairMinutes != nil {
+				cutAt[family] = *l.PairMinutes
+			}
+		}
+	}
+	pairLongest, _, pairRuns, err := legTimes(o.artifacts, o.pair, cutAt, warn, pairEvents...)
 	if err != nil {
 		return nil, err
 	}

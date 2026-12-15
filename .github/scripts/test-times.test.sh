@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Harness for .github/scripts/test-times.sh, over a stand-in gh on PATH and a stand-in writer.
 #
-# fetch: the newest successful push or dispatch run of test-times.yaml on main, of this repository,
-# gives its table and its run id; with no such run, a list or a download that fails, or a file that
-# is no table, it writes nothing, prints a notice naming why, and exits 0.
-# write: with no earlier table, the newest 5 group runs (merge groups, the train's force-march/
-# dispatches and main's schedule; no other dispatch, no other branch's schedule, no fork's run);
-# with one, only the group runs newer than every run it read; the newest scheduled run read bounds
-# the pair limits; with none new the table is kept as it was and the writer does not run; a table
-# that exists but cannot be fetched fails the write, as does a run that kept no bep.json.
+# fetch: the newest successful push or dispatch run of test-times.yaml of this repository whose
+# commit is on main and whose artifact has not expired gives its table and its run id (a run at a
+# tag named main, or with an expired artifact, is passed over); where there is none, or it cannot
+# be listed, downloaded or read, main's last committed table at the seed commit is written in its
+# place, as run seed-<commit>, with a notice naming why; where that cannot be read either, nothing is
+# written; it always exits 0.
+# write: the group runs the table has not read, whatever order they ended in (merge groups, the
+# train's force-march/ dispatches by its accounts and main's schedule; no other dispatch, no other
+# account's, no other branch's schedule, no fork's run), the newest 5; with no earlier table, main's
+# committed table starts the first; leg artifacts in either layout (ordinary/ and fresh/, or
+# bep.json at the root before #9174); a run that kept no bep.json is passed as unmeasured, not a
+# failure; the newest completed scheduled run of main and a dispatch's pair-runs of main bound the
+# pair limits, each once, and a pair run not of main fails the write; with nothing new the table is
+# kept and the writer does not run; a table that exists but cannot be fetched fails the write.
 #
 # Run from anywhere: bash .github/scripts/test-times.test.sh
 set -euo pipefail
@@ -21,12 +27,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bin="$work/bin"
 mkdir -p "$bin"
+seed=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a
 
-# The stand-in gh answers from $FIX: times-runs.json (the runs of test-times.yaml), artifact/
-# (the test-times artifact, or no directory where the download fails), ci-<event>.json (the runs
-# of ci.yaml of each event), run-<id>.json, artifacts-<id>.json, zips/<artifact id>.zip and
-# seed.json (main's committed table at the seed commit). A file named fail-<what> makes that call
-# fail. It logs each call to $FIX/calls.
+# The stand-in gh answers from $FIX: times-runs.json (the runs of test-times.yaml), artifact/ (the
+# test-times artifact, or no directory where the download fails), ci-<event>.json (the runs of
+# ci.yaml of each event), run-<id>.json, artifacts-<id>.json, zips/<artifact id>.zip and seed.json
+# (main's committed table at the seed commit). A commit is on main unless a file off-main-<sha>
+# exists. A file fail-<what> makes that call fail, and fail-<what>-404 makes it fail as GitHub does
+# for a path it does not know. It logs each call to $FIX/calls.
 cat > "$bin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -42,6 +50,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 answer() {
+  [ ! -e "$FIX/fail-$1-404" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
   [ ! -e "$FIX/fail-$1" ] || { echo "stand-in gh: $1 failed" >&2; exit 1; }
   jq -r "$filter" "$2"
 }
@@ -50,6 +59,14 @@ case "${args[0]}:${args[1]}" in
   run:download)
     [ -d "$FIX/artifact" ] || { echo "stand-in gh: no artifact matches" >&2; exit 1; }
     cp "$FIX/artifact/test-times.json" "${args[8]}/"
+    ;;
+  api:repos/owner/repo/compare/*)
+    sha=${args[1]#repos/owner/repo/compare/}
+    sha=${sha%%...*}
+    status=ahead
+    [ ! -e "$FIX/off-main-$sha" ] || status=diverged
+    echo "{\"status\": \"$status\"}" > "$FIX/compare.json"
+    answer compare "$FIX/compare.json"
     ;;
   api:repos/owner/repo/actions/workflows/ci.yaml/runs*)
     event=${args[1]#*event=}
@@ -75,7 +92,7 @@ case "${args[0]}:${args[1]}" in
     id=${args[1]#repos/owner/repo/actions/artifacts/}
     cat "$FIX/zips/${id%%/*}.zip"
     ;;
-  api:repos/owner/repo/contents/.github/ci/test-times.json\?ref=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a)
+  "api:repos/owner/repo/contents/.github/ci/test-times.json?ref=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a")
     answer seed "$FIX/seed.json"
     ;;
   *) echo "stand-in gh: unexpected $*" >&2; exit 2 ;;
@@ -88,52 +105,62 @@ cat > "$bin/writer" <<'SH'
 set -euo pipefail
 printf '%s\n' "$*" >> "$FIX/writer"
 out=${*: -1}
-[ -f "$out" ] || echo '{"runs": {"group": []}, "targets": {}, "limits": {}}' > "$out"
 jq '.targets["//new:test"] = {"uncached_seconds": 1}' "$out" > "$out.new" && mv "$out.new" "$out"
 SH
 chmod +x "$bin/gh" "$bin/writer"
 
-# fixture: a fresh $FIX with one table run (2001) holding a table that read group runs up to 105,
-# and the group-route candidates of ci.yaml: train dispatches 104-107, a named dispatch 108 on
-# another branch, a fork's train dispatch 109, a merge group 103, main's schedule 102 and a
-# branch's schedule 110. Every candidate kept one leg artifact with ordinary/bep.json.
+own='"head_repository": {"full_name": "owner/repo"}'
+fork='"head_repository": {"full_name": "fork/repo"}'
+# run <id> <event> <branch> [<actor>] [<repository>]: a run as the runs API lists it, at commit sha<id>.
+run() {
+  printf '{"id": %s, "event": "%s", "head_branch": "%s", "head_sha": "sha%s", %s, "triggering_actor": {"login": "%s"}}' \
+    "$1" "$2" "$3" "$1" "${5:-$own}" "${4:-sjawhar-agent[bot]}"
+}
+
+# leg_zip <file> <path>...: a leg artifact holding each path, and a test's log beside them.
+leg_zip() {
+  python3 - "$@" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for path in sys.argv[2:]:
+        z.writestr(path, "{}\n")
+    z.writestr("ordinary/test.log", "a test's log, which the write leaves out\n")
+PY
+}
+
+# fixture: a fresh $FIX. test-times.yaml has its own push run 2001 at a commit on main, whose
+# artifact holds a table that read runs 104, 105 and 107, beside a fork's push run and a fork's pull
+# request run. ci.yaml's group-route candidates are the train's dispatches 104-107, a named dispatch
+# 108 on another branch, a fork's train dispatch 109, a train dispatch 111 by an account the train
+# does not run for, a merge group 103, main's schedule 102 and a branch's schedule 110. Every
+# candidate kept one leg artifact with ordinary/bep.json.
 fixture() {
   FIX="$work/fix.$1"
   rm -rf "$FIX"
   mkdir -p "$FIX/artifact" "$FIX/zips"
-  local own='"head_repository": {"full_name": "owner/repo"}'
-  cat > "$FIX/times-runs.json" <<JSON
-{"workflow_runs": [
-  {"id": 2003, "event": "pull_request", "head_repository": {"full_name": "fork/repo"}},
-  {"id": 2002, "event": "push", "head_repository": {"full_name": "fork/repo"}},
-  {"id": 2001, "event": "push", $own}
-]}
-JSON
-  echo '{"runs": {"group": ["104", "105"]}, "targets": {"//old:test": {"uncached_seconds": 9}}, "limits": {}}' \
+  printf '{"workflow_runs": [%s, %s, %s]}\n' "$(run 2003 pull_request main sjawhar "$fork")" \
+    "$(run 2002 push main sjawhar "$fork")" "$(run 2001 push main)" > "$FIX/times-runs.json"
+  echo '{"artifacts": [{"id": 7001, "name": "test-times", "expired": false}]}' > "$FIX/artifacts-2001.json"
+  echo '{"runs": {"read": ["104", "105", "107"]}, "targets": {"//old:test": {"uncached_seconds": 9}}, "limits": {}}' \
     > "$FIX/artifact/test-times.json"
   # main's committed table in its own form, with the fields the artifact does not hold.
   echo '{"head": "61b3", "runs": {"pack": ["90", "91"]}, "supplemental_heads": {"91": "9442"},
     "targets": {"//seed:test": {"uncached_seconds": 700, "uncached_runs": ["90", "91"]}},
     "limits": {"test-arm64": {"ordinary_minutes": null, "pair_minutes": 180, "setup_minutes": null}}}' > "$FIX/seed.json"
-  run() { printf '{"id": %s, "event": "%s", "head_branch": "%s", %s}' "$1" "$2" "$3" "${4:-$own}"; }
-  printf '{"workflow_runs": [%s, %s, %s, %s, %s, %s]}\n' \
-    "$(run 109 workflow_dispatch force-march/gM9 '"head_repository": {"full_name": "fork/repo"}')" \
-    "$(run 108 workflow_dispatch legion/named)" "$(run 107 workflow_dispatch force-march/gM7)" \
-    "$(run 106 workflow_dispatch force-march/gM6)" "$(run 105 workflow_dispatch force-march/gM5)" \
+  printf '{"workflow_runs": [%s, %s, %s, %s, %s, %s, %s]}\n' \
+    "$(run 111 workflow_dispatch force-march/gM11 someone-else)" \
+    "$(run 109 workflow_dispatch force-march/gM9 sjawhar "$fork")" \
+    "$(run 108 workflow_dispatch legion/named sjawhar)" "$(run 107 workflow_dispatch force-march/gM7)" \
+    "$(run 106 workflow_dispatch force-march/gM6 sjawhar)" "$(run 105 workflow_dispatch force-march/gM5)" \
     "$(run 104 workflow_dispatch force-march/gM4)" > "$FIX/ci-workflow_dispatch.json"
   printf '{"workflow_runs": [%s]}\n' "$(run 103 merge_group gh-readonly-queue/main/pr-1)" > "$FIX/ci-merge_group.json"
   printf '{"workflow_runs": [%s, %s]}\n' "$(run 110 schedule other)" "$(run 102 schedule main)" > "$FIX/ci-schedule.json"
   local id
-  for id in 102 103 104 105 106 107 108 109 110; do
-    echo "{\"id\": $id}" > "$FIX/run-$id.json"
+  for id in 102 103 104 105 106 107 108 109 110 111; do
+    jq -c --argjson id "$id" '.workflow_runs[] | select(.id == $id)' "$FIX"/ci-*.json > "$FIX/run-$id.json"
     echo "{\"artifacts\": [{\"id\": 9$id, \"name\": \"bazel-bep-test-arm64-1\", \"expired\": false}," \
       "{\"id\": 8$id, \"name\": \"ci-targets\", \"expired\": false}]}" > "$FIX/artifacts-$id.json"
-    python3 - "$FIX/zips/9$id.zip" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as z:
-    z.writestr("ordinary/bep.json", "{}\n")
-    z.writestr("ordinary/test.log", "a test's log, which the write leaves out\n")
-PY
+    leg_zip "$FIX/zips/9$id.zip" ordinary/bep.json
   done
   : > "$FIX/calls"
 }
@@ -143,8 +170,10 @@ times() {
   out=$(PATH="$bin:$PATH" FIX="$FIX" GITHUB_REPOSITORY=owner/repo GH_TOKEN=stub TEST_TIMES="$bin/writer" \
     bash "$script_dir/test-times.sh" "$@" 2>&1) || status=$?
 }
+ran_writer() { [ -e "$FIX/writer" ] && echo ran || echo none; }
+writer_runs() { sed -n 's/.*--artifacts [^ ]* \(.*\) --out .*/\1/p' "$FIX/writer"; }
 
-echo "case: fetch writes the newest table of this repository's push run, and its run"
+echo "case: fetch writes the newest table of this repository's push run on main, and its run"
 fixture fetch
 times fetch "$work/got"
 check "exits 0" "$(is "$status" 0)"
@@ -152,17 +181,46 @@ check "writes the table" "$(is "$(jq -c '.targets' "$work/got/test-times.json")"
 check "writes run 2001, not the fork's or the pull request's" "$(is "$(cat "$work/got/run")" 2001)"
 check "prints no notice" "$(is "$out" "")"
 
-for why in "no-run:test-times.yaml has no successful run on main" \
+echo "case: fetch passes over a run at a tag named main, whose commit is not on main"
+fixture tag
+jq --argjson tag "$(run 2004 push main)" '.workflow_runs |= [$tag] + .' "$FIX/times-runs.json" > "$FIX/list" &&
+  mv "$FIX/list" "$FIX/times-runs.json"
+cp "$FIX/artifacts-2001.json" "$FIX/artifacts-2004.json"
+times fetch "$work/tag-control"
+check "control: run 2004, on main, is the newest" "$(is "$(cat "$work/tag-control/run")" 2004)"
+touch "$FIX/off-main-sha2004"
+times fetch "$work/tag"
+check "exits 0" "$(is "$status" 0)"
+check "takes run 2001" "$(is "$(cat "$work/tag/run")" 2001)"
+check "names the run it passed over" "$(contains "$out" "run 2004 of test-times.yaml is at sha2004, which is not on main; it is passed over")"
+
+echo "case: fetch walks back past a run whose artifact expired"
+fixture expired
+jq --argjson newer "$(run 2005 push main)" '.workflow_runs |= [$newer] + .' "$FIX/times-runs.json" > "$FIX/list" &&
+  mv "$FIX/list" "$FIX/times-runs.json"
+echo '{"artifacts": [{"id": 7005, "name": "test-times", "expired": true}]}' > "$FIX/artifacts-2005.json"
+times fetch "$work/expired"
+check "exits 0" "$(is "$status" 0)"
+check "takes run 2001" "$(is "$(cat "$work/expired/run")" 2001)"
+check "names the expired one" "$(contains "$out" "the test-times artifact of run 2005 has expired; an older run is tried")"
+
+for why in "no-run:test-times.yaml has no successful run on main with a test-times artifact" \
+  "not-yet:test-times.yaml is not on main yet" \
   "list:the runs of test-times.yaml could not be listed" \
+  "all-expired:test-times.yaml has no successful run on main with a test-times artifact" \
+  "compare:run 2001 of test-times.yaml could not be compared with main" \
   "download:the test-times artifact of run 2001 could not be downloaded" \
   "no-table:the test-times artifact of run 2001 holds no table" \
   "not-json:the test-times artifact of run 2001 holds no table"; do
   name=${why%%:*}
-  echo "case: fetch with $name writes nothing and fails nothing"
+  echo "case: fetch with $name writes main's last committed table and fails nothing"
   fixture "$name"
   case $name in
     no-run) echo '{"workflow_runs": []}' > "$FIX/times-runs.json" ;;
+    not-yet) touch "$FIX/fail-list-404" ;;
     list) touch "$FIX/fail-list" ;;
+    all-expired) echo '{"artifacts": [{"id": 7001, "name": "test-times", "expired": true}]}' > "$FIX/artifacts-2001.json" ;;
+    compare) touch "$FIX/fail-compare" ;;
     download) rm -rf "$FIX/artifact" ;;
     no-table) echo '{"limits": {}}' > "$FIX/artifact/test-times.json" ;;
     not-json) echo '{"targets": ' > "$FIX/artifact/test-times.json" ;;
@@ -170,76 +228,126 @@ for why in "no-run:test-times.yaml has no successful run on main" \
   rm -rf "$work/got"
   times fetch "$work/got"
   check "exits 0" "$(is "$status" 0)"
-  check "writes no table and no run" "$(is "$(find "$work/got" -type f | wc -l)" 0)"
-  check "names why in a notice" "$(contains "$out" "::notice::test times: ${why#*:}; each selected test runs at its estimate")"
+  check "writes main's table as the artifact's form" \
+    "$(is "$(jq -c '[.targets, .limits, .runs.read]' "$work/got/test-times.json")" \
+      '[{"//seed:test":{"uncached_seconds":700,"uncached_runs":["90","91"],"samples":[{"run":"91","seconds":700}]}},{"test-arm64":{"ordinary_minutes":null,"pair_minutes":180,"setup_minutes":null,"ordinary_runs":[],"pair_runs":[]}},[]]')"
+  check "writes its run as the seed commit" "$(is "$(cat "$work/got/run")" "seed-$seed")"
+  check "names why in a notice" \
+    "$(contains "$out" "::notice::test times: ${why#*:}; main's last committed table, at $seed, packs the legs")"
 done
 
-echo "case: write merges only the group runs newer than the table read"
-fixture newer
+echo "case: fetch with neither the artifact nor main's table writes nothing and fails nothing"
+fixture neither
+rm -rf "$FIX/artifact"
+touch "$FIX/fail-seed"
+rm -rf "$work/got"
+times fetch "$work/got"
+check "exits 0" "$(is "$status" 0)"
+check "writes no table and no run" "$(is "$(find "$work/got" -type f | wc -l)" 0)"
+check "names both in a notice" \
+  "$(contains "$out" "could not be downloaded, and main's last committed table could not be read; each selected test runs at its estimate")"
+
+echo "case: write reads the group runs the table has not read, whatever order they ended in"
+fixture unread-runs
 times write "$work/write"
 check "exits 0" "$(is "$status" 0)"
-check "runs the writer once over train runs 106 and 107 alone, with main's newest schedule for the pair limits" \
-  "$(is "$(cat "$FIX/writer")" "table --artifacts $(sed -n 's/.*--artifacts \([^ ]*\) .*/\1/p' "$FIX/writer") --group-runs 106,107 --pair-runs 102 --out $work/write/test-times.json")"
+check "reads schedule 102, merge group 103 and train run 106, which ended after 107 was read; schedule 102 bounds the pair limits" \
+  "$(is "$(writer_runs)" "--group-runs 102,103,106 --pair-runs 102")"
+check "reads no dispatch of another account, branch or fork, nor another branch's schedule" \
+  "$(is "$(grep -cE 'runs/(108|109|110|111)/' "$FIX/calls" || true)" 0)"
 check "keeps the earlier rows and adds the writer's" \
   "$(is "$(jq -c '.targets | keys' "$work/write/test-times.json")" '["//new:test","//old:test"]')"
 check "downloads no artifact but the legs' bazel-bep-*" "$(is "$(grep -c 'artifacts/8' "$FIX/calls" || true)" 0)"
 runs=$(sed -n 's/.*--artifacts \([^ ]*\) .*/\1/p' "$FIX/writer")
 check "unzips each leg's ordinary/bep.json and leaves its logs" \
   "$(is "$(cd "$runs" && find . -type f -path '*bazel-bep*' | sort | tr '\n' ' ')" \
-    './106/bazel-bep-test-arm64-1/ordinary/bep.json ./107/bazel-bep-test-arm64-1/ordinary/bep.json ')"
-check "reads the pair run's jobs and no artifact of it" \
-  "$(is "$(cd "$runs" && find 102 -type f | sort | tr '\n' ' ')" '102/jobs.json 102/run.json ')"
+    './102/bazel-bep-test-arm64-1/ordinary/bep.json ./103/bazel-bep-test-arm64-1/ordinary/bep.json ./106/bazel-bep-test-arm64-1/ordinary/bep.json ')"
+check "reads the pair run's jobs once" "$(is "$(grep -c 'runs/102/jobs' "$FIX/calls")" 1)"
+
+echo "case: the train's runs count only for the accounts ci.yaml runs it for"
+fixture actor
+jq '.workflow_runs |= map(if .id == 111 then .triggering_actor.login = "sjawhar" else . end)' "$FIX/ci-workflow_dispatch.json" > "$FIX/list" &&
+  mv "$FIX/list" "$FIX/ci-workflow_dispatch.json"
+times write "$work/actor"
+check "control: run 111, dispatched by sjawhar, is read" "$(is "$(writer_runs)" "--group-runs 102,103,106,111 --pair-runs 102")"
 
 echo "case: write with no earlier table starts from main's committed table and reads the newest 5 group runs"
 fixture first
 echo '{"workflow_runs": []}' > "$FIX/times-runs.json"
 times write "$work/first"
 check "exits 0" "$(is "$status" 0)"
-check "reads main's table at the seed commit" "$(contains "$(cat "$FIX/calls")" "contents/.github/ci/test-times.json?ref=8a83649a")"
-check "reads 103-107 and schedule 102 is too old; no named dispatch, fork or branch schedule" \
-  "$(contains "$(cat "$FIX/writer")" "--group-runs 103,104,105,106,107 --pair-runs 102 --out")"
+check "reads main's table at the seed commit" "$(contains "$(cat "$FIX/calls")" "contents/.github/ci/test-times.json?ref=$seed")"
+check "reads 103-107; schedule 102 is the sixth newest, and bounds the pair limits" \
+  "$(is "$(writer_runs)" "--group-runs 103,104,105,106,107 --pair-runs 102")"
 check "keeps main's row, as one sample of its last run, beside the writer's" \
   "$(is "$(jq -c '.targets' "$work/first/test-times.json")" \
     '{"//seed:test":{"uncached_seconds":700,"uncached_runs":["90","91"],"samples":[{"run":"91","seconds":700}]},"//new:test":{"uncached_seconds":1}}')"
 check "keeps main's pair limit with no run of its own, and none of main's other fields" \
   "$(is "$(jq -c '[.limits, (keys | sort)]' "$work/first/test-times.json")" \
     '[{"test-arm64":{"ordinary_minutes":null,"pair_minutes":180,"setup_minutes":null,"ordinary_runs":[],"pair_runs":[]}},["limits","runs","targets"]]')"
+fixture first-expired
+echo '{"artifacts": [{"id": 7001, "name": "test-times", "expired": true}]}' > "$FIX/artifacts-2001.json"
+times write "$work/first-expired"
+check "every artifact expired: main's table starts it again" \
+  "$(is "$(jq -c '.targets | keys' "$work/first-expired/test-times.json")" '["//new:test","//seed:test"]')"
 fixture first-unseeded
 echo '{"workflow_runs": []}' > "$FIX/times-runs.json"
 touch "$FIX/fail-seed"
 times write "$work/first-unseeded"
 check "fails where main's table cannot be read" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
-check "and runs no writer" "$(is "$([ -e "$FIX/writer" ] && echo ran || echo none)" none)"
-fixture first-schedule
-echo '{"workflow_runs": []}' > "$FIX/times-runs.json"
-printf '{"workflow_runs": [{"id": 111, "event": "schedule", "head_branch": "main", "head_repository": {"full_name": "owner/repo"}}]}\n' \
-  > "$FIX/ci-schedule.json"
-cp "$FIX/run-102.json" "$FIX/run-111.json"
-cp "$FIX/artifacts-102.json" "$FIX/artifacts-111.json"
-times write "$work/first-schedule"
-check "a newer schedule is a group run and the pair run" \
-  "$(contains "$(cat "$FIX/writer")" "--group-runs 104,105,106,107,111 --pair-runs 111 --out")"
-check "reads the scheduled run's jobs once" "$(is "$(grep -c 'runs/111/jobs' "$FIX/calls")" 1)"
+check "and runs no writer" "$(is "$(ran_writer)" none)"
 
-echo "case: a dispatch's pair-runs bound the pair limits beside main's newest schedule"
-fixture dispatch-pairs
-echo '{"id": 201}' > "$FIX/run-201.json"
-status=0
-out=$(PATH="$bin:$PATH" FIX="$FIX" GITHUB_REPOSITORY=owner/repo GH_TOKEN=stub TEST_TIMES="$bin/writer" PAIR_RUNS=201 \
-  bash "$script_dir/test-times.sh" write "$work/dispatch-pairs" 2>&1) || status=$?
+echo "case: write reads a leg artifact from before #9174, which kept bep.json at its root"
+fixture layout
+echo '{"artifacts": [{"id": 9106, "name": "bazel-bep-ci-images-ci-images-1", "expired": false}]}' > "$FIX/artifacts-106.json"
+leg_zip "$FIX/zips/9106.zip" bep.json
+times write "$work/layout"
 check "exits 0" "$(is "$status" 0)"
-check "passes run 201 and schedule 102" "$(contains "$(cat "$FIX/writer")" "--group-runs 106,107 --pair-runs 201,102 --out")"
+check "reads run 106" "$(is "$(writer_runs)" "--group-runs 102,103,106 --pair-runs 102")"
+runs=$(sed -n 's/.*--artifacts \([^ ]*\) .*/\1/p' "$FIX/writer")
+check "unzips its root bep.json" "$(is "$([ -f "$runs/106/bazel-bep-ci-images-ci-images-1/bep.json" ] && echo yes)" yes)"
 
-echo "case: write with no newer group or pair run keeps the table as it was"
+echo "case: write passes a run that kept no bep.json as unmeasured"
+fixture no-bep
+leg_zip "$FIX/zips/9106.zip"
+times write "$work/no-bep"
+check "exits 0" "$(is "$status" 0)"
+check "passes run 106 as unmeasured, so the table records it read" \
+  "$(is "$(writer_runs)" "--group-runs 102,103 --unmeasured-runs 106 --pair-runs 102")"
+check "names the run" "$(contains "$out" "run 106 (workflow_dispatch) kept no leg's bep.json in its 1 bazel-bep-\* artifacts; it is recorded as read")"
+
+echo "case: a dispatch's pair-runs of main bound the pair limits beside main's newest schedule, each once"
+for pairs in "201:--pair-runs 201,102" "102:--pair-runs 102" "201,102:--pair-runs 201,102"; do
+  fixture "pairs-${pairs%%:*}"
+  run 201 workflow_dispatch main sjawhar > "$FIX/run-201.json"
+  status=0
+  out=$(PATH="$bin:$PATH" FIX="$FIX" GITHUB_REPOSITORY=owner/repo GH_TOKEN=stub TEST_TIMES="$bin/writer" PAIR_RUNS=${pairs%%:*} \
+    bash "$script_dir/test-times.sh" write "$work/pairs" 2>&1) || status=$?
+  check "pair-runs ${pairs%%:*}: exits 0" "$(is "$status" 0)"
+  check "pair-runs ${pairs%%:*}: passes $(cut -d' ' -f2 <<< "${pairs#*:}")" \
+    "$(is "$(writer_runs)" "--group-runs 102,103,106 ${pairs#*:}")"
+done
+
+echo "case: a dispatch's pair-run not of main fails the write"
+for case in "branch:other" "tag:main"; do
+  fixture "pairs-${case%%:*}"
+  run 201 workflow_dispatch "${case#*:}" sjawhar > "$FIX/run-201.json"
+  touch "$FIX/off-main-sha201"
+  status=0
+  out=$(PATH="$bin:$PATH" FIX="$FIX" GITHUB_REPOSITORY=owner/repo GH_TOKEN=stub TEST_TIMES="$bin/writer" PAIR_RUNS=201 \
+    bash "$script_dir/test-times.sh" write "$work/pairs" 2>&1) || status=$?
+  check "${case%%:*}: exits non-zero" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+  check "${case%%:*}: names the run" "$(contains "$out" "run 201 is no run of main; only a run of main bounds the pair limits")"
+  check "${case%%:*}: runs no writer" "$(is "$(ran_writer)" none)"
+done
+
+echo "case: write with no unread group run and no newer pair run keeps the table as it was"
 fixture none-new
-printf '{"workflow_runs": [%s]}\n' '{"id": 105, "event": "workflow_dispatch", "head_branch": "force-march/gM5", "head_repository": {"full_name": "owner/repo"}}' \
-  > "$FIX/ci-workflow_dispatch.json"
-echo '{"workflow_runs": []}' > "$FIX/ci-merge_group.json"
-jq '.limits = {"test-arm64": {"pair_runs": ["102"]}}' "$FIX/artifact/test-times.json" > "$FIX/table" &&
-  mv "$FIX/table" "$FIX/artifact/test-times.json"
+jq '.runs.read = ["102", "103", "104", "105", "106", "107"] | .limits = {"test-arm64": {"pair_runs": ["102"]}}' \
+  "$FIX/artifact/test-times.json" > "$FIX/table" && mv "$FIX/table" "$FIX/artifact/test-times.json"
 times write "$work/none-new"
 check "exits 0" "$(is "$status" 0)"
-check "runs no writer: schedule 102 already bounds the pair limits" "$(is "$([ -e "$FIX/writer" ] && echo ran || echo none)" none)"
+check "runs no writer" "$(is "$(ran_writer)" none)"
 check "keeps the earlier table" "$(is "$(cmp -s "$FIX/artifact/test-times.json" "$work/none-new/test-times.json" && echo same)" same)"
 
 echo "case: write fails, rather than starting over, where the earlier table cannot be fetched"
@@ -247,19 +355,7 @@ fixture unread
 rm -rf "$FIX/artifact"
 times write "$work/unread"
 check "exits non-zero" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
-check "runs no writer" "$(is "$([ -e "$FIX/writer" ] && echo ran || echo none)" none)"
+check "runs no writer" "$(is "$(ran_writer)" none)"
 check "names why" "$(contains "$out" "the test-times artifact of run 2001 could not be downloaded")"
-
-echo "case: write fails where a run kept no bep.json"
-fixture no-bep
-python3 - "$FIX/zips/9107.zip" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as z:
-    z.writestr("ordinary/test.log", "no build events\n")
-PY
-times write "$work/no-bep"
-check "exits non-zero" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
-check "names the run" "$(contains "$out" "run 107 kept no leg's bep.json in its 1 bazel-bep-\* artifacts")"
-check "runs no writer" "$(is "$([ -e "$FIX/writer" ] && echo ran || echo none)" none)"
 
 summary "test-times.sh"

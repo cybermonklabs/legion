@@ -671,11 +671,27 @@ class Partition(unittest.TestCase):
             for n in numbers:
                 part = (graph.out / f"parts/{job}-{n}.txt").read_text().splitlines()
                 self.assertEqual(part, graph.selection()["legs"][job][str(n)]["labels"])
-        self.assertIn("dealt in turn", graph.stderr)
-        self.assertIn("//extra:test_00", graph.stderr)
+        self.assertIn("packed by deadlines, 60 s where none (no test times)", graph.stderr)
+        self.assertIn("//extra:test_00 60 s", graph.stderr)
         self.assertIn("no test times", graph.stderr)
         for leg in legs.values():
             self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]))
+
+    def test_no_test_times_pack_each_test_at_its_deadline(self):
+        # Ten exclusive browser tests, as a group selects: six full shards with deadline:3600 and
+        # four with none. At 60 s each they would share one leg, which their 3,600 s deadlines
+        # outlast; at their deadlines each shard takes a leg of its own, and the four the last.
+        graph = {f"//d:e2e_full_shard_{n}": {"kind": "sh_test", "tags": ["browser", "exclusive", "deadline:3600",
+                                                                          "e2e-lane:full", f"e2e-shard:{n}"]}
+                 for n in range(1, 7)}
+        graph.update({f"//d:e2e_{name}_alone": {"kind": "sh_test", "tags": ["browser", "exclusive", f"e2e-project:{name}"]}
+                      for name in ("chromium", "firefox", "webkit", "bus")})
+        selected = Graph(graph=graph)
+        self.assertEqual(selected.select("full", event="schedule", ref="refs/heads/main").returncode, 0, selected.stderr)
+        legs = selected.selection()["legs"]["test-browser"]
+        shards = [sum(label.startswith("//d:e2e_full_shard_") for label in leg["labels"]) for leg in legs.values()]
+        self.assertEqual((len(legs), max(shards), sum(shards)), (MOST["test-browser"], 1, 6), legs)
+        self.assertIn("//d:e2e_full_shard_1 3600 s", selected.stderr)
 
     def table(self, **overrides):
         rows = {label: {"uncached_seconds": 10} for label in EVERYTHING}
@@ -1223,11 +1239,15 @@ class TestTimes(unittest.TestCase):
         selected = self.pr_selected(graph)
         self.assertTrue({"//a:slow_test", "//x:x86_slow_test"} <= selected, selected)
         self.assertIn("::notice::no test times in", graph.stderr)
-        self.assertIn("dealt in turn (no test times)", graph.stderr)
+        self.assertIn("packed by deadlines, 60 s where none (no test times)", graph.stderr)
         self.assertIsNone(graph.selection()["times_run"])
         for job in JOBS:
             for leg in graph.selection()["legs"][job].values():
-                self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]), job)
+                deadlines = sum(int(tag.split(":", 1)[1]) if tag.startswith("deadline:") else 0
+                                for label in leg["labels"] for tag in GRAPH[label].get("tags", []))
+                undated = sum(not any(tag.startswith("deadline:") for tag in GRAPH[label].get("tags", []))
+                              for label in leg["labels"])
+                self.assertEqual(leg["predicted_test_seconds"], deadlines + 60 * undated, job)
 
     def test_test_times_that_cannot_be_read_are_none_and_refuse_nothing(self):
         for name, text, run in (("not JSON", "{not json", "1\n"), ("no targets", '{"limits": {}}', "1\n"),

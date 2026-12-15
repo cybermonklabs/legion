@@ -460,6 +460,80 @@ func TestRewriteKeepsEarlierLimitsTheRunsDoNotBound(t *testing.T) {
 	}
 }
 
+// A pair leg cancelled or timed out at the pair limit bounds it as a successful leg would, so the
+// limit rises; a leg cancelled before it does not count, and an ordinary limit counts only
+// successful legs.
+func TestPairLegCutAtItsLimitRaisesIt(t *testing.T) {
+	f := newFixture(t)
+	f.runJSON(100, "schedule", candidate)
+	f.write("100/jobs.json", `{"jobs":[{"name":"test-x86_64 (1)","conclusion":"success","started_at":"2026-12-10T10:00:00Z","completed_at":"2026-12-10T10:20:00Z","steps":[]}]}`)
+	f.groupRun(99, result{label: "//:x", seconds: 1})
+	if _, status, _, stderr := f.table("--group-runs", "99", "--pair-runs", "100"); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if l := mustTable(t, f).Limits["test-x86_64"]; l.PairMinutes == nil || *l.PairMinutes != 30 {
+		t.Fatalf("x86_64 limits = %+v, want 30 minutes", l)
+	}
+	// Run 101 is cut at 30 minutes on leg 1, and cancelled at 10 on leg 2, before its limit.
+	f.runJSON(101, "schedule", candidate)
+	f.write("101/jobs.json", `{"jobs":[`+
+		`{"name":"test-x86_64 (1)","conclusion":"cancelled","started_at":"2026-12-11T10:00:00Z","completed_at":"2026-12-11T10:29:30Z","steps":[]},`+
+		`{"name":"test-x86_64 (2)","conclusion":"cancelled","started_at":"2026-12-11T10:00:00Z","completed_at":"2026-12-11T10:10:00Z","steps":[]},`+
+		`{"name":"test-x86_64 (3)","conclusion":"success","started_at":"2026-12-11T10:00:00Z","completed_at":"2026-12-11T10:05:00Z","steps":[]}]}`)
+	got, status, _, stderr := f.table("--pair-runs", "101")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if l := got.Limits["test-x86_64"]; l.PairMinutes == nil || *l.PairMinutes != 45 || strings.Join(l.PairRuns, ",") != "101" {
+		t.Errorf("x86_64 limits = %+v, want 45 minutes, 1.5 times the cut leg's 29.5", l)
+	}
+	if !strings.Contains(stderr, "run 101: test-x86_64 (1) was cancelled after 1770 s, at its 30-minute limit") || strings.Contains(stderr, "test-x86_64 (2)") {
+		t.Errorf("stderr = %s", stderr)
+	}
+	// The same cut leg sets no ordinary limit.
+	f.runJSON(102, "workflow_dispatch", candidate)
+	f.write("102/jobs.json", `{"jobs":[{"name":"test-x86_64 (1)","conclusion":"cancelled","started_at":"2026-12-11T10:00:00Z","completed_at":"2026-12-11T11:00:00Z","steps":[]}]}`)
+	if got, status, _, stderr = f.table("--pair-runs", "101", "--ordinary-runs", "102"); status != 0 || got.Limits["test-x86_64"].OrdinaryMinutes != nil {
+		t.Errorf("status %d, limits %+v: %s", status, got.Limits["test-x86_64"], stderr)
+	}
+}
+
+// runs.read holds every group, fresh and unmeasured run recent writes read, whatever order the
+// runs ended in, and keeps the readKeep newest; runs.unmeasured names this write's runs that kept
+// no build events.
+func TestReadRunsAreKeptAcrossWrites(t *testing.T) {
+	f := newFixture(t)
+	f.groupRun(200, result{label: "//:x", seconds: 1})
+	if _, status, _, stderr := f.table("--group-runs", "200"); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	// Run 150 ended after run 200 was read; run 160 kept no build events.
+	f.groupRun(150, result{label: "//:x", seconds: 3})
+	got, status, _, stderr := f.table("--group-runs", "150", "--unmeasured-runs", "160")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if strings.Join(got.Runs.Read, ",") != "150,160,200" || strings.Join(got.Runs.Unmeasured, ",") != "160" {
+		t.Errorf("runs = %+v", got.Runs)
+	}
+	if r := rowOf(t, got, "//:x"); samplesOf(r) != "150:3:0 200:1:0" {
+		t.Errorf("x samples = %s", samplesOf(r))
+	}
+	many := make([]string, readKeep+10)
+	for i := range many {
+		many[i] = fmt.Sprint(1000 + i)
+	}
+	if got, status, _, stderr = f.table("--unmeasured-runs", strings.Join(many, ",")); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if n, first := len(got.Runs.Read), got.Runs.Read[0]; n != readKeep || first != "1010" {
+		t.Errorf("read keeps %d runs from %s, want the %d newest from 1010", n, first, readKeep)
+	}
+	if _, status, _, stderr = f.table("--group-runs", "150", "--unmeasured-runs", "150"); status != 1 || !strings.Contains(stderr, "run 150 is in --group-runs and in --unmeasured-runs") {
+		t.Errorf("a run both measured and unmeasured: status %d: %s", status, stderr)
+	}
+}
+
 // A rewrite over pair runs alone, or over group runs whose every test the cache answered, keeps
 // every earlier row; a first table needs a measurement.
 func TestRewriteWithNoMeasurementKeepsEarlierRows(t *testing.T) {
