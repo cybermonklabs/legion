@@ -297,7 +297,7 @@ The states:
 
 - **unpainted, content differs:** a page never painted the change, and the drawn states read after it differ, the expected change being absent.
 
-- **oracle unread:** the drawn state was read, but the frozen oracle's read, at the pair's stage or at a stage of the pair's row, holds no answer to compare the page with, by its reader's column of the oracle table below; at the pair's own stage, an oracle message with no rendered words holds none too.
+- **oracle unread:** the drawn state was read, but the frozen oracle's read, at the pair's stage or at a stage of the pair's row, holds no answer to compare the page with, by its reader's column of the oracle table below; at the pair's own stage, an oracle message with no rendered words holds none too, unless the page drew another difference from the oracle, which makes the pair **content differs**.
 
 - **crash after read:** a step after the drawn state was read failed, such as the control page's stage read after the selected page's, and the drawn states read are equal.
 
@@ -372,7 +372,8 @@ A pair's content result is recorded with the pair: the thread before and after t
 For refresh, withdrawal and rename, the retention proof's stage after each update, read on both pages, writes where a page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` for the selected page and `controlMismatch` for its partner (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
 A stage that disagrees with no drawn difference records the oracle's failure as `oracleFailure` instead, and the row goes on.
 A retention pair enters the record once its selected page's stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
-A failure of the row after its pairs were recorded, a failed cleanup of its pages, and a record written before the row finished are each a check of every recorded pair of the row, so none of them is scored as measured.
+In a retention row, a failure after its first pair was recorded (a later update's included), a failed cleanup of its pages, and a record written before the row finished are each a check of every recorded pair of the row, so none of them is scored as measured.
+A reply row keeps the pairs it measured before an update that fails.
 Where the control page's stage read then fails, the pair keeps the selected page's content result, records the error as `crashedAfterRead`, and the row ends.
 A reply pair whose step after the drawn read fails, such as the retired oracle after the change or the stored reply's check, keeps its content result and records the error as `crashedAfterRead`.
 A page that drew no name for a renamed session records an empty name, which differs from its partner's name.
