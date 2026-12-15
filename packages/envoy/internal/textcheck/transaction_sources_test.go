@@ -132,10 +132,11 @@ var transactionWays = map[string]transactionWay{
 		opener: "beginUnderTheMigrationRunner",
 		bound:  transactionBound{text: "none", why: "the migration runner is excluded; migrations may take longer than 5 s and bound their own statements and lock waits"},
 	},
-	"a concurrent index build (the search index build's and the meaning-vector index build's), left out": {
+	"a concurrent index build (the search index build's and rebuild's and the meaning-vector index build's), left out": {
 		opener: "buildIndexConcurrently",
 		bound: transactionBound{text: "none", why: "a concurrent index build is outside the transactions the log covers, as autovacuum and " +
-			"the migration runner are: the search index build's and the meaning-vector index build's CREATE INDEX CONCURRENTLY " +
+			"the migration runner are: the search index build's and the meaning-vector index build's CREATE INDEX CONCURRENTLY, " +
+			"the bm25 compaction's rebuild of a search index with REINDEX INDEX CONCURRENTLY (store.RebuildSearchIndex), " +
 			"and their leftovers' DROP INDEX CONCURRENTLY run under withoutTransactionWatch (buildOutlivingContext) and take " +
 			"minutes at production's volume, with lock_timeout at pgmigrate.IndexBuildLockTimeout, which bounds each lock wait, " +
 			"and statement_timeout and transaction_timeout at 0 (pgmigrate's indexBuildSettings), so nothing bounds the whole build"},
@@ -240,8 +241,8 @@ var transactionWatchCases = []string{
 var transactionTests = []string{"internal/dispatch/store/transaction_watch_test.go", "internal/dispatch/store/transaction_observer_test.go"}
 
 // concurrentIndexSender is one entry of concurrentIndexSenders: a function of Dispatch's server
-// program, outside the migration runner's package, that sends a CREATE INDEX CONCURRENTLY or a
-// DROP INDEX CONCURRENTLY.
+// program, outside the migration runner's package, that sends a CREATE INDEX CONCURRENTLY, a DROP
+// INDEX CONCURRENTLY or a REINDEX INDEX CONCURRENTLY.
 type concurrentIndexSender struct {
 	// what names what it builds or drops.
 	what string
@@ -267,6 +268,10 @@ var concurrentIndexSenders = map[string]concurrentIndexSender{
 	},
 	"internal/dispatch/store.(*Store).createMeaningVectorIndex": {
 		what:     "the meaning-vector index build's graph on each project's partition and its INVALID leftover",
+		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
+	},
+	"internal/dispatch/store.(*Store).rebuildSearchIndex": {
+		what:     "the bm25 compaction's concurrent rebuild of a search index (REINDEX INDEX CONCURRENTLY) and the INVALID copies a cut-off rebuild left",
 		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
 	},
 	"internal/dispatch/store.fixtureBuildIndexConcurrently": {
@@ -488,7 +493,7 @@ func concurrentIndexFaults(program serverProgram, senders map[string]concurrentI
 	var faults []string
 	for key := range program.concurrent {
 		if _, listed := senders[key]; !listed {
-			faults = append(faults, fmt.Sprintf("%s sends a CREATE INDEX CONCURRENTLY or a DROP INDEX CONCURRENTLY and is not in concurrentIndexSenders: name what it builds and the text that marks its statements withoutTransactionWatch", key))
+			faults = append(faults, fmt.Sprintf("%s sends a CREATE INDEX CONCURRENTLY, a DROP INDEX CONCURRENTLY or a REINDEX INDEX CONCURRENTLY and is not in concurrentIndexSenders: name what it builds and the text that marks its statements withoutTransactionWatch", key))
 		}
 	}
 	for key, sender := range senders {
@@ -657,11 +662,11 @@ func fileFunctions(path, pkg string) (parsedFile, error) {
 
 // concurrentIndexWords open a concurrent index statement's text, in lower case and with single
 // spaces.
-var concurrentIndexWords = []string{"create index concurrently", "create unique index concurrently", "drop index concurrently"}
+var concurrentIndexWords = []string{"create index concurrently", "create unique index concurrently", "drop index concurrently", "reindex index concurrently"}
 
 // concurrentIndexRunners are the migration runner's calls that send a concurrent index statement
 // (internal/pgmigrate's nontransactional.go).
-var concurrentIndexRunners = []string{"ExecNonTransactional", "ExecNonTransactionalOutlivingCancel", "ExecIndexBuildOutlivingCancel"}
+var concurrentIndexRunners = []string{"ExecNonTransactional", "ExecNonTransactionalOutlivingCancel", "ExecIndexBuildOutlivingCancel", "ExecIndexRebuildOutlivingCancel"}
 
 // statementSenders are the calls of pgx that send a statement given among their arguments.
 var statementSenders = []string{"Exec", "Query", "QueryRow", "Queue"}

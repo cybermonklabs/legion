@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -44,9 +46,9 @@ func batchMarkdown(size int, item, stream uint64) string {
 }
 
 // seedChangedDocuments stores n documents of project SRCH whose markdown is size bytes, writes
-// their rows through the worker, then stores a second version of each, which marks it changed
+// their rows through worker's batches, then stores a second version of each, which marks it changed
 // with marker and queues it again, and analyzes the tables a batch reads.
-func seedChangedDocuments(t *testing.T, db *Store, n, size int, marker string) {
+func seedChangedDocuments(t *testing.T, db, worker *Store, n, size int, marker string) {
 	t.Helper()
 	seedSearchItemsProject(t, db)
 	documents := make([]string, n)
@@ -57,7 +59,7 @@ func seedChangedDocuments(t *testing.T, db *Store, n, size int, marker string) {
 			fmt.Sprintf("design-note-%d-md", i), fmt.Sprintf("design-note-%d.md", i), searchItemsAlice)
 		seedSearchItemsVersion(t, db, documents[i], 1, batchMarkdown(size, uint64(i), 1))
 	}
-	drainEverySearchItem(t, db)
+	drainEverySearchItem(t, worker)
 	for i, document := range documents {
 		seedSearchItemsVersion(t, db, document, 2, marker+"\n"+batchMarkdown(size-len(marker)-1, uint64(i), 2))
 	}
@@ -79,29 +81,84 @@ func drainEverySearchItem(t *testing.T, db *Store) {
 	t.Fatal("the search items queue was not empty after 1000 batches")
 }
 
-// A burst of 500 changed documents of 12 KB, whose 6 MB of text one batch of 500 queue rows wrote
-// in one transaction past 5 s before the worker's batch had a byte budget, drains in more than one
-// batch: each keeps its items' text within SearchItemsBatchBytes and commits within 1.5 s, the
-// time the budget was set for, and every document's row then holds its second version. Not
-// parallel: it times each batch.
+// pageCharge is what production's storage takes to read one page: a batch's time there is its
+// elapsed time with every page it read from storage charged at this on top, the rule
+// SearchItemsBatchBytes was set by.
+const pageCharge = 687 * time.Microsecond
+
+// workerStore is a store over one connection of db's, closed when t ends, as the worker's batches
+// run on a pooled connection that lives across them: chargedBatch counts its backend's pages read.
+func workerStore(t *testing.T, db *Store) *Store {
+	t.Helper()
+	config := db.Pool.Config()
+	config.MinConns, config.MaxConns = 0, 1
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool of one connection: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return &Store{Pool: NewPool(pool)}
+}
+
+// chargedBatch runs one batch of the worker at budget on worker (workerStore) as
+// SearchItemsBatchBytes was measured: once the server's shared buffers are emptied
+// (pg_buffercache_evict_all), so every page the batch needs is read again. It answers the batch,
+// its elapsed time, and the pages worker's backend read into shared buffers over it, from that
+// backend's I/O statistics, which a forced flush makes current before each read of them.
+func chargedBatch(t *testing.T, db, worker *Store, budget int64) (searchItemsDrain, time.Duration, int64) {
+	t.Helper()
+	ctx := context.Background()
+	backendReads := func() (int32, int64) {
+		t.Helper()
+		if _, err := worker.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush the batch backend's statistics: %v", err)
+		}
+		var pid int32
+		var pages int64
+		if err := worker.Pool.QueryRow(ctx, `select pg_backend_pid(), coalesce(sum(read_bytes), 0)::bigint / current_setting('block_size')::bigint
+			from pg_stat_get_backend_io(pg_backend_pid()) where object = 'relation'`).Scan(&pid, &pages); err != nil {
+			t.Fatalf("read the batch backend's pages read: %v", err)
+		}
+		return pid, pages
+	}
+	seedSearchItemsExec(t, db, "pg_buffercache", `create extension if not exists pg_buffercache`)
+	before, readBefore := backendReads()
+	seedSearchItemsExec(t, db, "an emptied shared buffer cache", `select pg_buffercache_evict_all()`)
+	started := time.Now()
+	batch, err := worker.drainSearchItemsQueue(ctx, budget)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("a worker batch: %v", err)
+	}
+	after, readAfter := backendReads()
+	if after != before {
+		t.Fatalf("the batch's backend changed from %d to %d, so its pages read are not counted", before, after)
+	}
+	return batch, elapsed, readAfter - readBefore
+}
+
+// A burst of 500 changed documents of 12 KB, 6 MB of text, which one batch of every queued row
+// would write in one transaction for far past 5 s, drains in more than one batch: each keeps its
+// items' text within SearchItemsBatchBytes and stays under 1.5 s, its elapsed time with every page
+// it read from storage charged at pageCharge (chargedBatch), and every document's row then holds its
+// second version.
 func TestABurstOfLongChangedItemsDrainsInBatchesWithinTheirByteBudget(t *testing.T) {
+	// Not parallel: it times each batch and empties the server's shared buffers before each
+	// (pg_buffercache_evict_all), and the package's tests beside it would move both.
 	db := openMigratedTestStore(t, latestVersion)
+	worker := workerStore(t, db)
 	const marker = "zqxrevision"
-	seedChangedDocuments(t, db, 500, 12<<10, marker)
+	seedChangedDocuments(t, db, worker, 500, 12<<10, marker)
 	var batches []searchItemsDrain
 	for range 1000 {
-		started := time.Now()
-		batch, err := db.drainSearchItemsQueue(context.Background(), SearchItemsBatchBytes)
-		took := time.Since(started)
-		if err != nil {
-			t.Fatalf("a worker batch: %v", err)
-		}
-		t.Logf("batch %d: %d queue rows, %d items, %d bytes of text, %v", len(batches)+1, batch.taken, batch.items, batch.bytes, took)
+		batch, took, pages := chargedBatch(t, db, worker, SearchItemsBatchBytes)
+		charged := took + time.Duration(pages)*pageCharge
+		t.Logf("batch %d: %d queue rows, %d items, %d bytes of text, %v elapsed, %d pages read, %v charged", len(batches)+1, batch.taken, batch.items, batch.bytes, took, pages, charged)
 		if batch.items > 1 && batch.bytes > SearchItemsBatchBytes {
 			t.Errorf("batch %d wrote %d items of %d bytes, past its budget of %d", len(batches)+1, batch.items, batch.bytes, SearchItemsBatchBytes)
 		}
-		if took >= 1500*time.Millisecond {
-			t.Errorf("batch %d of %d bytes took %v, want under 1.5 s", len(batches)+1, batch.bytes, took)
+		if charged >= 1500*time.Millisecond {
+			t.Errorf("batch %d of %d bytes took %v and read %d pages, %v charged, want under 1.5 s", len(batches)+1, batch.bytes, took, pages, charged)
 		}
 		batches = append(batches, batch)
 		if !batch.more {

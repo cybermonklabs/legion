@@ -207,6 +207,10 @@ func (startup *startupState) reserveLeases() {
 	// lease and so no caller: it writes through the shared pool, its batches serialised by their own
 	// transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
+	// The compaction of search_items' bm25 indexes (api.RunBM25Compaction): a leased loop for the
+	// life of the process, beside the search items fill, so a caller of its own. A rebuild it
+	// starts takes the shared pool's connections, as the search index build does, and none here.
+	leases.bm25Compaction = reserve("bm25 compaction")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")

@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  Dispatch's search items worker no longer compacts a bm25 index inside its batch. Migration
+  `20261216004846` sets the nine bm25 indexes of `search_items` to pg_textsearch's manual
+  compaction, and a leased loop, `bm25-compaction`, merges their segments every 10 s, or 2 s after
+  a tick that merged: one `bm25_compact_step` of each index, each in a transaction of its own under
+  a 4.5 s statement timeout and a 100 ms lock timeout, with a line `dispatch: bm25 compaction pass`
+  for each step. No step or rebuild runs on a database session younger than 20 minutes, so a
+  failover's new primary, a new server or a promoted standby, serves its cold caches without
+  merges. A step that times out backs its index off, from a minute doubling to an hour. An index
+  that backs off is rebuilt with `REINDEX
+  INDEX CONCURRENTLY` when its merge debt reaches 8 segments and 24 hours have passed since its
+  last rebuild, or 48 segments and 6 hours: a small debt costs a cold search little and is rare
+  when merges finish, and a large one means a level's merges keep timing out. One index is rebuilt
+  at a time, recorded in the new table `search_index_rebuilds` (migration `20261216012128`); a
+  search reads the index throughout. Each `envoy-dispatch` process
+  opens one more Postgres connection for the loop's lease: the lease pool grows from 34 to 35, and
+  a process holds up to 126 connections. Before rolling back to a release without the loop, run
+  `20261216004846_search_items_bm25_manual_compaction.down.sql`, or each spill's level-0 segment
+  stays unmerged.
+time: 2026-12-16T01:30:00Z
+custom:
+    Issue: LINUX-2878

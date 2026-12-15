@@ -27,8 +27,9 @@ import (
 // InvocationStore names it) at most InvocationSampleEvery apart; and a statement trigger on each
 // protected table (RecordInvocationWrites) records, in the writer's own transaction, the backend,
 // the virtualtransaction and the start of each transaction that writes it, a row that is there
-// only once that transaction commits. It uses only what the tree at main's tip has too, so the
-// same test runs there as the baseline.
+// only once that transaction commits. It uses only what the store package has at commit
+// 8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a, whose merge bot writers wait inside their transactions,
+// so a test built on it runs there as its baseline.
 
 // InvocationHoldSpan is how long a holder keeps the site's lock: past the five seconds no
 // transaction of Dispatch may stay open, so a call that waits for it inside a transaction shows
@@ -177,30 +178,39 @@ func (i Invocation) covered() error {
 // MovedWait is Verification v27's proof of a wait moved out of its transaction: every
 // transaction of the call ended within 5 s, the bounded tries included; the call was seen
 // waiting; it wrote, and every transaction that wrote committed; no transaction that waited is
-// one that wrote; and each that wrote began after the holder let the lock go and after the last
-// sample that saw the call wait.
+// one that wrote (errWaitedInTheWrite); and each that wrote began after the holder let the lock go
+// and after the last sample that saw the call wait (errWroteBeforeRelease). It answers every check
+// that fails, joined.
 func (i Invocation) MovedWait() error {
+	var faults []error
 	if err := i.covered(); err != nil {
-		return err
+		faults = append(faults, err)
 	}
-	switch {
-	case len(i.Waiting) == 0:
-		return fmt.Errorf("no sample saw a backend of %s wait for the held lock", i.Application)
-	case len(i.Writes) == 0:
-		return fmt.Errorf("%s committed no write of a protected table", i.Application)
+	if len(i.Waiting) == 0 {
+		faults = append(faults, fmt.Errorf("no sample saw a backend of %s wait for the held lock", i.Application))
+	}
+	if len(i.Writes) == 0 {
+		faults = append(faults, fmt.Errorf("%s committed no write of a protected table", i.Application))
 	}
 	for _, write := range i.Writes {
 		key := fmt.Sprintf("%d/%s", write.PID, write.VXID)
 		if slices.Contains(i.Waiting, key) {
-			return fmt.Errorf("backend %d waited for the lock and wrote %s in one transaction, %s: it waited inside the transaction that writes", write.PID, write.Table, write.VXID)
+			faults = append(faults, fmt.Errorf("%w: backend %d waited for the lock and wrote %s in one transaction, %s", errWaitedInTheWrite, write.PID, write.Table, write.VXID))
 		}
 		if !write.Started.After(i.Released) || !write.Started.After(i.LastWait) {
-			return fmt.Errorf("the transaction %s that wrote %s began at %s, before the holder let go at %s or the last wait seen at %s",
-				key, write.Table, write.Started.Format(time.RFC3339Nano), i.Released.Format(time.RFC3339Nano), i.LastWait.Format(time.RFC3339Nano))
+			faults = append(faults, fmt.Errorf("%w: the transaction %s that wrote %s began at %s, before the holder let go at %s or the last wait seen at %s",
+				errWroteBeforeRelease, key, write.Table, write.Started.Format(time.RFC3339Nano), i.Released.Format(time.RFC3339Nano), i.LastWait.Format(time.RFC3339Nano)))
 		}
 	}
-	return nil
+	return errors.Join(faults...)
 }
+
+// errWaitedInTheWrite and errWroteBeforeRelease are MovedWait's two checks of the writes, which
+// each of their faults wraps.
+var (
+	errWaitedInTheWrite   = errors.New("it waited inside the transaction that writes")
+	errWroteBeforeRelease = errors.New("it wrote in a transaction that began before the holder let go")
+)
 
 // NoWait is the proof of a call that meets the held lock and answers at once rather than wait:
 // it answered before the holder let go, every transaction of it ended within 5 s, and it

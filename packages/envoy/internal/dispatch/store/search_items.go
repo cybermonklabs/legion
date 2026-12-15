@@ -417,30 +417,38 @@ const SearchItemsQueueBatch = 500
 // Why bytes. The time a batch holds the search items lock, and keeps its transaction open, is set
 // by the bytes of text it writes, not by its count of items: each changed text is read and
 // normalized again, written into the bm25 indexes, and, past 4096 bytes, tokenized again by the
-// BM25 count triggers (20261213152844). Measured at main 8a83649a in builds-linux Jobs
-// linux2878-bm25-batch-kvf48 and linux2878-bm25-small-lbh68, the upsert of 500 changed 8 KB
-// documents took 6.2 to 7.0 s with the count triggers, and 5.3 to 6.1 s without them; the fit
-// is about 1.2 ms per KB plus 0.14 ms per item, with a worst residual of +30%.
+// BM25 count triggers (20261213152844). The upsert of 500 changed 8 KB documents in one batch,
+// with the data in memory, took 6.2 to 7.0 s with the count triggers and 5.3 to 6.1 s without them.
 //
 // Why this budget. A batch's time on production's storage is its elapsed time plus every page it
-// reads from storage at production's 0.687 ms a page. Measured in builds-linux Job
-// linux2878-nm2-measure2-jcrb2 (Postgres 18, the data on local disk, fsync off), with shared
-// buffers emptied before each batch (pg_buffercache_evict_all) and its pages read counted by
-// pg_stat_statements: the OS page cache was not emptied, so each read is charged at 0.687 ms
-// rather than timed at it, and a page hit again after its read costs nothing more. At 400 KB a
-// batch of 49 changed 8 KB documents, the worst shape measured, took 0.50 to 0.59 s and read 709
-// to 765 pages, 0.99 to 1.11 s charged: about 1.5 ms and 1.9 pages a KB, 2.8 ms a KB charged; 6
-// documents of 64 KB took 0.39 to 0.42 s and read 523 to 526, 0.75 to 0.78 s charged. At 500 KB the
-// 8 KB batch read 1,792 to 1,993 pages, 2.08 to 2.20 s charged, past 1.5 s, so the budget stops at
-// 400 KB, which keeps a batch under 1.5 s and the transaction under the 2.5 s a cold database
-// allows. One document of its largest text, contracts.MarkdownDocumentMaxBytes (1 MiB), is a
-// batch of its own: it took 0.80 to 0.85 s and read 281 to 401 pages, 1.01 to 1.12 s charged.
-const SearchItemsBatchBytes = 400 << 10
+// reads from storage at production's 0.687 ms a page. Measured on Postgres 18 with the bm25
+// indexes' compaction manual (20261216004846) and compacted before each shape, as the leased
+// compaction loop leaves them; shared buffers emptied before each batch (pg_buffercache_evict_all);
+// and the pages read counted from the worker connection's backend I/O statistics
+// (pg_stat_get_backend_io). The OS page cache was not emptied, so each read is charged at 0.687 ms
+// rather than timed at it. At 250 KB, a burst of 500 changed 12 KB documents drained in 25 batches
+// of 20 (241 KB), each 0.36 to 0.46 s and 486 to 754 pages, 0.73 to 0.96 s charged; the first
+// batch of a queue of 500 changed 8 KB documents (31, 249 KB) took 0.52 to 0.91 s and read 687 to
+// 788 pages, 1.00 to 1.45 s charged; and 320 changed comments of 800 bytes took 0.70 to 0.99 s and
+// read 559 to 647 pages, 1.13 to 1.42 s charged: 3.0 to 5.8 ms and 2 to 3.2 pages a KB. At 300 KB a
+// batch of 8 KB documents took 1.69 s charged (1.12 s elapsed), past 1.5 s, so the budget stops at
+// 250 KB. One document of its largest text, contracts.MarkdownDocumentMaxBytes (1 MiB), is a batch
+// of its own whatever the budget: it read 268 to 406 pages and took 1.41 to 2.03 s, 1.68 to 2.23 s
+// charged, under manual and inline compaction alike (no spill inside its statement), on a machine
+// where the comments' batch above took 0.69 to 1.05 s; on a faster one, 0.77 to 0.80 s and 0.92 to
+// 1.00 s charged. Either stays under the 2.5 s a cold database allows.
+const SearchItemsBatchBytes = 250 << 10
 
-// searchItemsQueueQuery reads the oldest $1 queue rows, in queue order, and the item each names.
-// The shared lock is already held, so no other worker batch reads the same rows before this one
-// commits.
-const searchItemsQueueQuery = `select id, kind, item_id from search_items_queue order by id limit $1`
+// searchItemsQueueChunk is how many queue rows a batch reads and sizes at a time
+// (drainSearchItemsQueue): it reads no chunk past the one whose item fills its budget, so a burst
+// of long items costs each batch the sizes of at most one chunk it does not write, rather than of
+// every row SearchItemsQueueBatch allows.
+const searchItemsQueueChunk = 64
+
+// searchItemsQueueQuery reads the oldest $2 queue rows after the row $1, in queue order, and the
+// item each names. The shared lock is already held, so no other worker batch reads the same rows
+// before this one commits.
+const searchItemsQueueQuery = `select id, kind, item_id from search_items_queue where id > $1 order by id limit $2`
 
 // takeSearchItemsQueueQuery deletes the queue rows $1 of the items a batch reads.
 const takeSearchItemsQueueQuery = `delete from search_items_queue where id = any($1::bigint[])`
@@ -463,20 +471,21 @@ type queuedSearchItem struct {
 }
 
 // DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it holds the
-// shared lock (lockSearchItemsQuery) from before it begins, reads the oldest SearchItemsQueueBatch
-// queue rows and the size of each item they name (searchItemSizes), keeps the longest run of them
-// from the oldest whose items' text stays within SearchItemsBatchBytes, its first item whatever its
-// size, takes the queue rows of those items, reads the current row of each from its kind's source,
-// writes the items a source read and deletes the rows of the ones none did, and commits. It answers
-// how many queue rows it took, and whether it left rows for a batch at once: a batch that read
-// SearchItemsQueueBatch rows, or that left rows of its read behind, so the loop that calls it
-// drains again at once.
+// shared lock (lockSearchItemsQuery) from before it begins, and reads the queue from its oldest row
+// in chunks of searchItemsQueueChunk rows, each with the size of the items it names
+// (searchItemSizes), keeping the longest run of items from the oldest whose text stays within
+// SearchItemsBatchBytes, its first item whatever its size. It reads no chunk past the first item
+// that does not fit, and no more than SearchItemsQueueBatch rows in all. It takes the queue rows it
+// read of the items it kept, reads the current row of each from its kind's source, writes the items
+// a source read and deletes the rows of the ones none did, and commits. It answers how many queue
+// rows it took, and whether it left rows for a batch at once: a batch that stopped at an item past
+// its budget or read SearchItemsQueueBatch rows, so the loop that calls it drains again at once.
 //
 // The queue rows are read before the items are read, in the same transaction: a write that
 // commits after that read queues a row it did not see, which a later batch takes and reads again,
 // and a write whose row it took committed before the read, which sees it. A row of a kept item
-// later than the run's end is taken with it, since its write committed before the item's read too.
-// The rows go with the commit, so a batch that fails leaves them for the next one.
+// that the batch read past the run's end is taken with it, since its write committed before the
+// item's read too. The rows go with the commit, so a batch that fails leaves them for the next one.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, bool, error) {
 	batch, err := s.drainSearchItemsQueue(ctx, SearchItemsBatchBytes)
 	return batch.taken, batch.more, err
@@ -499,57 +508,45 @@ func (s *Store) drainSearchItemsQueue(ctx context.Context, budget int64) (search
 		return searchItemsDrain{}, fmt.Errorf("take the search items lock and begin a worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, searchItemsQueueQuery, SearchItemsQueueBatch)
-	if err != nil {
-		return searchItemsDrain{}, fmt.Errorf("read the search items queue: %w", err)
-	}
-	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedSearchItem, error) {
-		var q queuedSearchItem
-		err := row.Scan(&q.id, &q.key.kind, &q.key.id)
-		return q, err
-	})
-	if err != nil {
-		return searchItemsDrain{}, fmt.Errorf("read the search items queue: %w", err)
-	}
-	if len(queued) == 0 {
-		return searchItemsDrain{}, nil
-	}
-	named := map[string][]string{}
-	seen := map[searchItemKey]bool{}
-	for _, q := range queued {
-		if !seen[q.key] {
-			seen[q.key] = true
-			named[q.key.kind] = append(named[q.key.kind], q.key.id)
-		}
-	}
-	sizes, err := searchItemSizes(ctx, tx, named)
-	if err != nil {
-		return searchItemsDrain{}, err
-	}
 	var batch searchItemsDrain
 	kept := map[searchItemKey]bool{}
 	claimed := map[string][]string{}
-	for _, q := range queued {
-		if kept[q.key] {
-			continue
-		}
-		size := sizes[q.key]
-		if len(kept) > 0 && batch.bytes+size > budget {
-			batch.more = true
-			break
-		}
-		kept[q.key] = true
-		claimed[q.key.kind] = append(claimed[q.key.kind], q.key.id)
-		batch.bytes += size
-	}
-	batch.more = batch.more || len(queued) == SearchItemsQueueBatch
-	batch.items = len(kept)
 	var taken []int64
-	for _, q := range queued {
-		if kept[q.key] {
+	scanned, after := 0, int64(0)
+	for !batch.more && scanned < SearchItemsQueueBatch {
+		limit := min(searchItemsQueueChunk, SearchItemsQueueBatch-scanned)
+		chunk, err := readSearchItemsQueue(ctx, tx, after, limit)
+		if err != nil {
+			return searchItemsDrain{}, err
+		}
+		sizes, err := searchItemSizes(ctx, tx, unkeptSearchItems(chunk, kept))
+		if err != nil {
+			return searchItemsDrain{}, err
+		}
+		for _, q := range chunk {
+			switch {
+			case kept[q.key]:
+			case batch.more || (len(kept) > 0 && batch.bytes+sizes[q.key] > budget):
+				batch.more = true
+				continue
+			default:
+				kept[q.key] = true
+				claimed[q.key.kind] = append(claimed[q.key.kind], q.key.id)
+				batch.bytes += sizes[q.key]
+			}
 			taken = append(taken, q.id)
 		}
+		scanned += len(chunk)
+		if len(chunk) < limit {
+			break
+		}
+		after = chunk[len(chunk)-1].id
 	}
+	if len(taken) == 0 {
+		return searchItemsDrain{}, nil
+	}
+	batch.more = batch.more || scanned == SearchItemsQueueBatch
+	batch.items = len(kept)
 	if _, err := tx.Exec(ctx, takeSearchItemsQueueQuery, taken); err != nil {
 		return searchItemsDrain{}, fmt.Errorf("take the search items queue: %w", err)
 	}
@@ -587,6 +584,37 @@ func (s *Store) drainSearchItemsQueue(ctx context.Context, budget int64) (search
 		return searchItemsDrain{}, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return batch, nil
+}
+
+// readSearchItemsQueue reads the oldest limit queue rows after the row after (searchItemsQueueQuery).
+func readSearchItemsQueue(ctx context.Context, tx pgx.Tx, after int64, limit int) ([]queuedSearchItem, error) {
+	rows, err := tx.Query(ctx, searchItemsQueueQuery, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the search items queue: %w", err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedSearchItem, error) {
+		var q queuedSearchItem
+		err := row.Scan(&q.id, &q.key.kind, &q.key.id)
+		return q, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the search items queue: %w", err)
+	}
+	return queued, nil
+}
+
+// unkeptSearchItems is the ids, by kind, of the items queued names that kept does not hold, each
+// once: the items of a chunk whose size the batch has not read.
+func unkeptSearchItems(queued []queuedSearchItem, kept map[searchItemKey]bool) map[string][]string {
+	named := map[string][]string{}
+	seen := map[searchItemKey]bool{}
+	for _, q := range queued {
+		if !kept[q.key] && !seen[q.key] {
+			seen[q.key] = true
+			named[q.key.kind] = append(named[q.key.kind], q.key.id)
+		}
+	}
+	return named
 }
 
 // searchItemSizes is the size of the text of each item named, by kind, that its source's sizeQuery
@@ -875,9 +903,11 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 // the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
-// ErrBM25CountsFillYielded is a batch of the BM25 counts fill that found its progress row held by
-// another transaction (fillBM25CountsBatch), wrapped around that statement's SQLSTATE 55P03: the
-// fill writes nothing and tries again after its retry rather than wait.
+// ErrBM25CountsFillYielded is a batch of the BM25 counts fill (fillBM25CountsBatch), or the boot's
+// reopen of a finished fill (ReopenStaleBM25CountsFill), that found the fill's progress row held by
+// another transaction: it writes nothing and answers at once rather than wait, the batch's error
+// wrapping its statement's SQLSTATE 55P03. The fill tries again after its retry, and the reopen at
+// the next boot.
 var ErrBM25CountsFillYielded = errors.New("the BM25 counts fill yielded to a writer of its progress row")
 
 // The lines the BM25 counts fill writes. A pass already finished writes none of them
@@ -920,13 +950,19 @@ const reopenStaleBM25CountsFillQuery = `
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was.
 // It answers whether it reopened the fill.
 //
-// It holds the search items lock before its transaction begins, so it is ordered with the fill's
-// batches, and waits there for an operator's statement or an earlier build's fill that holds the
-// progress row (TryWrite) rather than inside.
+// It tries the progress row once and waits for no lock: its transaction holds no key, and its
+// update is a try (TryWrite). A fill batch takes the same row before it reads or moves the cursor,
+// so the row alone orders the two. Where another transaction holds the row, an operator's statement
+// or another process's reopen of this build or an earlier one, it writes nothing and answers
+// ErrBM25CountsFillYielded at once, and the next boot tries again.
 func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 	var reopened bool
-	err := s.Pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{HoldKeys(searchItemsKey)}, func(tx pgx.Tx) error {
+	err := s.Pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 		tag, err := TryWrite(ctx, tx, reopenStaleBM25CountsFillQuery)
+		if errors.Is(err, ErrRowsBusy) {
+			// Not the busy itself, which RunHolding would wait for and try again.
+			return ErrBM25CountsFillYielded
+		}
 		reopened = tag.RowsAffected() > 0
 		return err
 	})
@@ -1053,10 +1089,10 @@ const moveBM25CountsFillQuery = `
 // full batch of long texts.
 //
 // It holds the search items lock before it begins, as fillSearchItemsBatch does, and takes the
-// cursor NOWAIT: every other writer of the cursor's row is an operator's statement, the boot's
-// reopen, which holds the same lock first (ReopenStaleBM25CountsFill), or a fill of an earlier
-// build, so a batch that finds the row held answers ErrBM25CountsFillYielded at once and the fill
-// tries again later.
+// cursor NOWAIT. A fill batch of this build or an earlier one takes that lock before the row, so the
+// other writers of the row are an operator's statement and the boot's reopen of either build
+// (ReopenStaleBM25CountsFill), which holds it for one statement: a batch that finds the row held
+// answers ErrBM25CountsFillYielded at once and the fill tries again later.
 func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))

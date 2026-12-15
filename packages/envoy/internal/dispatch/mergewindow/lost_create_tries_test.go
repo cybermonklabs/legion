@@ -80,9 +80,9 @@ func requireRecovered(t *testing.T, c lostCreate) {
 // nothing, and every transaction of its lease connection ends within 5 s, so the pass leaves the
 // head unread; once the receipt has gone, a recovery records the run as the attempt's receipt and
 // adopts it as the head's posted run. The receipt that holds the attempt, which beginPublication,
-// refusePublication and confirmPublication also wait for with no bound of their own, stays under
-// 2.5 s with every page it reads or hits charged at production's 0.687 ms. Not parallel: the
-// witness's samplers judge gaps of 100 ms.
+// refusePublication and confirmPublication also wait for with no bound of their own, reads the
+// attempts by their primary key alone, which keeps it one probe of one row at any size of the
+// table. Not parallel: the witness's samplers judge gaps of 100 ms.
 func TestALostCreatesRecoveryAnswersAtOnceBesideAHeldAttempt(t *testing.T) {
 	c := newLostCreate(t)
 	storetest.RecordInvocationWrites(t, c.database, "merge_window_post_attempts", "merge_window_verdicts")
@@ -98,52 +98,59 @@ func TestALostCreatesRecoveryAnswersAtOnceBesideAHeldAttempt(t *testing.T) {
 		t.Fatalf("the recovery once the receipt is gone found %v, %v; want the attempt", found, err)
 	}
 	requireRecovered(t, c)
-	requireReceiptUnderItsColdBound(t, c.database)
+	requireReceiptReadsTheAttemptByItsKey(t, c.database)
 }
 
-// requireReceiptUnderItsColdBound runs a receipt's statement (publicationReceiptQuery) on a fresh
-// unresolved attempt under EXPLAIN (ANALYZE, BUFFERS), in a transaction it rolls back, and fails t
-// unless its execution time, with every shared page it read or hit charged at 0.687 ms, is under
-// 2.5 s.
-func requireReceiptUnderItsColdBound(t *testing.T, database *store.Store) {
+// planNode is one node of a plan EXPLAIN (FORMAT JSON) answers, with the nodes below it.
+type planNode struct {
+	NodeType string     `json:"Node Type"`
+	Relation string     `json:"Relation Name"`
+	Index    string     `json:"Index Name"`
+	Plans    []planNode `json:"Plans"`
+}
+
+// requireReceiptReadsTheAttemptByItsKey plans a receipt's statement (publicationReceiptQuery) with
+// sequential scans priced out, since on a table of a few rows a sequential scan is the cheaper
+// plan, and fails t unless the plan reads the attempts through their primary key's index and holds
+// no sequential scan: an index path on the key serves the statement, so it is one probe of one row
+// however many attempts the table holds.
+func requireReceiptReadsTheAttemptByItsKey(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
-	var attempt int64
-	if err := database.Pool.QueryRow(ctx, `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
-		values ('installation-lost', now(), 'acme/widgets', 'head-receipt', true, true) returning id`).Scan(&attempt); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
 	var plan []byte
-	if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) `+publicationReceiptQuery, attempt, int64(901), MergeWindowChannel).Scan(&plan); err != nil {
+	if err := tx.QueryRow(ctx, `explain (format json) `+publicationReceiptQuery, int64(1), int64(901), MergeWindowChannel).Scan(&plan); err != nil {
 		t.Fatal(err)
 	}
 	var explained []struct {
-		Plan struct {
-			Hit  int64 `json:"Shared Hit Blocks"`
-			Read int64 `json:"Shared Read Blocks"`
-		} `json:"Plan"`
-		Planning struct {
-			Hit  int64 `json:"Shared Hit Blocks"`
-			Read int64 `json:"Shared Read Blocks"`
-		} `json:"Planning"`
-		Execution float64 `json:"Execution Time"`
-		PlanTime  float64 `json:"Planning Time"`
+		Plan planNode `json:"Plan"`
 	}
 	if err := json.Unmarshal(plan, &explained); err != nil || len(explained) != 1 {
 		t.Fatalf("read the receipt's plan %s: %v", plan, err)
 	}
-	e := explained[0]
-	pages := e.Plan.Hit + e.Plan.Read + e.Planning.Hit + e.Planning.Read
-	elapsed := time.Duration((e.Execution + e.PlanTime) * float64(time.Millisecond))
-	charged := elapsed + time.Duration(pages)*687*time.Microsecond
-	t.Logf("the receipt's statement took %v and read or hit %d pages: %v charged at 0.687 ms a page", elapsed, pages, charged)
-	if charged >= 2500*time.Millisecond {
-		t.Errorf("the receipt's statement, charged cold, takes %v, want under 2.5 s", charged)
+	keyed := false
+	var walk func(node planNode)
+	walk = func(node planNode) {
+		switch {
+		case node.NodeType == "Seq Scan":
+			t.Errorf("the receipt's plan scans %s sequentially: %s", node.Relation, plan)
+		case node.Index == "merge_window_post_attempts_pkey" && (node.NodeType == "Index Scan" || node.NodeType == "Bitmap Index Scan"):
+			keyed = true
+		}
+		for _, child := range node.Plans {
+			walk(child)
+		}
+	}
+	walk(explained[0].Plan)
+	if !keyed {
+		t.Errorf("the receipt's plan reads no attempt through merge_window_post_attempts_pkey: %s", plan)
 	}
 }
 

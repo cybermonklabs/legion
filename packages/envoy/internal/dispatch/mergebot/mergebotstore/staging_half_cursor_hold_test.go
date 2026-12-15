@@ -14,7 +14,7 @@ import (
 // cursorCase is a repository whose staging claim row holds no half cursor, the cursor a save
 // moves it to, and the lock each holding holds against that save: another pod's renewal of the
 // claim in flight, of this build, which holds the claim key first, or of an earlier build. The
-// locks are written out as SQL, so the test runs as it stands at main's tip too.
+// locks are written out as SQL, so the test needs none of the code it judges.
 func cursorCase(t *testing.T) (*Store, *store.Store, halfCursor, map[string]storetest.InvocationHold) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -43,9 +43,10 @@ func requireCursorSaved(t *testing.T, database *store.Store, after halfCursor) {
 // A save of the half cursor beside another pod's renewal of the staging claim held 6 s waits for
 // it before its transaction begins (Verification v27, merge bot sites): every transaction of the
 // save ends within 5 s, no transaction that waited is the one that wrote, the one that wrote began
-// after the holder let go, and the cursor is saved. Not parallel: the witness's samplers judge
-// gaps of 100 ms.
+// after the holder let go, and the cursor is saved.
 func TestAHalfCursorSaveWaitsForTheStagingClaimBeforeItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
 	for _, holding := range []string{"a writer of this build", "a writer of an earlier build"} {
 		t.Run(holding, func(t *testing.T) {
 			_, database, after, holds := cursorCase(t)
@@ -66,6 +67,8 @@ func TestAHalfCursorSaveWaitsForTheStagingClaimBeforeItsTransaction(t *testing.T
 // A save whose context ends while it waits behind the claim's renewal answers the cancellation and
 // leaves no transaction open and no lock held, and the same save once the holder let go saves.
 func TestAHalfCursorSaveCancelledInItsWaitLeavesNothing(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
 	for _, holding := range []string{"a writer of this build", "a writer of an earlier build"} {
 		t.Run(holding, func(t *testing.T) {
 			s, database, after, holds := cursorCase(t)

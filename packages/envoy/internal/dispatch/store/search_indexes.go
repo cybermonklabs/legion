@@ -94,7 +94,13 @@ type SearchIndex struct {
 // Boolean scan (`@@`) of that concatenated name, which finds the names that hold every word of a
 // query where they are few (api's searchBM25EveryWordNames). The configuration of every bm25
 // index is 'english', the one every search column is built with; k1 and b are pg_textsearch's
-// defaults, 1.2 and 0.75.
+// defaults, 1.2 and 0.75. Every bm25 index compacts manually, as 20261216004846 sets the ones built
+// before it: pg_textsearch's default, inline, runs a compaction pass inside the write that spills
+// the index's memtable, which is the search items worker's batch, and no setting bounds a pass.
+// api.RunBM25Compaction runs the passes instead, each a transaction of its own under a 2 s
+// statement_timeout, and rebuilds an index whose larger merges never fit in it (RebuildSearchIndex).
+// A build under manual compaction leaves a segment for each pgmigrate.IndexBuildMaintenanceWorkMem of
+// its work at level 0, merging none.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -126,41 +132,41 @@ var searchIndexes = []SearchIndex{
     on search_items (kind, written_at desc, id);`},
 	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'issue' and name <> '';`},
 	{"search_items_name_bm25_document", `create index concurrently if not exists search_items_name_bm25_document
     on search_items using bm25 (name)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document' and name <> '';`},
 	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
     on search_items using bm25 ((name || ''))
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where name <> '';`},
 	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'ask';`},
 	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'message';`},
 	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'issue';`},
 	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'comment';`},
 	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document';`},
 	{"search_items_search", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
 	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
     on search_items using bm25 ((text || ''))
-    with (text_config = __dispatch_bm25_config__);`},
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual');`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test

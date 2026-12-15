@@ -24,10 +24,13 @@ type indexStatement struct {
 // concurrentStatement is the one statement of a non-transactional migration, as concurrentIndex
 // admits it: a concurrent build of one index, whose index, table and flags Build holds, or a
 // concurrent drop of one index, for which Drop is true and Build is the zero indexStatement.
-// ExecNonTransactional runs a drop as it stands, so the drop's names are read nowhere.
+// ExecNonTransactional runs a drop as it stands, so the drop's names are read nowhere. An
+// IndexRebuild's statement, which no migration file holds, is a rebuild: Rebuild is true and Build
+// names the index and its table.
 type concurrentStatement struct {
-	Build indexStatement
-	Drop  bool
+	Build   indexStatement
+	Drop    bool
+	Rebuild bool
 }
 
 // The two statement shapes a non-transactional migration may hold, as concurrentIndex's
@@ -226,6 +229,95 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
 }
 
+// IndexRebuild is a concurrent rebuild of one index whose names its caller learns at run time:
+// REINDEX INDEX CONCURRENTLY Schema.Index. Postgres builds a copy of the index beside it, named
+// <Index>_ccnew, swaps the two once the copy is valid, so the old one is <Index>_ccold, and drops
+// the old one. Throughout, an index of the name stands valid with the definition and storage
+// parameters it had, so a statement that names it finds it. A rebuild cut off before the swap
+// leaves <Index>_ccnew INVALID, and one cut off after it leaves <Index>_ccold INVALID, each a
+// number appended where the name is taken (Postgres's ChooseRelationName); a copy past its build
+// is still written by every insert into the table. The runner writes the statement from these parts
+// and calls no parser, as it writes an IndexBuild's.
+type IndexRebuild struct {
+	// Name names the rebuild in its errors and log lines, as a migration's file name does.
+	Name string
+	// Schema, Table and Index are unquoted names: the table's schema, the table, and the index.
+	// An empty Schema finds the table on the search_path that RESET gives (resetSettings).
+	Schema, Table, Index string
+}
+
+// rebuildCopySuffix is the longest suffix Postgres gives a rebuild's copy before it appends a
+// number: _ccnew and _ccold are both six bytes.
+const rebuildCopySuffix = len("_ccnew")
+
+// maxIdentifierBytes is the most bytes Postgres keeps of a name (NAMEDATALEN less one).
+const maxIdentifierBytes = 63
+
+// migration is rebuild as the marked migration that holds its statement, and that statement.
+func (r IndexRebuild) migration() (Migration, concurrentStatement) {
+	index := pgx.Identifier{r.Index}
+	if r.Schema != "" {
+		index = pgx.Identifier{r.Schema, r.Index}
+	}
+	statement := concurrentStatement{Build: indexStatement{Idxname: r.Index, Concurrent: true}, Rebuild: true}
+	statement.Build.Relation.Relname, statement.Build.Relation.Schemaname = r.Table, r.Schema
+	return Migration{Name: r.Name, SQL: "reindex index concurrently " + index.Sanitize(), NonTransactional: true}, statement
+}
+
+// ExecIndexRebuildOutlivingCancel runs rebuild as ExecIndexBuildOutlivingCancel runs a build: the
+// same session settings, the build settings among them, the same lock watch, and a statement that
+// outlives ctx's end once it is sent. Where a build first drops the INVALID index of its own name,
+// a rebuild first drops each INVALID copy an earlier rebuild of the index left on its table
+// (IndexRebuildLeftovers), with DROP INDEX CONCURRENTLY, each wait under l's IndexBuildTimeout. It
+// refuses an index whose name Postgres would shorten to make its copy's, since that copy's name
+// would then not begin with the index's and no later rebuild could tell it for a leftover.
+func (l Locking) ExecIndexRebuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, rebuild IndexRebuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+	migration, statement := rebuild.migration()
+	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if len(rebuild.Index)+rebuildCopySuffix > maxIdentifierBytes {
+		return fmt.Errorf("migration %s: index %s is longer than %d bytes, so Postgres would shorten its rebuild's copy's name", migration.Name, rebuild.Index, maxIdentifierBytes-rebuildCopySuffix)
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
+	}
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+}
+
+// RebuildLeftover is an INVALID index a cut-off rebuild of Index left (IndexRebuildLeftovers):
+// Leftover is its name, schema-qualified and quoted.
+type RebuildLeftover struct {
+	Index, Leftover string
+}
+
+// IndexRebuildLeftovers reads, in one statement, each INVALID index on table (a name to_regclass
+// reads) that a cut-off REINDEX INDEX CONCURRENTLY of one of indexes left: the index's copy,
+// <index>_ccnew, or its old self, <index>_ccold, either with the number Postgres appends where the
+// name is taken, in name order. The anchored suffix keeps out the copies of an index whose name
+// only begins with another's, as search_items_bm25_document's begins with search_items_bm25.
+func IndexRebuildLeftovers(ctx context.Context, q Querier, table string, indexes ...string) ([]RebuildLeftover, error) {
+	rows, err := q.Query(ctx, `select x.name, format('%I.%I', n.nspname, c.relname)
+		from unnest($2::text[]) x(name)
+		join pg_class c on left(c.relname, length(x.name)) = x.name
+		  and substr(c.relname, length(x.name) + 1) ~ '^_cc(new|old)[0-9]*$'
+		join pg_index i on i.indexrelid = c.oid and i.indrelid = to_regclass($1) and not i.indisvalid
+		join pg_namespace n on n.oid = c.relnamespace
+		order by c.relname`, table, indexes)
+	if err != nil {
+		return nil, fmt.Errorf("read the leftovers of rebuilds of %v: %w", indexes, err)
+	}
+	leftovers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RebuildLeftover, error) {
+		var leftover RebuildLeftover
+		err := row.Scan(&leftover.Index, &leftover.Leftover)
+		return leftover, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the leftovers of rebuilds of %v: %w", indexes, err)
+	}
+	return leftovers, nil
+}
+
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -309,7 +401,11 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
-		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn); err != nil {
+		drop := l.dropOwnLeftover
+		if statement.Rebuild {
+			drop = l.dropRebuildLeftovers
+		}
+		if err := drop(ctx, conn, migration, statement.Build, signIn); err != nil {
 			return err
 		}
 	}
@@ -389,6 +485,33 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	// again.
 	if err := l.execWatched(ctx, conn, drop, signIn, nil); err != nil {
 		return fmt.Errorf("drop the INVALID index %s of this migration's own name, left by a build that failed or is still running: %w", qualified, err)
+	}
+	return nil
+}
+
+// dropRebuildLeftovers drops, one at a time with DROP INDEX CONCURRENTLY, each INVALID copy an
+// earlier rebuild of index left on its table (IndexRebuildLeftovers), so the rebuild that follows
+// makes its copy under <index>_ccnew again and no leftover goes on taking every insert. A copy
+// another session's rebuild is still building is one the caller's key keeps out of reach: it holds
+// that key while it rebuilds. The caller must have bounded the session's lock_timeout at l's
+// IndexBuildTimeout, as for dropOwnLeftover.
+func (l Locking) dropRebuildLeftovers(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	table := pgx.Identifier{index.Relation.Relname}
+	if index.Relation.Schemaname != "" {
+		table = pgx.Identifier{index.Relation.Schemaname, index.Relation.Relname}
+	}
+	target := table.Sanitize()
+	leftovers, err := IndexRebuildLeftovers(ctx, conn, target, index.Idxname)
+	if err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	for _, leftover := range leftovers {
+		slog.Warn("pgmigrate: dropping an INVALID copy an earlier rebuild of this index left, then rebuilding it",
+			"migration", migration.Name, "index", leftover.Leftover, "table", target)
+		drop := Migration{Name: migration.Name, SQL: "drop index concurrently if exists " + leftover.Leftover, NonTransactional: true}
+		if err := l.execWatched(ctx, conn, drop, signIn, nil); err != nil {
+			return fmt.Errorf("drop the INVALID index %s, left by a rebuild of %s that failed or was cut off: %w", leftover.Leftover, index.Idxname, err)
+		}
 	}
 	return nil
 }
