@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -806,6 +807,31 @@ func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 	if core[verifyCaller] != 2 || core[githubrate.Other] != 0 {
 		t.Fatalf("the read request's calls counted %v, want its two reads (check runs and check suites; the App holds no Actions, so no workflow run) under %s and none under %s",
 			core, verifyCaller, githubrate.Other)
+	}
+}
+
+// The verify loop's answers to the contract's read requests count under its caller kind too, as a
+// read request's do, and none under the pass's own ci_reconcile or as other.
+func TestContractReadCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
+	counter := githubrate.NewCounterWithClock(h.github.clock.Now)
+	h.github.countable = true
+	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(counter))
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.askRead(head)
+
+	h.verifyPass()
+
+	if h.asked(head) {
+		t.Fatal("the contract's read request was not answered")
+	}
+	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
+	if core[verifyCaller] == 0 || core[string(githubreads.CIReconcile)] != 0 || core[githubrate.Other] != 0 {
+		t.Fatalf("the contract read's calls counted %v, want them all under %s and none under %s or %s",
+			core, verifyCaller, githubreads.CIReconcile, githubrate.Other)
 	}
 }
 
