@@ -645,9 +645,10 @@ func withoutViewerResolve(t *testing.T, statements []string) []string {
 // comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
 // batch of the row's statement and its external links', whatever the issue holds: an issue with
 // two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
-// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
-// ISSUE_NOT_FOUND.
+// statement on any of them. Beside it stands the sight gate's one resolve of the caller's viewer,
+// sent before the handler (withoutViewerResolve), which the count requires once and leaves out.
+// Each reader the detail takes reads it alike - a person, an agent's bearer, and a broker-issued
+// token, the Legion daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -658,6 +659,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 
 	response := countedGet(t, rig.handler, target)
 	trips, batched := counter.takeBatched()
+	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}

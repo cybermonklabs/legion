@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -778,13 +779,28 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "answer of ask on another issue")
 
+		// The route is held until a project is private (sightUntilPrivate): nothing holds the map
+		// to the projects its reader sees yet, so while a project is private it answers every
+		// reader 403 RESTRICTED_MEMBER, and each change below that makes one private is read once
+		// that project is public again.
+		requireHeldWhilePrivate := func(login, what string) {
+			t.Helper()
+			held, _ := srv.poll(t, login, "artifact", issueStayA.PrimaryArtifactID)
+			if held.Code != http.StatusForbidden || responseCode(t, held) != apicode.RestrictedMember.Name() {
+				t.Fatalf("%s: status=%d body=%s, want 403 RESTRICTED_MEMBER while a project is private", what, held.Code, held.Body.String())
+			}
+		}
+
 		// 3b. Another project's project_access row added and visibility changed.
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other project access")
 		seedExec(t, db, "other project access", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY2', 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)`)
 		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
+		requireHeldWhilePrivate("alice", "other project private")
+		seedExec(t, db, "other project public again", `update projects set visibility = 'public' where key = 'STAY2'`)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access & visibility")
 
-		// 3c. PutGroup removing reader from the one group a private project lists -> stays 304.
+		// 3c. PutGroup removing reader from the one group a project lists -> stays 304. While STAY1
+		// is private bob is answered the gate's refusal, so the removal is read with STAY1 public.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
 		ctx := context.Background()
@@ -795,6 +811,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
+		requireHeldWhilePrivate("bob@example.com", "bob while STAY1 is private")
+		seedExec(t, db, "STAY1 public again", `update projects set visibility = 'public' where key = 'STAY1'`)
 		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
@@ -802,7 +820,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
-		require304(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag, "PutGroup removes reader from private project's group")
+		require304(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag, "PutGroup removes reader from a project's group")
 		_, bobAfter := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob tagless after PutGroup")
 		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
 			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
