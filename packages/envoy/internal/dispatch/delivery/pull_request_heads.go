@@ -785,7 +785,7 @@ type AttributedHead struct {
 	LinkedRepo      string
 	MergedAt        *time.Time
 	AttributionRule int
-	// MergeRank is the SQL merge order within the issue (newestMergeFirst), not a second Go
+	// MergeRank is the SQL merge order within the issue (NewestMergeFirst), not a second Go
 	// ordering rule. The lowest rank in any subset identifies its newest merged head: among the
 	// issue's merged rows, among one repository's, its name compared without case, which the
 	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
@@ -1295,7 +1295,7 @@ func (a HeadAnswers) args() []any {
 // issue does not resolve to, which is what the name says.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + newestMergeFirst + `) as merge_rank from (
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank from (
 		select distinct on (number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1371,10 +1371,9 @@ type NewestHead struct {
 // NewestPullRequestHead is the head of the open pull request of the highest number attributed
 // to issueKey, or, where none is open, the final head of its merged pull request that merged
 // last, and false where Dispatch holds neither. GitHub's numbers rise, so the highest is the
-// newest open one; a merge's time is when GitHub merged it (merged_at), and among merged pull
-// requests a row holding no time comes after every row that holds one, the higher number first
-// between two of one time or of none. A read that must not take the newest of rows it cannot
-// order asks first whether each holds a time (api's fillMergeTimes). Both are heads
+// newest open one; merged pull requests are ordered by NewestMergeFirst. A read that must not
+// take the newest of rows it cannot order asks first whether each holds a time (api's
+// fillMergeTimes). Both are heads
 // HeadsAttributedTo lists, so a result at the commit answered here stands at one of the heads a
 // `before_merge` check compares its results with. A closed-unmerged pull request is no head. The
 // repository is the row's own, which is the one to read the head's check runs from
@@ -1399,7 +1398,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 var newestPullRequestHeadQuery = `
 	select repo, number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
-	order by state = 'open' desc, ` + newestMergeFirst + `
+	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
 
 // newestPullRequestHeadRead is newestPullRequestHeadQuery whole, for both callers.
