@@ -664,11 +664,11 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 	var lines []map[string]any
 	for line := range strings.SplitSeq(logged.String(), "\n") {
 		var entry map[string]any
-		if line != "" && json.Unmarshal([]byte(line), &entry) == nil && entry["issue"] == count.Issue {
+		if line != "" && json.Unmarshal([]byte(line), &entry) == nil && entry["issue"] == count.Issue && entry["level"] == "WARN" {
 			lines = append(lines, entry)
 		}
 	}
-	if len(lines) != 1 || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
+	if len(lines) != 1 || lines[0]["msg"] != "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls" || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
 		t.Fatalf("the stale count logged %v, want one warning naming only generation 3, whose final was not kept", lines)
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
