@@ -95,12 +95,17 @@ info: 'Daemon.Faults.WorkflowDeliveryBinding.skip_binding_case' depends on axiom
 theorem skip_binding_refutes : ¬ StopOnly skipBinding := by
   intro h
   have hr : Reached skipBinding defaultLimits deliveryLimits skipped :=
-    Reached.step stopEvent (Reached.init rfl rfl)
+    Reached.step stopEvent (Reached.init rfl rfl rfl (by decide))
   have hi := h defaultLimits deliveryLimits skipped hr
   obtain ⟨hn, hnone, _, _⟩ := skip_binding_case
   have hsome := hi.bound_any _ hn
   rw [hnone] at hsome
   contradiction
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.skip_binding_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms skip_binding_refutes
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
@@ -121,12 +126,17 @@ info: 'Daemon.Faults.WorkflowDeliveryBinding.outside_ready_case' depends on axio
 theorem outside_ready_refutes : ¬ StopOnly acceptOutsideReady := by
   intro h
   have hr : Reached acceptOutsideReady defaultLimits deliveryLimits accepted :=
-    Reached.step outsideReady (Reached.init rfl rfl)
+    Reached.step outsideReady (Reached.init rfl rfl rfl (by decide))
   have hi := h defaultLimits deliveryLimits accepted hr
   obtain ⟨hn, hnone, _, _⟩ := outside_ready_case
   have hsome := hi.bound_any _ hn
   rw [hnone] at hsome
   contradiction
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.outside_ready_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms outside_ready_refutes
 
 def orphanBinding : WorkflowDeliveryNotice :=
   { notice := "workflow-stop:3:L-7:1",
@@ -160,5 +170,12 @@ theorem shown_without_entry_leaves_binding :
       f.part == partDelivery && f.delivery.kind == Delivery.EffectNoticeCarried) = true ∧
     afterOrphanTick.notices = [orphanBinding] ∧ afterOrphanTick.delivery.notices = [] := by
   decide +kernel
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.shown_without_entry_leaves_binding' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms shown_without_entry_leaves_binding
 
 end Daemon.Faults.WorkflowDeliveryBinding
