@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -438,7 +439,9 @@ func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locato
 // Only a held suspension lets a row end in suspended without naming that state. A row that
 // suspends a claim holding none — idle with a phase's task waiting, whose suspension would retire
 // that task, or ready — is reported, not let through silently; the same row ending a held
-// suspension passes.
+// suspension passes. The rogue row names the observation row's states but suspended: that row
+// names suspended itself, for a process gone with its pod while its claim owes no work
+// (relaunchIfOwed), and a row that names it may end there.
 func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -463,7 +466,8 @@ func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 			k := key{tc.state, onObservation}
 			saved := table[k]
 			t.Cleanup(func() { table[k] = saved })
-			table[k] = rule{name: "a rogue row", to: saved.to, act: func(m *Machine, ctx context.Context, _ Event) error {
+			unnamed := slices.DeleteFunc(slices.Clone(saved.to), func(s ClaimState) bool { return s == StateSuspended })
+			table[k] = rule{name: "a rogue row", to: unnamed, act: func(m *Machine, ctx context.Context, _ Event) error {
 				return m.suspendNow(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}, false)
 			}}
 
