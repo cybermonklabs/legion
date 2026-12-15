@@ -212,9 +212,4 @@ go_test_part(
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
     deadline = 900,
-    # Given here, env_inherit replaces launcher_test's, so it names launcher_test's HOME again.
-    env_inherit = [
-        "HOME",
-        "LEGION_E2E_PG_DSN",
-    ],
 )
