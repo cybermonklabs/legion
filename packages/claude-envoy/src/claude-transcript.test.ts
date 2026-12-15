@@ -1387,3 +1387,49 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
     await writer
   }
 }, 120_000)
+
+// A Send written between turns is a user row; one written while a turn ran is a queued_command
+// attachment, its words in its prompt and in the reminder that wraps them. Each comes with the
+// time Claude Code wrote it, which the router weighs against Dispatch's time of the message.
+test("a session's person words are its user rows' text and each input taken mid-turn, with each row's time", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const wrapped = [
+    "<system-reminder>",
+    "The user sent a new message while you were working:",
+    "wrapped words",
+    "",
+    "This is how Claude Code surfaces messages the user sends mid-turn, within the running turn.",
+    "</system-reminder>",
+  ].join("\n")
+  const rows = [
+    user("u1", null, "between turns"),
+    native("u2", "u1", {
+      message: { content: [text("with a picture"), { source: {}, type: "image" }], role: "user" },
+      type: "user",
+    }),
+    assistant("a1", "u2", "msg_1", 0, text("an answer")),
+    native("q1", "a1", {
+      attachment: { prompt: [text("mid-turn words")], source_uuid: "line", type: "queued_command" },
+      rendered: [{ content: [text(wrapped)] }],
+      type: "attachment",
+    }),
+    { ...user("u3", "q1", "undated"), timestamp: undefined },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+
+  expect(await transcript.readClaudeNativeSendTexts(configDir, SESSION)).toEqual([
+    { at: AT, text: "between turns" },
+    { at: AT, text: "with a picture" },
+    { at: AT, text: "mid-turn words" },
+    { at: AT, text: "wrapped words" },
+    { at: undefined, text: "undated" },
+  ])
+  await expect(
+    transcript.readClaudeNativeSendTexts(configDir, "0c3b6f6e-0000-4000-8000-000000000002"),
+  ).rejects.toThrow("could not be found")
+})

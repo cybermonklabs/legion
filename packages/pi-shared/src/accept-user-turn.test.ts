@@ -25,6 +25,7 @@ import {
   type UserTurnReservations,
   type UserTurnWithdrawals,
 } from "./accept-user-turn";
+import { MOVED_ACCEPTED_SEND_REPLY } from "./dispatch-user-turn";
 
 const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
@@ -1821,4 +1822,181 @@ test("a queued recovery reads the required running-command predicate only under 
   await Promise.all(ended);
   expect(reads).toEqual([true]);
   expect([...reservations.reserved]).toEqual([key]);
+});
+
+/** When Dispatch stored MESSAGE, as its thread shows it. */
+const CREATED_AT = "2026-12-15T12:11:10.405741Z";
+
+/** Dispatch as a frame of an attempt this session already handled finds it after a release that
+ *  asked for no write receipts accepted the attempt (`legacy`), after this release accepted it
+ *  (`receipt`), or with no acceptance at all (`none`). Its thread of the message shows `attempt`
+ *  and `replies`. `order` hears each request: the host's own list. */
+function handledDispatch(
+  order: string[],
+  input: {
+    readonly acceptance: "legacy" | "receipt" | "none";
+    readonly attempt?: Record<string, unknown>;
+    readonly replies?: readonly object[];
+  }
+): () => Promise<DispatchClient> {
+  const replyId = input.attempt?.["reply_id"] ?? null;
+  return async () =>
+    ({
+      acceptMessageDelivery: async (id: string, attempt: number) => {
+        order.push(`accept:${id}#${attempt}`);
+        return { body: "Ship it.", delivery: "steer", message_id: id };
+      },
+      recoverMessageDelivery: async (id: string, attempt: number) => {
+        order.push(`recover:${id}#${attempt}`);
+        if (input.acceptance === "none") {
+          throw new DispatchServiceError(
+            "RECOVER_NO_ACCEPTANCE",
+            409,
+            "this session has no acceptance of this attempt to recover"
+          );
+        }
+        return {
+          accepted_as: "user_turn",
+          attempt,
+          body: "stored words",
+          delivery: "steer",
+          message_id: id,
+          reply_id: replyId,
+          ...(replyId === null ? {} : { answered: true }),
+          ...(input.acceptance === "receipt" ? { write_receipt: "pending" } : {}),
+        };
+      },
+      getMessageThread: async (id: string) => {
+        order.push(`thread:${id}`);
+        return {
+          message: {
+            id,
+            created_at: CREATED_AT,
+            deliveries: [{ attempt: 1, state: "sent", reply_id: null, ...input.attempt }],
+          },
+          replies: input.replies ?? [],
+        };
+      },
+    }) as unknown as DispatchClient;
+}
+
+/** The moved-Send reply a closing relay of this session posted on MESSAGE's attempt 1. */
+const movedReply = {
+  id: "moved-reply",
+  author: { id: SESSION, kind: "session" },
+  body: MOVED_ACCEPTED_SEND_REPLY,
+  in_reply_to: MESSAGE,
+};
+
+// An earlier release, beside a bridge that kept no journal, records each attempt handled before
+// it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
+// frame that comes back to the restarted session is of a Send that never reached the host. It is
+// taken from Dispatch's existing acceptance, which recovery reads, and never from an accept.
+test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone", async () => {
+  const unwritten: unknown[] = [];
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, {
+      acceptance: "legacy",
+      attempt: { reply_id: movedReply.id },
+      replies: [movedReply],
+    }),
+    handledSends: {
+      unwritten: async (...args) => {
+        unwritten.push(args);
+        return false;
+      },
+    },
+  });
+
+  expect(accepted).toMatchObject({
+    receipt: "legacy",
+    turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
+  });
+  expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+  // The moved reply proves no handoff, so the host's record is not read.
+  expect(unwritten).toEqual([]);
+});
+
+// With no answer at all, the earlier process may have handed the Send over before it died, so the
+// host's own record decides, from Dispatch's time of the message.
+test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn only where the host holds no write of its words", async () => {
+  for (const written of [false, true]) {
+    const unwritten: unknown[] = [];
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
+      handledSends: {
+        unwritten: async (...args) => {
+          unwritten.push(args);
+          return !written;
+        },
+      },
+    });
+
+    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT)]]);
+    if (written) {
+      expect(accepted).toBeUndefined();
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
+    } else {
+      expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+    }
+  }
+});
+
+// Any other answer settled the attempt with something the person has read: another session's
+// moved reply, this session's real reply, a reply the thread does not show, its error reply that
+// gave a reason, a withdrawal, a failure. The frame keeps its card, as every frame of a handled
+// attempt did before.
+test("a handled attempt answered by anything but this session's moved-Send reply keeps its card", async () => {
+  const rows: { readonly attempt: Record<string, unknown>; readonly replies?: object[] }[] = [
+    {
+      attempt: { reply_id: movedReply.id },
+      replies: [{ ...movedReply, author: { id: "ses_other", kind: "session" } }],
+    },
+    { attempt: { reply_id: movedReply.id }, replies: [{ ...movedReply, body: "Shipped." }] },
+    { attempt: { reply_id: movedReply.id }, replies: [] },
+    { attempt: { reply_reason: "transcript_unread" } },
+    { attempt: { withdrawn_at: "2026-12-15T12:11:12Z" } },
+    { attempt: { state: "failed", error: "the session never took it" } },
+  ];
+  for (const row of rows) {
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, {
+        acceptance: "legacy",
+        attempt: row.attempt,
+        replies: row.replies ?? [],
+      }),
+      handledSends: { unwritten: async () => true },
+    });
+
+    expect(accepted).toBeUndefined();
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
+  }
+});
+
+// The earlier release kept an attempt whose accept failed as a card, and an accept inside the
+// minute would deliver it a second time: no acceptance, or one this release made (with a write
+// receipt), keeps the card, and no accept is ever made.
+test("a handled attempt Dispatch holds no legacy acceptance of keeps its card and is never accepted", async () => {
+  for (const acceptance of ["none", "receipt"] as const) {
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, { acceptance }),
+      handledSends: { unwritten: async () => true },
+    });
+
+    expect(accepted).toBeUndefined();
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, "warn:handled"]);
+  }
 });

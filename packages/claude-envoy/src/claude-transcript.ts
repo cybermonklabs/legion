@@ -927,18 +927,58 @@ export async function readClaudeNativeUserRows(
   configDir: string,
   sessionId: string,
 ): Promise<ReadonlySet<string>> {
+  const written = new Set<string>()
+  for (const rows of await readNativeCopies(configDir, sessionId, nativeUserRow)) {
+    for (const [uuid, merged] of rows) {
+      written.add(uuid)
+      for (const each of merged) written.add(each)
+    }
+  }
+  return written
+}
+
+/** A person's words that a row of Claude Code's transcript holds, and when Claude Code wrote the
+ *  row, in milliseconds since the epoch, undefined where the row's time cannot be read. */
+export interface NativeSendText {
+  readonly text: string
+  readonly at: number | undefined
+}
+
+/** The person's words across every project copy of this session's transcript: each user row's
+ *  text, and each input Claude Code took into a running turn (a `queued_command` attachment),
+ *  which a Send written while a turn ran becomes, read from its prompt and from its reminder
+ *  wrapper (`claudeMidTurnMessage`). A missing transcript or a failed read rejects: neither can
+ *  prove a Send unwritten. */
+export async function readClaudeNativeSendTexts(
+  configDir: string,
+  sessionId: string,
+): Promise<readonly NativeSendText[]> {
+  const texts: NativeSendText[] = []
+  for (const rows of await readNativeCopies(configDir, sessionId, nativeSendTexts)) {
+    for (const row of rows.values()) texts.push(...row)
+  }
+  return texts
+}
+
+/** The rows `describe` reads of each project copy of this session's transcript, with the JSONL
+ *  reader's complete-row cutoff and file-change checks and without the display's branch or
+ *  visibility filters. A missing transcript or a failed read rejects. */
+async function readNativeCopies<Row>(
+  configDir: string,
+  sessionId: string,
+  describe: (data: JsonObject) => readonly [string, Row] | undefined,
+): Promise<readonly ReadonlyMap<string, Row>[]> {
   if (!isNativeClaudeSessionId(sessionId))
     throw new Error("the native transcript needs a session id")
   const projects = join(configDir, "projects")
   const entries = await readdir(projects, { withFileTypes: true })
-  const written = new Set<string>()
-  let found = false
+  const copies: ReadonlyMap<string, Row>[] = []
   for (const entry of entries) {
     const reading = readClaudeProject(projects, entry, async (project) => {
       const index = await refreshIndex(
         join(project, `${sessionId}.jsonl`),
         undefined,
-        nativeUserRow,
+        describe,
         true,
       )
       return index.rows
@@ -946,19 +986,52 @@ export async function readClaudeNativeUserRows(
     if (reading === undefined) continue
     try {
       const rows = await reading
-      if (rows !== undefined) {
-        found = true
-        for (const [uuid, merged] of rows) {
-          written.add(uuid)
-          for (const each of merged) written.add(each)
-        }
-      }
+      if (rows !== undefined) copies.push(rows)
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) throw error
     }
   }
-  if (!found) throw new Error("this session's native transcript could not be found")
-  return written
+  if (copies.length === 0) throw new Error("this session's native transcript could not be found")
+  return copies
+}
+
+/** The person's words a row holds (`readClaudeNativeSendTexts`), keyed by the row's own uuid. */
+function nativeSendTexts(
+  data: JsonObject,
+): readonly [string, readonly NativeSendText[]] | undefined {
+  const uuid = data["uuid"]
+  if (typeof uuid !== "string" || uuid === "") return undefined
+  const message = data["message"]
+  const texts: string[] = []
+  if (data["type"] === "user" && isObject(message) && message["role"] === "user") {
+    texts.push(blocksText(contentOf(message["content"])))
+  } else if (data["type"] === "attachment") {
+    const attachment = data["attachment"]
+    if (!isObject(attachment) || attachment["type"] !== "queued_command") return undefined
+    texts.push(blocksText(contentOf(attachment["prompt"])))
+    const rendered = data["rendered"]
+    const first: unknown = Array.isArray(rendered) ? rendered[0] : undefined
+    const words = claudeMidTurnMessage(
+      blocksText(isObject(first) ? contentOf(first["content"]) : []),
+    )
+    if (words !== undefined) texts.push(words)
+  } else {
+    return undefined
+  }
+  const timestamp = data["timestamp"]
+  const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
+  const at = Number.isFinite(parsed) ? parsed : undefined
+  return [uuid, texts.filter((text) => text !== "").map((text) => ({ text, at }))]
+}
+
+/** The text blocks of `content`, joined by line: a picture crosses as a block with no text. */
+function blocksText(content: readonly ModContentBlock[]): string {
+  const pieces: string[] = []
+  for (const block of content) {
+    const text = block["text"]
+    if (block.type === "text" && typeof text === "string") pieces.push(text)
+  }
+  return pieces.join("\n")
 }
 
 /** A user row of Claude Code's transcript, keyed by its own uuid, with the input frames a fold

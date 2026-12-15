@@ -66,6 +66,7 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import type { NativeSendText } from "./claude-transcript"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import {
   type InboxHold,
@@ -127,6 +128,10 @@ const ANSWERED_DELIVERIES_MAX = 64
  *  does, which the line marked `row_seen` asks for (`handSeenAgain`), so later passes ask Dispatch
  *  nothing of the Send. A frame of the Send that comes back still recovers it once. */
 export const TAKE_WAIT_RECOVERS = 1
+
+/** How long before Dispatch stored a person's message a row of its words may be dated and still be
+ *  its row: Claude Code dates the row by its host's clock, and Dispatch the message by its own. */
+const HANDLED_SEND_CLOCK_ALLOWANCE_MS = 2_000
 
 export function commandStillRunning(command: string): string {
   return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
@@ -542,6 +547,11 @@ export interface UserTurnRouterOptions {
    *  does not post because a Stop withdrew its attempt (`post`). */
   readonly log?: (text: string) => void
   readonly commandWaitingMs?: number
+  /** The person's words Claude Code's transcript of this session holds (`readClaudeNativeSendTexts`
+   *  in `./claude-transcript`), which decide whether a Send an earlier release accepted and
+   *  Dispatch holds no answer of reached Claude Code (`sendUnwritten`). A session that reads none
+   *  keeps such a Send's card. */
+  readonly nativeSends?: () => Promise<readonly NativeSendText[]>
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -1227,6 +1237,30 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return true
   }
 
+  /** Whether Claude Code's transcript holds no row of the person's words `body`, which Dispatch
+   *  stored at `createdAt` (`HandledSendRecovery.unwritten`). A row dated before then, beyond the
+   *  clocks' allowance, is an earlier message that said the same. A message of pictures alone has
+   *  no words to match, so it never counts unwritten, and nothing counts unwritten where the
+   *  transcript cannot be read. */
+  const sendUnwritten = async (body: string, createdAt: number): Promise<boolean> => {
+    const words = comparableLines(body).join("\n")
+    if (words === "" || options.nativeSends === undefined) return false
+    let sends: readonly NativeSendText[]
+    try {
+      sends = await options.nativeSends()
+    } catch (error) {
+      warn(
+        `could not read this session's transcript for the words of a Send an earlier release accepted (${messageFor(error)}); it arrives as a card`,
+      )
+      return false
+    }
+    const since = createdAt - HANDLED_SEND_CLOCK_ALLOWANCE_MS
+    return !sends.some(
+      ({ text, at }) =>
+        (at === undefined || at >= since) && comparableLines(text).join("\n") === words,
+    )
+  }
+
   const accepted = (
     rendered: RenderInboundResult,
     actorId: string,
@@ -1243,6 +1277,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handle: receiptBridge ? state.handleAwaitingTake : state.handle,
       handoffEnds,
       handled: state.handled,
+      handledSends: { unwritten: sendUnwritten },
       rendered,
       receiptConfirmed: state.receiptConfirmed,
       reservations: state,

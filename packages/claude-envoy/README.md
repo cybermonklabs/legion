@@ -1060,6 +1060,14 @@ The original message can still arrive if the original session resumes.
 A late native receipt corrects the outcome to delivered without writing another turn.
 A stored reply remains authoritative.
 
+A frame of an attempt this session already handled, and holds no reservation of, keeps its card, with one exception: a Send that a release before write receipts accepted while its Legion pane stopped, beside a bridge that kept no journal, and never handed to Claude Code.
+That release recorded the attempt handled before it asked Dispatch, and its closing relay answered the frame it never handed over with the moved Send's reply ("The session closed before the agent saw this message. The message can reach the agent if this session resumes.") and returned the frame to the listener.
+The restarted session asks Dispatch to recover its acceptance of the attempt, and never to accept it: that release also kept as a card an attempt whose accept failed, and an accept inside the minute would deliver that Send a second time.
+Where Dispatch holds this session's acceptance with no write receipt, and the attempt's one answer is this session's moved Send's reply, read by its author and its words from Dispatch's thread of the message, the Send goes to Claude Code as the person's own turn: in a pane, as one line under the attempt's own row id, whose row is tagged as the message.
+Where Dispatch holds no answer of the attempt, the earlier process may have handed the Send over before it died, so the turn follows only where Claude Code's transcript holds none of the message's words, compared line by line without pictures (`comparableLines`), in a user row or in an input Claude Code took mid-turn (a `queued_command` attachment), dated from 2 s before Dispatch stored the message on; a transcript that cannot be read keeps the card too.
+Any other answer (another session's reply, a real reply, an error reply that gave a reason, a withdrawal, a failure), no acceptance at all, or an acceptance with a write receipt keeps the card.
+Afterwards the message's card on Dispatch still shows the moved Send's reply, and nothing is posted twice: the acceptance stays one without receipts, so no write receipt is posted, and a moved Send's reply that a closed relay posts for the frame returns the reply Dispatch already stores.
+
 For receipt-aware accepts, Claude records each native write before posting its receipt.
 If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
 Before that record, the server reads Claude Code's transcript on to the Send's row, a user row or a fold attachment that names it, and fsyncs the file, and its directory the first time it sees the file, so a written receipt never claims a row that a machine crash on a disk that comes back could lose: a tmux session's, a kept volume's, a person's machine.

@@ -164,6 +164,7 @@ import {
   claudeTranscriptRowSync,
   createClaudePromptFrames,
   type NativeRowSync,
+  readClaudeNativeSendTexts,
   readClaudeNativeUserRows,
 } from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
@@ -4796,6 +4797,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
       taken,
       warn: say,
       log: say,
+      nativeSends: async () => {
+        const transcript = nativeTranscript(identity.id)
+        if (transcript === undefined) {
+          throw new Error("Claude Code has named no native session id for this session")
+        }
+        return await readClaudeNativeSendTexts(transcript.configDir, transcript.sessionId)
+      },
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn, and
       // the router reads the bridge's answers under the row ids that inbox writes.
       ...(inbox === undefined ? {} : { inbox }),
