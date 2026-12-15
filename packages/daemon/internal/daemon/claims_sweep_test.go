@@ -227,7 +227,7 @@ func TestSubOwnerStartRefusesMalformedAndCrossIssueClaims(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{
 				Op: "start", Tree: "LEGION-208", Role: claim.RoleSubOwner, Claim: tc.token,
-				Task: "Manage the parts.", Generation: 1,
+				Task: "Manage the parts.", PlanTask: "f", Generation: 1, OwnerRunID: "owner-run",
 			}, time.Now())
 			if (err == nil) != tc.valid {
 				t.Errorf("start with claim %q: %v; want valid=%t", tc.token, err, tc.valid)

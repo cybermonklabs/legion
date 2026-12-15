@@ -185,7 +185,7 @@ func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error
 			return refuse("%s %q is not an issue key", key.name, key.value)
 		}
 	}
-	if !claim.IsRole(spec.Role) {
+	if spec.Role != claim.RoleSubOwner && !claim.IsRole(spec.Role) {
 		return refuse("%q is not a role", spec.Role)
 	}
 	// The token is what every runtime names the claim's workspace, Secret and pod after: the token
@@ -196,6 +196,9 @@ func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error
 	_, name, ok := spec.Claim.Cut()
 	if !ok {
 		return refuse("the claim token names no agent of an issue")
+	}
+	if spec.Role == claim.RoleSubOwner && !claim.IsSubOwnerAgent(name) {
+		return refuse("the sub-owner claim token does not name a sub-owner agent")
 	}
 	token, err := claim.AgentToken(spec.Project, spec.Issue, name)
 	if err != nil {

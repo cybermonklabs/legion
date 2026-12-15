@@ -34,6 +34,36 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	}
 }
 
+func TestOwnerJoinOutboxPreservesItsSnapshot(t *testing.T) {
+	join := OwnerJoin{
+		OwnerRunID: "run-id", Issue: "LEGION-208", Generation: 2, Task: "f", PlanVersion: 3,
+		Attempt: 4, Branch: "join-f", SourceHeads: map[string]string{"f2": "sink-head"},
+		Basis: OwnerJoinBasis{Tasks: []OwnerBasisTask{{ID: "f1", PartOf: "f", Text: "work"}}},
+		PartHeads: map[string]string{"f1": "part-head", "f2": "sink-head"}, Head: "joined-head",
+		AttestationHeads: map[string]string{"external-review": "review-head"},
+		Conflicts: []string{"conflicting-path"}, Done: true,
+	}
+	for _, want := range []OutboxPayload{
+		join,
+		OwnerMergePrepare{Join: join, Branch: "legion/LEGION-208.f", Base: "main"},
+		OwnerPullRequestOpen{Prepare: OwnerMergePrepare{Join: join, Branch: "legion/LEGION-208.f", Base: "main"}, Head: "prepared-head"},
+	} {
+		row, err := NewOutboxRow("LEGION-208", want, time.Now())
+		must(t, err)
+		if lane := LaneOf(row.Kind); lane != LaneLifecycle {
+			t.Fatalf("lane of %s = %s, want lifecycle", row.Kind, lane)
+		}
+		got, err := DecodeOutboxPayload(row)
+		must(t, err)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("decoded %#v, want %#v", got, want)
+		}
+		if _, err := NewOutboxRow("LEGION-209", want, time.Now()); err == nil {
+			t.Fatalf("%s accepted a snapshot of another issue", row.Kind)
+		}
+	}
+}
+
 // A start of an issue's role waits for no task_branch row of its issue: a task's branch serves the
 // steps of that task alone, so a branch GitHub keeps refusing holds no start of the issue, as the
 // issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as

@@ -46,6 +46,9 @@ const (
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
 	OutboxKindTaskBranch       OutboxKind = "task_branch"
+	OutboxKindOwnerJoin        OutboxKind = "owner_join"
+	OutboxKindOwnerMergePrepare OutboxKind = "owner_merge_prepare"
+	OutboxKindOwnerPullRequestOpen OutboxKind = "owner_pull_request_open"
 	OutboxKindCheckWake        OutboxKind = "check_wake"
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
@@ -226,7 +229,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindCloseTree, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindCloseTree, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindOwnerJoin, OutboxKindOwnerMergePrepare, OutboxKindOwnerPullRequestOpen, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
 	LaneRoleMessage: {OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -1532,6 +1535,8 @@ type SuperviseRequest struct {
 	// one that names none, or one of a task the plan no longer holds, so the starts of two tasks'
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
+	// OwnerRunID identifies the owner attempt this start or stop serves.
+	OwnerRunID string `json:"ownerRunId,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
 	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
 	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
@@ -2633,6 +2638,8 @@ type TaskBranch struct {
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
+func (OwnerJoin) OutboxKind() OutboxKind { return OutboxKindOwnerJoin }
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
@@ -3832,6 +3839,24 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindOwnerJoin:
+		value := OwnerJoin{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindOwnerMergePrepare:
+		value := OwnerMergePrepare{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindOwnerPullRequestOpen:
+		value := OwnerPullRequestOpen{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindTaskPullRequestsClose:
 		value := TaskPullRequestsClose{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4049,6 +4074,18 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
 		}
+	case OwnerJoin:
+		if value.Issue != issue || value.Task == "" || value.OwnerRunID == "" || value.Attempt <= 0 {
+			return fmt.Errorf("an owner join requires its issue, task, owner run and attempt")
+		}
+	case OwnerMergePrepare:
+		if value.Join.Issue != issue || value.Join.Task == "" || value.Join.OwnerRunID == "" || value.Join.Attempt <= 0 || value.Branch == "" || value.Base == "" {
+			return fmt.Errorf("an owner merge preparation requires its join, branch and base")
+		}
+	case OwnerPullRequestOpen:
+		if value.Prepare.Join.Issue != issue || value.Prepare.Join.Task == "" || value.Prepare.Join.OwnerRunID == "" || value.Prepare.Join.Attempt <= 0 || value.Prepare.Branch == "" || value.Prepare.Base == "" || value.Head == "" {
+			return fmt.Errorf("an owner pull request requires its prepared join, branch, base and head")
+		}
 	case WaitDue:
 		// The id is the one key of the timer: the run is read by it (Store.RunOfWait), so a row
 		// with none would end no wait and wake nobody at every attempt.
@@ -4248,6 +4285,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
+		ownerWork := value.Role == claim.RoleSubOwner && (value.Op == "start" || value.Op == "step_stop")
+		if ownerWork && (value.OwnerRunID == "" || value.Claim == "" || value.PlanTask == "") {
+			return fmt.Errorf("a sub-owner start or stop requires its claim, task and owner-run identity")
+		}
+		if value.OwnerRunID != "" && !ownerWork {
+			return fmt.Errorf("an owner-run identity is valid only on a sub-owner start or stop")
+		}
 		if value.Branch != "" {
 			key, slug, ok := claim.BranchTask(value.Branch)
 			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {
@@ -4310,7 +4354,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return err
 			}
 		}
-		if value.Op == "pause_stop" && (value.Pause <= 0 || !claim.IsRole(value.Role)) {
+		if value.Op == "pause_stop" && (value.Pause <= 0 || (!claim.IsRole(value.Role) && value.Role != claim.RoleSubOwner)) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names pause %d and role %q", value.Pause, value.Role)
 		}
 		if value.Issue != "" && (value.Op != "pause_stop" || !claim.IsIssueKey(value.Issue) || claim.IsIssueKey(issue)) {

@@ -344,6 +344,7 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	deployment := slices.Sorted(maps.Keys(d.Roles))
 	names := make([]claim.Role, 0, len(claim.Roles)+len(deployment)+len(p.Roles))
 	names = append(names, claim.Roles...)
+	names = append(names, claim.RoleSubOwner)
 	for _, name := range deployment {
 		names = append(names, claim.Role(name))
 	}

@@ -206,6 +206,7 @@ type Delivery struct {
 	// by it (SupersededByPlanTask). A task of a run with no plan rows, a retro after a close, an
 	// operator's own, the daemon's own and one an earlier release queued carry none.
 	PlanTask    string
+	OwnerRunID  string
 	Phase       phase.Phase
 	QueuedAt    time.Time
 	DeliveredAt time.Time
@@ -995,7 +996,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
-		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
+		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, OwnerRunID: request.OwnerRunID, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		// The claim records the row, the entry and its handshake only once the store has them
@@ -2150,6 +2151,12 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 // rather than a promise every implementation has to keep. A daemon with no workflow configured
 // supplies no answer, and every delivery holds.
 func (m *Machine) stepStands(ctx context.Context, d Delivery) (bool, error) {
+	if d.OwnerRunID != "" && (m.deps.StepStands == nil || d.Phase == "") {
+		return false, fmt.Errorf("cannot check owner run for %s", m.claim.Token)
+	}
+	if m.claim.Role == claim.RoleSubOwner && d.Phase != "" && d.OwnerRunID == "" {
+		return false, nil
+	}
 	if m.deps.StepStands == nil || d.Phase == "" {
 		return true, nil
 	}

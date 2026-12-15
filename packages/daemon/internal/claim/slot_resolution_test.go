@@ -63,7 +63,7 @@ func TestSubOwnerClaimsAreDistinctRecoverableAndReserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[Token]bool{architect: true, other: true, ControllerToken("legion"): true}
-	for _, agent := range []Agent{"sub-owner", "sub-owner-2"} {
+	for _, agent := range []Agent{"sub-owner", "sub-owner-2", "sub-owner-10"} {
 		token, err := AgentToken("legion", "LEGION-1", agent)
 		if err != nil {
 			t.Errorf("claim for %s: %v", agent, err)
@@ -91,6 +91,16 @@ func TestSubOwnerClaimsAreDistinctRecoverableAndReserved(t *testing.T) {
 		}
 		if alias, err := NewToken("legion", "LEGION-1", Role(agent)); err == nil {
 			t.Errorf("role %q aliases the sub-owner's claim %q", agent, alias)
+		}
+	}
+	for _, role := range []Role{"sub-owner-0", "sub-owner-1", "sub-owner-02", "sub-owner-helper", "sub-owner-9223372036854775808"} {
+		if !IsRole(role) {
+			t.Errorf("ordinary role %q was reserved", role)
+		}
+		if token, err := NewToken("legion", "LEGION-1", role); err != nil {
+			t.Errorf("ordinary role %q has no claim: %v", role, err)
+		} else if _, agent, ok := token.Cut(); !ok || agent != Agent(role) {
+			t.Errorf("ordinary role %q token %q does not recover its agent", role, token)
 		}
 	}
 }

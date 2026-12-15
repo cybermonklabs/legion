@@ -16,9 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -156,11 +157,11 @@ func TestRegisterPlanRefusesNeededTaskWithCodeFreeDefaultSteps(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		steps []plan.Step
+		steps []planwords.Step
 		want  int
 	}{
-		{"acceptance only", []plan.Step{{Role: "acceptance", Key: "owner"}}, http.StatusConflict},
-		{"implementation and review", []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}, http.StatusOK},
+		{"acceptance only", []planwords.Step{{Role: "acceptance", Key: "owner"}}, http.StatusConflict},
+		{"implementation and review", []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -308,6 +309,9 @@ func TestTwoSubOwnersLaunchWithTheirOwnTaskRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		spec := lastLaunch(t, r.rt, c.token)
+		if spec.Env[runtime.OwnerRoleVariable] != string(want[task]) {
+			t.Errorf("sub-owner %s got task-role environment %q, want %s", c.token, spec.Env[runtime.OwnerRoleVariable], want[task])
+		}
 		found := false
 		for _, path := range spec.Prompt.RolePromptPaths {
 			body, err := os.ReadFile(path)

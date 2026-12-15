@@ -1271,6 +1271,9 @@ func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
 // Older launch specifications and stored rows can still name legacy.
 const RoleProfileVariable = "LEGION_ROLE_PROFILE"
 
+// OwnerRoleVariable names the task role of a sub-owner's current run.
+const OwnerRoleVariable = "LEGION_OWNER_ROLE"
+
 // LegacyRoleProfile is the profile of a launch told none: every launch of a release before
 // `role_profile` ran today's roles, so a record of such a launch that names no profile reads as
 // this one (the controller's address record, a claim_launches row), and a launch whose spec
@@ -1749,7 +1752,7 @@ func ReadRoleIdentities(value string) (map[claim.Role]GitIdentity, string) {
 	for _, name := range slices.Sorted(maps.Keys(read)) {
 		role, identity := claim.Role(name), read[name]
 		switch {
-		case !claim.IsRole(role):
+		case role != claim.RoleSubOwner && !claim.IsRole(role):
 			return nil, fmt.Sprintf("a table with %q, which is no role", name)
 		case identity == nil || identity.Name == "":
 			return nil, "a table with an empty name for " + name

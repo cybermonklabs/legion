@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -252,6 +253,9 @@ func TestAnOldSubOwnerStartCannotLaunchOrDeliverAfterResume(t *testing.T) {
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 				sender := &workflowRuntime{pool: pool, records: records}
 				sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = trees, sender.stepStands, sender.taskText
+				sup.deps.OwnerStopHolds = func(context.Context, supervise.Claim, string) (bool, error) {
+					return true, nil
+				}
 				return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 					supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 					acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -285,6 +289,36 @@ func TestAnOldSubOwnerStartCannotLaunchOrDeliverAfterResume(t *testing.T) {
 			}
 			if err := json.Unmarshal(stop.Payload, &stopPayload); err != nil || stopPayload.OwnerRunID != oldPayload.OwnerRunID {
 				t.Fatalf("old stop has owner-run identity %q, %v; want %q", stopPayload.OwnerRunID, err, oldPayload.OwnerRunID)
+			}
+			decoded, err := record.DecodeOutboxPayload(stop)
+			if err != nil {
+				t.Fatalf("decode old owner stop: %v", err)
+			}
+			stopRequest := decoded.(record.SuperviseRequest)
+			readDone := make(chan error, 1)
+			releaseStop := make(chan *supervise.Machine, 1)
+			stopResult := make(chan error, 1)
+			raceCtx, cancel := context.WithCancel(ctx)
+			t.Cleanup(cancel)
+			go func(oldRunner *outbox) {
+				holds, err := oldRunner.ownerStopHolds(raceCtx, issue.Key, stopRequest)
+				if err == nil && !holds {
+					err = errors.New("the original owner stop did not hold")
+				}
+				readDone <- err
+				if err != nil {
+					return
+				}
+				select {
+				case machine := <-releaseStop:
+					stopResult <- machine.Handle(raceCtx, supervise.RequestSuspend{
+						Claim: token, By: supervise.SuspendedByDaemon, OwnerRunID: oldPayload.OwnerRunID, StartFenceRow: stop.ID,
+					})
+				case <-raceCtx.Done():
+				}
+			}(runner)
+			if err := <-readDone; err != nil {
+				t.Fatalf("the original stop's last read: %v", err)
 			}
 			applyFact(t, pool, "api", "owner-plan-v2", intake.PlanGiven{
 				Issue: issue.Key, Generation: issue.Generation, GivenBy: owner, Plan: plan(2, "new owner task"),
@@ -379,6 +413,14 @@ func TestAnOldSubOwnerStartCannotLaunchOrDeliverAfterResume(t *testing.T) {
 			}
 			before := machine.Claim()
 			suspends := len(rt.CallsOf("Suspend"))
+			releaseStop <- machine
+			if err := <-stopResult; !errors.Is(err, supervise.ErrOwnerStopLeft) {
+				t.Fatalf("the delayed old stop after its last read = %v, want the newer-start fence", err)
+			}
+			machine.Wait()
+			if len(rt.CallsOf("Suspend")) != suspends {
+				t.Fatal("the delayed old stop suspended the replacement")
+			}
 			if err := runner.execute(ctx, stop); err != nil {
 				t.Fatalf("execute the old owner stop: %v", err)
 			}
