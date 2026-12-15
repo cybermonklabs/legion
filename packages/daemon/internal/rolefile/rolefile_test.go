@@ -678,29 +678,34 @@ func TestARenameTakesOnlyAFreeName(t *testing.T) {
 		{"RenameNoReplace", RenameNoReplace},
 		{"RenameUnlessThere", RenameUnlessThere},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			from := write(t, filepath.Join(dir, "from"), []byte("moved\n"))
-			taken := write(t, filepath.Join(dir, "taken"), []byte("kept\n"))
-			linked := link(t, filepath.Join(dir, "elsewhere"), filepath.Join(dir, "linked"))
-			for _, to := range []string{taken, linked} {
-				if err := c.rename(unix.AT_FDCWD, from, to); !errors.Is(err, unix.EEXIST) {
-					t.Errorf("rename onto %s = %v, want EEXIST", filepath.Base(to), err)
-				}
-			}
-			if body, err := os.ReadFile(taken); err != nil || string(body) != "kept\n" {
-				t.Errorf("the taken name holds %q, %v; want it kept", body, err)
-			}
-			if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("the link's target was made: %v", err)
-			}
-			free := filepath.Join(dir, "free")
-			if err := c.rename(unix.AT_FDCWD, from, free); err != nil {
-				t.Fatalf("rename onto a free name = %v, want it taken", err)
-			}
-			if body, err := os.ReadFile(free); err != nil || string(body) != "moved\n" {
-				t.Errorf("the free name holds %q, %v; want the moved file", body, err)
-			}
-		})
+		t.Run(c.name, func(t *testing.T) { requireTakesOnlyAFreeName(t, c.rename) })
+	}
+}
+
+// requireTakesOnlyAFreeName fails t unless rename answers EEXIST onto a taken name and onto a
+// symlink, keeping the one and making nothing at the other's target, and takes a free name.
+func requireTakesOnlyAFreeName(t *testing.T, rename func(dirfd int, from, to string) error) {
+	t.Helper()
+	dir := t.TempDir()
+	from := write(t, filepath.Join(dir, "from"), []byte("moved\n"))
+	taken := write(t, filepath.Join(dir, "taken"), []byte("kept\n"))
+	linked := link(t, filepath.Join(dir, "elsewhere"), filepath.Join(dir, "linked"))
+	for _, to := range []string{taken, linked} {
+		if err := rename(unix.AT_FDCWD, from, to); !errors.Is(err, unix.EEXIST) {
+			t.Errorf("rename onto %s = %v, want EEXIST", filepath.Base(to), err)
+		}
+	}
+	if body, err := os.ReadFile(taken); err != nil || string(body) != "kept\n" {
+		t.Errorf("the taken name holds %q, %v; want it kept", body, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link's target was made: %v", err)
+	}
+	free := filepath.Join(dir, "free")
+	if err := rename(unix.AT_FDCWD, from, free); err != nil {
+		t.Fatalf("rename onto a free name = %v, want it taken", err)
+	}
+	if body, err := os.ReadFile(free); err != nil || string(body) != "moved\n" {
+		t.Errorf("the free name holds %q, %v; want the moved file", body, err)
 	}
 }
