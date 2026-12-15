@@ -986,7 +986,7 @@ function loadTrace(path: string, input: PressRecord["input"]["kind"]): Trace {
 
 /** The main thread's self time by trace event name in [from, to] (trace microseconds), in ms. */
 function selfByName(trace: Trace, from: number, to: number): Record<string, number> {
-  const selfMs: Record<string, number> = {};
+  const selfMs = tally();
   const spans = trace.onMain
     .filter((event) => event.ph === "X" && event.dur !== undefined)
     .filter((event) => event.ts + (event.dur ?? 0) > from && event.ts < to)
@@ -1073,8 +1073,8 @@ function attribute(
   from: number,
   to: number
 ): { byFunction: Record<string, number>; byOwn: Record<string, number> } {
-  const byFunction: Record<string, number> = {};
-  const byOwn: Record<string, number> = {};
+  const byFunction = tally();
+  const byOwn = tally();
   for (const sample of profile.samples) {
     if (sample.at < from || sample.at > to) continue;
     const node = profile.nodes.get(sample.id);
@@ -1299,6 +1299,11 @@ function median(values: readonly (number | null)[]): number | null {
     0.5
   );
 }
+/** Totals keyed by a name a profile gives, such as a function's, which can be `constructor` or
+ *  `toString`: an object with no prototype, so no such name reads an inherited member. */
+function tally(): Record<string, number> {
+  return Object.create(null) as Record<string, number>;
+}
 function top(totals: Record<string, number>, count: number): string {
   return Object.entries(totals)
     .sort((left, right) => right[1] - left[1])
@@ -1442,9 +1447,9 @@ function attributionLines(parts: readonly PressParts[], judgement: Judgement): s
       const phases = presses.flatMap((entry) =>
         entry.phases.filter((phase) => phase.label === label)
       );
-      const traceTotals: Record<string, number> = {};
-      const ownTotals: Record<string, number> = {};
-      const functionTotals: Record<string, number> = {};
+      const traceTotals = tally();
+      const ownTotals = tally();
+      const functionTotals = tally();
       for (const phase of phases) {
         sumInto(traceTotals, phase.traceSelfMs, 1 / phases.length);
         sumInto(ownTotals, phase.byOwn, 1 / phases.length);
