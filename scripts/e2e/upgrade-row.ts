@@ -608,10 +608,10 @@ async function readTable(args: string[]) {
       const verdict = !sent.id
         ? "NOT SENT"
         : reached === 0
-          ? "LOST (never reached the model)"
+          ? "LOST: never reached the model (gate fails)"
           : reached > 1 || transcriptRows.length > 1 || inContext > 1
-            ? "DUPLICATE"
-            : "PASS";
+            ? "not lost; OBSERVED its text reaching the model more than once"
+            : "not lost; reached the model once";
       rows.push({
         case: sent.case, label: sent.label, token: sent.token, text: sent.text, session: sent.session, dispatchId: sent.id,
         postedAt: sent.acceptedAt ?? sent.firstTryAt, reachedModel: reached, answered, aborted,
@@ -623,7 +623,7 @@ async function readTable(args: string[]) {
   writeFileSync(join(evidence, "table.json"), `${JSON.stringify({ outcomeError, rows }, null, 2)}\n`);
   const said = (value: unknown) => (value === undefined || value === null || value === "" ? "" : String(value));
   const md = [
-    "| Send | case | reached-model count (answered/aborted) | most times in one model context | transcript user rows | Dispatch: latest attempt outcome; attempts; replies | verdict |",
+    "| Send | case | reached-model count (answered/aborted) | most times in one model context | transcript user rows | Dispatch: latest attempt outcome; attempts; replies | loss gate; observed |",
     "|---|---|---|---|---|---|---|",
     ...rows.map((row) => {
       const attempts = row.deliveries
