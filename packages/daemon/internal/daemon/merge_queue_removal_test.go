@@ -73,12 +73,13 @@ const dequeueRetry = 20 * time.Millisecond
 //
 // The daemon is the whole daemon (run, through startDaemonLogging) on a database of its own and on
 // the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
-// with no Docker). The event enters as production's does: an Envoy envelope of GitHub's
-// pull_request action `dequeued` on notifications.github.acme.widgets.pr.<number>, with the keys
-// the listener publishes for every pull_request action (packages/envoy/internal/contracts/
-// normalize.go), less the `reason` it adds to a dequeued's, which the daemon reads nowhere
-// (intake.PullRequestDequeued). GitHub is dequeueGitHub, which answers GET /pulls/<number> as
-// each case sets it and counts every read. Envoy's listener is
+// with no Docker). The event enters as an Envoy envelope of GitHub's pull_request action
+// `dequeued` on notifications.github.acme.widgets.pr.<number>. Its payload differs from the one
+// the listener writes (packages/envoy/internal/contracts/normalize.go) in two ways: it has no
+// `state`, `draft`, `stack_read` or `reason`, none of which the daemon's decode of a pull request
+// reads (intake's pullRequestFact), and it holds `before`, `merge_commit_sha` and `merged_by` as
+// empty strings, which the listener drops. GitHub is dequeueGitHub, which answers
+// GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
 // dequeueListener, which answers that no live session holds a merger's topic (the 404 notify
 // reads as ErrNoHolder), and counts each such refusal, until the test says the woken session holds
 // it. The project sets `production_check: off` (workflowConfig's project names no check), so the

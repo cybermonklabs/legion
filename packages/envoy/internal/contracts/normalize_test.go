@@ -4213,7 +4213,7 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 	long := strings.Repeat("界", maxEnvelopeTextRunes+1)
 	body := githubFixture(t, "pull-request-dequeued")
 	body["reason"] = long
-	if reason, _ := reasonOf(t, body); reason != truncateWithEllipsis(long, maxEnvelopeTextRunes) {
+	if reason, _ := reasonOf(t, body); reason != strings.Repeat("界", maxEnvelopeTextRunes)+"…" {
 		t.Errorf("a reason of %d runes is published as %d runes, want the %d-rune cap and its ellipsis",
 			maxEnvelopeTextRunes+1, utf8.RuneCountInString(reason), maxEnvelopeTextRunes)
 	}
