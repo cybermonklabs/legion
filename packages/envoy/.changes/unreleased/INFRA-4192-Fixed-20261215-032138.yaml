@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge window no longer makes a second `merge-window` run at a head when GitHub took its
+  create but the answer was lost. Each create now sends `external_id` `<head>:<attempt>`, the
+  head and the id of the create's attempt row. The next read of the head's runs looks for that id.
+  It records the run it finds as that attempt's answer. Where that run is GitHub's latest at the
+  head, the run becomes the head's posted run, and the pass patches it instead of making another.
+time: 2026-12-15T03:21:38Z
+custom:
+    Issue: INFRA-4192

@@ -357,10 +357,12 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		head          string
 		receipts      []int64
 		knownReceipts []int64
+		unanswered    []int64
 	}
 	rows, err := lease.Query(ctx, `select head_sha,
 		coalesce(array_agg(id) filter (where received_run_id>0 and creates_run),'{}'::bigint[]),
-		coalesce(array_agg(id) filter (where received_run_id>0),'{}'::bigint[])
+		coalesce(array_agg(id) filter (where received_run_id>0),'{}'::bigint[]),
+		coalesce(array_agg(id) filter (where received_run_id=0 and creates_run),'{}'::bigint[])
 		from merge_window_post_attempts
 		where repo=$1 and head_sha=any($2::text[]) and unresolved and (observe_after is null or observe_after<=$3)
 		group by head_sha order by min(coalesce(observe_after,'-infinity'::timestamptz)),head_sha limit $4`,
@@ -371,7 +373,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
 		var o observation
-		err := row.Scan(&o.head, &o.receipts, &o.knownReceipts)
+		err := row.Scan(&o.head, &o.receipts, &o.knownReceipts, &o.unanswered)
 		return o, err
 	})
 	if err != nil {
@@ -438,6 +440,13 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			continue
 		}
+		found, err := recoverLostCreates(ctx, lease, repo, head, o.unanswered, observation, posted, now)
+		if err != nil {
+			e.log().Error("dispatch: merge window: record the runs of lost creates", "head", head, "error", err)
+			unread[head], all = true, false
+			continue
+		}
+		o.receipts = append(o.receipts, found...)
 		latest := observation.latest
 		row, exists := posted[head]
 		if exists {
@@ -472,6 +481,64 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	return unread, all && len(unread) == 0
 }
 
+// createExternalID is the external_id a create of head sends: the head and the attempt that
+// journals the create (merge_window_post_attempts.id), joined by a colon. GitHub's check-run API
+// takes no idempotency key, so a create whose answer was lost is found again by this id
+// (recoverLostCreates).
+func createExternalID(head string, attempt int64) string {
+	return head + ":" + strconv.FormatInt(attempt, 10)
+}
+
+// recoverLostCreates finds the run of each create of head whose answer was lost (unanswered: its
+// attempt holds no receipt) by the external_id that create sent (createExternalID), and records it
+// as that attempt's receipt, as the create's answer would have. Where that run is GitHub's latest
+// at the head, it becomes the head's posted run in the same transaction (posted is updated once it
+// commits), so the plan patches the run the lost create made rather than create a second one. It
+// answers the attempts it recorded a receipt for.
+func recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered []int64, observed publicationObservation,
+	posted map[string]verdictRow, now time.Time) ([]int64, error) {
+	var found []int64
+	adopt := false
+	for _, attempt := range unanswered {
+		if run := observed.byExternalID[createExternalID(head, attempt)]; run != 0 {
+			found = append(found, attempt)
+			adopt = adopt || run == observed.latest.id
+		}
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	tx, err := lease.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	for _, attempt := range found {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
+			attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
+			return nil, err
+		}
+	}
+	latest := observed.latest
+	if adopt {
+		if _, err := tx.Exec(ctx, `
+			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+			values ($1,$2,$3,$4,$5,$6,$7,true)
+			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
+			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	if adopt {
+		posted[head] = latest
+	}
+	return found, nil
+}
+
 func allUnread(heads []string) map[string]bool {
 	unread := make(map[string]bool, len(heads))
 	for _, head := range heads {
@@ -484,15 +551,18 @@ type publicationObservation struct {
 	latest    verdictRow
 	ids       []int64
 	highestID int64
+	// byExternalID is each run of the history by the external_id its create sent, where it sent one.
+	byExternalID map[string]int64
 }
 
 // History needs only identity fields. Do not retain large output summaries/text from every
 // historical run; only the provider's actual latest response supplies verdict content.
 type publicationRun struct {
-	ID   int64
-	Name string
-	Head string `json:"head_sha"`
-	App  struct{ ID int64 }
+	ID         int64
+	Name       string
+	Head       string `json:"head_sha"`
+	ExternalID string `json:"external_id"`
+	App        struct{ ID int64 }
 }
 
 func (r publicationRun) matches(head string, appID int64) bool {
@@ -539,6 +609,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	seen := map[int64]bool{}
 	expected := -1
 	observed.ids = []int64{}
+	observed.byExternalID = map[string]int64{}
 	for page := 1; page <= 10; page++ {
 		total, runs, err := e.publicationPage(ctx, token, path+"&filter=all&page="+strconv.Itoa(page), head, appID, reads)
 		if err != nil {
@@ -555,6 +626,9 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 			seen[run.ID] = true
 			observed.ids = append(observed.ids, run.ID)
 			observed.highestID = max(observed.highestID, run.ID)
+			if run.ExternalID != "" {
+				observed.byExternalID[run.ExternalID] = run.ID
+			}
 		}
 		if len(seen) == expected {
 			if observed.latest.id != 0 && !seen[observed.latest.id] {

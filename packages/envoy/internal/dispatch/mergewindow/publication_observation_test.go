@@ -108,9 +108,12 @@ func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 	if h.GitHub.PublicationReads() == before {
 		t.Error("the second repository's observation expired before reaching GitHub")
 	}
-	latest := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
-	if latest.ID <= unrecorded.ID {
-		t.Fatalf("the second repository never confirmed its own current publication: %+v", latest)
+	var id int64
+	var confirmed bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+		mergewindowtest.Repo, x.p).Scan(&id, &confirmed); err != nil || id != unrecorded.ID || !confirmed {
+		t.Fatalf("the second repository never confirmed its own current publication: posted run %d confirmed %t (%v), want the observed run %d confirmed",
+			id, confirmed, err, unrecorded.ID)
 	}
 }
 
@@ -410,5 +413,41 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	if latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2"); latest.ID != reasserted.ID || h.GitHub.Attempts() != attempts {
 		t.Fatalf("the same late receipt consumed another corrective write: run %d -> %d, attempts %d -> %d",
 			reasserted.ID, latest.ID, attempts, h.GitHub.Attempts())
+	}
+}
+
+// GitHub's check-run API takes no idempotency key, so each create names its attempt in the run's
+// external_id (<head>:<attempt id>), and the read of a head whose create went unanswered looks for
+// that id before anything is created again. A create whose answer is lost and the next pass make
+// one run: the pass takes the lost create's run as the head's posted run, retires its attempt and
+// creates no second run of the same verdict.
+func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Pass()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	h.Clock.Advance(time.Minute)
+
+	h.Pass()
+
+	var successes []int64
+	for _, p := range h.Posted() {
+		if p.Method == http.MethodPost && p.Head == x.p && p.Conclusion == "success" {
+			successes = append(successes, p.ID)
+		}
+	}
+	if len(successes) != 1 {
+		t.Fatalf("success runs created at P = %v, want the lost create's %d alone", successes, lost.ID)
+	}
+	if conclusion, title, id, ok := published(t, h, x.p); !ok || id != lost.ID || conclusion != "success" || title != freeTitle(1) {
+		t.Fatalf("P's posted run = %d %s %q (%t), want the lost create's run %d", id, conclusion, title, ok, lost.ID)
+	}
+	var unresolved int
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
+		t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
 	}
 }

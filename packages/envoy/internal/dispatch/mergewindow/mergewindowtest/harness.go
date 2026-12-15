@@ -74,12 +74,13 @@ type Pull struct {
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
-// the token it carried.
+// the token it carried. ExternalID is the external_id a create sent, which GitHub lists with the
+// run.
 type PostedCheckRun struct {
-	Method                                  string
-	ID                                      int64
-	Head, Conclusion, Title, Summary, Token string
-	CompletedAt                             time.Time
+	Method                                              string
+	ID                                                  int64
+	Head, Conclusion, Title, Summary, Token, ExternalID string
+	CompletedAt                                         time.Time
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
@@ -1029,7 +1030,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			run := accepted[id]
 			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
 				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
-				"output": map[string]any{"title": run.Title, "summary": run.Summary}})
+				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/check-runs/"):
@@ -1137,6 +1138,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var run struct {
 			Name, Status, Conclusion string
 			HeadSHA                  string `json:"head_sha"`
+			ExternalID               string `json:"external_id"`
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
@@ -1156,7 +1158,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
 		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
-			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), CompletedAt: run.CompletedAt})
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ExternalID: run.ExternalID, CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
 				g.mu.Unlock()

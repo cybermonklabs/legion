@@ -1466,7 +1466,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(ctx, p.token, p.owner, p.name, githubapp.CheckRunPost{
 			Name: CheckRunName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
-			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: c.verdict.Head,
+			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
 		})
 	} else {
 		err = e.GitHub.UpdateCheckRunOutput(ctx, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
