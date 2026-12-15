@@ -782,12 +782,25 @@ theorem emit_effect {a b : Stepping} (h : ∃ l, b.effects = a.effects ++ l) (e 
 
 /-- The `end_step` a move on emits last. -/
 theorem end_frame {j : Nat} {st X : Stepping} (h : Frame j st X) (w : StepRecord) :
-    Frame j st (emit X { (default : Effect) with kind := EffectEndStep, step := { w with result := ResultPassed } }).2 ∧
-    ∃ l, (emit X { (default : Effect) with kind := EffectEndStep, step := { w with result := ResultPassed } }).2.effects =
+    Frame j st (emit X { (default : Effect) with kind := EffectEndStep, step := w }).2 ∧
+    ∃ l, (emit X { (default : Effect) with kind := EffectEndStep, step := w }).2.effects =
       st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task := by
-  obtain ⟨l, hl, hm⟩ := emit_effect h.1.2.2.2
-    { (default : Effect) with kind := EffectEndStep, step := { w with result := ResultPassed } }
+  obtain ⟨l, hl, hm⟩ := emit_effect h.1.2.2.2 { (default : Effect) with kind := EffectEndStep, step := w }
   exact ⟨h.same (same_emit _ _), l, hl, _, hm, rfl, rfl⟩
+
+/-- The run `moveOn` ends is `w`'s, passed unless `w` names a result. -/
+theorem worked_task (w : StepRecord) :
+    (if (w.result == "") = true then { w with result := ResultPassed } else w).task = w.task := by
+  split <;> rfl
+
+theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : StepRecord) :
+    let W := if (w.result == "") = true then { w with result := ResultPassed } else w
+    Frame j st (emit X { (default : Effect) with kind := EffectEndStep, step := W }).2 ∧
+    ∃ l, (emit X { (default : Effect) with kind := EffectEndStep, step := W }).2.effects =
+      st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task := by
+  intro W
+  obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
+  exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
 theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -810,36 +823,25 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     · have hX := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans
         ((frame_set _ j { T with state := doneState st1.s T } (by rw [forgetRunningAgent_tasks, hT])).same
           (same_tellEnded _ n))
-      exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
-    · split
-      · have hY := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans (frame_set _ j { T with
-            state := TaskStopped
-            stoppedReason := (stepAt T (T.«at» + 1)).1.lost } (by rw [forgetRunningAgent_tasks, hT]))
-        have hX := (hY.same (same_mootAgentTask _ T.id Core.TaskStopped)).same
-          (same_mootOwed _ (fun o => o.task == T.id) Core.TaskStopped)
-        unfold stopLost
-        dsimp only [Id.run, pure, bind]
-        rw [hT]
-        exact ⟨(end_frame ((hX.same (same_emit _ _)).same (same_emit _ _)) w).1,
-          Or.inr (end_frame ((hX.same (same_emit _ _)).same (same_emit _ _)) w).2⟩
-      · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
-        have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
-          rw [putTask, map_id_set (by rw [hT])]; exact hN1
-        have hti : taskIndex ({ st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } } :
-            Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
-          have hl2 : j < (putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).length := by
-            simpa [putTask] using hl1
-          have := taskIndex_nodup hN2 hl2
-          simp only [putTask, getD_set_self hl1] at this ⊢
-          exact this
-        have hE := frame_enter { st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } }
-          { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
-        rw [hti] at hE
-        have hX := hY.trans hE
-        exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
+      exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
+    · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
+      have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+        rw [putTask, map_id_set (by rw [hT])]; exact hN1
+      have hti : taskIndex ({ st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } } :
+          Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
+        have hl2 : j < (putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).length := by
+          simpa [putTask] using hl1
+        have := taskIndex_nodup hN2 hl2
+        simp only [putTask, getD_set_self hl1] at this ⊢
+        exact this
+      have hE := frame_enter { st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } }
+        { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
+      rw [hti] at hE
+      have hX := hY.trans hE
+      exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
   · simp only [↓reduceIte]
     split
-    · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame hF w).2⟩
+    · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
 
 /-- A rejoin's leaf: owed tasks mooted, task `j` put back, and the `join` of its id emitted. -/

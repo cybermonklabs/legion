@@ -35,17 +35,15 @@ def WantsWait (s : State) (t : Task) (w : AgentWaiter) : Prop :=
 instance (s : State) (t : Task) (w : AgentWaiter) : Decidable (WantsWait s t w) := by
   unfold WantsWait; infer_instance
 
-/-- The word the held start `w` is stale by in `s` (doc.go 339-340), `""` where it is not stale: a prior
-generation's by `RunEnd`; else, of the task with its id, none by `TaskWithdrawn`, a stopped one by `TaskStopped`,
-one that no longer waits for an agent at its place by `EntrySuperseded`, and one whose step there no longer wants it
-by `NoLongerWanted`. -/
+/-- The word the held start `w` is stale by in `s` (doc.go 382-383), `""` where it is not stale: a prior
+generation's by `RunEnd`; else, of the task with its id, none by `TaskWithdrawn`, one that no longer waits for an
+agent at its place by `EntrySuperseded`, and one whose step there no longer wants it by `NoLongerWanted`. -/
 def staleWait (s : State) (w : AgentWaiter) : Core.Withdrawal :=
   if w.generation ≠ s.generation then Core.RunEnd
   else match taskWithId s w.task with
     | none => Core.TaskWithdrawn
     | some t =>
-      if t.state = TaskStopped then Core.TaskStopped
-      else if ¬ KeepsWaitAt t w.place then Core.EntrySuperseded
+      if ¬ KeepsWaitAt t w.place then Core.EntrySuperseded
       else if ¬ WantsWait s t w then Core.NoLongerWanted
       else ""
 
@@ -204,53 +202,51 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
   by_cases hg : w.generation = s.generation
   · cases found
     · simp [hg]
-    · by_cases h1 : t.state = TaskStopped
-      · simp [hg, h1]
-      · by_cases hk : KeepsWaitAt t w.place
-        · obtain ⟨hk1, hk2, hk3⟩ := hk
-          have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-              ¬t.state = TaskHeld) := by
-            rcases hk3 with h | h | h | h <;> simp [h]
-          by_cases hw : WantsWait s t w
-          · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
-            simp only [hg, h1, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
-              ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false]
-            by_cases he : w.episode = 0
-            · simp [he]
-            · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
-              simp [he, a1, a2, a3, a4, a5, a6, a7]
-          · have hkk : KeepsWaitAt t w.place := ⟨hk1, hk2, hk3⟩
-            simp only [hg, h1, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
-              Bool.true_eq_false, not_true, or_self, false_or]
-            unfold WantsWait at hw
-            by_cases hA : (stepAt t w.place).snd = true
-            · by_cases hB : (stepAt t w.place).fst.role = w.role
-              · by_cases hC : claimOf s t w.place = w.claim
-                · by_cases he : w.episode = 0
-                  · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
-                  · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
-                    simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
-                      not_false_eq_true]
-                    split
-                    · rfl
-                    · rename_i hx
-                      simp only [not_or, Classical.not_not] at hx
-                      exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
-                        hx.2⟩ hn
-                · simp [hC]
-              · simp [hB]
-            · simp [hA]
-        · have hkk := hk
-          simp only [hg, h1, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
-          unfold KeepsWaitAt at hk
-          by_cases hw1 : t.wait = WaitAgent
-          · by_cases ha : t.«at» = w.place
-            · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-                  t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
-              simp only [not_or] at hs
-              simp [hw1, ha, hs]
-            · simp [ha]
-          · simp [hw1]
+    · by_cases hk : KeepsWaitAt t w.place
+      · obtain ⟨hk1, hk2, hk3⟩ := hk
+        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
+            ¬t.state = TaskHeld) := by
+          rcases hk3 with h | h | h | h <;> simp [h]
+        by_cases hw : WantsWait s t w
+        · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
+          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
+            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false]
+          by_cases he : w.episode = 0
+          · simp [he]
+          · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
+            simp [he, a1, a2, a3, a4, a5, a6, a7]
+        · have hkk : KeepsWaitAt t w.place := ⟨hk1, hk2, hk3⟩
+          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
+            Bool.true_eq_false, not_true, or_self, false_or]
+          unfold WantsWait at hw
+          by_cases hA : (stepAt t w.place).snd = true
+          · by_cases hB : (stepAt t w.place).fst.role = w.role
+            · by_cases hC : claimOf s t w.place = w.claim
+              · by_cases he : w.episode = 0
+                · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
+                · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
+                  simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
+                    not_false_eq_true]
+                  split
+                  · rfl
+                  · rename_i hx
+                    simp only [not_or, Classical.not_not] at hx
+                    exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
+                      hx.2⟩ hn
+              · simp [hC]
+            · simp [hB]
+          · simp [hA]
+      · have hkk := hk
+        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
+        unfold KeepsWaitAt at hk
+        by_cases hw1 : t.wait = WaitAgent
+        · by_cases ha : t.«at» = w.place
+          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
+                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
+            simp only [not_or] at hs
+            simp [hw1, ha, hs]
+          · simp [ha]
+        · simp [hw1]
   · simp [hg]
 
 theorem taskWithId_any (s : State) (id : String) (f : Task → Bool) :
