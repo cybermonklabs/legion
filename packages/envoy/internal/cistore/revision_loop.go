@@ -527,8 +527,14 @@ func (l *RevisionLoop) sendNext(ctx context.Context, head cievidence.Head) (owes
 		return 1, l.failed(ctx, head, rev, err)
 	}
 	at := l.clock.Now()
-	if !l.holds(ctx) {
-		l.log.Warn("ci revision acknowledged after the lease moved", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "seq", rev.Seq)
+	switch holder, err := l.leaseHolder(ctx); {
+	case err != nil:
+		if ctx.Err() == nil {
+			l.log.Warn("ci revision acknowledgement not marked", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "seq", rev.Seq, "error", err.Error())
+		}
+		return 1, revisionRetry.Wait(0)
+	case holder != l.holder:
+		l.log.Warn("ci revision acknowledged after the lease moved", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "seq", rev.Seq, "holder", holder)
 		return 0, 0
 	}
 	l.markPublishing(ctx, true, at)
@@ -693,18 +699,25 @@ func (l *RevisionLoop) setLease(held bool, revision uint64) {
 	}
 }
 
-// holds reports whether the lease still names this loop, read from the stream's leader: each result
-// of a send reads it again before it marks the revision, so a holder whose lease moved marks
-// nothing.
-func (l *RevisionLoop) holds(ctx context.Context) bool {
+// leaseHolder reads the process the lease names from the stream's leader: each result of a send
+// reads it again before it marks the revision, so a holder whose lease moved marks nothing. A read
+// that fails, and a lease no process holds, are errors: neither says the lease moved, and the loop
+// takes back a lease no process holds at its next renewal.
+func (l *RevisionLoop) leaseHolder(ctx context.Context) (string, error) {
 	ctx, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	entry, err := l.store.evidence.GetFromLeader(ctx, revisionLeaseKey)
 	if err != nil {
-		return false
+		return "", fmt.Errorf("cistore: read the revision lease: %w", err)
 	}
 	var held revisionLease
-	return json.Unmarshal(entry.Value(), &held) == nil && held.Holder == l.holder
+	if err := json.Unmarshal(entry.Value(), &held); err != nil {
+		return "", fmt.Errorf("cistore: the revision lease does not decode: %w", err)
+	}
+	if held.Holder == "" {
+		return "", errors.New("cistore: the revision lease names no holder")
+	}
+	return held.Holder, nil
 }
 
 // releaseLease lets the lease go cleanly at the loop's stop, so the next process takes it at once.
