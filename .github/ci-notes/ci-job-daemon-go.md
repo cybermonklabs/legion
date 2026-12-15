@@ -46,7 +46,7 @@ hold the leg until its own timeout.
 
 The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters with the worker image's `packages/daemon/docker/legion-testpg`.
 That script preloads `pg_textsearch` and creates both `vector` and `pg_textsearch` in `template1` before a test gets its database.
-The host installer keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
+The host installer, `.github/scripts/install-host-postgresql.sh`, which the `test-x86_64` step "Install PostgreSQL 18, pgvector and pg_textsearch" runs, keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
 
 PGDG's `postgresql-server-dev-18` package depends on `clang-19` and `llvm-19-dev` even when a build passes `with_llvm=no`.
 That flag disables PGXS's LLVM bitcode build and install targets, not apt's dependency resolution.
