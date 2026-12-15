@@ -825,7 +825,7 @@ func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 // task, its turn not yet begun, and running a job of its own — is replaced at a moved address, so
 // the newer record takes the newer cause and keeps the turn, the task and both kinds, though the
 // process it now lets go was in no turn and confirmed no task. The let-go is a repoint: an
-// automatic stale-plugin refresh no longer replaces a process whose report names running work
+// automatic stale-plugin refresh does not replace a process whose report names running work
 // (ReplacementHold), so the union is reached through a let-go that reads no hold.
 func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 	h := newHarness(t)

@@ -51,9 +51,10 @@ func newDrainHarness(t *testing.T) *harness {
 	return h
 }
 
-// staleIdleWorker is LEGION-208's implementer as the drain meets it: registered on this daemon's
-// contract, its task's turn run and ended (newLiveClaim, endTurn), and then found on the contract
-// below this daemon's (makeStale), live, holding its capability, idle and in no update round.
+// staleIdleWorker is the implementer of the issue it seeds, as the drain meets it: registered on
+// this daemon's contract, its task's turn run and ended (newLiveClaim, endTurn), and then found on
+// the contract below this daemon's (makeStale), live, holding its capability, idle and in no
+// update round.
 func staleIdleWorker(t *testing.T, h *harness) liveClaim {
 	t.Helper()
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -361,12 +362,10 @@ type staleCredentialRow struct {
 // the routes skipped by name here: the drain (claims/register, claims/ready and claims/activity),
 // claims/ready-for-update, which no stale refusal guards by design (api/update.go: the update
 // round serves a stale claim), children/park, which answers 410 to every caller
-// (removedChildRoute), and the routes no claim credential authenticates: those that take no
-// credential, the operator's bearer, the controller's capability or a launch's boot token
-// (repositories/visibility). A route that is neither skipped nor refusing fails by name, and so
-// does a route added to the table later that has no row here. The secret form of
-// claims/turn-outcome is the one walked; its boot-token form names a launch's boot token, which no
-// stale claim's secret is.
+// (removedChildRoute), and the routes no claim credential authenticates. A route that is neither
+// skipped nor refusing fails by name, and so does a route added to the table later that has no
+// row here. The secret form of claims/turn-outcome is the one walked; its boot-token form names a
+// launch's boot token, which no stale claim's secret is.
 func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)

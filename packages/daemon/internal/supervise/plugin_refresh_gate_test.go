@@ -187,7 +187,7 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 // The wake is spent, the claim keeps the turn and the task that turn is working, the credit goes
 // back, and the next sweep admits the claim again once it is idle — which is the whole of what
 // the wait for a turn protects, carried into a wake that can be tens of minutes late
-// (staleReplacementOverturned, runWake, dispatch://INFRA-2712 R2).
+// (staleReplacementOverturned, runWake).
 //
 // The negative control is the re-read taken out of runWake: the turn is then cut by a relaunch
 // raised while the claim was idle, and this test reads it at the state, at the starts and at the
