@@ -439,19 +439,89 @@ func actRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack) st
 // (agentstream.Memory) through the agent view of a live socket a signed-in page holds
 // (api.relayAgentConversation). The publish hook hands a frame only to the views attached when it
 // runs and keeps none, so a frame no view took is an effect nothing else can read. It keeps each
-// agent frame the view sends after its first answer, in order, as the agent-relay call log.
+// agent frame the view sends after its first answer, in order, as the agent-relay call log, and
+// keeps the view open until its stack stops: where Dispatch closes the socket at its age, it opens
+// the view again at once, as a page does.
+//
+// Nothing marks a frame's delivery. The publish answers, and writes its access line, once every
+// process serving the database has handed the frame to each attached view's queue
+// (api.runTestHookEverywhere, accesslog's deferred write), and each view writes its queue to its
+// socket on a goroutine of its own (api.relayAgentConversation). So a snapshot settles the view
+// for a quiet period, and records what it read as a mark that a later frame is held to
+// (reportLate).
 type identifierAgentRelay struct {
-	session string
-	dial    func(ctx context.Context) (*gws.Conn, error)
+	session  string
+	role     string
+	database string
+	dial     func(ctx context.Context) (*gws.Conn, error)
+	// output is the log of the process the view is on, whose access lines name each publish it
+	// answered.
+	output func() string
+	// owner fails the test that started the stack, which outlives every case on it.
+	owner func(format string, args ...any)
 	// arrived holds at most one signal: its reader reads the frames and the end under mu.
 	arrived chan struct{}
 
-	mu       sync.Mutex
-	conn     *gws.Conn
-	openedAt time.Time
-	views    int64
-	ended    error
-	frames   []map[string]any
+	mu        sync.Mutex
+	conn      *gws.Conn
+	views     int64
+	reopening bool
+	closed    bool
+	ended     error
+	frames    []map[string]any
+	// published counts the frame events among frames, the session's own frames: a publish hands
+	// a view one at most.
+	published int
+	marks     []*identifierAgentRelayMark
+	watched   map[identifierAgentRelayCase]bool
+
+	// checkMu serializes reportLate, which alone reads and sets a mark's late.
+	checkMu sync.Mutex
+
+	// scanMu guards the scan of output for publishes: how far it has read, and where each
+	// publish's access line ends.
+	scanMu    sync.Mutex
+	scanned   int
+	publishes []int
+}
+
+// identifierAgentRelayMark is what one snapshot read of a relay viewer: the frame events that had
+// reached it, how far each process serving its database had logged, and the case that took it.
+type identifierAgentRelayMark struct {
+	label  string
+	frames int
+	logged map[*identifierAgentRelay]int
+	// owner is the case that took the snapshot while it runs, and nil once it has ended.
+	owner identifierAgentRelayCase
+	late  bool
+}
+
+// identifierAgentRelayCase is the test a snapshot runs in.
+type identifierAgentRelayCase interface {
+	Name() string
+	Errorf(format string, args ...any)
+	Cleanup(func())
+}
+
+type identifierAgentRelayCaseKey struct{}
+
+// identifierAgentRelayCaseContext is ctx naming c as the case the snapshots it reaches run in.
+func identifierAgentRelayCaseContext(ctx context.Context, c identifierAgentRelayCase) context.Context {
+	return context.WithValue(ctx, identifierAgentRelayCaseKey{}, c)
+}
+
+// identifierAgentRelays is each relay viewer by its stack's database: a publish on any process
+// serving a database reaches the views on all of them (api.runTestHookEverywhere).
+var identifierAgentRelays = struct {
+	mu   sync.Mutex
+	byDB map[string][]*identifierAgentRelay
+}{byDB: map[string][]*identifierAgentRelay{}}
+
+// identifierPublishRoutes are the publish hook's routes as an access line names them, at W, B and
+// H (api.testHookV2Pattern derives the second from the first).
+var identifierPublishRoutes = map[string]bool{
+	"/api/v1/agents/{session_id}/stream/_test/publish": true,
+	"/api/v2/_test/agents/{session_id}/stream/publish": true,
 }
 
 // identifierLiveAgentFrame is a live socket's frame as a relay viewer reads it: an agent frame
@@ -474,14 +544,10 @@ const (
 	// identifierAgentRelaySettleBound bounds a settle of a viewer's frames as settleListenerWakes's
 	// bound bounds its own.
 	identifierAgentRelaySettleBound = 10 * time.Second
-	// identifierAgentRelayRenewAge is how old a viewer's socket may grow before the settle that opens
-	// a window opens it again: Dispatch closes a live socket at an age it draws from
-	// contracts.LiveSocketMinAge up (api randomLiveSocketAge), and what is left of that age outlasts
-	// any window.
-	identifierAgentRelayRenewAge = contracts.LiveSocketMinAge - 10*time.Minute
-	// identifierAgentRelayRenewGrace is how long past a lapse of the viewer's sign-in confirmation a
-	// settle waits for the viewer to open again.
-	identifierAgentRelayRenewGrace = 15 * time.Second
+	// identifierAgentRelayRefreshGrace is how long past a lapse of the viewer's sign-in
+	// confirmation a settle waits for the viewer's heartbeat to refresh it: the live socket's
+	// heartbeat (api defaultStreamHeartbeat, 15 s at W, B and H) and as long again.
+	identifierAgentRelayRefreshGrace = 30 * time.Second
 	// identifierSignInConfirmationAge is how long a person's sign-in confirmation stands
 	// (identity.MembershipMaxAge, an hour at W, B and H). The first request after it lapses
 	// refreshes it and writes the person's people row, and a live socket's heartbeat resolves its
@@ -490,13 +556,27 @@ const (
 	identifierSignInConfirmationAge = time.Hour
 )
 
+// newIdentifierAgentRelay is a viewer of session's conversation on the process role names, which
+// serves database and logs to output, not yet open.
+func newIdentifierAgentRelay(session, role, database string, output func() string, owner func(format string, args ...any)) *identifierAgentRelay {
+	r := &identifierAgentRelay{
+		session: session, role: role, database: database, output: output, owner: owner,
+		arrived: make(chan struct{}, 1), watched: map[identifierAgentRelayCase]bool{},
+	}
+	identifierAgentRelays.mu.Lock()
+	defer identifierAgentRelays.mu.Unlock()
+	identifierAgentRelays.byDB[database] = append(identifierAgentRelays.byDB[database], r)
+	return r
+}
+
 // watchAgentRelay opens a viewer of session's conversation on s, a hook stack, before any case
 // opens a window on s.
 func (s *identifierRoleStack) watchAgentRelay(t *testing.T, session string) *identifierAgentRelay {
 	t.Helper()
 	cookie := s.Creds.PersonCookie
 	target := "ws" + strings.TrimPrefix(s.Process.url("/ws/live"), "http") + "?" + contracts.LiveSocketWebBuildParam + "=dev"
-	relay := &identifierAgentRelay{session: session, arrived: make(chan struct{}, 1), dial: func(ctx context.Context) (*gws.Conn, error) {
+	relay := newIdentifierAgentRelay(session, s.Role, identifierDatabaseKey(s.DatabaseURL), s.Process.Output.String, t.Errorf)
+	relay.dial = func(ctx context.Context) (*gws.Conn, error) {
 		conn, response, err := gws.DefaultDialer.DialContext(ctx, target, http.Header{
 			"Cookie": {cookie.Name + "=" + cookie.Value}, "Origin": {idRefCanonicalOrigin}, "Host": {idRefCanonicalHost},
 		})
@@ -504,7 +584,7 @@ func (s *identifierRoleStack) watchAgentRelay(t *testing.T, session string) *ide
 			err = fmt.Errorf("%w (%s)", err, response.Status)
 		}
 		return conn, err
-	}}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), identifierAgentRelayAnswerWait)
 	defer cancel()
 	if err := relay.open(ctx); err != nil {
@@ -514,27 +594,34 @@ func (s *identifierRoleStack) watchAgentRelay(t *testing.T, session string) *ide
 	return relay
 }
 
-// open subscribes a new live socket to r's session's agent view in place of the socket r held.
+// open subscribes a new live socket to r's session's agent view, and makes it r's socket.
 func (r *identifierAgentRelay) open(ctx context.Context) error {
-	r.mu.Lock()
-	old := r.conn
-	r.conn, r.ended = nil, errors.New("the viewer is opening again")
-	r.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
 	conn, err := r.dial(ctx)
-	if err != nil {
-		return fmt.Errorf("open a live socket: %w", err)
+	if err == nil {
+		if err = r.subscribe(ctx, conn); err != nil {
+			_ = conn.Close()
+		}
 	}
-	if err := r.subscribe(ctx, conn); err != nil {
+	r.mu.Lock()
+	r.reopening = false
+	switch {
+	case err != nil && r.ended != nil:
+		err = fmt.Errorf("%w, and the view did not open again: %w", r.ended, err)
+		r.ended = err
+	case err != nil:
+		r.ended = err
+	case r.closed:
 		_ = conn.Close()
+		err = r.ended
+	default:
+		r.conn, r.ended = conn, nil
+		r.views++
+	}
+	r.mu.Unlock()
+	r.signal()
+	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	r.conn, r.openedAt, r.ended = conn, time.Now(), nil
-	r.views++
-	r.mu.Unlock()
 	go r.read(conn)
 	return nil
 }
@@ -569,8 +656,8 @@ func (r *identifierAgentRelay) subscribe(ctx context.Context, conn *gws.Conn) er
 	}
 }
 
-// read takes each frame Dispatch sends conn's agent view until conn ends or a later open takes its
-// place.
+// read takes each frame Dispatch sends conn's agent view until conn ends, and opens the view again
+// where take found it closed at its age.
 func (r *identifierAgentRelay) read(conn *gws.Conn) {
 	for {
 		var frame identifierLiveAgentFrame
@@ -578,43 +665,62 @@ func (r *identifierAgentRelay) read(conn *gws.Conn) {
 		if err == nil && frame.Sub != identifierAgentRelaySub {
 			continue
 		}
-		if !r.take(conn, frame, err) {
-			_ = conn.Close()
-			return
+		if r.take(conn, frame, err) {
+			continue
 		}
+		_ = conn.Close()
+		r.mu.Lock()
+		again := r.reopening && r.conn == nil && !r.closed
+		r.mu.Unlock()
+		if again {
+			ctx, cancel := context.WithTimeout(context.Background(), identifierAgentRelayAnswerWait)
+			_ = r.open(ctx)
+			cancel()
+		}
+		return
 	}
 }
 
 // take keeps frame, an agent frame of conn's view, or ends the viewer on err or on any other frame
-// of the view. It answers whether conn is still the viewer's socket and open.
+// of the view. Where Dispatch closed the socket at its age (contracts.LiveSocketMaxAgeClose, on
+// which a page opens it again at once) the viewer is opening again instead, which a settle waits
+// through. It answers whether conn is still the viewer's socket and open.
 func (r *identifierAgentRelay) take(conn *gws.Conn, frame identifierLiveAgentFrame, err error) bool {
 	r.mu.Lock()
-	if r.conn != conn {
+	if r.conn != conn || r.closed {
 		r.mu.Unlock()
 		return false
 	}
 	switch {
+	case gws.IsCloseError(err, contracts.LiveSocketMaxAgeClose):
+		r.conn, r.ended, r.reopening = nil, err, true
 	case err != nil:
 		r.ended = err
 	case frame.Type == "agent":
 		r.frames = append(r.frames, map[string]any{"session": r.session, "event": frame.Event, "data": identifierEffectPayload(frame.Data)})
+		if frame.Event == "frame" {
+			r.published++
+		}
 	default:
 		r.ended = fmt.Errorf("the view sent a %s frame (code=%q reason=%q)", frame.Type, frame.Code, frame.Reason)
 	}
 	open := r.ended == nil
 	r.mu.Unlock()
+	r.signal()
+	return open
+}
+
+func (r *identifierAgentRelay) signal() {
 	select {
 	case r.arrived <- struct{}{}:
 	default:
 	}
-	return open
 }
 
-// settle waits until no frame has reached the viewer for identifierWakeSettle. The publish hook
-// queues a frame on each view before it answers (agentstream.Memory.Publish, api.runTestHook), and
-// each view writes its queue to its socket on a goroutine of its own, so a frame a request
-// published can still be on its way when the request's answer comes. A viewer that ended fails
-// the settle: a frame published after its end reached no view.
+// settle waits until no frame has reached the viewer for identifierWakeSettle, through any opening
+// of the view again. Nothing Dispatch writes marks that a published frame has reached a view (see
+// identifierAgentRelay), so the wait is a quiet period. A viewer that ended fails the settle: a
+// frame published after its end reached no view.
 func (r *identifierAgentRelay) settle(ctx context.Context) error {
 	r.mu.Lock()
 	kept := len(r.frames)
@@ -625,9 +731,10 @@ func (r *identifierAgentRelay) settle(ctx context.Context) error {
 	defer bound.Stop()
 	for still := false; ; {
 		r.mu.Lock()
-		next, ended := len(r.frames), r.ended
+		next, ended, reopening := len(r.frames), r.ended, r.reopening
 		r.mu.Unlock()
 		switch {
+		case reopening:
 		case ended != nil:
 			return fmt.Errorf("the agent relay viewer of session %s ended: %w", r.session, ended)
 		case next != kept:
@@ -648,18 +755,126 @@ func (r *identifierAgentRelay) settle(ctx context.Context) error {
 	}
 }
 
-// probe settles r and writes its counts into probes: the frames it kept, and how many times it
-// subscribed, so that a window across which it subscribed again, after an end that could have lost
-// a frame, reads as changed.
+// probe settles r, reports its earlier snapshots' late frames, and marks this snapshot: it writes
+// r's counts into probes, the frames it kept and how many times it subscribed, so that a window
+// across which it subscribed again reads as changed. The case ctx names checks its own snapshots
+// again as it ends.
 func (r *identifierAgentRelay) probe(ctx context.Context, probes map[string]int64) error {
 	if err := r.settle(ctx); err != nil {
 		return err
 	}
+	r.reportLate()
+	c, _ := ctx.Value(identifierAgentRelayCaseKey{}).(identifierAgentRelayCase)
+	name := "a snapshot no case named"
+	if c != nil {
+		name = c.Name()
+	}
+	m := &identifierAgentRelayMark{label: fmt.Sprintf("%s (snapshot at %s)", name, time.Now().UTC().Format(time.RFC3339Nano)), owner: c, logged: map[*identifierAgentRelay]int{}}
+	// Each log's length is read before the frames: a publish logged in between then counts as
+	// after the snapshot, which can only hide a late frame, never invent one.
+	for _, p := range r.peers() {
+		m.logged[p] = len(p.output())
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	m.frames = r.published
+	r.marks = append(r.marks, m)
 	probes["agent_relay_frames"] = int64(len(r.frames))
 	probes["agent_relay_views"] = r.views
+	watch := c != nil && !r.watched[c]
+	if watch {
+		r.watched[c] = true
+	}
+	r.mu.Unlock()
+	if watch {
+		c.Cleanup(func() { r.endCase(c) })
+	}
 	return nil
+}
+
+func (r *identifierAgentRelay) peers() []*identifierAgentRelay {
+	identifierAgentRelays.mu.Lock()
+	defer identifierAgentRelays.mu.Unlock()
+	return slices.Clone(identifierAgentRelays.byDB[r.database])
+}
+
+// scan reads the access lines r's process has logged since the last scan, and keeps where each
+// publish it answered 200 ends.
+func (r *identifierAgentRelay) scan() {
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
+	out := r.output()
+	end := strings.LastIndexByte(out, '\n') + 1
+	for r.scanned < end {
+		next := r.scanned + strings.IndexByte(out[r.scanned:end], '\n') + 1
+		fields := parseSlogTextLine(out[r.scanned:next])
+		if fields["msg"] == identifierAccessLogMessage && fields["status"] == "200" && identifierPublishRoutes[fields["route"]] {
+			r.publishes = append(r.publishes, next)
+		}
+		r.scanned = next
+	}
+}
+
+// publishedAfter counts the publishes of the last scan whose access line ends past offset of r's
+// log.
+func (r *identifierAgentRelay) publishedAfter(offset int) int {
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
+	i, _ := slices.BinarySearch(r.publishes, offset+1)
+	return len(r.publishes) - i
+}
+
+// reportLate fails, naming it, each case whose snapshot a frame published before it reached only
+// afterwards. A publish hands a view one frame at most, so where more frames reached the view after
+// a snapshot than the processes serving its database answered publishes since, one of them was
+// published before the snapshot. A keyed replay of a publish logs the same answer and hands no view
+// a frame, which can only hide a late frame. The case fails while it runs, and the stack's test
+// fails naming it once it has ended.
+func (r *identifierAgentRelay) reportLate() {
+	r.checkMu.Lock()
+	defer r.checkMu.Unlock()
+	peers := r.peers()
+	for _, p := range peers {
+		p.scan()
+	}
+	r.mu.Lock()
+	arrived, marks := r.published, slices.Clone(r.marks)
+	r.mu.Unlock()
+	for _, m := range marks {
+		if m.late || arrived <= m.frames {
+			continue
+		}
+		published := 0
+		for _, p := range peers {
+			published += p.publishedAfter(m.logged[p])
+		}
+		if arrived-m.frames <= published {
+			continue
+		}
+		m.late = true
+		r.mu.Lock()
+		report := r.owner
+		if m.owner != nil {
+			report = m.owner.Errorf
+		}
+		r.mu.Unlock()
+		report("%s: the agent relay viewer of session %s on %s received %d frame(s) after this snapshot read its frames, while the processes serving its database answered %d publish(es) since: a frame published before the snapshot arrived after its window was compared",
+			m.label, r.session, r.role, arrived-m.frames, published)
+	}
+}
+
+// endCase reports late frames, after a settle, while c still runs, and leaves later ones of c's
+// snapshots to the stack's test.
+func (r *identifierAgentRelay) endCase(c identifierAgentRelayCase) {
+	_ = r.settle(context.Background())
+	r.reportLate()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.marks {
+		if m.owner == c {
+			m.owner = nil
+		}
+	}
+	delete(r.watched, c)
 }
 
 func (r *identifierAgentRelay) calls() []map[string]any {
@@ -668,60 +883,39 @@ func (r *identifierAgentRelay) calls() []map[string]any {
 	return append([]map[string]any{}, r.frames...)
 }
 
+// close reports late frames, after a settle, and then closes the view: it runs as the test that
+// started the stack ends, once every case on the stack has.
 func (r *identifierAgentRelay) close() {
+	_ = r.settle(context.Background())
+	r.reportLate()
 	r.mu.Lock()
 	conn := r.conn
-	r.conn, r.ended = nil, errors.New("the viewer was closed")
+	r.conn, r.closed, r.ended = nil, true, errors.New("the viewer was closed")
 	r.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
 	}
 }
 
-// identifierAgentRelayRenewal is what the settle before a window does with a relay viewer whose
-// sign-in confirmation lapses in lapse and whose socket is socketAge old: it waits out a lapse
-// within lead, since the viewer's heartbeat would refresh the confirmation inside the window;
-// otherwise it opens the viewer again where its socket ended, could reach
-// identifierAgentRelayRenewAge within lead, or its confirmation has lapsed, which the new socket's
-// upgrade then refreshes outside any window.
-func identifierAgentRelayRenewal(lapse, socketAge, lead time.Duration, ended bool) (wait time.Duration, reopen bool) {
-	if lapse > 0 && lapse <= lead {
-		return lapse, false
-	}
-	return 0, ended || lapse <= 0 || socketAge+lead >= identifierAgentRelayRenewAge
+// identifierAgentRelayConfirmationOwed reports whether the settle before a window waits on a relay
+// viewer's sign-in confirmation that lapses in lapse: from lead before the lapse until the viewer's
+// heartbeat has refreshed it, so the refresh's write falls outside the window.
+func identifierAgentRelayConfirmationOwed(lapse, lead time.Duration) bool {
+	return lapse <= lead
 }
 
-// renewAgentRelay readies s's relay viewer, where s has one, for a window that a settle with lead
-// opens (identifierAgentRelayRenewal), and answers how long the settle waits.
-func (s *identifierRoleStack) renewAgentRelay(ctx context.Context, lead time.Duration) (time.Duration, error) {
+// agentRelayConfirmationOwed answers how long until the sign-in confirmation of s's relay viewer
+// lapses, where s has a viewer, and whether the settle before a window waits on it
+// (identifierAgentRelayConfirmationOwed).
+func (s *identifierRoleStack) agentRelayConfirmationOwed(ctx context.Context, lead time.Duration) (time.Duration, bool, error) {
 	if s.Probes == nil || s.Probes.AgentRelay == nil {
-		return 0, nil
+		return 0, false, nil
 	}
-	relay := s.Probes.AgentRelay
 	lapse, err := s.signInConfirmationLapse(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	relay.mu.Lock()
-	socketAge, ended := time.Since(relay.openedAt), relay.ended != nil
-	relay.mu.Unlock()
-	wait, reopen := identifierAgentRelayRenewal(lapse, socketAge, lead, ended)
-	if !reopen {
-		return wait, nil
-	}
-	if err := relay.open(ctx); err != nil {
-		return 0, fmt.Errorf("open the viewer of session %s again: %w", relay.session, err)
-	}
-	if lapse > 0 {
-		return 0, nil
-	}
-	if lapse, err = s.signInConfirmationLapse(ctx); err != nil {
-		return 0, err
-	}
-	if lapse <= lead {
-		return 0, fmt.Errorf("the viewer's new socket left its sign-in confirmation lapsing in %s", lapse)
-	}
-	return 0, nil
+	return lapse, identifierAgentRelayConfirmationOwed(lapse, lead), nil
 }
 
 // signInConfirmationLapse is how long until the sign-in confirmation of the person a relay viewer
@@ -737,15 +931,80 @@ func (s *identifierRoleStack) signInConfirmationLapse(ctx context.Context) (time
 	return identifierSignInConfirmationAge - time.Duration(*ageMillis)*time.Millisecond, nil
 }
 
+// identifierFakeLog is a process log a test writes.
+type identifierFakeLog struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (l *identifierFakeLog) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.text += line
+}
+
+func (l *identifierFakeLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text
+}
+
+// identifierFakeRelayCase is a case a test ends itself, keeping what it was failed with.
+type identifierFakeRelayCase struct {
+	name     string
+	mu       sync.Mutex
+	errs     []string
+	cleanups []func()
+}
+
+func (c *identifierFakeRelayCase) Name() string { return c.name }
+
+func (c *identifierFakeRelayCase) Errorf(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.errs = append(c.errs, fmt.Sprintf(format, args...))
+}
+
+func (c *identifierFakeRelayCase) Cleanup(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cleanups = append(c.cleanups, f)
+}
+
+func (c *identifierFakeRelayCase) end() {
+	c.mu.Lock()
+	cleanups := slices.Clone(c.cleanups)
+	c.mu.Unlock()
+	for i := len(cleanups) - 1; i >= 0; i-- {
+		cleanups[i]()
+	}
+}
+
+// failedNaming reports whether c was failed with a report naming the case name took a snapshot in.
+func (c *identifierFakeRelayCase) failedNaming(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.errs, func(e string) bool { return strings.HasPrefix(e, name+" (snapshot at ") })
+}
+
 // TestIdentifierAgentFramesReachTheirCallLogs holds the agent-stream and agent-relay probes to the
 // frames they take, with no stack: each frame reaches its call log, where a frame that differs
 // between two sides differs; a relay frame taken between the two snapshots of a refusal changes
-// their counter; a viewer that ended fails its settle; and the settle before a window waits out a
-// sign-in confirmation that would lapse inside it and opens again a viewer that could end inside it.
+// their counter; a viewer that ended fails its settle; a frame published before a snapshot that
+// reaches the viewer after it fails the case that took the snapshot, naming it; and the settle
+// before a window waits on a sign-in confirmation that would lapse inside it.
 func TestIdentifierAgentFramesReachTheirCallLogs(t *testing.T) {
 	t.Parallel()
 	const session, otherSession = "0195d1a0-3242-7000-8000-00000000a2f7", "0195d1a0-3242-7000-8000-00000000a2f8"
 	const frame = `{"v":1,"type":"actrow"}`
+	const publish = `time=2026-12-15T00:00:00.000Z level=INFO msg="dispatch: request" method=POST route=/api/v1/agents/{session_id}/stream/_test/publish path=/api/v1/agents/` + session + `/stream/_test/publish status=200 bytes=12` + "\n"
+	var databases atomic.Int64
+	newRelay := func(t *testing.T, viewed string, log *identifierFakeLog) *identifierAgentRelay {
+		return newIdentifierAgentRelay(viewed, "H-hook", fmt.Sprintf("%s/%d", t.Name(), databases.Add(1)), log.String, t.Errorf)
+	}
+	delivered := func(data string) identifierLiveAgentFrame {
+		return identifierLiveAgentFrame{Type: "agent", Sub: identifierAgentRelaySub, Event: "frame", Data: json.RawMessage(data)}
+	}
 	compare := func(w, b *identifierRequestEffectDelta) identifierComparisonResult {
 		answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
 			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte(`{"ok":true}`), RequestEffects: d}
@@ -783,7 +1042,8 @@ func TestIdentifierAgentFramesReachTheirCallLogs(t *testing.T) {
 	t.Run("relay-frames", func(t *testing.T) {
 		t.Parallel()
 		capture := func(viewed, published string) (before, after identifierEffectSnapshot) {
-			relay := &identifierAgentRelay{session: viewed, arrived: make(chan struct{}, 1)}
+			log := &identifierFakeLog{}
+			relay := newRelay(t, viewed, log)
 			probes := &identifierExternalProbes{AgentRelay: relay}
 			snapshot := func() identifierEffectSnapshot {
 				snap := identifierEffectSnapshot{Probes: map[string]int64{}}
@@ -795,7 +1055,8 @@ func TestIdentifierAgentFramesReachTheirCallLogs(t *testing.T) {
 			}
 			before = snapshot()
 			if published != "" {
-				relay.take(nil, identifierLiveAgentFrame{Type: "agent", Sub: identifierAgentRelaySub, Event: "frame", Data: json.RawMessage(published)}, nil)
+				log.add(publish)
+				relay.take(nil, delivered(published), nil)
 			}
 			return before, snapshot()
 		}
@@ -831,7 +1092,7 @@ func TestIdentifierAgentFramesReachTheirCallLogs(t *testing.T) {
 	})
 	t.Run("an-ended-viewer-fails-its-settle", func(t *testing.T) {
 		t.Parallel()
-		relay := &identifierAgentRelay{session: session, arrived: make(chan struct{}, 1)}
+		relay := newRelay(t, session, &identifierFakeLog{})
 		if relay.take(nil, identifierLiveAgentFrame{}, io.ErrUnexpectedEOF) {
 			t.Fatal("a read that failed must end the viewer")
 		}
@@ -839,24 +1100,74 @@ func TestIdentifierAgentFramesReachTheirCallLogs(t *testing.T) {
 			t.Fatalf("a viewer whose socket ended must fail its settle, naming its session: %v", err)
 		}
 	})
-	t.Run("renewal-before-a-window", func(t *testing.T) {
+	t.Run("a-frame-after-its-window-was-compared-fails", func(t *testing.T) {
+		t.Parallel()
+		refused := strings.Replace(publish, "status=200", "status=400", 1)
+		for _, tc := range []struct {
+			name                        string
+			logged, ownAfter, peerAfter string
+			late                        bool
+		}{
+			{"published-before-the-snapshot", publish, "", "", true},
+			{"refused-after-the-snapshot", publish, refused, "", true},
+			{"published-after-the-snapshot", "", publish, "", false},
+			{"published-after-the-snapshot-on-another-process-of-the-database", "", "", publish, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				own, peer := &identifierFakeLog{}, &identifierFakeLog{}
+				owner := &identifierFakeRelayCase{name: "owner"}
+				relay := newIdentifierAgentRelay(session, "H-hook", t.Name(), own.String, owner.Errorf)
+				newIdentifierAgentRelay(session, "B-hook", t.Name(), peer.String, owner.Errorf)
+				c := &identifierFakeRelayCase{name: "TestIdentifierRefusalsLive/refusal-build/" + tc.name}
+				own.add(tc.logged)
+				if err := relay.probe(identifierAgentRelayCaseContext(context.Background(), c), map[string]int64{}); err != nil {
+					t.Fatal(err)
+				}
+				own.add(tc.ownAfter)
+				peer.add(tc.peerAfter)
+				relay.take(nil, delivered(frame), nil)
+				c.end()
+				if c.failedNaming(c.name) != tc.late {
+					t.Fatalf("case failed naming its snapshot = %t, want %t: %v", c.failedNaming(c.name), tc.late, c.errs)
+				}
+				if len(owner.errs) != 0 {
+					t.Fatalf("a late frame found while its case runs fails that case, not the stack's test: %v", owner.errs)
+				}
+			})
+		}
+		t.Run("found-after-its-case-ended", func(t *testing.T) {
+			t.Parallel()
+			log := &identifierFakeLog{}
+			owner := &identifierFakeRelayCase{name: "owner"}
+			relay := newIdentifierAgentRelay(session, "H-hook", t.Name(), log.String, owner.Errorf)
+			c := &identifierFakeRelayCase{name: "TestIdentifierRefusalsLive/refusal-build/ended"}
+			log.add(publish)
+			if err := relay.probe(identifierAgentRelayCaseContext(context.Background(), c), map[string]int64{}); err != nil {
+				t.Fatal(err)
+			}
+			c.end()
+			relay.take(nil, delivered(frame), nil)
+			relay.close()
+			if len(c.errs) != 0 || !owner.failedNaming(c.name) {
+				t.Fatalf("a frame that reaches the viewer after its case ended must fail the stack's test naming the case: case=%v owner=%v", c.errs, owner.errs)
+			}
+		})
+	})
+	t.Run("confirmation-wait-before-a-window", func(t *testing.T) {
 		t.Parallel()
 		const lead = 30 * time.Second
 		for _, tc := range []struct {
-			name             string
-			lapse, socketAge time.Duration
-			ended            bool
-			wait             time.Duration
-			reopen           bool
+			name  string
+			lapse time.Duration
+			owed  bool
 		}{
-			{"fresh", 50 * time.Minute, time.Minute, false, 0, false},
-			{"confirmation-lapses-within-lead", 20 * time.Second, time.Minute, false, 20 * time.Second, false},
-			{"confirmation-lapsed", -time.Second, time.Minute, false, 0, true},
-			{"socket-could-reach-its-age", 50 * time.Minute, identifierAgentRelayRenewAge - lead, false, 0, true},
-			{"socket-ended", 50 * time.Minute, time.Minute, true, 0, true},
+			{"fresh", 50 * time.Minute, false},
+			{"lapses-within-lead", 20 * time.Second, true},
+			{"lapsed-and-not-yet-refreshed", -time.Second, true},
 		} {
-			if wait, reopen := identifierAgentRelayRenewal(tc.lapse, tc.socketAge, lead, tc.ended); wait != tc.wait || reopen != tc.reopen {
-				t.Errorf("%s: wait=%s reopen=%t, want wait=%s reopen=%t", tc.name, wait, reopen, tc.wait, tc.reopen)
+			if owed := identifierAgentRelayConfirmationOwed(tc.lapse, lead); owed != tc.owed {
+				t.Errorf("%s: owed=%t, want %t", tc.name, owed, tc.owed)
 			}
 		}
 	})
