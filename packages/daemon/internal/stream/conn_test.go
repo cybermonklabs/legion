@@ -759,45 +759,48 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 
 // rpc_chunk sequences between whole frames reassemble through shimwire and dispatch exactly as
 // a plain line would: a chunked agent_end ends the turn, a chunked response answers its request.
+// It runs in a testing/synctest bubble over an in-memory connection (paneBubble): the daemon reads
+// and joins megabytes here, for as long as the machine takes.
 func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	conn := h.conn()
+	paneBubble(t, func(t *testing.T, h *harness) {
+		p := h.connect(testToken)
+		conn := h.conn()
 
-	p.send(shimwire.AgentStart{})
-	p.sendChunked("agent-end-1", agentEndFrame(t, 3<<20+17))
-	var state runtime.ConnState
-	result := async(func() error {
-		var err error
-		state, err = conn.GetState(context.Background())
-		return err
+		p.send(shimwire.AgentStart{})
+		p.sendChunked("agent-end-1", agentEndFrame(t, 3<<20+17))
+		var state runtime.ConnState
+		result := async(func() error {
+			var err error
+			state, err = conn.GetState(context.Background())
+			return err
+		})
+		p.negotiate()
+		request := p.expect(shimwire.TypeGetState).(shimwire.GetState)
+		p.send(shimwire.AgentStart{})
+		// A get_state answer too large for one line: padded data, chunked like any other frame.
+		big := `{"id":"` + request.ID + `","type":"response","command":"get_state","success":true,"data":{"isStreaming":true,"pad":"` +
+			strings.Repeat("y", shimwire.MaxFrameBytes) + `"}}`
+		p.sendChunked("state-1", []byte(big))
+		p.sendChunked("agent-end-2", agentEndFrame(t, shimwire.MaxFrameBytes+5))
+
+		if err := awaitResult(t, result); err != nil {
+			t.Fatalf("GetState answered by a chunked response: %v", err)
+		}
+		if !state.IsStreaming {
+			t.Fatal("GetState lost the chunked answer's isStreaming")
+		}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		var got []Event
+		for range want {
+			got = append(got, h.next())
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("events = %#v, want %#v", got, want)
+		}
+		if lines := h.logs.Lines(); len(lines) != 0 {
+			t.Fatalf("logs = %q, want none", lines)
+		}
 	})
-	p.negotiate()
-	request := p.expect(shimwire.TypeGetState).(shimwire.GetState)
-	p.send(shimwire.AgentStart{})
-	// A get_state answer too large for one line: padded data, chunked like any other frame.
-	big := `{"id":"` + request.ID + `","type":"response","command":"get_state","success":true,"data":{"isStreaming":true,"pad":"` +
-		strings.Repeat("y", shimwire.MaxFrameBytes) + `"}}`
-	p.sendChunked("state-1", []byte(big))
-	p.sendChunked("agent-end-2", agentEndFrame(t, shimwire.MaxFrameBytes+5))
-
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("GetState answered by a chunked response: %v", err)
-	}
-	if !state.IsStreaming {
-		t.Fatal("GetState lost the chunked answer's isStreaming")
-	}
-	want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
-	var got []Event
-	for range want {
-		got = append(got, h.next())
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("events = %#v, want %#v", got, want)
-	}
-	if lines := h.logs.Lines(); len(lines) != 0 {
-		t.Fatalf("logs = %q, want none", lines)
-	}
 }
 
 // A whole frame arriving mid-sequence means the sender abandoned it: the sequence is dropped

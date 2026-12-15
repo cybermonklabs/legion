@@ -153,11 +153,13 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 }
 
 // pipeListener is a net.Listener of in-memory connections: dial hands Accept one end of a new
-// net.Pipe and returns the other. A pipe's reads and writes wait on channels and timers made
-// where the pipe is made, so in a testing/synctest bubble a reader waiting for bytes, or a writer
-// waiting for its reader, is durably blocked, and the bubble's clock moves only once neither end
-// can go on. A second writer on one end waits on the pipe's mutex, which is not durable; each end
-// here has one writer at a time (the daemon's Writer, and the test goroutine).
+// net.Pipe and returns the other. A pipe's reads and writes wait on its channels, which are made
+// where the pipe is made, and on its deadlines' timers, each made where its deadline is set. In a
+// testing/synctest bubble a goroutine of the bubble makes the pipe and sets every deadline, so a
+// reader waiting for bytes, or a writer waiting for its reader, is durably blocked, and the
+// bubble's clock moves only once neither end can go on. A second writer on one end waits on the
+// pipe's mutex, which is not durable; each end here has one writer at a time (the daemon's
+// Writer, and the test goroutine).
 type pipeListener struct {
 	conns  chan net.Conn
 	closed chan struct{}
