@@ -62,9 +62,8 @@ controller: operator                   # who runs the controller: operator (legi
 #                                      # read from its id, may grow before a relaunch the daemon
 #                                      # makes of it starts a fresh session instead of resuming it;
 #                                      # no live controller is stopped for its age. An operator's
-#                                      # task to a suspended controller or retry of a controller
-#                                      # held for failed launches keeps its session. 72 by default,
-#                                      # decimals allowed, 0 the rule off
+#                                      # retry of a controller held for failed launches keeps its
+#                                      # session. 72 by default, decimals allowed, 0 the rule off
 # worker_wakes_per_minute:             # a bound on the wakes the daemon causes a minute: the role
 #                                      # processes it starts, each paced one exactly an interval
 #                                      # after the one before it. The pacing is off
