@@ -284,19 +284,17 @@ type State struct {
 	// its next write of the record, as it drops Schema, which costs at most one more verify read.
 	VerifiedRev    uint64 `json:"verified_rev,omitempty"`
 	VerifiedStream int64  `json:"verified_stream,omitempty"`
-	// VerifyStopped is the snapshot (Hash) of the last settlement episode given up: by the summary
-	// loop (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
-	// bucket's TTL old, or by Dispatch (Writer.RetireVerify), which writes the same transition
-	// (stopEpisode) with the snapshot its claim carries. VerifyStops is how many episodes of that
-	// snapshot were given up in a row, and
+	// VerifyStopped is the snapshot (Hash) of the last settlement episode the summary loop gave up
+	// (giveUp), its request deleted by the reader unanswered or its head's last observation the
+	// bucket's TTL old, with the snapshot its claim carries (stopEpisode). VerifyStops is how many
+	// episodes of that snapshot were given up in a row, and
 	// VerifyRetryAt the millisecond from which a listener claims the head again: the give-up's
 	// backoff, verifyBackoff doubled at each give-up of the snapshot after its first, up to
 	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
 	// head's last observation was the bucket's TTL old: that head is given up for good, and its
 	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
 	// come, no listener claims the head (verifyStopped); a new observation that moves the snapshot,
-	// which is any but a run of the merge window's own (Check.MergeWindow), ends the stop at once,
-	// and so does Dispatch's clear of it (Writer.ClearVerifyStop), which empties all three.
+	// which is any but a run of the merge window's own (Check.MergeWindow), ends the stop at once.
 	// A listener of an earlier release drops all three at its next write.
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
@@ -674,7 +672,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
 // RecordSuite, RecordStatus, CarriesHead, ReadHead, ReadMarks, VerifyRequests, MarkVerified,
-// DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading, and no way
+// DoneVerifying, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
@@ -835,14 +833,8 @@ type Carriage struct {
 	// Overflowed says the record overflowed (State.Overflowed), which no read mends.
 	Overflowed bool
 	// Stopped says the record's settlement episode is given up and no listener claims the head
-	// while it stays so (stoppedAt): only a new observation, the stop's backoff or Dispatch's clear
-	// of the stop (Writer.ClearVerifyStop) ends it.
+	// while it stays so (stoppedAt): only a new observation or the stop's backoff ends it.
 	Stopped bool
-	// Stop is what a clear of the stop is guarded on, as the record held it, and Stream the
-	// identity of the bucket's stream it was read in (streamIdentity); both are zero for a record
-	// that is not stopped.
-	Stop   VerifyStop
-	Stream int64
 }
 
 // CarriesHead answers what the bucket's record of one head says (Carriage). The record carries the
@@ -856,18 +848,12 @@ type Carriage struct {
 //
 // Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
 // stop lasts, which may be for good, so a head whose pull request is open at it again would wait
-// for a new observation. CarriesHead answers it as stopped, with the values a clear of the stop
-// is guarded on and the stream they were read in, so the reader that reads the head again can
-// end the stop (Writer.ClearVerifyStop).
+// for a new observation. CarriesHead answers it as stopped.
 //
 // Only a listener that marks records ever writes the mark, so a reader tells by the marks the
 // bucket's records hold (ReadMarks) whether such a listener runs.
 //
-// It reads the bucket with one KV Get and never a cache for an ordinary record. For a stopped
-// candidate it reads the stream identity, then the record again from the leader: a stream read
-// after the record could label an old stop with a recreated stream's identity. The stop and its
-// label come from that ordered pair; a recreation between them leaves an older label, which
-// ClearVerifyStop refuses.
+// It reads the bucket with one KV Get and never a cache.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	record, err := w.ReadHead(owner, repo, number, sha)
 	return record.Carriage, err
@@ -926,41 +912,11 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
-	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
-		return HeadRecord{
-			Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed},
-			Found:    true,
-			state:    st,
-		}, nil
-	}
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
-	defer cancel()
-	stream, err := streamIdentity(read, kv)
-	if err != nil {
-		return HeadRecord{}, err
-	}
-	entry, err = kv.GetFromLeader(read, key)
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return HeadRecord{}, nil
-	}
-	if err != nil {
-		return HeadRecord{}, err
-	}
-	var current State
-	if err := json.Unmarshal(entry.Value(), &current); err != nil {
-		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
-	}
-	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
-		return HeadRecord{
-			Carriage: Carriage{Carried: carries(current), Overflowed: current.Overflowed},
-			Found:    true,
-			state:    current,
-		}, nil
-	}
+	stopped := stoppedAt(st, w.store.clock.Now().UnixMilli())
 	return HeadRecord{
-		Carriage: Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current, entry.Revision()), Stream: stream},
+		Carriage: Carriage{Carried: carries(st) && !stopped, Overflowed: st.Overflowed, Stopped: stopped},
 		Found:    true,
-		state:    current,
+		state:    st,
 	}, nil
 }
 

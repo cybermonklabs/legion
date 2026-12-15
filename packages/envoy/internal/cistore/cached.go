@@ -41,7 +41,7 @@ type cachedRecord struct {
 	// reads its head again on a wait of its own, so a read request would read it twice.
 	waiting bool
 	// stopped says the record's VerifyStopped is its own snapshot: the episode of that snapshot was
-	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
+	// given up (giveUp), and no observation has changed the record since
 	// (verifyStopped).
 	stopped bool
 	// snapshot is the record's State.Hash, as its bytes.

@@ -182,8 +182,7 @@ type CIHead struct {
 // Unix nanoseconds), since a revision compares only with revisions of the same stream; and the ID
 // of the claim the request was written for, which binds it to one incarnation of the head's
 // record, since a record deleted and created again gets a new claim ID. ClaimID is empty for a
-// request that names none, as a listener that mints no claim ID writes, and such a request is
-// never retired (cistore.Writer.RetireVerify).
+// request that names none, as a listener that mints no claim ID writes.
 type CIVerifyRequest struct {
 	Head     CIHead
 	Revision uint64
