@@ -24,6 +24,7 @@ const (
 
 const (
 	askOptionJoin = " — "
+	askLabelJoin  = ", "
 	askAnswerJoin = " - "
 )
 
@@ -87,22 +88,13 @@ func askOptionText(option model.AskOption) string {
 }
 
 // askAnswerText is an answer's part text, the one line an ask.answered event's summary renders it
-// as (outbox.askAnswerText): the labels it selected, ", " between them, then " - " and the text
-// it was given, with either half alone when the other is empty.
+// as (outbox.askAnswerText): its pieces (askAnswerPieces) one after another.
 func askAnswerText(answer model.AskAnswer) string {
-	selected := strings.Join(answer.Selected, ", ")
-	written := ""
-	if answer.Text != nil {
-		written = *answer.Text
+	var text strings.Builder
+	for _, piece := range askAnswerPieces(answer) {
+		text.WriteString(piece.Text)
 	}
-	switch {
-	case written == "":
-		return selected
-	case selected == "":
-		return written
-	default:
-		return selected + askAnswerJoin + written
-	}
+	return text.String()
 }
 
 // askPartMakers is the maker each part records in ask_blocks.made_by, in AskParts' order: null

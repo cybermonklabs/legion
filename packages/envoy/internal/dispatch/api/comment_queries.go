@@ -799,7 +799,7 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, newShapedComment(comment, wantsDisplayTrees(r)))
+	s.writeRefreshed(w, r, status, stored, s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 // rereadCommentReply is the keyedReread of POST /api/v1/comments/{id}/reply and POST

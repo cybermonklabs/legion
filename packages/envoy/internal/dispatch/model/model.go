@@ -3921,11 +3921,13 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
-	// FlatText says the block is a part of a block ask (Ask.InBlock), whose texts are copies of the
-	// flat text the ask's row stores of its document's block (pmdoc.DisplayFlatTextGrammar). It is
-	// read with the block (refs.ReplyBlocks, and the write that names the block); no wire shape
-	// carries it, so a block decoded from an event payload holds false.
-	FlatText bool `json:"-"`
+	// FlatText, QuestionOf and AnswerOf say what the block's text is a copy of where the block is a
+	// part of a block ask (Ask.InBlock), as GraphNode's say of a node, and how a read draws it. They
+	// are read with the block (refs.ReplyBlocks, and the write that names the block); no wire shape
+	// carries them, so a block decoded from an event payload holds none.
+	FlatText   bool   `json:"-"`
+	QuestionOf string `json:"-"`
+	AnswerOf   string `json:"-"`
 }
 
 // ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
@@ -4761,21 +4763,30 @@ type GraphNode struct {
 	// text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the version
 	// its bytes were cut from, read in the statement that reads the text; false for a
 	// base-grammar stamp and for every other text (an ask's part, a comment's or a message's
-	// block, a run's words), which a reader draws in the input grammar, or in the flat-text
-	// grammar where FlatText says so. No wire shape carries it: the reference graph's read draws
-	// Text's tree by it.
+	// block, a run's words), which a reader draws in the input grammar, or as FlatText, QuestionOf
+	// or AnswerOf says. No wire shape carries it: the reference graph's read draws Text's tree by
+	// it.
 	TextMath bool `json:"-"`
-	// FlatText says the node is a block ask (Ask.InBlock) or a part of one, so every text a read
-	// draws of it - Text, its pin's, an edge's excerpt of it and its name - is a copy of the flat
-	// text the ask's row stores of its document's block (pmdoc.DisplayFlatTextGrammar). It is read
-	// in the statement that reads the node (asks.block_id). No wire shape carries it.
+	// FlatText says the node is a block ask (Ask.InBlock), its question or one of its options, so
+	// every text a read draws of it - Text, its pin's, an edge's excerpt of it and its name - is a
+	// copy of the flat text the ask's row stores of its document's block, or a head of one, read in
+	// the flat-text grammar (pmdoc.DisplayFlatTextGrammar) unless QuestionOf says otherwise. It is
+	// read in the statement that reads the node (asks.block_id). No wire shape carries it.
 	FlatText bool `json:"-"`
-	// QuestionOf is, on the question part of a block ask, that ask's id: the part's Text is a copy
-	// of the ask's question, which a read draws as every read of that question draws it, from its
-	// document's block where that block gives it a formula (api's displayTreeReader.askQuestion).
-	// It is empty on every other node, and no wire shape carries it.
-	QuestionOf string    `json:"-"`
-	Pin        *BlockPin `json:"pin,omitempty"`
+	// QuestionOf is, on a block ask and on its question part, that ask's id: every text a read
+	// draws of the node is a copy of the ask's question or a head of it, which a read draws as
+	// every read of that question draws it, from its document's block where that block gives it a
+	// formula (api's displayTreeReader.askQuestion). It is empty on every other node, and no wire
+	// shape carries it.
+	QuestionOf string `json:"-"`
+	// AnswerOf is, on the answer part of a block ask, that ask's id: every text a read draws of the
+	// node joins the labels the answer chose, copies of its options' flat text, and the answerer's
+	// own words, a request's text, or is a head of that, which a read draws as each piece reads,
+	// the pieces that read alike as one text (api's displayTreeReader.askAnswerPart). It is empty
+	// on every other node: the answer part of an ask a request wrote is a request's text whole. No
+	// wire shape carries it.
+	AnswerOf string    `json:"-"`
+	Pin      *BlockPin `json:"pin,omitempty"`
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
 	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment
@@ -4821,8 +4832,8 @@ type BlockPin struct {
 	// text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the version
 	// its bytes were cut from (the latest text row at or below the pinned version, not the pinned
 	// version itself), read in the statement that reads the text; false for a base-grammar stamp
-	// and for an item block's text, which is drawn in the input grammar, or, for a part of a block
-	// ask, in the flat-text grammar its node's FlatText names. No wire shape carries it.
+	// and for an item block's text, which is drawn as its node's text is (GraphNode.TextMath). No
+	// wire shape carries it.
 	TextMath bool `json:"-"`
 }
 
@@ -4836,9 +4847,8 @@ type GraphExcerpt struct {
 	// version its bytes were cut from (a block node's changed version, a document mention's
 	// excerpt version), read in the statement that reads the excerpt; false for a base-grammar
 	// stamp and for every other excerpt (the head of an ask's, a comment's, a message's or an item
-	// block's text, or a name), which a reader draws in the input grammar, or, where the edge's
-	// node is a block ask or a part of one, in the flat-text grammar (GraphNode.FlatText). No wire
-	// shape carries it.
+	// block's text, or a name), which a reader draws as the edge's node's texts are drawn
+	// (GraphNode.TextMath). No wire shape carries it.
 	TextMath bool `json:"-"`
 }
 

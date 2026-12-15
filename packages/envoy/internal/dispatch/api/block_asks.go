@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -144,7 +146,11 @@ func (r *displayTreeReader) flatInto(mode pmdoc.DisplayMode, text blockAskText) 
 }
 
 // readAskRenderings reads the block of every block ask this read shows, by document and block
-// id, reading each document once for all of its asks: at a cut, the version the cut shows.
+// id, reading each document once for all of its asks: at a cut, the version the cut shows. A
+// document's read fails it only where docs.Service.AskRenderings fails; at a cut, only where the
+// store does not answer the version's read. A version that holds no text (versionAtTheCut's
+// refusal) gives no block and is logged with the document's id, as a version that does not parse
+// gives none (docs.AskBlockRenderings).
 func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskBlockRendering, error) {
 	renderings := map[string]map[string]docs.AskBlockRendering{}
 	if r.sources == nil {
@@ -158,7 +164,13 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 	for artifactID, blockIDs := range blocks {
 		if atCut {
 			markdown, _, stamp, _, err := r.sources.versionAtTheCut(r.ctx, artifactID, false)
-			if err != nil {
+			var textless *apiError
+			switch {
+			case errors.As(err, &textless):
+				slog.Warn("dispatch: read a document's asks at a cut from their rows: the version holds no text",
+					"artifact", artifactID, "error", err)
+				continue
+			case err != nil:
 				return nil, fmt.Errorf("read native ask texts: %w", err)
 			}
 			renderings[artifactID] = docs.AskBlockRenderings(markdown, blockIDs, stamp)
@@ -175,10 +187,12 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 
 // askQuestionRead is a copy of the question of the ask askID that a read shows - the question a
 // reply's event carries, a person decision's text, the question part of a block ask - whose
-// drawing turns on whether that ask is a block ask (askQuestion).
+// drawing turns on whether that ask is a block ask (askQuestion). head says the copy may be a head
+// of the question, cut as an excerpt or a name is (askQuestionHead).
 type askQuestionRead struct {
 	askID string
 	block bool
+	head  bool
 	mode  pmdoc.DisplayMode
 	text  string
 	into  func(json.RawMessage)
@@ -197,6 +211,18 @@ func (r *displayTreeReader) askQuestion(mode pmdoc.DisplayMode, askID string, bl
 	}
 }
 
+// askQuestionHead is askQuestion for text, a copy of the question of the block ask askID or a
+// head of it - an edge's excerpt at the ask or at its question part, the name an issue's
+// references give the ask, the excerpt a reply naming the question part stored - which is read as
+// the cut it may be (pmdoc.DisplayGrammar.Cut). Where text is the ask's whole question it draws as
+// askQuestion draws it; any other text, a head its document renders no source of or a question
+// since edited, is read as the flat text it is a copy of.
+func (r *displayTreeReader) askQuestionHead(mode pmdoc.DisplayMode, askID, text string, into func(json.RawMessage)) {
+	if r != nil && text != "" {
+		r.askQuestions = append(r.askQuestions, askQuestionRead{askID: askID, block: true, head: true, mode: mode, text: text, into: into})
+	}
+}
+
 // resolveAskQuestions registers every question askQuestion took. It hands a block ask's to
 // blockAsk, so it runs before resolveNativeAsks.
 func (r *displayTreeReader) resolveAskQuestions() error {
@@ -209,20 +235,24 @@ func (r *displayTreeReader) resolveAskQuestions() error {
 	}
 	for _, read := range r.askQuestions {
 		place, block := blocks[read.askID]
-		if !block {
+		switch {
+		case read.head && (!block || read.text != place.question):
+			r.intoGrammar(read.mode, read.into, read.text, pmdoc.DisplayFlatTextGrammar().Cut())
+		case !block:
 			r.intoGrammar(read.mode, read.into, read.text, pmdoc.UnstampedRead(read.block).Grammar())
-			continue
+		default:
+			r.blockAsk(read.mode, place.artifactID, place.blockID, blockAskText{text: read.text, assign: read.into}, nil)
 		}
-		r.blockAsk(read.mode, place.artifactID, place.blockID, blockAskText{text: read.text, assign: read.into}, nil)
 	}
 	return nil
 }
 
 // blockAskPlace is where a block ask's block stands: its document, nil where the row names none,
-// and the block's id.
+// and the block's id; and the question its row holds.
 type blockAskPlace struct {
 	artifactID *string
 	blockID    string
+	question   string
 }
 
 // readBlockAskPlaces is the block of each of the asks askQuestion took that is a block ask, read
@@ -236,7 +266,7 @@ func (r *displayTreeReader) readBlockAskPlaces() (map[string]blockAskPlace, erro
 		ids[index] = read.askID
 	}
 	rows, err := r.sources.deps.Store.Pool.Query(r.ctx,
-		`select id::text, block_artifact_id::text, block_id from asks where id = any($1::uuid[]) and block_id is not null`, ids)
+		`select id::text, block_artifact_id::text, block_id, question from asks where id = any($1::uuid[]) and block_id is not null`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read which asks are block asks: %w", err)
 	}
@@ -245,7 +275,7 @@ func (r *displayTreeReader) readBlockAskPlaces() (map[string]blockAskPlace, erro
 	for rows.Next() {
 		var id string
 		var place blockAskPlace
-		if err := rows.Scan(&id, &place.artifactID, &place.blockID); err != nil {
+		if err := rows.Scan(&id, &place.artifactID, &place.blockID, &place.question); err != nil {
 			return nil, fmt.Errorf("read which asks are block asks: %w", err)
 		}
 		places[id] = place

@@ -665,14 +665,13 @@ func TestChosenLabelEventsKeepCreatingGrammarOnAnOrdinaryRead(t *testing.T) {
 	}
 }
 
+// A store that cannot answer the read of an answer's stored label renderings fails every read
+// that draws the answer's labels; a stored rendering that does not match its answer fails none
+// (TestAChosenLabelSourceThatDoesNotMatchItsAnswerDrawsTheLabelsFlat).
 func TestChosenLabelSourceFailuresRefuseSourceBackedReads(t *testing.T) {
 	t.Parallel()
 	for _, fault := range []struct{ name, sql string }{
 		{"query", "alter table ask_chosen_label_sources rename to unavailable_chosen_sources"},
-		{"decode", `update ask_chosen_label_sources set sources = '[42]'::jsonb`},
-		{"misaligned", `update ask_chosen_label_sources set sources = '[]'::jsonb`},
-		{"mislabelled", `update ask_chosen_label_sources set sources = jsonb_set(sources, '{0,label}', '"Wait"')`},
-		{"unbound", `update ask_chosen_label_sources set sources = '[{"label":"Pay","markdown":"Pay"}]'::jsonb`},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			t.Parallel()

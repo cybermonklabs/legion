@@ -1262,7 +1262,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// The answer carries each attempt as it committed, pending: the mention sender settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts
-	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
+	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
 // issueComment is a comment that a write in this process leaves on an issue, in the write's own

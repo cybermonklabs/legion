@@ -3,10 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,45 +108,104 @@ func (r *displayTreeReader) chosenLabels(mode pmdoc.DisplayMode, askID string, b
 	}
 }
 
-// resolveLabelSources registers the tree of every chosen label this read shows. A stored rendering
-// that does not match its answer's slots fails the read rather than changing what the answer
-// showed. An answer with no stored rendering - one recorded before the renderings were stored, by
-// a build that stores none, or read with no sources - reads each label's own text: a block ask's
-// label is its option line's flat text, read in the flat-text grammar
-// (pmdoc.DisplayFlatTextGrammar), and any other ask's label is the text its answer sent, read in
-// this build's grammar as the request that sent it was.
+// resolveLabelSources registers the tree of every chosen label this read shows, from the
+// renderings its answer stored where it stored them (readChosenSources; storedLabels gives one
+// that does not match the answer's slots each label's flat text). An answer with no stored
+// rendering - one recorded before the renderings were stored, by a build that stores none, or read
+// with no sources - reads each label's own text: a block ask's label is its option line's flat
+// text, read in the flat-text grammar (pmdoc.DisplayFlatTextGrammar), and any other ask's label
+// is the text its answer sent, read in this build's grammar as the request that sent it was.
 func (r *displayTreeReader) resolveLabelSources() error {
 	sources, err := r.readChosenSources()
 	if err != nil {
 		return err
 	}
 	for _, read := range r.chosen {
-		labels, present := sources[chosenKey(read.askID, read.answer)]
-		if present && !slices.EqualFunc(labels, read.answer.Selected, func(source chosenLabelSource, label string) bool {
-			return source.Label == label && source.Math != nil
-		}) {
-			return fmt.Errorf("the chosen label sources of ask %s do not match its answer's selected slots", read.askID)
-		}
+		labels := sources[chosenKey(read.askID, read.answer)]
 		for index, label := range read.answer.Selected {
-			markdown, grammar := label, pmdoc.UnstampedRead(read.block).Grammar()
-			if present {
-				markdown, grammar = labels[index].Markdown, pmdoc.DisplayRenderingGrammar(*labels[index].Math)
-			}
-			r.intoGrammar(read.mode, func(tree json.RawMessage) { read.assign(index, tree) }, markdown, grammar)
+			markdown, rendering := labelRead(label, read.block, labels, index)
+			r.intoGrammar(read.mode, func(tree json.RawMessage) { read.assign(index, tree) }, markdown, rendering.Grammar())
 		}
 	}
 	return nil
 }
 
-func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {
-	if r.sources == nil || len(r.chosen) == 0 {
+// storedLabels is the renderings an answer that chose selected stored for the ask askID, decoded
+// from encoded where they match its slots, one for each in order, each with its grammar. Bytes
+// that decode to no rendering, or to renderings of other slots, are no source a read may draw
+// from, and no reason to refuse one: each label then reads as its own text, flat, in no math
+// grammar, and one warning names the ask.
+func storedLabels(askID string, encoded []byte, selected []string) []chosenLabelSource {
+	var labels []chosenLabelSource
+	err := json.Unmarshal(encoded, &labels)
+	if err == nil && slotsMatch(labels, selected) {
+		return labels
+	}
+	slog.Warn("dispatch: an answer's stored chosen label renderings do not match its labels; drawing each label as its flat text",
+		"ask", askID, "error", err)
+	flat := false
+	labels = make([]chosenLabelSource, len(selected))
+	for index, label := range selected {
+		labels[index] = chosenLabelSource{Label: label, Markdown: label, Math: &flat}
+	}
+	return labels
+}
+
+// slotsMatch reports whether labels, an answer's stored renderings, are one for each of the
+// selected slots, in order, each with its grammar.
+func slotsMatch(labels []chosenLabelSource, selected []string) bool {
+	return slices.EqualFunc(labels, selected, func(source chosenLabelSource, label string) bool {
+		return source.Label == label && source.Math != nil
+	})
+}
+
+// labelRead is the markdown of label, the slot at index of an answer's selected labels, and how
+// it reads back: from labels, the renderings its answer stored, where it stored them, else as the
+// label's own text, a block ask's the flat text it is a copy of and any other ask's a request's
+// text (pmdoc.UnstampedRead).
+func labelRead(label string, block bool, labels []chosenLabelSource, index int) (string, pmdoc.RenderingRead) {
+	if labels == nil {
+		return label, pmdoc.UnstampedRead(block)
+	}
+	return labels[index].Markdown, pmdoc.RenderingRead{Rendered: true, Math: *labels[index].Math}
+}
+
+// chosenLabelSourcesOf is the rendering of each label answer of the ask askID chose, as its
+// answer's transaction stored it (queueChosenLabelSources, storedLabels), read on q, and nil where
+// it stored none.
+func chosenLabelSourcesOf(ctx context.Context, q queryer, askID string, answer model.AskAnswer) ([]chosenLabelSource, error) {
+	var encoded []byte
+	err := q.QueryRow(ctx, `select sources from ask_chosen_label_sources where ask_id = $1::uuid and answered_at = $2 and answered_by = $3`,
+		askID, answer.At, model.CanonicalLogin(answer.User)).Scan(&encoded)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	ids, times := make([]string, len(r.chosen)), make([]time.Time, len(r.chosen))
-	users := make([]string, len(r.chosen))
-	for index, read := range r.chosen {
+	if err != nil {
+		return nil, fmt.Errorf("read the chosen label sources of ask %s: %w", askID, err)
+	}
+	return storedLabels(askID, encoded, answer.Selected), nil
+}
+
+// readChosenSources is the stored renderings of the chosen labels of the answers chosenLabels took
+// (readChosenSourcesOf).
+func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {
+	return r.readChosenSourcesOf(r.chosen)
+}
+
+// readChosenSourcesOf is the stored renderings of the chosen labels of each of reads' answers, by
+// answer (chosenKey), read in one query (storedLabels); an answer that stored none has no entry,
+// and neither has any for a reader with no sources. Only the store's failure fails it.
+func (r *displayTreeReader) readChosenSourcesOf(reads []chosenLabelRead) (map[chosenAnswerKey][]chosenLabelSource, error) {
+	if r.sources == nil || len(reads) == 0 {
+		return nil, nil
+	}
+	ids, times := make([]string, len(reads)), make([]time.Time, len(reads))
+	users := make([]string, len(reads))
+	selected := make(map[chosenAnswerKey][]string, len(reads))
+	for index, read := range reads {
 		ids[index], times[index] = read.askID, read.answer.At
 		users[index] = model.CanonicalLogin(read.answer.User)
+		selected[chosenKey(read.askID, read.answer)] = read.answer.Selected
 	}
 	rows, err := r.sources.deps.Store.Pool.Query(r.ctx, `
 		select s.ask_id::text, s.answered_at, s.answered_by, s.sources
@@ -153,19 +216,18 @@ func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLab
 		return nil, fmt.Errorf("read chosen label sources: %w", err)
 	}
 	defer rows.Close()
-	sources := make(map[chosenAnswerKey][]chosenLabelSource, len(r.chosen))
+	sources := make(map[chosenAnswerKey][]chosenLabelSource, len(reads))
 	for rows.Next() {
 		var askID, user string
 		var at time.Time
 		var encoded []byte
-		var labels []chosenLabelSource
 		if err := rows.Scan(&askID, &at, &user, &encoded); err != nil {
 			return nil, fmt.Errorf("read chosen label source: %w", err)
 		}
-		if err := json.Unmarshal(encoded, &labels); err != nil {
-			return nil, fmt.Errorf("decode chosen label sources: %w", err)
+		key := chosenKey(askID, model.AskAnswer{At: at, User: user})
+		if _, held := sources[key]; !held {
+			sources[key] = storedLabels(askID, encoded, selected[key])
 		}
-		sources[chosenKey(askID, model.AskAnswer{At: at, User: user})] = labels
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read chosen label sources: %w", err)

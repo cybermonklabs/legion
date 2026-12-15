@@ -232,13 +232,15 @@ var nameTreeKinds = []string{
 // referenceTargetNameTrees gives each member that names a node of nameTreeKinds and is not gone
 // the tree of its name, for a caller that asked for the trees. A name is the head of the node's
 // text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
-// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
+// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind), and as the cut it
+// is (pmdoc.DisplayGrammar.Cut), which draws a formula the cut leaves open as text. A finding of a
 // lens is a member of kind block, whose text_tree is its whole text (blockTrees).
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
+		cut := pmdoc.DisplayGrammarNow().Cut()
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+				reader.textInGrammar(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, cut)
 			}
 		}
 	})
@@ -319,10 +321,11 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // document's block, a part of an ask and a finding in the latest mode (blockTextMode). A block of
 // a document or of a comment's or a message's body is a piece of the text it is cut from, and a
 // part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece). A
-// document's block is read in the grammar of its version's stamp, a part of a block ask, whose
-// text is its block's flat text, in the flat-text grammar (refs.TargetName.FlatText, which names
-// carries for each member) but for its question part, which draws as its ask's question draws
-// (refs.TargetName.QuestionOf, askQuestion), and every other block in the input grammar.
+// document's block is read in the grammar of its version's stamp; of a block ask, whose parts
+// refs.TargetName marks (which names carries for each member), an option, its block's flat text,
+// in the flat-text grammar (FlatText), its question part as its ask's question draws (QuestionOf,
+// askQuestion) and its answer part piece by piece (AnswerOf, askAnswerPart); and every other block
+// in the input grammar.
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -463,8 +466,13 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			content, source := contents[target], called[target]
+			into := fieldText(&answers[index].TextTree, content.text).assign
 			if question := names[target].QuestionOf; question != "" {
-				trees.askQuestion(blockTextMode(target), question, true, content.text, fieldText(&answers[index].TextTree, content.text).assign)
+				trees.askQuestion(blockTextMode(target), question, true, content.text, into)
+				continue
+			}
+			if answer := names[target].AnswerOf; answer != "" {
+				trees.askAnswerPart(blockTextMode(target), answer, content.text, into)
 				continue
 			}
 			source.read = content.read

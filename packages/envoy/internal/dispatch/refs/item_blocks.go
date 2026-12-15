@@ -768,14 +768,26 @@ func (i ItemIndexing) Block(blockID string) (nodeID, excerpt string, found bool)
 // excerpt its row stores: the text a reply's quote of that block is checked against. found is
 // false when the body holds no such block.
 func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
+	row, found := i.row(blockID)
+	return row.text, found
+}
+
+// BlockType is the type of block blockID as the index leaves it: for an ask, its part's
+// (AskParts). found is false when the body holds no such block.
+func (i ItemIndexing) BlockType(blockID string) (nodeType string, found bool) {
+	row, found := i.row(blockID)
+	return row.nodeType, found
+}
+
+func (i ItemIndexing) row(blockID string) (itemBlockRow, bool) {
 	for _, rows := range [][]itemBlockRow{i.written, i.kept} {
 		for _, row := range rows {
 			if row.id == blockID {
-				return row.text, true
+				return row, true
 			}
 		}
 	}
-	return "", false
+	return itemBlockRow{}, false
 }
 
 // SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and

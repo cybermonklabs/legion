@@ -42,9 +42,10 @@ func itemBodyBlock(kind refs.ItemKind) bool {
 // namedBlock is the block of its parent a reply names (reply_to_block, in_reply_to_block): the
 // kind of item holding it, since a comment's reply may name a block of the comment it answers or
 // a part of the ask it was asked under, the node id replies_to_block stores, the item holding the
-// block, the block's own id and its stored excerpt, whether it is a part of a block ask, whose
-// text is its block's flat text (model.ReplyBlock.FlatText), and the words of it the reply quotes
-// with the match of them it quotes (namedBlock.setQuote), both nil for a reply that quotes none.
+// block, the block's own id and its stored excerpt, what that text is a copy of where the block
+// is a part of a block ask (refs.BlockAskPartMarks, model.ReplyBlock), and the words of it the
+// reply quotes with the match of them it quotes (namedBlock.setQuote), both nil for a reply that
+// quotes none.
 type namedBlock struct {
 	kind       refs.ItemKind
 	node       string
@@ -52,6 +53,8 @@ type namedBlock struct {
 	id         string
 	excerpt    string
 	flat       bool
+	questionOf string
+	answerOf   string
 	quote      *string
 	occurrence *int
 }
@@ -73,6 +76,8 @@ func (block *namedBlock) replyBlock(issueKey *string, project, slug string) *mod
 		Quote:      block.quote,
 		Occurrence: block.occurrence,
 		FlatText:   block.flat,
+		QuestionOf: block.questionOf,
+		AnswerOf:   block.answerOf,
 	}
 }
 
@@ -166,8 +171,9 @@ type replyRowPlan struct {
 // cut (refs.BlockExcerpt): the repair's plan holds it for an item this transaction indexes, and
 // the index's record of the block holds it otherwise (refs.CurrentItemBlockText).
 // The block keeps the quote with the occurrence it resolves to (namedBlock.setQuote), and a
-// quote the block does not hold is the *apiError that method answers. Whether a part of an ask is
-// a part of a block ask is read in one statement on the ask's row (namedBlock.flat).
+// quote the block does not hold is the *apiError that method answers. What a part of an ask is a
+// copy of is read in one statement on the ask's row and the part's (refs.BlockAskPartMarks), the
+// part's type taken from the repair's plan where this transaction indexes the ask.
 //
 // The live write of this request is the reply, which its own route stamps; the item indexed here
 // is the parent, whose text an earlier write already carried an event for, so a block mention
@@ -193,9 +199,18 @@ func (s *server) planReplyBlock(
 	}
 	block := &namedBlock{kind: kind, node: node, item: itemID, id: blockID, excerpt: excerpt}
 	if kind == refs.ItemAsk {
-		if err := tx.QueryRow(ctx, `select block_id is not null from asks where id = $1::uuid`, itemID).Scan(&block.flat); err != nil {
-			return refs.ItemRepair{}, nil, fmt.Errorf("read whether ask %s is a block ask: %w", itemID, err)
+		var blockAsk bool
+		var part string
+		if err := tx.QueryRow(ctx, `
+			select a.block_id is not null, coalesce(b.type, '') from asks a
+			left join ask_blocks b on b.ask_id = a.id and b.block_id = $2
+			where a.id = $1::uuid`, itemID, blockID).Scan(&blockAsk, &part); err != nil {
+			return refs.ItemRepair{}, nil, fmt.Errorf("read whether part %s of ask %s is flat text: %w", blockID, itemID, err)
 		}
+		if repair.Owed() {
+			part, _ = repair.BlockType(blockID)
+		}
+		block.flat, block.questionOf, block.answerOf = refs.BlockAskPartMarks(blockAsk, part, itemID)
 	}
 	if quote == nil {
 		return repair, block, nil
@@ -206,7 +221,7 @@ func (s *server) planReplyBlock(
 	} else if text, err = refs.CurrentItemBlockText(ctx, tx, kind, node); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
-	if err := block.setQuote(text, quote, occurrence); err != nil {
+	if err := block.setQuote(ctx, tx, text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	return repair, block, nil
@@ -234,29 +249,36 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 
 // setQuote checks quote against text, the block's whole markdown read as its plain text
 // (pmdoc.QuoteFinder.FindPlain), and keeps on the block the quote with the occurrence the reply
-// stores with it: the one sent, or 0 for a quote the text holds once. A block of a comment's or a
-// message's body is a piece of that body, so a U+FEFF its text starts with is read as text
-// (itemBodyBlock); a part of an ask is read as the whole text it is. A part of a block ask is its
-// block's flat text, read in the base grammar (pmdoc.FlatTextRead), so a dollar in it stays text on a
-// build that creates math; every other block is read as Parse reads a request's text. A quote the
-// text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote
-// it holds more than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's quote
-// is answered (handler_errors.go), but with no candidates: a position inside the tree of one
-// block means nothing to the reply's writer. A refused quote leaves the block as it was.
+// stores with it: the one sent, or 0 for a quote the text holds once. The text is read as a read
+// draws the block: a block of a comment's or a message's body is a piece of that body, so a
+// U+FEFF its text starts with is read as text (itemBodyBlock), and a part of an ask is read as the
+// whole text it is. A question or an option of a block ask is its block's flat text, read in the
+// base grammar (pmdoc.FlatTextRead), so a dollar in it stays text on a build that creates math;
+// an answer part of one is read piece by piece, each piece as a read draws it
+// (answerPartDocument), on q; every other block is read as Parse reads a request's text. A quote
+// the text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a
+// quote it holds more than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's
+// quote is answered (handler_errors.go), but with no candidates: a position inside the tree of
+// one block means nothing to the reply's writer. A refused quote leaves the block as it was.
 //
 // The quote is matched as sent, against plain text that holds a carriage return where the block's
 // markdown spelled one as &#13;, and kept with line feeds alone (pmdoc.LineFeeds), as every text
 // a write stores is: every reply's row, answer and event take the quote from here, and nothing
 // matches a stored quote against the block again.
-func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
+func (block *namedBlock) setQuote(ctx context.Context, q queryer, text string, quote *string, occurrence *int) error {
 	if itemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
 	}
-	parse := pmdoc.Parse
-	if block.flat {
-		parse = pmdoc.FlatTextRead().Parse
+	var doc *pmdoc.Node
+	var err error
+	switch {
+	case block.answerOf != "":
+		doc, err = answerPartDocument(ctx, q, block.answerOf, text)
+	case block.flat:
+		doc, err = pmdoc.FlatTextRead().Parse(text)
+	default:
+		doc, err = pmdoc.Parse(text)
 	}
-	doc, err := parse(text)
 	if err != nil {
 		return fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)
 	}

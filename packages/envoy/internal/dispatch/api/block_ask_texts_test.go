@@ -168,8 +168,8 @@ func TestABlockAsksFlatTextsDrawTheirDollarsAsText(t *testing.T) {
 
 // A block ask's question that holds a formula draws it from its document's question paragraphs:
 // on the ask, the answer history, the ask's events and a reply's event, live or from the log, the
-// Decisions read's entry and decision, and the question part as the reference graph's node and
-// as a reference target, it is the formula on a build that creates math, which wrote it as one,
+// Decisions read's entry and decision, and the question part as the reference graph's node, its
+// pin to the ask's first revision and a reference target, it is the formula on a build that creates math, which wrote it as one,
 // and on the ordinary build, which wrote `$x$` as text, the characters main draws. A question
 // whose paragraphs a person has changed in the room since settlement last wrote the row draws as
 // the row's flat text instead.
@@ -225,6 +225,8 @@ func TestABlockQuestionsFormulaDrawsFromItsDocument(t *testing.T) {
 			part := refs.BlockRef("dispatch://"+issue.Key+"/ask/"+askID, "b1")
 			requireQuestion(t, "the reference graph's node.text_tree",
 				treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part}}.Encode(), "node.text_tree"))
+			requireQuestion(t, "the reference graph's node.pin.text_tree",
+				treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part + "@v1"}}.Encode(), "node.pin.text_tree"))
 			requireQuestion(t, "the reference target's text_tree",
 				treeAt(t, handler, "/api/v1/reference-targets?"+url.Values{"ref": {part}}.Encode(), "targets.0.text_tree"))
 		})

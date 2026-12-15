@@ -831,9 +831,8 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // of it, "" on an item of an issue and on every other target. Status is the issue's status as
 // its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
-// FlatText is the target's node's (model.GraphNode.FlatText): true on a block ask and on a part of
-// one, whose texts are the flat text of its document's block. QuestionOf is the node's too
-// (model.GraphNode.QuestionOf): on the question part of a block ask, that ask's id.
+// FlatText, QuestionOf and AnswerOf are the target's node's (model.GraphNode): what the texts of a
+// block ask and of its parts are copies of.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -846,6 +845,7 @@ type TargetName struct {
 	Status       string
 	FlatText     bool
 	QuestionOf   string
+	AnswerOf     string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -889,7 +889,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, FlatText: node.FlatText,
-			QuestionOf: node.QuestionOf,
+			QuestionOf: node.QuestionOf, AnswerOf: node.AnswerOf,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -1561,8 +1561,9 @@ func anchorVersion(alias string) string {
 //
 // An ask a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug. A block
-// ask's node is FlatText (model.GraphNode.FlatText), read off the same row's block_id: its
-// question, which its name is cut from, is its block's flat text.
+// ask's node is FlatText (model.GraphNode.FlatText), read off the same row's block_id, and names
+// itself as the ask whose question its texts are copies of (model.GraphNode.QuestionOf): its
+// name and an edge's excerpt at it are the head of its question, its block's flat text.
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
@@ -1617,6 +1618,9 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 			return fmt.Errorf("scan ask node: %w", err)
 		}
 		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id), FlatText: flat}
+		if flat {
+			node.QuestionOf = id
+		}
 		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
 			return err
 		}

@@ -242,12 +242,17 @@ func (s *server) readReferences(
 	}
 	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
 	reader := s.readDisplayTrees(r.Context(), trees)
+	excerpts := s.sourcedDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
+		Edges:        graphEdgeReads(edges, excerpts, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
 		UnknownKinds: unknownKinds,
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
+	if err := excerpts.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	if err := reader.resolve(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false

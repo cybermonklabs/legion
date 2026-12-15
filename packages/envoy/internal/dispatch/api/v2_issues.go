@@ -507,8 +507,9 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 // carrying its row (loadReferenceRowsV2): every row of members, and a row of links whose node is
 // a document. A document of links the read named and whose row is gone since is the server's
 // fault: /api/v2 answers it 500, as /api/v1 does. With trees, each row's name carries its tree,
-// read where it stands as newIssueReferencesRead reads /api/v1's (registerReferenceName).
-func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+// read where it stands as newIssueReferencesRead reads /api/v1's (registerReferenceName,
+// sourcedDisplayTrees).
+func (s *server) referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
 	var ids []string
@@ -519,11 +520,13 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	if err := s.shapeSourced(ctx, trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			registerReferenceName(reader, rows[index].ReferenceLink, &rows[index].NameTree)
 		}
-	})
+	}); err != nil {
+		return nil, err
+	}
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
 	if err != nil {
 		return nil, err
@@ -1085,7 +1088,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(links, query.pageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
+	rows, err := s.referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

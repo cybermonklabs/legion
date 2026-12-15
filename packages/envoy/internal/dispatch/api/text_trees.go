@@ -155,6 +155,10 @@ type displayTreeReader struct {
 	chosen       []chosenLabelRead
 	nativeAsks   []nativeAskRead
 	askQuestions []askQuestionRead
+	answerParts  []askAnswerPartRead
+	// composed is each tree read from the trees of other texts (askAnswerPart), made once every
+	// registered field has its tree.
+	composed []func()
 }
 
 type displayTextKey struct {
@@ -369,9 +373,9 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 
 // resolve fills every registered field and starts the store of the texts the table held no tree
 // for, which runs on a goroutine of its own, beside the rest of the request (storeOf).
-// Immutable label-source reads and block asks' blocks run first; a failed read or invalid
-// snapshot fails the response rather than changing its rendering. Only the derivable display-tree
-// cache may fall back.
+// Immutable label-source reads, block asks' answers and blocks run first; a failed read or
+// invalid snapshot fails the response rather than changing its rendering. Only the derivable
+// display-tree cache may fall back. A tree composed of other texts' trees is made last.
 //
 // It is three steps over the texts registered, each of them once over the whole request:
 //
@@ -407,6 +411,9 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 func (r *displayTreeReader) resolve() error {
 	if r == nil {
 		return nil
+	}
+	if err := r.resolveAnswerParts(); err != nil {
+		return err
 	}
 	if err := r.resolveLabelSources(); err != nil {
 		return err
@@ -487,6 +494,9 @@ func (r *displayTreeReader) resolve() error {
 		for _, exact := range slot.exact {
 			*exact = &slot.verdict
 		}
+	}
+	for _, compose := range r.composed {
+		compose()
 	}
 	r.storeOf(missing)
 	return nil

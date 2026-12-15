@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -157,6 +159,219 @@ func TestAReplyToABlockAsksPartQuotesItAndDrawsItsDollarsAsText(t *testing.T) {
 			t.Fatalf("reply to the other ask's question: status=%d body=%s", other.Code, other.Body.String())
 		}
 		requireDollarTree(t, treeAt(t, fixture.handler, "/api/v1/comments/"+decodeBody[model.Comment](t, other).ID, "comment.reply_block.text_tree"), creating)
+	})
+}
+
+// answeredPartWhole is the text of the answer part of the block ask the answer part's test answers:
+// its chosen option's label, whose dollars its document escapes, then the answer's own words.
+const answeredPartWhole = "Pick $n$ - Use $x$"
+
+// requireAnswerPartTree states that tree, the tree what names of the text whole of a block ask's
+// answer part, draws on a build that creates math the chosen label's `$n$` as the characters it
+// holds and the answer's own `$x$` as one formula, and on the ordinary build is the one reading
+// of whole that build gives a request's text.
+func requireAnswerPartTree(t *testing.T, what string, tree json.RawMessage, creating bool, whole string) {
+	t.Helper()
+	if tree == nil {
+		t.Fatalf("%s drew no tree", what)
+	}
+	if !creating {
+		if want := builtDisplayTree(pmdoc.TextSum(whole), whole, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow()); !jsonEqual(t, tree, string(want)) {
+			t.Fatalf("%s drew %s, want the one reading of %q: %s", what, tree, whole, want)
+		}
+		return
+	}
+	sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
+	if text := treeText(t, tree); len(sources) != 1 || sources[0] != "x" || text != "Pick $n$ - Use x" {
+		t.Fatalf("%s drew the formulas %q and the text %q, want the label's $n$ as text and the formula x: %s", what, sources, text, tree)
+	}
+}
+
+// A block ask's answer part is its chosen labels, copies of its document's flat text, and the
+// answerer's own words, which a request wrote. So every read that draws the part - the reference
+// graph's node of it and a pin to the revision the answer made, an edge's excerpt at it, the
+// batched reference read's text of it, and a reply naming it, as the write answers the reply and
+// as a later read of it does - draws on a build that creates math the label's `$n$`, escaped in
+// the document, as the characters it holds and the answer's `$x$` as a formula, as the ask's own
+// answer draws each; on the ordinary build each draws the one reading of the whole part it drew
+// before. A reply quotes the part as it draws: the answer's words, and the label with its dollars,
+// and words it does not hold are refused. Once another answer replaces the part's text, a pin to
+// the revision the first answer made, which the answer the ask holds cannot split, draws that
+// revision's text as the flat text it is a copy of.
+func TestABlockAsksAnswerPartDrawsTheAnswerersWordsInTheInputGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		handler, database := blockAskHandler(t)
+		issue, ask := seedBlockAsk(t, handler, "Answer part", "which", ":::ask{#which urgency=\"med\"}\nWhich one?\n\n- Pick \\$n\\$\n- No\n:::\n", "Which one?")
+		first := answerSearchAsk(t, handler, ask, map[string]any{"selected": []string{"Pick $n$"}, "text": "Use $x$"})
+		answers := askPartIDs(t, database, ask)[refs.AskAnswerPart]
+		if len(answers) != 1 {
+			t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
+		}
+		requireDollarTree(t, treeAt(t, handler, "/api/v1/asks/"+ask, "ask.answer.text_tree"), creating)
+		askRef := "dispatch://" + issue.Key + "/ask/" + ask
+		part := refs.BlockRef(askRef, answers[0])
+		var revision int
+		if err := database.Pool.QueryRow(context.Background(), `select revision from ask_block_state where ask_id = $1::uuid`, ask).Scan(&revision); err != nil {
+			t.Fatalf("read the revision the answer made: %v", err)
+		}
+		graph := func(ref string) string { return "/api/v1/references?" + url.Values{"to": {ref}}.Encode() }
+		requireAnswerPartTree(t, "the part's text", treeAt(t, handler, graph(part), "node.text_tree"), creating, answeredPartWhole)
+		requireAnswerPartTree(t, "the part's pinned text", treeAt(t, handler, graph(fmt.Sprintf("%s@v%d", part, revision)), "node.pin.text_tree"), creating, answeredPartWhole)
+		citing := createReferenceAPIIssue(t, handler, "TEST").Key
+		comment := createReferenceAPIComment(t, handler, citing, "See "+part+".").ID
+		edges := "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
+		requireAnswerPartTree(t, "the edge's excerpt at the part", referenceEdgeExcerptTree(t, handler, edges, func(node model.GraphNode) bool {
+			return node.Kind == "block" && node.ID == "ask/"+ask+"#"+answers[0]
+		}), creating, answeredPartWhole)
+		target := "/api/v1/reference-targets?" + url.Values{"ref": {part}}.Encode()
+		requireAnswerPartTree(t, "the part's reference target", treeAt(t, handler, target, "targets.0.text_tree"), creating, answeredPartWhole)
+
+		for _, quote := range []string{"Use", "Pick $n$"} {
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				"body": "On the answer.", "ask_id": ask, "reply_to_block": answers[0], "quote": quote,
+			}, "alice")
+			request.Header.Set("Dispatch-Trees", "1")
+			written := httptest.NewRecorder()
+			handler.ServeHTTP(written, request)
+			if written.Code != http.StatusCreated {
+				t.Fatalf("reply quoting %q of the block ask's answer part: status=%d body=%s", quote, written.Code, written.Body.String())
+			}
+			reply := decodeBody[model.Comment](t, written)
+			if reply.ReplyBlock == nil || reply.ReplyBlock.Quote == nil || *reply.ReplyBlock.Quote != quote {
+				t.Fatalf("the reply names %+v, want the answer part quoting %q", reply.ReplyBlock, quote)
+			}
+			answered, _ := valueAt(t, written, "reply_block.text_tree")
+			requireAnswerPartTree(t, "the write's reply_block.text_tree", answered, creating, answeredPartWhole)
+			requireAnswerPartTree(t, "GET the reply's reply_block.text_tree", treeAt(t, handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree"), creating, answeredPartWhole)
+		}
+		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "On the answer.", "ask_id": ask, "reply_to_block": answers[0], "quote": "Use $y$",
+		}, "alice")
+		if refused.Code != http.StatusNotFound {
+			t.Fatalf("reply quoting words the answer part does not hold: status=%d body=%s, want 404", refused.Code, refused.Body.String())
+		}
+
+		answerSearchAsk(t, handler, ask, map[string]any{"selected": []string{"No"}, "text": "Use $y$", "expected_answer_at": timestampValue(first.At)})
+		requireFlatTree(t, "a pin to the first answer's revision", treeAt(t, handler, graph(fmt.Sprintf("%s@v%d", part, revision)), "node.pin.text_tree"), answeredPartWhole)
+	})
+}
+
+// An answer a build that creates math recorded stores, for a chosen label whose option holds a
+// formula, that formula's rendering, and every build draws the label from it: the answer part's
+// node text, and a reply naming the part as its write answers it and as a later read of it does,
+// draw the label's formula on the ordinary build as on the creating one, beside the answerer's
+// words read in that build's input grammar. A reply quotes the part's words as they draw.
+func TestABlockAsksAnswerPartDrawsAStoredFormulaLabelOnEveryBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	handler, database := blockAskHandler(t)
+	var key, ask string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issue, id := seedBlockAsk(t, handler, "Formula label", "which", ":::ask{#which urgency=\"med\"}\nWhich one?\n\n- Pick $x^2$ now\n- No\n:::\n", "Which one?")
+		key, ask = issue.Key, id
+		answerSearchAsk(t, handler, ask, map[string]any{"selected": []string{"Pick x^2 now"}, "text": "Use $y$"})
+	}()
+	answers := askPartIDs(t, database, ask)[refs.AskAnswerPart]
+	if len(answers) != 1 {
+		t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
+	}
+	part := refs.BlockRef("dispatch://"+key+"/ask/"+ask, answers[0])
+	for _, creating := range []bool{false, true} {
+		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			formulas, text := []string{"x^2"}, "Pick x^2 now - Use $y$"
+			if creating {
+				formulas, text = []string{"x^2", "y"}, "Pick x^2 now - Use y"
+			}
+			draws := func(what string, tree json.RawMessage) {
+				t.Helper()
+				if tree == nil {
+					t.Fatalf("%s drew no tree", what)
+				}
+				if sources, drawn := mathCutTreeSources(t, displaymodel.DisplayTree(tree)), treeText(t, tree); !slices.Equal(sources, formulas) || drawn != text {
+					t.Fatalf("%s drew the formulas %q and the text %q, want %q and %q: %s", what, sources, drawn, formulas, text, tree)
+				}
+			}
+			draws("the part's text", treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part}}.Encode(), "node.text_tree"))
+
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+				"body": "On the answer.", "ask_id": ask, "reply_to_block": answers[0], "quote": "Use",
+			}, "alice")
+			request.Header.Set("Dispatch-Trees", "1")
+			written := httptest.NewRecorder()
+			handler.ServeHTTP(written, request)
+			if written.Code != http.StatusCreated {
+				t.Fatalf("reply quoting the block ask's answer part: status=%d body=%s", written.Code, written.Body.String())
+			}
+			answered, _ := valueAt(t, written, "reply_block.text_tree")
+			draws("the write's reply_block.text_tree", answered)
+			draws("GET the reply's reply_block.text_tree", treeAt(t, handler, "/api/v1/comments/"+decodeBody[model.Comment](t, written).ID, "comment.reply_block.text_tree"))
+		})
+	}
+}
+
+// Every copy of a block ask's question draws as the ask's question does, from its document's
+// block where that block gives it a formula: on a build that creates math, a question written
+// `Ship $x^2$ now?` draws its formula in the text a pin to its question part recorded, the edge's
+// excerpts at the question part and at the ask, the excerpt a reply naming the question part
+// stored, as the write answers the reply and as a later read of it does, and the name both
+// versions of an issue's references read give the ask. On the ordinary build the document holds
+// no formula, and each draws its row's flat text.
+func TestABlockAsksQuestionCopiesDrawItsDocumentsFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		question := "Ship $x^2$ now?"
+		if creating {
+			question = "Ship x^2 now?"
+		}
+		draws := func(what string, tree json.RawMessage) {
+			t.Helper()
+			if creating {
+				requireFormula(t, what, tree, "x^2")
+				return
+			}
+			requireFlatTree(t, what, tree, question)
+		}
+		handler, _ := blockAskHandler(t)
+		issue, ask := seedBlockAsk(t, handler, "Question copies", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Yes\n- No\n:::\n", question)
+		askRef := "dispatch://" + issue.Key + "/ask/" + ask
+		questionRef := refs.BlockRef(askRef, "b1")
+		graph := func(ref string) string { return "/api/v1/references?" + url.Values{"to": {ref}}.Encode() }
+		draws("the question part's text", treeAt(t, handler, graph(questionRef), "node.text_tree"))
+		draws("the question part's pinned text", treeAt(t, handler, graph(questionRef+"@v1"), "node.pin.text_tree"))
+
+		citing := createReferenceAPIIssue(t, handler, "TEST").Key
+		comment := createReferenceAPIComment(t, handler, citing, "See "+askRef+" and "+questionRef+".").ID
+		edges := "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
+		draws("the edge's excerpt at the question part", referenceEdgeExcerptTree(t, handler, edges, func(node model.GraphNode) bool {
+			return node.Kind == "block" && node.ID == "ask/"+ask+"#b1"
+		}))
+		draws("the edge's excerpt at the ask", referenceEdgeExcerptTree(t, handler, edges, func(node model.GraphNode) bool {
+			return node.Kind == "ask" && node.ID == ask
+		}))
+		for _, target := range []string{
+			"/api/v1/issues/" + citing + "/references",
+			"/api/v2/issues/" + citing + "/references?relation=links",
+		} {
+			draws("GET "+target+": the block ask's name_tree", referenceNameTree(t, handler, target, "ask", ask))
+		}
+
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "On the question.", "ask_id": ask, "reply_to_block": "b1",
+		}, "alice")
+		request.Header.Set("Dispatch-Trees", "1")
+		written := httptest.NewRecorder()
+		handler.ServeHTTP(written, request)
+		if written.Code != http.StatusCreated {
+			t.Fatalf("reply to the block ask's question part: status=%d body=%s", written.Code, written.Body.String())
+		}
+		answered, _ := valueAt(t, written, "reply_block.text_tree")
+		draws("the write's reply_block.text_tree", answered)
+		reply := decodeBody[model.Comment](t, written)
+		draws("GET the reply's reply_block.text_tree", treeAt(t, handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree"))
 	})
 }
 

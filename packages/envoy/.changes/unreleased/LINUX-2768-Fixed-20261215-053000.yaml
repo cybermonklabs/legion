@@ -6,11 +6,17 @@ body: |-
     answers, My replies, search snippets, id candidates, decisions, reference names and targets,
     reply quotes or Define. A block question that holds a formula draws it from its document
     while the document's question is the ask's, on the ask, its events, a reply's event, My
-    answers, the Decisions read and the question part in the reference graph and its targets;
-    an edit of a block ask keeps the formulas of the question and options it replaced for the
-    ask's edit history. A document whose stored history does not load, or that holds an element
-    only a newer build knows, gives its asks' reads and events the rows' texts instead of failing
-    them, and a cold read of a stored state it cannot render folds that state once.
+    answers, the Decisions read, and every copy of its question in the reference graph: the
+    question part, a pin to it, an edge's excerpt, a reference's name, a reference target and a
+    reply that names the part. A block ask's answer part draws each chosen label as its answer
+    showed it and the answerer's own words as the ask's answer draws them, in the graph, its
+    excerpts, its reference target and a reply that names it, on every build; a stored rendering
+    of a chosen label that does not match its answer draws the plain label, with a warning,
+    instead of failing the read. An edit of a block ask keeps the formulas of the question and options it replaced for the
+    ask's edit history. A document read that fails for any reason but the database or the
+    document's room (a history that does not load, an element only a newer build knows, a fold
+    that panics or runs past its time) gives its asks' reads and events the rows' texts instead
+    of failing them, and a cold read of a stored state it cannot render folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

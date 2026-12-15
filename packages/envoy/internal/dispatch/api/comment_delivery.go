@@ -2267,7 +2267,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.publish(r.Context(), event)
 	s.storeBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
-	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
+	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: s.newShapedComment(r.Context(), reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }
 
 // answeredDelivery is what one answer makes of the attempt it answers: the session that attempt

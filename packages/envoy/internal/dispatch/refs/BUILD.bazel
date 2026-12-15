@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "refs",
     srcs = [
+        "ask_answer_pieces.go",
         "ask_block_nodes.go",
         "ask_blocks.go",
         "backlink_counts.go",
@@ -72,6 +73,7 @@ go_test(
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_answer_pieces_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",

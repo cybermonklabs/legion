@@ -168,16 +168,25 @@ func TestMathExcerptTreesNeverDrawAPartialBlock(t *testing.T) {
 			read func() displaymodel.DisplayTree
 		}{
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
-				edges := graphEdgeReads([]refs.Edge{{GraphEdge: model.GraphEdge{Node: model.GraphNode{Kind: "comment"}, Excerpt: &model.GraphExcerpt{Text: cut}}}}, true, nil, nil)
+				var edges []graphEdgeRead
+				shapeBuilt(true, func(reader *displayTreeReader) {
+					edges = graphEdgeReads([]refs.Edge{{GraphEdge: model.GraphEdge{Node: model.GraphNode{Kind: "comment"}, Excerpt: &model.GraphExcerpt{Text: cut}}}}, reader, nil, nil)
+				})
 				return edges[0].Excerpt.TextTree
 			}},
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
 				node := model.GraphNode{Kind: "block", BlockID: "b1", Parent: &model.NodeParent{Kind: "artifact", ID: "document"}}
-				edges := graphEdgeReads([]refs.Edge{{GraphEdge: model.GraphEdge{Node: node, Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: cut, TextMath: true}}}}, true, nil, nil)
+				var edges []graphEdgeRead
+				shapeBuilt(true, func(reader *displayTreeReader) {
+					edges = graphEdgeReads([]refs.Edge{{GraphEdge: model.GraphEdge{Node: node, Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: cut, TextMath: true}}}}, reader, nil, nil)
+				})
 				return edges[0].Excerpt.TextTree
 			}},
 			{"artifacts-reference-name", func() displaymodel.DisplayTree {
-				read := newIssueReferencesRead(model.IssueReferences{Links: []model.ReferenceLink{{Node: model.GraphNode{Kind: "comment"}, Name: cut}}}, true)
+				var read issueReferencesRead
+				shapeBuilt(true, func(reader *displayTreeReader) {
+					read = newIssueReferencesRead(model.IssueReferences{Links: []model.ReferenceLink{{Node: model.GraphNode{Kind: "comment"}, Name: cut}}}, reader)
+				})
 				return read.Links[0].NameTree
 			}},
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
@@ -268,7 +277,10 @@ func TestMathStoredFenceBacklinkCutsKeepOrdinaryBuildsUnchanged(t *testing.T) {
 						}
 						cut := refs.BlockExcerpt(markdown, text.Origins{})
 						node := model.GraphNode{Kind: "block", BlockID: "b1", Parent: &model.NodeParent{Kind: "artifact", ID: "document"}}
-						edges := graphEdgeReads([]refs.Edge{{GraphEdge: model.GraphEdge{Node: node, Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: cut, TextMath: stamped}}}}, true, nil, nil)
+						var edges []graphEdgeRead
+						shapeBuilt(true, func(reader *displayTreeReader) {
+							edges = graphEdgeReads([]refs.Edge{{GraphEdge: model.GraphEdge{Node: node, Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: cut, TextMath: stamped}}}}, reader, nil, nil)
+						})
 						got := edges[0].Excerpt.TextTree
 						want := pmdoc.DisplayRenderingGrammar(false).DisplayJSON(cut, pmdoc.DisplayBody)
 						if creating && !complete {

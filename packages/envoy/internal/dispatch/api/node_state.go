@@ -585,12 +585,9 @@ var issueProposedQuery = `
 // holds is 404 NOT_FOUND; an issue that holds a proposed node exists, so only an empty list asks
 // whether the issue does. For a caller that sent `Dispatch-Trees: 1`, the footnotes of the
 // excerpts cut from documents' blocks are read (proposedFootnotes) before each excerpt's tree is
-// registered; a caller given no trees reads no document. An excerpt cut from a document's block
-// is read in the grammar of the version it was cut from, which refs.ExcerptedNodes reads from
-// that version's renderer stamp beside the excerpt (model.GraphExcerpt.TextMath); an excerpt of a
-// block ask or of a part of one is read in the flat-text grammar (model.GraphNode.FlatText); every
-// other excerpt, the head of a request's text or a name, is read in this build's input grammar
-// (registerGraphExcerpt).
+// registered; a caller given no trees reads no document. Each excerpt draws as an edge's excerpt
+// at its node does (registerGraphExcerpt), read where it stands with the sources a copy of a block
+// ask's text draws from (sourcedDisplayTrees).
 func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	reader, ok := s.actingReader(w, r)
 	if !ok {
@@ -640,7 +637,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
+	if err := s.shapeSourced(ctx, wantsTrees, func(trees *displayTreeReader) {
 		for _, target := range targets {
 			// A node its loader answers none of - a block no version holds now - is no node of the
 			// graph, and the read leaves it out as every read of the graph does.
@@ -653,7 +650,10 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 				read.Nodes = append(read.Nodes, proposed)
 			}
 		}
-	})
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
