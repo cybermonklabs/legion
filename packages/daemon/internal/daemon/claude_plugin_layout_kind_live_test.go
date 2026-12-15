@@ -351,8 +351,12 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		if err := records.PutPlan(ctx, tx,
 			record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()},
 			[]record.PlanTask{{Issue: issue, Generation: 1, Task: planmodel.DefaultTask, BlockText: "The project's default steps.",
-				StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
+				StepsByDefault: true, State: record.TaskWaiting}},
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(r.t, tx, records, issue, 1, planmodel.DefaultTask),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
 		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log)
