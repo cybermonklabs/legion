@@ -11,15 +11,15 @@ namespace Daemon.Faults
 
 open Daemon.WorkflowWitness
 
-def coreEffectStartBound (l : Limits) (issue : String) (at_ : Core.Time) (st : Routing) (f : Workflow.Effect) :
-    Routing :=
+def coreEffectStartBound (l : Limits) (issue : String) (at_ : Core.Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+    WorkflowRouting :=
   if f.kind = Workflow.EffectOpen ∧ f.open.kind = Workflow.ObligationStep then
     give l st (openEvent at_ { f.open with workLimit := Core.StartBound })
   else coreEffect l issue at_ st f
 
 def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
   if e.part = partWorkflow then
-    let st : Routing := { s, effects := [] }
+    let st : WorkflowRouting := { s, effects := [] }
     let (i, found) := issueIndex st.s.issues e.issue
     if !found then (s, [])
     else
@@ -31,7 +31,7 @@ def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : Workfl
 
 theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated stepStartBound := by
   intro h
-  obtain ⟨-, -, hmade⟩ := h defaultLimits opening passed
+  obtain ⟨-, -, hmade, -, -⟩ := h defaultLimits opening passed
   have hw : (stepStartBound defaultLimits opening passed).1.table.entries.map (fun x => (x.id.kind, x.workPoint)) =
       [("step", 900200)] := by decide
   cases hent : (stepStartBound defaultLimits opening passed).1.table.entries with
@@ -42,7 +42,7 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
     obtain ⟨⟨hkind, hwp⟩, -⟩ := hw
     have hfind : find? x.id (stepStartBound defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
-    obtain ⟨-, -, -, hk⟩ := hmade.1 inv_empty x.id x hfind (by simp [opening, Table.empty, find?])
+    obtain ⟨⟨-, -, -, hk, -⟩, -⟩ := hmade inv_empty x.id x hfind (by simp [opening, Table.empty, find?])
     rcases hk with ⟨-, hwp'⟩ | ⟨hkind', -⟩
     · rw [hwp] at hwp'; exact absurd hwp' (by decide)
     · rw [hkind] at hkind'; exact absurd hkind' (by decide)

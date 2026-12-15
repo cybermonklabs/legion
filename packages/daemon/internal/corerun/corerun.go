@@ -76,11 +76,6 @@ type TimedSaver[S any] interface {
 	SaveAt(context.Context, pgx.Tx, string, core.Time, S, S) error
 }
 
-// SubjectFilter excludes internal project-only subjects from issue boot replay.
-type SubjectFilter interface {
-	IsIssueSubject(string) bool
-}
-
 // PointSource turns a locked, still-due project point into an event for the
 // composed step. A point that was removed or is no longer due returns false.
 type PointSource[E any] interface {
@@ -128,6 +123,10 @@ type Runner[S, E, F any] struct {
 	core     Core[S, E, F]
 	composed ComposedStepper[S, E, F]
 	clock    Clock
+	// owns is the subjects the runner holds (Owning); nil holds every subject.
+	owns func(subject string) bool
+	// applied is called after each apply of the runner commits (OnApplied); nil calls nothing.
+	applied func()
 }
 
 // New is a runner of step through c on pool, reading time from clock.Real.
@@ -144,5 +143,29 @@ func NewComposed[S, E, F any](pool store.TxPool, c Core[S, E, F], step ComposedS
 // WithClock is r reading time from c.
 func (r *Runner[S, E, F]) WithClock(c Clock) *Runner[S, E, F] {
 	r.clock = c
+	return r
+}
+
+// Owning is r holding only the subjects owns holds: Subjects answers only those, and Sweep delivers
+// only what is due of them. Every project's daemon on a database shares the runner's tables, and
+// each restarts and sweeps only its own project's subjects. Apply names its subject, and is not
+// held to owns.
+func (r *Runner[S, E, F]) Owning(owns func(subject string) bool) *Runner[S, E, F] {
+	r.owns = owns
+	return r
+}
+
+// owned says whether r holds subject (Owning).
+func (r *Runner[S, E, F]) owned(subject string) bool {
+	return r.owns == nil || r.owns(subject)
+}
+
+// OnApplied is r calling applied after each of its applies commits, the delivery of a deadline or
+// of a point included, since an apply can keep a deadline or schedule a point earlier than any
+// before it: the daemon re-arms its timer at the next due time then (NextDue, internal/daemon's
+// workflowRuntime.wakeAtCorePoints). applied runs once the transaction has committed, so what it
+// reads includes the apply, and it must not block.
+func (r *Runner[S, E, F]) OnApplied(applied func()) *Runner[S, E, F] {
+	r.applied = applied
 	return r
 }

@@ -12,7 +12,7 @@ def stepDropOutageJoin (l : Limits) (t : Table) (e : TableEvent) : Table × List
   (r.1, r.2.filter (·.kind ≠ "outage_join"))
 
 theorem drop_outage_join_breaks_effects_emitted : ¬ EffectsEmitted stepDropOutageJoin := by
-  rintro ⟨-, -, -, houtage⟩
+  rintro ⟨-, -, -, houtage, -⟩
   obtain ⟨k, -, -, h⟩ := houtage defaultLimits
     (stateAt stepDropOutageJoin defaultLimits [openEvent 1000 (deliver task)] 1)
     (pointEvent 3881000 task pointOutage) (newEntry defaultLimits 1000 121000 (deliver task))

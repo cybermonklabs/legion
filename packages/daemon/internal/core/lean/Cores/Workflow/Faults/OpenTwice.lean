@@ -51,8 +51,11 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
 
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried round
   if returned then
+    if !waited then
+      return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -73,14 +76,16 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     st := st'
     st := (emit st { (default : Effect) with
       kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := st.s.issue ++ "/" ++ t.id, episode := stop,
+      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
                   owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
     st := (emit st { (default : Effect) with
       kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := st.s.issue ++ "/" ++ t.id, episode := stop,
+      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
                   owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
     st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
+  if (stepAt t target).1.lost != "" then
+    return stopLost st ti target worked
   let «from» := t.«at»
   t := { t with «at» := target, pass := t.pass + 1 }
   let mut tells : List Effect := []
@@ -175,6 +180,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  if place == 0 && ran then
+    row := rowAt s.rows entry.task entry.place r.role
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -189,11 +196,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      if !owes s.owed r.claim entry then
-        let (step, _) := stepAt t entry.place
-        st := owe st EffectOweEntry { (default : Owe) with
-          claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-          entry := entry.entry, movedBack := entry.movedBack }
+      let (step, _) := stepAt t entry.place
+      let owed : Owe := { (default : Owe) with
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
+        entry := entry.entry, movedBack := entry.movedBack }
+      if owes s.owed r.claim entry then
+        st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
+      else
+        st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
@@ -207,11 +217,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if late then
-    st := (emit st { (default : Effect) with
-      kind := EffectStop
-      notice := { (default : Notice) with
-        to := s.owner, kind := NoticeLateReport, task := t.id, place := t.«at»,
-        why := lateReportNoticeWords s.issue t.id t.stoppedReason t.«at» r.role r.record r.version } }).2
     return refuseSpent st r "TASK_STOPPED"
       (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
@@ -255,7 +260,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
   st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
-    o.entry == entry.entry) OutcomeAdvanced
+    o.entry == entry.entry) Core.Advanced
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
@@ -276,6 +281,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
+    if row.record != "" then
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role,
+          claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
   let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
@@ -313,7 +324,7 @@ where
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) OutcomeDelivered
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else (s, [])

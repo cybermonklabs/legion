@@ -43,6 +43,7 @@ def TaskPassed : TaskState := "passed"
 def TaskStopped : TaskState := "stopped"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
+def TaskHeld : TaskState := "held"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -196,6 +197,9 @@ structure LineStep where
   attests : Bool
   type : String
   owner : Bool
+  agent : String := ""
+  claimAgent : String := ""
+  lost : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -214,12 +218,14 @@ structure Task where
   joinAttempt : Int64
   wait : String
   joinBlocked : Bool
+  joinUnqueued : Bool := false
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
   rounds : Int64
   conflictRounds : Int64
   capTold : Int64
+  agentHeldByChildren : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -278,6 +284,85 @@ structure Owed where
   role : String
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
+structure Handoff where
+  word : String
+  version : Int64
+  role : String
+  session : String
+  head : String
+  verdict : String
+  summary : String
+  body : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.FailedInput` (`attest.go`). -/
+structure FailedInput where
+  task : String
+  place : Int64
+  input : String
+  head : String
+  reviewHead : String
+  reviewBody : String
+  deriving DecidableEq, Repr, Inhabited
+
+structure Owe where
+  claim : String
+  role : String
+  task : String
+  place : Int64
+  phase : Phase
+  entry : Int64
+  movedBack : Bool
+  report : Handoff
+  reason : String
+  failed : FailedInput
+  resent : Bool
+  fromAgentWait : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
+structure AgentOccupant where
+  task : String
+  agent : String
+  claimAgent : String
+  childrenHeld : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+structure AgentWaiter where
+  generation : Int64
+  task : String
+  place : Int64
+  role : String
+  claim : String
+  agent : String
+  claimAgent : String
+  since : Core.Time
+  episode : Core.EffectID
+  childrenHeld : Bool
+  start : Owe
+  deriving DecidableEq, Repr, Inhabited
+
+structure AgentWaitIdentity where
+  generation : Int64
+  since : Core.Time
+  agent : String
+  claimAgent : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.OpenRun` (`settle.go`). -/
+structure OpenRun where
+  generation : Int64
+  task : String
+  place : Int64
+  role : String
+  claim : String
+  entry : Int64
+  retroOpen : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+structure RoleEntry where
+  role : String
+  entry : Int64
+  deriving DecidableEq, Repr, Inhabited
 
 structure State where
   issue : String
@@ -309,6 +394,14 @@ structure State where
   resting : List RestingRoot
   roundCap : Int64
   linked : List PullRequest
+  closeHeld : Bool
+  entries : List RoleEntry
+  agentWaiters : List AgentWaiter := []
+  runningAgentsKnown : Bool := false
+  runningAgents : List AgentOccupant := []
+  openRuns : List OpenRun := []
+  treeWaits : Bool := false
+  mergeCannotLand : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -318,6 +411,17 @@ def EventReport : EventKind := "report"
 def EventDelivered : EventKind := "delivered"
 def EventWorkPoint : EventKind := "work_point"
 def EventRestart : EventKind := "restart"
+def EventAgentAvailable : EventKind := "agent_available"
+def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
+def EventSettle : EventKind := "settle"
+def EventAwaitAgent : EventKind := "await_agent"
+def EventSettleStart : EventKind := "settle_start"
+
+/-- `workflow.StartPlace`: the task and place a start runs again. -/
+structure StartPlace where
+  task : String
+  place : Int64
+  deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Write`. -/
 abbrev Write := String
@@ -386,6 +490,10 @@ structure Event where
   effect : Core.EffectID
   point : WorkPoint
   pullRequest : PullRequestEvent
+  agentGeneration : Int64 := 0
+  agentWithdrawal : Core.Withdrawal := ""
+  agentStart : Owe := default
+  starting : StartPlace := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -415,6 +523,29 @@ def NewPullRequest (at_ : Core.Time) (p : PullRequestEvent) : Event :=
   { kind := EventPullRequest, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := p }
 
+def NewAgentAvailable (at_ : Core.Time) (generation : Int64) : Event :=
+  { kind := EventAgentAvailable, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, agentGeneration := generation }
+
+def NewAgentWaitsWithdrawn (at_ : Core.Time) (generation : Int64) (by_ : Core.Withdrawal) : Event :=
+  { kind := EventAgentWaitsWithdrawn, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, agentGeneration := generation, agentWithdrawal := by_ }
+
+/-- `workflow.NewSettle`. -/
+def NewSettle (at_ : Core.Time) : Event :=
+  { kind := EventSettle, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default }
+
+/-- `workflow.NewAwaitAgent`. -/
+def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
+  { kind := EventAwaitAgent, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, agentStart := start }
+
+/-- `workflow.NewSettleStart`. -/
+def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
+  { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place } }
+
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -433,49 +564,18 @@ def EffectPost : EffectKind := "post"
 def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
+def EffectTakeMerge : EffectKind := "take_merge"
+def EffectTellCloseHolds : EffectKind := "tell_close_holds"
+def EffectAwaitAgent : EffectKind := "await_agent"
 
 structure PullRequestKey where
   repo : String
   number : Int64
   deriving DecidableEq, Repr, Inhabited
 
-structure Handoff where
-  word : String
-  version : Int64
-  role : String
-  session : String
-  head : String
-  verdict : String
-  summary : String
-  body : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.FailedInput` (`attest.go`). -/
-structure FailedInput where
-  task : String
-  place : Int64
-  input : String
-  head : String
-  reviewHead : String
-  reviewBody : String
-  deriving DecidableEq, Repr, Inhabited
-
-structure Owe where
-  claim : String
-  role : String
-  task : String
-  place : Int64
-  phase : Phase
-  entry : Int64
-  movedBack : Bool
-  report : Handoff
-  reason : String
-  failed : FailedInput
-  deriving DecidableEq, Repr, Inhabited
 
 def NoticePhaseFinished : String := "phase-finished"
 def NoticeTaskStopped : String := "task-stopped"
-def NoticeLateReport : String := "late-report"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
 def NoticePullRequestBlocked : String := "pr-blocked"
@@ -501,6 +601,7 @@ structure Refusal where
 
 def ResultPassed : String := "passed"
 def ResultFailed : String := "failed"
+def ResultStopped : String := "stopped"
 
 structure StepRecord where
   task : String
@@ -514,6 +615,7 @@ structure StepRecord where
   commit : String
   rating : Int64
   reason : String
+  generation : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Tell` (`attest.go`). -/
@@ -552,6 +654,7 @@ structure Join where
   phase : Phase
   «from» : Phase
   reason : String
+  carried : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Message` (`review.go`). -/
@@ -572,16 +675,16 @@ structure Effect where
   moot : Core.Moot
   step : StepRecord
   read : PullRequestKey
+  merge : PullRequestKey
   tell : Tell
   late : LateReview
   inputs : ReadInputs
   join : Join
+  agentWait : AgentWaitIdentity := default
   message : Message
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
 def ObligationNotice : String := "notice"
-def OutcomeDelivered : String := "delivered"
-def OutcomeAdvanced : String := "advanced"
 
 end Workflow

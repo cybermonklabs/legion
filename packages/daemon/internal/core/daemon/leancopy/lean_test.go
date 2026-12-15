@@ -8,10 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-var proofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableProofs",
+var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableProofs", Names: []string{
 	"Daemon.obligation_created", "Daemon.obligation_kept", "Daemon.outage_item_holds", "Daemon.deadline_met",
 	"Daemon.owner_told_at_check", "Daemon.effects_emitted", "Daemon.notice_discharge", "Daemon.notice_carried_ends",
-)
+	"Daemon.deadline_met_int64",
+}}
 
 func TestLean_obligation_created(t *testing.T)  { proofs.Check(t, "Daemon.obligation_created") }
 func TestLean_obligation_kept(t *testing.T)     { proofs.Check(t, "Daemon.obligation_kept") }
@@ -21,12 +22,15 @@ func TestLean_owner_told_at_check(t *testing.T) { proofs.Check(t, "Daemon.owner_
 func TestLean_effects_emitted(t *testing.T)     { proofs.Check(t, "Daemon.effects_emitted") }
 func TestLean_notice_discharge(t *testing.T)    { proofs.Check(t, "Daemon.notice_discharge") }
 func TestLean_notice_carried_ends(t *testing.T) { proofs.Check(t, "Daemon.notice_carried_ends") }
+func TestLean_deadline_met_int64(t *testing.T)  { proofs.Check(t, "Daemon.deadline_met_int64") }
 
-var witnesses = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableWitnesses",
+var witnesses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableWitnesses", Names: []string{
 	"Daemon.Witness.everyPoint_reached", "Daemon.Witness.wakeAtWorkPoint_tells_no_one",
 	"Daemon.Witness.endings_reached", "Daemon.Witness.pastAllowance_breaks_deadline",
-	"Daemon.Witness.outageWrap_reached",
-)
+	"Daemon.Witness.outageWrap_reached", "Daemon.Witness.itemThenNew_reached",
+	"Daemon.Witness.restartInItem_kept", "Daemon.Witness.eachKind_closed",
+	"Daemon.Witness.wrapped_ask_outside_bound",
+}}
 
 func TestLean_everyPoint_reached(t *testing.T) {
 	witnesses.Check(t, "Daemon.Witness.everyPoint_reached")
@@ -46,12 +50,27 @@ func TestLean_outageWrap_reached(t *testing.T) {
 	witnesses.Check(t, "Daemon.Witness.outageWrap_reached")
 }
 
+func TestLean_itemThenNew_reached(t *testing.T) {
+	witnesses.Check(t, "Daemon.Witness.itemThenNew_reached")
+}
+
+func TestLean_restartInItem_kept(t *testing.T) {
+	witnesses.Check(t, "Daemon.Witness.restartInItem_kept")
+}
+
+func TestLean_eachKind_closed(t *testing.T) { witnesses.Check(t, "Daemon.Witness.eachKind_closed") }
+
+func TestLean_wrapped_ask_outside_bound(t *testing.T) {
+	witnesses.Check(t, "Daemon.Witness.wrapped_ask_outside_bound")
+}
+
 // faultChecks are the planted faults: each module holds a faulted step and the theorem that refutes
 // one of the copy's theorems for it by a concrete sequence.
 var faultChecks = map[string]*leanlink.Theorems{}
 
 func fault(module, theorem string) *leanlink.Theorems {
-	th := leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults."+module, "Daemon.Faults."+theorem)
+	th := &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.Faults." + module,
+		Names: []string{"Daemon.Faults." + theorem}}
 	faultChecks[theorem] = th
 	return th
 }
@@ -77,6 +96,20 @@ var (
 	_ = fault("IgnoreBadMoot", "ignore_bad_moot_breaks_obligation_kept")
 	_ = fault("NoticeDischarge", "close_breaks_notice_discharge")
 	_ = fault("NoticeDischarge", "publish_breaks_notice_discharge")
+	_ = fault("AcceptInvalidOutcome", "accept_invalid_outcome_breaks_kept")
+	_ = fault("OutageEndWhileOpen", "outage_end_while_open_breaks_outage_item_holds")
+	_ = fault("OutageEndWhileOpen", "outage_end_while_open_valid")
+	_ = fault("OutageForgotOnRestart", "forgot_on_restart_breaks_outage_item_holds")
+	_ = fault("OutageForgotOnRestart", "forgot_on_restart_breaks_obligation_kept")
+	_ = fault("OutageForgotOnRestart", "forgot_on_restart_valid")
+	_ = fault("OutageDoNothing", "do_nothing_breaks_outage_item_holds")
+	_ = fault("OutageDoNothing", "do_nothing_valid")
+	_ = fault("NoticeDischarge", "close_breaks_obligation_kept")
+	_ = fault("NoticeDischarge", "publish_breaks_obligation_kept")
+	_ = fault("NoticeDischarge", "notice_faults_valid")
+	_ = fault("OutageEndWhileOpen", "outage_end_while_open_breaks_effects_emitted")
+	_ = fault("ExtraJoin", "extra_join_breaks_effects_emitted")
+	_ = fault("ExtraJoin", "extra_join_valid")
 )
 
 func checkFault(t *testing.T, theorem string) {
@@ -163,4 +196,60 @@ func TestLean_close_breaks_notice_discharge(t *testing.T) {
 
 func TestLean_publish_breaks_notice_discharge(t *testing.T) {
 	checkFault(t, "publish_breaks_notice_discharge")
+}
+
+func TestLean_accept_invalid_outcome_breaks_kept(t *testing.T) {
+	checkFault(t, "accept_invalid_outcome_breaks_kept")
+}
+
+func TestLean_outage_end_while_open_breaks_outage_item_holds(t *testing.T) {
+	checkFault(t, "outage_end_while_open_breaks_outage_item_holds")
+}
+
+func TestLean_outage_end_while_open_valid(t *testing.T) {
+	checkFault(t, "outage_end_while_open_valid")
+}
+
+func TestLean_forgot_on_restart_breaks_outage_item_holds(t *testing.T) {
+	checkFault(t, "forgot_on_restart_breaks_outage_item_holds")
+}
+
+func TestLean_forgot_on_restart_breaks_obligation_kept(t *testing.T) {
+	checkFault(t, "forgot_on_restart_breaks_obligation_kept")
+}
+
+func TestLean_forgot_on_restart_valid(t *testing.T) {
+	checkFault(t, "forgot_on_restart_valid")
+}
+
+func TestLean_do_nothing_breaks_outage_item_holds(t *testing.T) {
+	checkFault(t, "do_nothing_breaks_outage_item_holds")
+}
+
+func TestLean_do_nothing_valid(t *testing.T) {
+	checkFault(t, "do_nothing_valid")
+}
+
+func TestLean_close_breaks_obligation_kept(t *testing.T) {
+	checkFault(t, "close_breaks_obligation_kept")
+}
+
+func TestLean_publish_breaks_obligation_kept(t *testing.T) {
+	checkFault(t, "publish_breaks_obligation_kept")
+}
+
+func TestLean_notice_faults_valid(t *testing.T) {
+	checkFault(t, "notice_faults_valid")
+}
+
+func TestLean_outage_end_while_open_breaks_effects_emitted(t *testing.T) {
+	checkFault(t, "outage_end_while_open_breaks_effects_emitted")
+}
+
+func TestLean_extra_join_breaks_effects_emitted(t *testing.T) {
+	checkFault(t, "extra_join_breaks_effects_emitted")
+}
+
+func TestLean_extra_join_valid(t *testing.T) {
+	checkFault(t, "extra_join_valid")
 }

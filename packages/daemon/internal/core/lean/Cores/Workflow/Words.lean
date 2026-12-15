@@ -75,13 +75,11 @@ def stoppedSentence (issue task reason : String) : String :=
 def lateReportWords (issue task reason : String) (place : Int64) (role : String) : String :=
   s!"{stoppedSentence issue task reason}. Step {place} ({role}) has ended. This report moved nothing. dispatch steps --issue {issue} shows how that run ended."
 
-def lateReportNoticeWords (issue task reason : String) (place : Int64) (role record : String) (version : Int64) :
-    String := Id.run do
-  let mut words :=
-    s!"the {role} reported step {place} of task {task} of {issue} after the stop that ended its run: {stoppedSentence issue task reason}. Its report moved nothing."
-  if record != "" then
-    words := words ++ s!" Read it as handoff record {record} version {version}."
-  return words
+def lostStopWords (task issue why : String) : String :=
+  s!"task {task} of {issue} was stopped: {why}"
+
+def returnNoPlanWords (n : Int64) (issue : String) : String :=
+  s!"returnTo is {n}, and {issue} has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing"
 
 def returnNoStepWords (n : Int64) (task issue : String) (reported : Phase) (roles : String) : String :=
   s!"returnTo is {n}, and task {task} of {issue} has no step that runs as {reported} now (its steps are {roles}), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing"

@@ -157,10 +157,10 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return c.flow.SettleFact(ctx, tx)
 }
 
-// Runner applies each event through the one workflow/delivery composed step.
-func Runner(pool store.TxPool, c Core) *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
-	adapter := composedCore{Core: c, step: stepWorkflowDelivery}
-	return corerun.NewComposed[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect](pool, adapter, adapter)
+// Runner applies each event through the owner's composed workflow step.
+func Runner(pool store.TxPool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
+	adapter := composedCore{Core: c, step: stepWorkflow}
+	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter, adapter)
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.
@@ -251,7 +251,7 @@ type Answer struct {
 // is a report the step took as one applied earlier under another key, a merger's repeat its receipt
 // recovers (workflow.Recorded), which it answers with no effect and leaves unspent; otherwise the
 // answer is the step's last effect where that is a refusal.
-func AnswerOf(result corerun.Result[composed.WorkflowDeliveryEffect]) Answer {
+func AnswerOf(result corerun.Result[composed.WorkflowEffect]) Answer {
 	if result.Repeat || !result.Spent && len(result.Effects) == 0 {
 		return Answer{Recorded: true}
 	}
@@ -260,8 +260,8 @@ func AnswerOf(result corerun.Result[composed.WorkflowDeliveryEffect]) Answer {
 		if effect.Part != composed.PartWorkflow {
 			continue
 		}
-		if effect.Workflow.Workflow.Kind == workflow.EffectRefuse {
-			refusal := effect.Workflow.Workflow.Refuse
+		if effect.Workflow.Kind == workflow.EffectRefuse {
+			refusal := effect.Workflow.Refuse
 			return Answer{Refusal: &refusal}
 		}
 		break

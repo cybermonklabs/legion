@@ -22,6 +22,7 @@ def signOffChildOpen : String := "SIGNOFF_CHILD_OPEN"
 structure RetroHold where
   code : String
   names : String
+  before : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `slices.Sort` of a `[]string`: Go orders strings by their bytes, and on UTF-8 text that is
@@ -94,6 +95,7 @@ def heldParentRetroStarts : String :=
   "no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 def heldBeforeRetro : String := "its retro"
+def heldBeforeMerge : String := "its merge and its retro"
 
 def otherProjectChild : String :=
   "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " ++
@@ -126,7 +128,7 @@ def fillFirst (arg : List Char) : List Char → List Char
 def retroHeldWords (parent : String) (hold : RetroHold) : String := Id.run do
   let (holding, retro, childRules) := retroHoldTexts hold.code
   let mut words :=
-    s!"{parent} passed its last step, and Legion holds it before {heldBeforeRetro} while {holding ++ ": " ++ hold.names}. " ++
+    s!"{parent} passed its last step, and Legion holds it before {hold.before} while {holding ++ ": " ++ hold.names}. " ++
       String.ofList (fillFirst parent.toList retro.toList) ++ s!" {heldParentRetroStarts}"
   if childRules then
     words := words ++ " " ++ endChildWords
@@ -181,11 +183,18 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open�
 
 /-! ## Holds on a start -/
 
+def heldBefore (t : Task) : String × Bool :=
+  let phase := (stepAt t t.«at»).1.phase
+  if phase == Retro then (heldBeforeRetro, true)
+  else if phase == Merging && !(t.line.any fun step => step.phase == Retro) then (heldBeforeMerge, true)
+  else ("", false)
+
 def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
-  if (stepAt t t.«at»).1.phase != Retro then (default, false)
-  else if s.beneath.length > 0 then ({ code := signOffChildInWorkflow, names := ", ".intercalate s.beneath }, true)
-  else if s.resting.length > 0 then ({ code := signOffRestingRoot, names := restingNames s.resting }, true)
-  else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren }, true)
+  let (before, at_) := heldBefore t
+  if !at_ then (default, false)
+  else if s.beneath.length > 0 then ({ code := signOffChildInWorkflow, names := ", ".intercalate s.beneath, before }, true)
+  else if s.resting.length > 0 then ({ code := signOffRestingRoot, names := restingNames s.resting, before }, true)
+  else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
   else (default, false)
 
 def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
@@ -251,7 +260,7 @@ def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff)
   if childrenHold st t ended.phase then
     return (true, awaitChildren st ti t movedBack carried ended)
   let mut st := st
-  if (stepAt t t.«at»).1.phase == Retro && t.retroHeldTold != [] then
+  if (heldBefore t).2 && t.retroHeldTold != [] then
     st := { st with s.tasks := putTask st.s.tasks ti { t with retroHeldTold := [] } }
   return (false, st)
 

@@ -648,7 +648,9 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
 
 def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
-  if t.wait != WaitAttestation then { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
+  if t.wait != WaitAttestation then
+    let st := forgetRunningAgent st t.id
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
 
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.

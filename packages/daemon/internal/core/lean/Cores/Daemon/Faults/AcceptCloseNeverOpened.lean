@@ -17,7 +17,7 @@ def neverOpenedRun : List TableEvent := [openEvent 1000 (deliver task)]
 
 theorem accept_close_never_opened_breaks_obligation_kept :
     ¬ Kept stepAcceptCloseNeverOpened := by
-  rintro ⟨-, -, -, hunheld, -⟩
+  rintro ⟨-, -, -, -, hunheld, -⟩
   have := (hunheld defaultLimits (stateAt stepAcceptCloseNeverOpened defaultLimits neverOpenedRun 1)
     neverOpened ⟨"step", "LEG-7", 5⟩ (Or.inl ⟨rfl, rfl, by decide⟩) (by decide)).2 (by decide)
   revert this

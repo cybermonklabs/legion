@@ -3,7 +3,6 @@ package workflowcore
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
@@ -32,8 +30,8 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 	if err != nil {
 		return nil, fmt.Errorf("read the obligation table of %s: %w", project, err)
 	}
-	var state composed.WorkflowDeliveryState
-	if err := json.Unmarshal(body, &state); err != nil {
+	state, err := decodeProjectState(body)
+	if err != nil {
 		return nil, fmt.Errorf("decode the obligation table of %s: %w", project, err)
 	}
 	details := make(map[core.EffectID]workflow.Owe)
@@ -43,7 +41,7 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 		}
 	}
 	var owed []workflow.Owed
-	for _, entry := range state.Workflow.Table.Entries {
+	for _, entry := range state.Table.Entries {
 		if entry.ID.Kind != workflow.ObligationStep || !strings.HasPrefix(entry.ID.Subject, issue+"/") {
 			continue
 		}

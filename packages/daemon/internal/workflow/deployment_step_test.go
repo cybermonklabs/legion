@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -566,9 +565,8 @@ func lostChecker() *Engine {
 // task would start it: in `implementer checker`, the implementer's completion starts no checker,
 // the task stops naming step 2 and the checker, the issue is held from implementing for the
 // stopped task, and the owner is told once, in a task-stopped notice that names the checker. The
-// completion applies through the workflow core (its stopLost), whose stop notice the delivery core
-// publishes: the composed step materializes it for delivery (composed.go's materializeStop) rather
-// than queueing the legacy outbox notice, so it is read where delivery keeps it (stopNoticesOf).
+// completion applies through the workflow core (its stopLost), whose stop notice the core's own
+// carrier queues in the outbox (Core.Carry's notice), where every notice of the core's waits.
 func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -589,31 +587,10 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
 		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
 	}
-	stopped := stopNoticesOf(t, pool, root.Key)
-	if len(stopped) != 1 || stopped[0].Kind != "task-stopped" || stopped[0].Role != "checker" || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the stop notices = %+v, want exactly one task-stopped, the checker's, with the reason", stopped)
+	stopped := noticesOf(t, pool, root.Key, "task-stopped")
+	if len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
+		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
 	}
-}
-
-// stopNoticesOf is every stop notice of key the workflow core materialized for the delivery core
-// to publish (core_notice_payloads), oldest first.
-func stopNoticesOf(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload from core_notice_payloads where issue = $1 order by notice`, key)
-	if err != nil {
-		t.Fatalf("read the stop notices of %s: %v", key, err)
-	}
-	bodies, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the stop notices of %s: %v", key, err)
-	}
-	notices := make([]record.Notice, len(bodies))
-	for i, body := range bodies {
-		if err := json.Unmarshal(body, &notices[i]); err != nil {
-			t.Fatalf("decode stop notice %d of %s: %v", i, key, err)
-		}
-	}
-	return notices
 }
 
 // A move back out of merging onto a step whose role the deployment no longer defines stops the

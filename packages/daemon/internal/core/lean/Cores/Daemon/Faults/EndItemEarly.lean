@@ -21,9 +21,9 @@ def closeTask : TableEvent := closeEvent 3882001 ⟨"step", "LEG-7", 3, "deliver
 def otherInItem : Entry := { newEntry defaultLimits 2000 122000 (deliver other) with outage := 1 }
 
 theorem end_item_early_breaks_outage_item_holds : ¬ OutageHolds stepEndItemEarly := by
-  rintro ⟨-, -, hends⟩
-  have := hends defaultLimits (stateAt stepEndItemEarly defaultLimits twoInItem 4) closeTask
-    (by decide) (by decide) otherInItem (by decide)
+  rintro ⟨-, -, -, -, -, hends, -⟩
+  have := (hends defaultLimits (stateAt stepEndItemEarly defaultLimits twoInItem 4) closeTask
+    (by decide) (by decide)).1 otherInItem (by decide)
   exact this (by decide)
 
 /-- info: 'Daemon.Faults.end_item_early_breaks_outage_item_holds' depends on axioms: [propext] -/

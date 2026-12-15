@@ -22,7 +22,9 @@ theorem no_owner_check_breaks_workflow_owner_told_at_check :
     rw [hx] at hm
     simp only [Option.map_some, Option.some.injEq, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hm
     exact ⟨hm.1.1, hm.1.2, hm.2⟩
-  obtain ⟨f, hf, -, hk, -⟩ := (h defaultLimits delivering workDue).1 x rfl rfl rfl hx hdue.1 hdue.2.1 hdue.2.2
+  have hnot : ¬ EndedByCore delivering workDue owedID := by decide
+  obtain ⟨f, hf, -, hk, -⟩ := ((h defaultLimits delivering workDue owedTable_inv).1 x rfl rfl rfl hx
+    hdue.1 hdue.2.1 hdue.2.2).2 hnot
   have hnone : (WorkflowCompare.stepNoOwnerCheck defaultLimits delivering workDue).2.all
       (fun f => f.table.kind != "owner_notice") = true := by decide
   have := List.all_eq_true.mp hnone f hf

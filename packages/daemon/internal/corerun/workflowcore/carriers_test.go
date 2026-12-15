@@ -28,7 +28,7 @@ import (
 // a field whose case the core's own tests hold. As the core's owe opens its obligation right after
 // it (stepping.owe, and the agent wait's open), an Open with no episode takes the id of the effect
 // before it, and an Open with no owner takes the issue's owner.
-func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
+func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	step := func(s workflow.State, _ workflow.Event) (workflow.State, []workflow.Effect) {
 		next := clone(r.t, s)
 		if mutate != nil {

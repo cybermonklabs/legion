@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "activity_test.go",
         "blocked_controller_test.go",
+        "coverage_lean_test.go",
         "empty_cause_relaunch_test.go",
         "episodes_test.go",
         "notice_turn_close_test.go",
@@ -31,11 +32,19 @@ go_test(
         "relaunch_id_test.go",
         "requeue_owes_test.go",
         "requeues_test.go",
+        "roundtrip_lean_test.go",
+        "stalls_lean_test.go",
+        "step_lean_test.go",
         "step_test.go",
         "turns_test.go",
         "withdrawals_test.go",
         "workpoints_test.go",
     ],
     embed = [":delivery"],
-    deps = ["//packages/daemon/internal/core"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/delivery/leancopy",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+    ],
 )
