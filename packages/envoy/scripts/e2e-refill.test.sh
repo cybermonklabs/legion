@@ -16,9 +16,11 @@
 # target is inside --out; (h) --out reaching a link to the bundle after a missing name and its ..
 # (missing/../link/out); (i) the same route to a link whose target holds the bundle where the run's
 # NATS store goes. And (j), the control: a disjoint --out passes the check, which the stand-in
-# loopbackhost's own line shows, and the run then fails at the claim, never naming an overlap.
-# Before any case, the snapshot that "as they were" compares is shown to see a changed byte, mode
-# and link target under the same names.
+# loopbackhost's own line shows, and the run then fails at the claim, never naming an overlap; and
+# (k) an --out reached through a link and its .. (link/../out), which is disjoint from a bundle in
+# the out beside the link: the run passes, takes its lock where mkdir -p made the directory, and
+# leaves the bundle alone. Before any case, the snapshot that "as they were" compares is shown to
+# see a changed byte, mode and link target under the same names.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-refill.sh"
@@ -128,32 +130,49 @@ bundle "${work}/i/out/nats-store"
 ln -s out "${work}/i/link"
 refused "i-store-through-missing-then-link" "${work}/i/out/nats-store" "${work}/i/missing/../link" "${work}/i"
 
-# (j) the control: disjoint directories pass the check. The run then needs curl, flock, jq and
-# setsid on PATH, which stand-ins answer, takes its lock in --out and claims an address with the
-# stand-in loopbackhost, which ends the run.
-bundle "${work}/j/bin"
-mkdir -p "${work}/j/tools"
+# admitted NAME BINARIES OUT LOCK: e2e-refill.sh --binaries BINARIES --out OUT passes the check and
+# runs on to the address claim, where the stand-in loopbackhost ends it; it took its lock at LOCK
+# and left the bundle as it was. curl, flock, jq and setsid are stand-ins on PATH.
+mkdir -p "${work}/tools"
 for tool in curl flock jq setsid; do
-  printf '#!/usr/bin/env bash\nexit 0\n' >"${work}/j/tools/${tool}"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${work}/tools/${tool}"
 done
-chmod +x "${work}/j/tools"/*
-status=0
-PATH="${work}/j/tools:${PATH}" bash "$script" --binaries "${work}/j/bin" --out "${work}/j/out" \
-  >"${work}/j.out" 2>"${work}/j.err" || status=$?
-if [[ "$status" == 0 || "$status" == 2 ]]; then
-  fail "j-disjoint: exit ${status}, want the claim's failure; stderr: $(cat "${work}/j.err")"
-elif grep -q 'overlap' "${work}/j.err"; then
-  fail "j-disjoint: refused as an overlap: $(cat "${work}/j.err")"
-elif ! grep -q 'stand-in loopbackhost ran' "${work}/j.err"; then
-  fail "j-disjoint: the run never reached the address claim: $(cat "${work}/j.err")"
-elif [[ ! -f "${work}/j/out/run.lock" ]]; then
-  fail "j-disjoint: the run wrote no lock in --out"
-else
-  printf 'PASS: j-disjoint (exit %s at the claim)\n' "$status"
-fi
+chmod +x "${work}/tools"/*
+admitted() {
+  local name=$1 binaries=$2 out=$3 lock=$4 before after status=0
+  before="$(listing "$binaries")"
+  PATH="${work}/tools:${PATH}" bash "$script" --binaries "$binaries" --out "$out" \
+    >"${work}/${name}.out" 2>"${work}/${name}.err" || status=$?
+  after="$(listing "$binaries" 2>/dev/null || true)"
+  if [[ "$status" == 0 || "$status" == 2 ]]; then
+    fail "${name}: exit ${status}, want the claim's failure; stderr: $(cat "${work}/${name}.err")"
+  elif grep -q 'overlap' "${work}/${name}.err"; then
+    fail "${name}: refused as an overlap: $(cat "${work}/${name}.err")"
+  elif ! grep -q 'stand-in loopbackhost ran' "${work}/${name}.err"; then
+    fail "${name}: the run never reached the address claim: $(cat "${work}/${name}.err")"
+  elif [[ ! -f "$lock" ]]; then
+    fail "${name}: the run wrote no lock at ${lock}"
+  elif [[ "$before" != "$after" ]]; then
+    fail "${name}: the run changed the bundle ${binaries}"
+  else
+    printf 'PASS: %s (exit %s at the claim)\n' "$name" "$status"
+  fi
+}
+
+# (j) the control: disjoint directories pass the check.
+bundle "${work}/j/bin"
+admitted "j-disjoint" "${work}/j/bin" "${work}/j/out" "${work}/j/out/run.lock"
+
+# (k) --out through a link and its ..: link/../out is the out beside the link's target, which
+# mkdir -p makes, not the out beside the link, which holds the bundle as a NATS store. The run
+# passes the check, works in the directory mkdir -p made, and leaves the bundle alone.
+bundle "${work}/k/out/nats-store"
+mkdir -p "${work}/k/else/deep"
+ln -s else/deep "${work}/k/link"
+admitted "k-out-through-link-and-dotdot" "${work}/k/out/nats-store" "${work}/k/link/../out" "${work}/k/else/out/run.lock"
 
 if ((failures)); then
   printf '%d check(s) failed\n' "$failures"
   exit 1
 fi
-printf 'all 10 cases passed, and the snapshot control\n'
+printf 'all 11 cases passed, and the snapshot control\n'

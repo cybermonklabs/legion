@@ -247,7 +247,9 @@ readonly refill_role="refill-rig"
 readonly refill_holder="ses_refill_api_0"
 
 mkdir -p "$out_dir"
-out_dir="$(cd "$out_dir" && pwd)"
+# Physically, as physical_path resolved it for the overlap check: a logical cd would fold link/..
+# into the link's own parent, a directory other than the one mkdir -p made.
+out_dir="$(cd -P "$out_dir" && pwd -P)"
 readonly out_dir
 # Where refillrig, fixturebuckets and loopbackhost, and the listener and natsd unless given, come
 # from: the --binaries directory, or the bin/ of the output directory, which this run builds.
