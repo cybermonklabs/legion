@@ -237,7 +237,9 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	path := r.URL.Path
 	path = strings.Replace(path, "/repos/"+h.repo(), runtimeRepoPath, 1)
 	method := r.Method
-	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read"}
+	// The App the bot writes as holds Workflows write: a staging push asks for it where a member's
+	// file list cannot show that it changes no workflow, as the stale scenario's moved head does.
+	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read", "workflows": "write"}
 	switch {
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})

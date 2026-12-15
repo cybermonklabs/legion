@@ -165,8 +165,9 @@ is used for the worker's fetch/build, push and later ref deletion; it is not per
 rows. A push whose staging has a member that adds, changes or removes a file under
 `.github/workflows/`, as its pull request's file list says, uses a token that holds Workflows
 write beside Contents write, since GitHub refuses an App's push of such a change without it; a
-file list GitHub cut short counts as such a change. So the staged run tests a workflow change by
-running it, as GitHub's own merge groups do. The ref is
+file list GitHub cut short, could not tie to the staged head, or did not answer counts as such a
+change, so the bot's App needs Workflows write for those stagings too. So the staged run tests a
+workflow change by running it, as GitHub's own merge groups do. The ref is
 `automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
@@ -175,7 +176,8 @@ The worker does not consult the CI workflow-dispatch journal to recover a stagin
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
 database time. Every intended ref of those recorded stagings is checked for deletion, including
 a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
-deletion remains pending for another pass.
+deletion remains pending for another pass. Deleting a ref needs no Workflows write, even when its
+commit changes a workflow, so deletions keep the contents-write token.
 
 These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
