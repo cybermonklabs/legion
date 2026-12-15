@@ -51,6 +51,19 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return nil
 }
 
+// HeadFailed applies the core's head_failed event under key to issue (workflow.NewHeadFailed,
+// design row 1 of INFRA-3570): a check of kind (workflow.HeadFailedCI or HeadFailedMerge) failed at
+// head, the head of task's own pull request when the engine saw it. The loader reads task's own pull
+// request (Load), and the core refuses head as stale where it is no longer that pull request's. The
+// event spends key (Core.Spent), so one failure at one head applies once.
+func (e Events) HeadFailed(ctx context.Context, tx pgx.Tx, issue, key, task, head, kind string) error {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewHeadFailed(0, workflow.HeadFailed{Task: task, Head: head,
+		Kind: kind}))); err != nil {
+		return fmt.Errorf("apply the head_failed event (%s) of task %s of %s at %s: %w", kind, task, issue, head, err)
+	}
+	return nil
+}
+
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
 // transaction: first each step of the issue that waits for its agent on no wait of the core's (a
 // wait a re-admission carried to the issue's generation, or one an earlier release of the engine

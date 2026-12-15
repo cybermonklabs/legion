@@ -2099,8 +2099,10 @@ type PullRequest struct {
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
 	// head whose settlement no longer counts, since a settlement stands only for the head it names.
-	// A settlement moves no issue (dispatch://INFRA-714/spec R1): what it names is told to the
-	// roles that work the issue and judged by them (workflow's checks).
+	// A settlement moves no issue by itself (dispatch://INFRA-714/spec R1): what it names is told to
+	// the roles that work the issue and judged by them (workflow's checks), and a failed check at the
+	// head the record holds raises the workflow core's head_failed, whose rule decides what goes
+	// back (workflow's ciFailedAt, design row 1 of INFRA-3570).
 	CheckedHead string
 	// CheckRuns is the latest run observed of each check name, and Failing and Cancelled the
 	// checks that come to failed and to cancelled. All three stand for the checked head alone: a

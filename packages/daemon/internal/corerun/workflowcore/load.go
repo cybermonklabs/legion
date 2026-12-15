@@ -146,6 +146,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+	case workflow.EventHeadFailed:
+		err = c.subjectOf(ctx, tx, *issue, stored, e.HeadFailed.Task, &s)
 	case workflow.EventSettle:
 		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
 			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)

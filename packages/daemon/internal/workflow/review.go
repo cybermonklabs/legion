@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -21,9 +22,11 @@ import (
 )
 
 // checks applies a CI settlement to the pull request and tells the roles that work the issue what
-// it says (tellChecks). It moves nothing: a failed CI check is information the worker holding the
-// phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
-// (dispatch://INFRA-714/spec R1).
+// it says (tellChecks). A settlement that applies for the head the record holds and names a failed
+// check raises the core's head_failed{ci} for the task whose branch the pull request is on
+// (ciFailedAt), and the core decides what goes back (design row 1 of INFRA-3570). Nothing else of
+// it moves an issue: what a failed check means is the worker's to decide - rerun, wait, or fix -
+// and not the daemon's to read the semantics of (dispatch://INFRA-714/spec R1).
 //
 // It runs for every settlement fact, after the wake (wakeOnSettlement), and each settlement it
 // does not apply is named by one INFO line once the fact commits, since a pull request whose head
@@ -100,7 +103,25 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
+	if err := e.tellChecks(ctx, tx, pr, told, woken); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.ciFailedAt(ctx, tx, *pr)
+}
+
+// ciFailedAt raises the core's head_failed{ci} (design row 1 of INFRA-3570) for pr's task, the task
+// whose branch pr is on, once a settlement applied: where the settlement stands for pr's head
+// (CheckedHead is HeadSHA) and names a failed check (Failing). The key names the pull request and
+// the head, so a failure at one head applies once however many settlements of that head follow: a
+// task the first one sent back is not sent back again for the same head. The core judges the rest
+// (headFailed): a head that is no longer the task's own pull request's is stale there, and a task
+// that neither runs nor waits passed moves nothing.
+func (e *Engine) ciFailedAt(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	if pr.Task == "" || pr.CheckedHead == "" || pr.CheckedHead != pr.HeadSHA || len(pr.Failing) == 0 {
+		return nil
+	}
+	key := fmt.Sprintf("head_failed:ci:%s#%d:%s", pr.Repo, pr.Number, pr.HeadSHA)
+	return e.coreEvents.HeadFailed(ctx, tx, pr.Issue, key, pr.Task, pr.HeadSHA, coreflow.HeadFailedCI)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
