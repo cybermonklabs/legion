@@ -1609,8 +1609,9 @@ func githubIdentity(raw map[string]json.RawMessage) (int, string, bool) {
 
 // rawCheckRuns reads a settlement's check runs, sorted by name: each entry's name and id, which
 // every run must carry, unique by name, or the list is not read at all and defect says why, and
-// the word GitHub gave the run (rawConclusionWord), which is optional and read apart from them, so
-// a word that is not one costs its run nothing but the word. unread names each word dropped.
+// the word GitHub gave the run (rawConclusionWord) and the App that posted it (rawAppID), each
+// optional and read apart from them, so a word or an App that is not one costs its run nothing but
+// that word or App. unread names each word and each App dropped.
 func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string, defect string) {
 	if value == nil {
 		return nil, nil, "is absent"
@@ -1619,6 +1620,7 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 		Name       string          `json:"name"`
 		ID         int64           `json:"id"`
 		Conclusion json.RawMessage `json:"conclusion"`
+		AppID      json.RawMessage `json:"app_id"`
 	}
 	if err := json.Unmarshal(value, &incoming); err != nil {
 		return nil, nil, "does not parse as a list of check runs, each a name and an id"
@@ -1643,10 +1645,31 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 		if unreadable != "" {
 			unread = append(unread, "check_runs["+item.Name+"].conclusion "+unreadable+": the run is named by its conclusion")
 		}
-		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, GitHubConclusion: word})
+		app, unreadable := rawAppID(item.AppID)
+		if unreadable != "" {
+			unread = append(unread, "check_runs["+item.Name+"].app_id "+unreadable+": the run is read with no App")
+		}
+		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, GitHubConclusion: word, AppID: app})
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
 	return runs, unread, ""
+}
+
+// rawAppID reads one check run's optional App id, a whole number above 0 as GitHub gives an App's
+// id. An absent or null App is no App and no defect. Anything else is dropped, and defect says
+// what it was without quoting it, since the run's App is read into the texts the roles read
+// (workflow's wakeOnSettlement) and only a number may reach them.
+func rawAppID(value json.RawMessage) (app int64, defect string) {
+	if value == nil || string(value) == "null" {
+		return 0, ""
+	}
+	if err := json.Unmarshal(value, &app); err != nil {
+		return 0, fmt.Sprintf("is %d bytes that are no whole number", len(value))
+	}
+	if app <= 0 {
+		return 0, fmt.Sprintf("is %d, not above 0", app)
+	}
+	return app, ""
 }
 
 // conclusionWord is the form of a word the daemon keeps as the one GitHub gave a check run:

@@ -179,7 +179,7 @@ func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 			t.Fatalf("Dispatch's answer to the claim's request %d published %d settlements, want 1", h.request, h.pub.count())
 		}
 		sum := h.settlement(t)
-		if want := []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success"}}; !slices.Equal(sum.CheckRuns, want) {
+		if want := []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success", AppID: 5341305}}; !slices.Equal(sum.CheckRuns, want) {
 			t.Fatalf("the settlement names the check runs %+v, want %+v: the window's newest run", sum.CheckRuns, want)
 		}
 		if sum.Failed.Count != 0 {
@@ -228,7 +228,7 @@ func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 			t.Fatalf("the window's new run on the settled head published %d settlements in all, want 2", h.pub.count())
 		}
 		again := h.settlement(t)
-		if want := []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success"}}; !slices.Equal(again.CheckRuns, want) {
+		if want := []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success", AppID: 5341305}}; !slices.Equal(again.CheckRuns, want) {
 			t.Fatalf("the second settlement names the check runs %+v, want %+v: the window's new run", again.CheckRuns, want)
 		}
 		if again.Failed.Count != 0 || again.Generation <= first.Generation {
@@ -436,7 +436,7 @@ func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 	if h.pub.count() != 1 {
 		t.Fatalf("the fresh answer published %d settlements, want 1", h.pub.count())
 	}
-	if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success"}}; !slices.Equal(got, want) {
+	if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success", AppID: 5341305}}; !slices.Equal(got, want) {
 		t.Fatalf("the settlement names runs %+v, want %+v", got, want)
 	}
 }
@@ -494,7 +494,7 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 		settled.SettledHash != first.Hash() || settled.EmittedCount != 2 {
 		t.Fatalf("Dispatch's answer left %d settlements and record %+v; want the second settlement marked with its verified snapshot", h.pub.count(), settled)
 	}
-	if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: "success"}}; !slices.Equal(got, want) {
+	if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: "success", AppID: 5341305}}; !slices.Equal(got, want) {
 		t.Fatalf("the verified settlement names runs %+v, want %+v", got, want)
 	}
 }
@@ -532,7 +532,7 @@ func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
 		if wait, held := waiting(h.z); held {
 			t.Fatalf("window run %d left verify wait %+v, want none", run.CheckRunID, wait)
 		}
-		if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: run.CheckRunID, Conclusion: conclusion}}; !slices.Equal(got, want) {
+		if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: run.CheckRunID, Conclusion: conclusion, AppID: 5341305}}; !slices.Equal(got, want) {
 			t.Fatalf("window run %d's settlement names runs %+v, want %+v", run.CheckRunID, got, want)
 		}
 		previous = settled

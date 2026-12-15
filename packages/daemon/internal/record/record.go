@@ -64,12 +64,19 @@ import (
 // pull request's row, the fences it remembers of its settled heads, a head run's anchor - and is
 // optional in the stored JSON, so a row written before it reads as one that knows no such run, and
 // a daemon of the release before ignores it and drops it at its next write.
+//
+// AppID is the id of the GitHub App that posted the run, as the listener's settlement carried it,
+// and 0 where the settlement named none. No decision reads it either: it is kept so the task of a
+// role a settlement wakes names each check's App beside its word, since a base branch's rules can
+// require a check from one App (workflow's wakeOnSettlement). It is optional in the stored JSON
+// as the word is, so a daemon of the release before ignores it and drops it at its next write.
 type AttemptRun struct {
 	Name             string        `json:"name"`
 	ID               int64         `json:"id"`
 	Head             string        `json:"head,omitempty"`
 	Conclusion       RunConclusion `json:"conclusion,omitempty"`
 	GitHubConclusion string        `json:"githubConclusion,omitempty"`
+	AppID            int64         `json:"appId,omitempty"`
 	Verdict          RunVerdict    `json:"verdict,omitzero"`
 }
 

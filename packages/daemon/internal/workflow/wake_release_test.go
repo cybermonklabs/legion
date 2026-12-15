@@ -475,7 +475,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			{name: "a CI settlement", kind: pods.WakeChecks, take: func(t *testing.T, rig wakeRig) string {
 				fact := settlement("head1", "build")
 				rig.apply("settled", fact)
-				return settlementDetail(fact)
+				return settlementDetail(fact) + buildFailedListed
 			}},
 			{name: "the backstop", kind: pods.WakeBackstop, take: func(t *testing.T, rig wakeRig) string {
 				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
@@ -687,7 +687,7 @@ func TestAWokenRoleReadsATrueWakeText(t *testing.T) {
 	t.Run("(i) the CI settlement and backstop texts are unchanged", func(t *testing.T) {
 		for _, tc := range []struct{ kind, detail, want string }{
 			{kind: pods.WakeChecks, detail: "head1 failed build",
-				want: preamble + "The wake is a CI settlement on your pull request's head: head1 failed build. Read the checks before you decide anything."},
+				want: preamble + "The wake is a CI settlement on your pull request's head: head1 failed build."},
 			{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due",
 				want: preamble + "The wake is the release's backstop running out: the backstop armed for LEGION-208's implementer came due. " +
 					"Nothing else asked for you, so take up your phase where you left it."},

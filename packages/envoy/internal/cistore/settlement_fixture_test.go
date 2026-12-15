@@ -52,12 +52,14 @@ type fixtureStatus struct {
 }
 
 // fixtureRun is a check_runs entry of a settlement as a fixture writes it, and as the listener's
-// payload carries it: the check's name, its run's id and GitHub's conclusion word of that run,
-// decoded apart from cistore.CheckRunRef for the reason a status is (fixtureStatus).
+// payload carries it: the check's name, its run's id, GitHub's conclusion word of that run and the
+// id of the App that posted it, decoded apart from cistore.CheckRunRef for the reason a status is
+// (fixtureStatus).
 type fixtureRun struct {
 	Name       fixtureName `json:"name"`
 	ID         uint64      `json:"id"`
 	Conclusion string      `json:"conclusion"`
+	AppID      uint64      `json:"app_id"`
 }
 
 // fixtureConcludedRun is a concluded_runs entry of a settlement as a fixture writes it, and as the

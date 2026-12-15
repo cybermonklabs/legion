@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -281,8 +282,7 @@ func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {
 	case pods.WakeChecks:
-		return preamble + "The wake is a CI settlement on " + settledOn(detail) +
-			". Read the checks before you decide anything."
+		return preamble + "The wake is a CI settlement on " + settledOn(detail) + "."
 	case pods.WakeRoleMessage:
 		return preamble + "The wake is a message somebody published to your role topic (" + detail +
 			") " + away + ". A message that Envoy kept for your role reaches this session, " +
@@ -647,6 +647,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
+	listed := checksListed(settled)
 	var woke, asked []claim.Token
 	for _, role := range roles {
 		worker, err := workers.of(role)
@@ -669,9 +670,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		// The role is the settlement's to tell only when this call is what woke it: a wake another
 		// pass took is already bringing the pod back with a task of its own, and a claim this
 		// settlement did not wake is told as any live role is (tellChecks).
-		detail := settlementDetail(fact)
+		detail := settlementDetail(fact) + listed
 		if role == claim.RoleArchitect {
-			detail = acceptanceSettled(fact, pr.Number, issue.Key)
+			detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
 		}
 		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
 		if err != nil {
@@ -854,6 +855,89 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	default:
 		return detail + "; failed commit statuses " + named(failed)
 	}
+}
+
+// wakeChecksBytes bounds the entries of a settlement wake's list of check runs and commit statuses
+// (checksListed). A settlement can name thousands of checks, up to the listener's bound on its
+// bytes, near a megabyte, and the task is read into the woken agent's prompt.
+const wakeChecksBytes = 8 << 10
+
+// checksListed is what the task of a role a settlement wakes says after what the settlement came
+// to (settlementDetail, acceptanceSettled), so the role reads the head's CI from its task rather
+// than from GitHub: each check of pr's settlement as settledChecks names it, quoted, with the
+// word it is named by, the id of its run where the check failed or was cancelled, and the App that
+// posted the run, or that no settlement named one; then each commit status pr keeps for the
+// checked head, with its state; and that any other status is unread, since the listener records
+// no pending status and no status GitHub's webhook delivers. The checks that failed or were
+// cancelled come first, then the rest, each in name order. The statuses take their share of
+// wakeChecksBytes first, then the checks in that order, and each list says how many entries the
+// bound left out of it, so a cut takes the passed checks first. pr is the record once the
+// settlement applied, whose checked head is the settlement's (wakeOnSettlement).
+func checksListed(pr record.PullRequest) string {
+	view := settledViewOf(pr)
+	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
+	for _, run := range pr.CheckRuns {
+		runs[run.Name] = run
+	}
+	red := func(name string) bool {
+		return slices.Contains(pr.Failing, name) || slices.Contains(pr.Cancelled, name)
+	}
+	names := slices.Sorted(maps.Keys(view.shown))
+	slices.SortStableFunc(names, func(a, b string) int {
+		switch redA, redB := red(a), red(b); {
+		case redA && !redB:
+			return -1
+		case redB && !redA:
+			return 1
+		}
+		return 0
+	})
+	budget := wakeChecksBytes
+	fits := func(entry string) bool {
+		if len(entry)+len(", ") > budget {
+			budget = 0
+			return false
+		}
+		budget -= len(entry) + len(", ")
+		return true
+	}
+	var statuses []string
+	kept := keptStatuses(pr, pr.CheckedHead)
+	for _, status := range kept {
+		if entry := strconv.Quote(status.Context) + " " + string(status.State); fits(entry) {
+			statuses = append(statuses, entry)
+		}
+	}
+	var checks []string
+	for _, name := range names {
+		run := runs[name]
+		var about []string
+		if run.ID > 0 && red(name) {
+			about = append(about, "run "+strconv.FormatInt(run.ID, 10))
+		}
+		if run.AppID > 0 {
+			about = append(about, "App "+strconv.FormatInt(run.AppID, 10))
+		} else {
+			about = append(about, "no App named")
+		}
+		if entry := strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"; fits(entry) {
+			checks = append(checks, entry)
+		}
+	}
+	text := ". Check runs, the newest of each name: " + strings.Join(checks, ", ")
+	if len(checks) == 0 {
+		text = ". Check runs: none listed"
+	}
+	if left := len(names) - len(checks); left > 0 {
+		text += fmt.Sprintf("; %d more not listed", left)
+	}
+	if len(statuses) > 0 {
+		text += ". Commit statuses: " + strings.Join(statuses, ", ")
+	}
+	if left := len(kept) - len(statuses); left > 0 {
+		return text + fmt.Sprintf("; %d more not listed", left)
+	}
+	return text + ". A commit status not listed here is unread"
 }
 
 // podBackstopDue wakes a released pod on its backstop, which is R5: backstop_minutes after the

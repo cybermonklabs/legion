@@ -239,6 +239,14 @@ func settlement(head string, failing ...string) intake.PullRequestChecks {
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
+// buildPassedListed and buildFailedListed are what a settlement wake's task lists of the check
+// runs of settlement's fact (checksListed), its one run, build, which carries no word and no App,
+// once the settlement applied: passed, or failed when the settlement names it failing.
+const (
+	buildPassedListed = `. Check runs, the newest of each name: "build" succeeded (no App named). A commit status not listed here is unread`
+	buildFailedListed = `. Check runs, the newest of each name: "build" failed (run 1, no App named). A commit status not listed here is unread`
+)
+
 // laterSettlement is the listener's settlement of head at a later generation of the head's record,
 // as it settles a head again when another of its checks finishes. It is newer than settlement's
 // (classify.ClassifySettlement), so it applies, and a wake reads it as a settlement of the head
@@ -256,6 +264,71 @@ func TestACISettlementWakesTheReleasedPhaseWorker(t *testing.T) {
 	rig := newWakeRig(t)
 	rig.apply("settled", settlement("head1", "build"))
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
+}
+
+// A settlement wake's task lists the head's check runs as the record holds them once the
+// settlement applied, which is what the woken role reads in place of GitHub's check runs: each
+// name quoted, with the word it is named by, the id of its run where the check failed or was
+// cancelled, and the App that posted the run, or that no settlement named one; the failed and
+// cancelled checks first, then the rest, each in name order. After them it lists the commit
+// statuses the record keeps for the head and says that any other status is unread.
+func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	fact := settlement("head1", "unit")
+	fact.CheckRuns = []record.AttemptRun{
+		{Name: "build", ID: 11, GitHubConclusion: "success", AppID: 15368},
+		{Name: "image", ID: 12, GitHubConclusion: "cancelled", AppID: 15368},
+		{Name: "merge-window", ID: 13, GitHubConclusion: "success", AppID: 5341305},
+		{Name: "old", ID: 14, GitHubConclusion: "success"},
+		{Name: "unit", ID: 15, GitHubConclusion: "timed_out", AppID: 15368},
+	}
+	fact.Cancelled = []string{"image"}
+	fact.Statuses = []record.CommitStatus{{Context: "deploy", State: record.CommitStatusFailure, CreatedAt: wakeAt.Add(-time.Minute)}}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	want := wakePreamble + "The wake is a CI settlement on your pull request's head: head1 failed unit; failed commit status deploy. " +
+		`Check runs, the newest of each name: "image" cancelled (run 12, App 15368), "unit" timed_out (run 15, App 15368), ` +
+		`"build" success (App 15368), "merge-window" success (App 5341305), "old" success (no App named). ` +
+		`Commit statuses: "deploy" failure. A commit status not listed here is unread.`
+	if task := wakeStarts(t, rig.pool)[0].Task; task != want {
+		t.Fatalf("the woken role's task =\n%q\nwant\n%q", task, want)
+	}
+}
+
+// A settlement can name thousands of checks, and the task is read into the woken agent's prompt,
+// so the list stops at wakeChecksBytes and says how many checks it left out. The failed check
+// comes first, so the cut never takes it, whatever its name.
+func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
+	t.Parallel()
+	const checks = 2000
+	rig := newWakeRig(t)
+	fact := settlement("head1", "zz-unit")
+	fact.CheckRuns = []record.AttemptRun{{Name: "zz-unit", ID: checks + 1, GitHubConclusion: "failure", AppID: 15368}}
+	for i := range checks {
+		fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{Name: fmt.Sprintf("check-%04d-%s", i, strings.Repeat("x", 40)),
+			ID: int64(i + 1), GitHubConclusion: "success", AppID: 15368})
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	const lead = "Check runs, the newest of each name: "
+	start := strings.Index(task, lead)
+	if start < 0 {
+		t.Fatalf("the woken role's task = %q, want its list of check runs", task)
+	}
+	list := task[start+len(lead):]
+	if !strings.HasPrefix(list, `"zz-unit" failure (run 2001, App 15368), "check-0000-`) {
+		t.Fatalf("the list = %.200q, want the failed check first and then the others in name order", list)
+	}
+	listed := strings.Count(list, "(App 15368)") + strings.Count(list, ", App 15368)")
+	cut := fmt.Sprintf("; %d more not listed. ", checks+1-listed)
+	if listed < 2 || listed > checks || !strings.Contains(list, cut) {
+		t.Fatalf("the list names %d of the %d checks, want a list cut short that says %q: %.300q", listed, checks+1, cut, list[len(list)-300:])
+	}
+	if size := strings.Index(list, cut); size > wakeChecksBytes {
+		t.Fatalf("the listed checks take %d bytes, want at most wakeChecksBytes (%d)", size, wakeChecksBytes)
+	}
 }
 
 // R2: one head settles again as each of its checks finishes, and each settlement of that head
