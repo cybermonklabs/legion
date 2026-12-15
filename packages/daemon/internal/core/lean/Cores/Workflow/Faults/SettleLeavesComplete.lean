@@ -49,7 +49,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
 theorem refutes :
     ¬ ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
       ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
-        AttestRule st.s (st.s.tasks.getD j default) ((settleAttestations st).s.tasks.getD j default) m := by
+        AttestRule st j ((settleAttestations st).s.tasks.getD j default) m := by
   intro h
   obtain ⟨m, -, hj⟩ := h completeCase (by decide) rfl rfl
   have hA := (hj 0 (by decide)).1 rfl (by decide +kernel)
