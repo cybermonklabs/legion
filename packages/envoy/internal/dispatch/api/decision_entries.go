@@ -83,7 +83,7 @@ type decisionEntry struct {
 	// draws a person's decision by that text.
 	AnswerTree   displaymodel.DisplayTree `json:"answer_tree,omitempty"`
 	Selected     []string                 `json:"selected"`
-	AnsweredBy   *string                  `json:"answered_by" sight:"person"`
+	AnsweredBy   *string                  `json:"answered_by"`
 	AnsweredAt   *time.Time               `json:"answered_at"`
 	Resolution   *model.AskResolution     `json:"resolution"`
 	Declined     bool                     `json:"declined"`
@@ -92,7 +92,7 @@ type decisionEntry struct {
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
 	DecidedBy         *decisionDecider `json:"decided_by"`
-	KeptBy            *string          `json:"kept_by" sight:"person"`
+	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
 	Replaced       bool                 `json:"replaced"`

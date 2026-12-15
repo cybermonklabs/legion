@@ -670,7 +670,7 @@ type stepAttributes struct {
 	Role         string        `json:"role"`
 	Type         string        `json:"type"`
 	Agent        string        `json:"agent"`
-	Session      string        `json:"session" sight:"session"`
+	Session      string        `json:"session"`
 	Model        string        `json:"model"`
 	SetModel     string        `json:"set_model"`
 	Profile      string        `json:"profile"`

@@ -52,14 +52,15 @@ func (tour *routeTour) listSessions(t *testing.T, sessions ...map[string]any) {
 // record of a create in HIDDEN, one of a create in SEEN under HIDDEN's issue, which a read of
 // SEEN's records must not name to a viewer that does not see HIDDEN, and a word sightControl asked
 // about in HIDDEN. It also makes HIDDEN's session the writer of records of SEEN, which every
-// viewer reads, so the walk holds every route that answers one to the writer pass
-// (writer_sight.go): a handoff of SEEN's issue, SEEN's result and its retraction, a near-copy
-// record, an architecture source and a spec source of SEEN, a deploy, the claim of SEEN's issue, a
-// comment on SEEN's issue and one on SEEN's document, and SEEN's document itself (seedHiddenReads
-// makes it the writer of SEEN's Legion daemon and of the delivery settings once those are written).
-// The claim, the comments and the document are read by answers encoded as their own bytes too - a
-// kept comment list, an issue's references - which hold their writers before they encode them
-// (heldAnswer).
+// viewer reads, so the walk holds every route that answers one to the answer hold
+// (answer_hold.go): a handoff of SEEN's issue, SEEN's result and its retraction where the fixture
+// holds a result, a near-copy record, an architecture source and a spec source of SEEN, a deploy,
+// the claim of SEEN's issue, a comment on SEEN's issue and one on SEEN's document, SEEN's document
+// itself, and an event of SEEN's issue whose payload names the session bare, as an actor and as a
+// route target (seedHiddenReads makes it the writer of SEEN's Legion daemon and of the delivery
+// settings once those are written). The claim, the comments and the document are read by answers
+// encoded as their own bytes too - a kept comment list, an issue's references - which pass through
+// the hold as every JSON answer does.
 func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	tour.listSessions(t, rosterEntry(f.hiddenSession, "HIDDEN's session"))
@@ -80,9 +81,9 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	for what, statement := range map[string]string{
 		"a handoff of SEEN's issue": `insert into handoffs (issue_key, phase, version, body, author)
 			values ($2, 'review', 7, '{}', ` + hiddenWriter + `)`,
-		"SEEN's result": `update check_results set session = $1, actor = ` + hiddenWriter + ` where id = $3::uuid`,
+		"SEEN's result": `update check_results set session = $1, actor = ` + hiddenWriter + ` where id::text = $3`,
 		"the retraction of SEEN's result": `insert into check_result_retractions (result_id, reason, session, actor)
-			values ($3::uuid, 'Recorded against the wrong build.', $1, ` + hiddenWriter + `)`,
+			select id, 'Recorded against the wrong build.', $1, ` + hiddenWriter + ` from check_results where id::text = $3`,
 		"a near-copy check in SEEN": `insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title,
 			spec_sha256, issue_key, refuse_score, nudge_score)
 			values ($4, 'session', $1, 'passed', false, 'Written by a session', repeat('0', 64), $2, 0.9, 0.5)`,
@@ -101,12 +102,22 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	}
 	for what, statement := range map[string]string{
 		"a comment on SEEN's document": `insert into comments (artifact_id, author, body)
-			values ($2::uuid, ` + hiddenWriter + `, 'A remark on SEEN''s document by another project''s session.')`,
-		"SEEN's document": `update artifacts set created_by = ` + hiddenWriter + ` where id = $2::uuid`,
+			select id, ` + hiddenWriter + `, 'A remark on SEEN''s document by another project''s session.' from artifacts where id::text = $2`,
+		"SEEN's document": `update artifacts set created_by = ` + hiddenWriter + ` where id::text = $2`,
 	} {
 		seedExec(t, tour.database, "make HIDDEN's session the writer of "+what,
 			`with seed as (select $1::text, $2::text) `+statement, f.hiddenSession, f.seen.document)
 	}
+	// The event takes the issue's next sequence number, as the broker appends one, so a write the
+	// walk or a seed makes on SEEN's issue later appends after it.
+	seedExec(t, tour.database, "write an event of SEEN's issue that names HIDDEN's session", `
+		with bumped as (update issues set last_seq = last_seq + 1 where key = $2 returning last_seq)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $2, bumped.last_seq, 'comment.created', `+hiddenWriter+`,
+			jsonb_build_object('comment', jsonb_build_object('id', gen_random_uuid()::text, 'issue_key', $2, 'author', `+hiddenWriter+`,
+				'body', 'A remark on SEEN.'), 'route', 'session:' || $1, 'suppressed_route_session_id', $1, 'ask_sessions', jsonb_build_array($1)),
+			false
+		from bumped`, f.hiddenSession, f.seen.issue)
 }
 
 // hiddenWriter is the actor of the session $1 names, as a statement of seedHiddenSessionReads binds

@@ -98,7 +98,7 @@ var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 // rather than the request naming it (a personal token's `?session=` or body actor). Absent means
 // Dispatch did not see the credential prove it, which is also every act recorded before the mark.
 type ActorAct struct {
-	Session       string   `json:"session,omitempty" sight:"session"`
+	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
 	TokenID       string   `json:"token_id,omitempty"`
 	TokenName     string   `json:"token_name,omitempty"`
@@ -584,9 +584,9 @@ var ProjectVisibilities = []string{ProjectPublic, ProjectPrivate}
 // reads and writes it.
 type ProjectAccess struct {
 	Project    string   `json:"project"`
-	Owner      string   `json:"owner" sight:"person"`
+	Owner      string   `json:"owner"`
 	Visibility string   `json:"visibility" enum:"public,private"`
-	People     []string `json:"people" sight:"person"`
+	People     []string `json:"people"`
 	Groups     []string `json:"groups"`
 	// SlackChannels are the Slack channel ids the project's credentials may post to, at most 16,
 	// sorted, always present and [] for none. Its owner names them. The secrets broker reads a
@@ -598,7 +598,7 @@ type ProjectAccess struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 	// NotSignedIn are the people of People nobody has signed in as yet, sorted and never null: the
 	// rule admits each of them once they sign in.
-	NotSignedIn []string `json:"not_signed_in" sight:"person"`
+	NotSignedIn []string `json:"not_signed_in"`
 	// PrivateBeforeFullSwitch is true while the project is private before its full switch: the
 	// deployment names it in DISPATCH_PRIVATE_BEFORE_FULL_SWITCH and not in
 	// DISPATCH_PRIVATE_PROJECTS, so Dispatch hides it as any private project while its namespace,
@@ -611,11 +611,11 @@ type ProjectAccess struct {
 // full member who made it or was given it, and its members, sorted and never null.
 type AccessGroup struct {
 	Name    string   `json:"name"`
-	Owner   string   `json:"owner" sight:"person"`
-	Members []string `json:"members" sight:"person"`
+	Owner   string   `json:"owner"`
+	Members []string `json:"members"`
 	// NotSignedIn are the members nobody has signed in as yet, sorted and never null. A group
 	// admits only its full members, so each of them is admitted once they sign in as one.
-	NotSignedIn []string `json:"not_signed_in" sight:"person"`
+	NotSignedIn []string `json:"not_signed_in"`
 }
 
 // MaxGroupsPerOwner is how many groups one owner holds at most: a write that would make, or give
@@ -638,8 +638,8 @@ type AccessGroupPage struct {
 type AccessAnswer struct {
 	Project    string `json:"project"`
 	Visibility string `json:"visibility" enum:"public,private"`
-	Owner      string `json:"owner" sight:"person"`
-	Person     string `json:"person" sight:"person"`
+	Owner      string `json:"owner"`
+	Person     string `json:"person"`
 	MemberKind string `json:"member_kind" enum:"full,restricted,none"`
 	Visible    bool   `json:"visible"`
 	// SlackChannels is the project's own list, as ProjectAccess carries it: [] for none.
@@ -669,7 +669,7 @@ type PrivateProjectChannels struct {
 // held stops being served under IAP identity, are left absent by access.PersonAnswer: the later
 // slice that holds a person's credentials sets them.
 type PersonAnswer struct {
-	Person       string     `json:"person" sight:"person"`
+	Person       string     `json:"person"`
 	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
 	Holder       *bool      `json:"holder,omitempty"`
 	Held         *bool      `json:"held,omitempty"`
@@ -851,7 +851,7 @@ type PriorityIssue struct {
 	Title     string         `json:"title"`
 	Project   string         `json:"project"`
 	Status    string         `json:"status"`
-	Assignee  *string        `json:"assignee" sight:"person"`
+	Assignee  *string        `json:"assignee"`
 	Claim     *IssueClaim    `json:"claim"`
 	ChangedAt time.Time      `json:"changed_at"`
 	Advances  []IssueAdvance `json:"advances"`
@@ -996,7 +996,7 @@ type Issue struct {
 	// read it is answering returned.
 	Advances         []IssueAdvance  `json:"advances"`
 	AdvancesRevision int64           `json:"advances_revision"`
-	Assignee         *string         `json:"assignee" sight:"person"`
+	Assignee         *string         `json:"assignee"`
 	Claim            *IssueClaim     `json:"claim"`
 	Components       IssueComponents `json:"components"`
 	ExternalLinks    []ExternalLink  `json:"external_links"`
@@ -1069,7 +1069,7 @@ const (
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
-	RouteHolder       *string `json:"route_holder" sight:"session"`
+	RouteHolder       *string `json:"route_holder"`
 	RouteStatusReason *string `json:"route_status_reason"`
 }
 
@@ -1122,7 +1122,7 @@ type IssueSummary struct {
 	// as well, since a field the marshaller leaves out when empty is never null.
 	MovedAt    *time.Time      `json:"moved_at,omitempty"`
 	MovedBy    *Actor          `json:"moved_by,omitempty"`
-	Assignee   *string         `json:"assignee" sight:"person"`
+	Assignee   *string         `json:"assignee"`
 	Claim      *IssueClaim     `json:"claim"`
 	Components IssueComponents `json:"components"`
 	Route      *string         `json:"route"`
@@ -1429,8 +1429,8 @@ type NearCopyCheck struct {
 	ID          string                   `json:"id"`
 	CreatedAt   time.Time                `json:"created_at"`
 	Project     string                   `json:"project"`
-	ActorKind   string                   `json:"actor_kind" sight:"-"`
-	ActorID     string                   `json:"actor_id" sight:"session:ActorKind"`
+	ActorKind   string                   `json:"actor_kind"`
+	ActorID     string                   `json:"actor_id"`
 	Outcome     string                   `json:"outcome" enum:"refused,forced,nudged,passed,not_made"`
 	Reason      *string                  `json:"reason" enum:"bound,failed,unrecorded"`
 	Force       bool                     `json:"force"`
@@ -1597,7 +1597,7 @@ type Artifact struct {
 	ID        string  `json:"id"`
 	IssueKey  *string `json:"issue_key"`
 	Project   string  `json:"project"`
-	SessionID *string `json:"session_id" sight:"session"`
+	SessionID *string `json:"session_id"`
 	RefKey    string  `json:"ref_key"`
 	Slug      string  `json:"slug"`
 	Name      string  `json:"name"`
@@ -2085,7 +2085,7 @@ type SpecCheckRun struct {
 // Read is the one member a release before it does not know, and a reader that knows only Session
 // and Principal reads both on every result.
 type SpecCheckRecorder struct {
-	Session   string        `json:"session" sight:"session"`
+	Session   string        `json:"session"`
 	Principal string        `json:"principal"`
 	Read      SpecCheckRead `json:"read,omitzero"`
 }
@@ -2124,7 +2124,7 @@ type SpecCheckRunRead struct {
 type CheckResultRetraction struct {
 	ResultID  string    `json:"result_id"`
 	Reason    string    `json:"reason"`
-	Session   string    `json:"session" sight:"session"`
+	Session   string    `json:"session"`
 	Actor     Actor     `json:"actor"`
 	CreatedAt time.Time `json:"created_at"`
 	EventSeq  *int64    `json:"event_seq,omitempty"`
@@ -2389,7 +2389,7 @@ type ArtifactBlock struct {
 type TextAsk struct {
 	BlockID            string    `json:"block_id"`
 	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
-	AnsweredBy         string    `json:"answered_by,omitempty" sight:"person"`
+	AnsweredBy         string    `json:"answered_by,omitempty"`
 	AnsweredAt         string    `json:"answered_at,omitempty"`
 	Selected           *[]string `json:"selected,omitempty"`
 	Answer             *string   `json:"answer,omitempty"`
@@ -2669,11 +2669,11 @@ type Ask struct {
 	ApprovalArtifact *AskAnchorArtifact `json:"approval_artifact,omitempty"`
 	// AskedOf is the signed-in person explicitly chosen at creation or by a later hand-on.
 	// When empty, the ask follows its issue's assignee or its project's default assignee.
-	AskedOf *string `json:"asked_of" sight:"person"`
+	AskedOf *string `json:"asked_of"`
 	// AskedOfBy is the person who last handed the ask on and AskedOfAt when they did; both are
 	// empty until somebody first hands the ask on. A hand-on to the assignee of the ask's own
 	// issue empties AskedOf and still writes both, so the ask card can say who gave it back.
-	AskedOfBy *string    `json:"asked_of_by" sight:"person"`
+	AskedOfBy *string    `json:"asked_of_by"`
 	AskedOfAt *time.Time `json:"asked_of_at"`
 	// WaitingOn is whose reply an open ask needs next: a moved approval request stays with its
 	// agent while RequestedVersion is below Version, and a hand-back returns it to the human until
@@ -2685,7 +2685,7 @@ type Ask struct {
 	// (api.askedOfPersonExpression), which every project names, so every ask names a
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
-	WaitingOnPerson string `json:"waiting_on_person,omitempty" sight:"person"`
+	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
 	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
 	// payloads.
@@ -2803,7 +2803,7 @@ type AskEdit struct {
 // replies on its own topic: the asker, every session that replied, and any session
 // a human added. A session may leave; a human may add or remove any session.
 type AskFollower struct {
-	SessionID string    `json:"session_id" sight:"session"`
+	SessionID string    `json:"session_id"`
 	Since     time.Time `json:"since"`
 }
 
@@ -2812,7 +2812,7 @@ type AskFollower struct {
 // question map document (AskEventPayload.ScopeArtifactID).
 type AskFollowerEventPayload struct {
 	AskID     string `json:"ask_id"`
-	SessionID string `json:"session_id" sight:"session"`
+	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
 	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
@@ -2824,7 +2824,7 @@ type AskFollowerEventPayload struct {
 // fields from it (its id and body), and this names a thread and a session.
 type ThreadFollowerEventPayload struct {
 	CommentID string `json:"comment_id"`
-	SessionID string `json:"session_id" sight:"session"`
+	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
 }
 
@@ -2862,7 +2862,7 @@ type AskEventPayload struct {
 	// transaction (events.ThreadLogins), so a viewer knows whether their Inbox can have moved;
 	// [] when nobody has a row. ask.asked_of carries the two people the hand-on moved the ask
 	// between instead (api/ask_asked_of.go, movedLogins). Absent on every other ask event.
-	ThreadLogins []string `json:"thread_logins,omitzero" sight:"person"`
+	ThreadLogins []string `json:"thread_logins,omitzero"`
 	// ScopeArtifactID is the document whose question map the event changes: the ask's scope at
 	// the write, as the index reads it for no reader (refs.AskScopeColumn, refs.AskScopeOf) - the
 	// document its block is on, else the one its anchor names, else the one that owns it, else its
@@ -2944,7 +2944,7 @@ type IssueEventPayload struct {
 	ReferenceChangesPayload
 	Changed      []string      `json:"changed,omitzero"`
 	Ancestors    []string      `json:"ancestors,omitzero"`
-	ThreadLogins []string      `json:"thread_logins,omitzero" sight:"person"`
+	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
@@ -3251,7 +3251,7 @@ type MyReplyReply struct {
 // name Dispatch knows it by (its newest stamped session title, or the id when it has stamped
 // none).
 type MyReplySession struct {
-	ID   string `json:"id" sight:"session"`
+	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
@@ -3382,7 +3382,7 @@ type SessionAnswer struct {
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
 // then by ID. Total counts every item in the window, also when max_chars stopped Items early.
 type SessionAnswersResponse struct {
-	SessionID string          `json:"session_id" sight:"session"`
+	SessionID string          `json:"session_id"`
 	Since     time.Time       `json:"since"`
 	Total     int             `json:"total"`
 	Items     []SessionAnswer `json:"items"`
@@ -3439,9 +3439,9 @@ const DeclineDispatchWords = "The person chose not to answer this question. " +
 // AskID, so both thread forms remain flat.
 // Mention is one canonical session or role target resolved when its comment is created.
 type Mention struct {
-	Target    string  `json:"target" sight:"target"`
+	Target    string  `json:"target"`
 	Delivery  string  `json:"delivery"`
-	SessionID *string `json:"session_id" sight:"session"`
+	SessionID *string `json:"session_id"`
 }
 
 // CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
@@ -3885,10 +3885,10 @@ func MentionSessionSQL(row string) string {
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
 type CommentDelivery struct {
 	CommentID  string  `json:"comment_id"`
-	Target     string  `json:"target" sight:"target"`
+	Target     string  `json:"target"`
 	Attempt    int     `json:"attempt"`
 	Delivery   string  `json:"delivery"`
-	SessionID  *string `json:"session_id" sight:"session"`
+	SessionID  *string `json:"session_id"`
 	EnvelopeID *string `json:"envelope_id"`
 	// Duplicate reports that the stream already held this message when the attempt was sent: an
 	// earlier attempt landed, so this one is a repeat the recipient is not handed again
@@ -3917,10 +3917,10 @@ type CommentDeliveryEventPayload struct {
 	// (the Inbox row, the ask card) sees a receipt that changes the thread it renders.
 	// Nil when the comment belongs to no ask.
 	AskID     *string `json:"ask_id"`
-	Target    string  `json:"target" sight:"target"`
+	Target    string  `json:"target"`
 	Attempt   int     `json:"attempt"`
 	Delivery  string  `json:"delivery"`
-	SessionID *string `json:"session_id" sight:"session"`
+	SessionID *string `json:"session_id"`
 	// State is how the attempt settled, which the dashboard renders verbatim: "sent", "queued"
 	// or "failed" (CommentDelivery.State). A receipt carries no "pending": the sender that
 	// appends it settles the row in the statement that appends it (contracts'
@@ -4204,7 +4204,7 @@ type CommentEventPayload struct {
 	// [] when no session owns the ask (a person wrote it and no session follows it). Absent on
 	// every other comment event, on a comment outside an ask's thread, and on an event a server
 	// older than the field wrote.
-	AskSessions []string `json:"ask_sessions,omitzero" sight:"session"`
+	AskSessions []string `json:"ask_sessions,omitzero"`
 	// ThreadRootID is the id of the head of the thread the comment joined, which is also
 	// what Comment.ReplyTo stores for it. Carried by comment.created, by the
 	// comment.answered a delivery callback appends, and by comment.edited and comment.deleted;
@@ -4235,7 +4235,7 @@ type CommentEventPayload struct {
 	// reaches the same way: only the listener knows that holder.
 	SuppressRoute            bool    `json:"suppress_route"`
 	SuppressedRoute          string  `json:"suppressed_route,omitempty"`
-	SuppressedRouteSessionID *string `json:"suppressed_route_session_id,omitempty" sight:"session"`
+	SuppressedRouteSessionID *string `json:"suppressed_route_session_id,omitempty"`
 	// MentionsDecideRoutes records that the comment reaches sessions beyond its mentions - the
 	// issue had a route or a session claimant, the comment replies to a thread or joins an ask's
 	// thread that has followers, it is on a document, or it is on an issue whose primary document
@@ -4252,7 +4252,7 @@ type CommentEventPayload struct {
 	// comment.deleted: every login with a Replies row on the comment's thread (its ask, else its
 	// root), read in the write's own transaction (events.ThreadLogins). Absent on every other
 	// comment event.
-	ThreadLogins []string `json:"thread_logins,omitzero" sight:"person"`
+	ThreadLogins []string `json:"thread_logins,omitzero"`
 	// RenamedVersion is carried by comment.deleted alone, of a comment whose accepted suggestion
 	// named a document version after the comment's body: that version as the delete renamed it
 	// (api's renameAcceptedVersion), so a reader holding the document's versions gives it the name
@@ -4278,7 +4278,7 @@ type Message struct {
 	IssueKey  *string `json:"issue_key"`
 	Author    Actor   `json:"author"`
 	Body      string  `json:"body"`
-	Target    *string `json:"target" sight:"target"`
+	Target    *string `json:"target"`
 	InReplyTo *string `json:"in_reply_to"`
 	// BroadcastID names the broadcast this message is one recipient's copy of, and is null for
 	// every other message.
@@ -4306,7 +4306,7 @@ type MessageDelivery struct {
 	MessageID  string  `json:"message_id"`
 	Attempt    int     `json:"attempt"`
 	Delivery   string  `json:"delivery"`
-	SessionID  string  `json:"session_id" sight:"session"`
+	SessionID  string  `json:"session_id"`
 	EnvelopeID *string `json:"envelope_id"`
 	// Duplicate reports that the stream already held a message under this attempt's key when the
 	// attempt was sent: an earlier attempt landed, or another sender's message holds the key, so
@@ -4394,7 +4394,7 @@ type MessageEventPayload struct {
 	// Inbox an Agent row of that thread sits in, and [] when no person opened the thread. Carried
 	// by message.created, message.answered, message.edited and message.deleted; absent on a
 	// delivery frame.
-	ThreadLogins []string `json:"thread_logins,omitzero" sight:"person"`
+	ThreadLogins []string `json:"thread_logins,omitzero"`
 }
 
 // UserAgentStateEventPayload is `user_agent_state.updated`: one viewer's Clear or read mark on
@@ -4402,8 +4402,8 @@ type MessageEventPayload struct {
 // refresh their unread badge; like the other issue-less conversation events it is owned by the
 // session, so it is ordered with that session's messages.
 type UserAgentStateEventPayload struct {
-	Login     string `json:"login" sight:"person"`
-	SessionID string `json:"session_id" sight:"session"`
+	Login     string `json:"login"`
+	SessionID string `json:"session_id"`
 }
 
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
@@ -4436,7 +4436,7 @@ const (
 // that project. It is owned by the thread's project, like `user_state.updated`, and never
 // notifies.
 type UserThreadStateEventPayload struct {
-	Login    string `json:"login" sight:"person"`
+	Login    string `json:"login"`
 	ThreadID string `json:"thread_id,omitempty"`
 }
 
@@ -4445,8 +4445,8 @@ type MessageDeliveryEventPayload struct {
 	MessageID string `json:"message_id"`
 	Attempt   int    `json:"attempt"`
 	Delivery  string `json:"delivery"`
-	SessionID string `json:"session_id" sight:"session"`
-	Target    string `json:"target" sight:"target"`
+	SessionID string `json:"session_id"`
+	Target    string `json:"target"`
 	Title     string `json:"title"`
 	// State is how the attempt settled, which the dashboard renders verbatim: "sent", "queued"
 	// or "failed" (MessageDelivery.State). A receipt carries no "pending": the sender that
@@ -4466,9 +4466,9 @@ type MessageDeliveryEventPayload struct {
 type MessageAcceptedEventPayload struct {
 	MessageID  string `json:"message_id"`
 	Attempt    int    `json:"attempt"`
-	SessionID  string `json:"session_id" sight:"session"`
+	SessionID  string `json:"session_id"`
 	AcceptedAs string `json:"accepted_as"`
-	Target     string `json:"target" sight:"target"`
+	Target     string `json:"target"`
 }
 
 // MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
@@ -4476,7 +4476,7 @@ type MessageAcceptedEventPayload struct {
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`
 	Attempt   int    `json:"attempt"`
-	SessionID string `json:"session_id" sight:"session"`
+	SessionID string `json:"session_id"`
 	Target    string `json:"target"`
 	TurnID    string `json:"turn_id"`
 }
@@ -4552,7 +4552,7 @@ type StepRecord struct {
 	Role         string       `json:"role"`
 	Type         string       `json:"type"`
 	Agent        string       `json:"agent"`
-	Session      string       `json:"session" sight:"session"`
+	Session      string       `json:"session"`
 	Model        string       `json:"model"`
 	SetModel     string       `json:"set_model"`
 	Answers      []StepAnswer `json:"answers"`
@@ -4963,7 +4963,7 @@ type DecisionKeep struct {
 	ArtifactID     string    `json:"artifact_id"`
 	BlockID        string    `json:"block_id"`
 	ChangedVersion int       `json:"changed_version"`
-	KeptBy         string    `json:"kept_by" sight:"person"`
+	KeptBy         string    `json:"kept_by"`
 	KeptAt         time.Time `json:"kept_at"`
 	// TextSHA256 is the sum the view compares; a reader is served the decision's Text and
 	// WaitingReview, so it is no part of the wire shape.

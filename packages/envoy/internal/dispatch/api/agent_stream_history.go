@@ -21,7 +21,7 @@ type agentStreamHistoryQuery struct {
 type agentStreamHistoryResponse struct {
 	Version   int    `json:"v"`
 	Kind      string `json:"kind" enum:"history"`
-	SessionID string `json:"session_id" sight:"session"`
+	SessionID string `json:"session_id"`
 	Frames    []any  `json:"frames" nullable:"false"`
 	Earlier   string `json:"earlier,omitempty"`
 }

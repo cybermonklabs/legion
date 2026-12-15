@@ -54,22 +54,15 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	// stands (newIssueReferencesRead). The answer is encoded once, exactly as WriteJSON writes it,
 	// trailing newline and all, so the token hashes the bytes it validates and those are the bytes
 	// written; the token names the reading and the parser that read the trees too
-	// (referencesETag), so a validator given for one reading never answers the other. Those bytes
-	// never reach WriteJSON's writer pass, so the answer is held to what its caller sees of its
-	// writers before they are made (heldAnswer).
+	// (referencesETag), so a validator given for one reading never answers the other.
 	trees := wantsDisplayTrees(r)
-	body, err := s.heldAnswer(r, newIssueReferencesRead(model.IssueReferences{
+	var answer bytes.Buffer
+	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,
 		LinkedFrom: read.LinkedFrom,
-	}, trees))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var answer bytes.Buffer
-	if err := json.NewEncoder(&answer).Encode(body); err != nil {
+	}, trees)); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}

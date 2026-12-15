@@ -221,7 +221,7 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 
 // seenRosterSessions is the sessions of the roster the caller of r sees (access.SessionClause), in
 // the roster's order: a session that acted in a private project the caller does not see is not
-// listed, and the writer pass answers it as no answer's writer (writer_sight.go). A viewer that
+// listed, and the answer hold answers it as no answer's writer (answer_hold.go). A viewer that
 // sees every row is answered the roster itself, with no read. The roster is every read's, so the
 // sessions kept are a copy.
 func (s *server) seenRosterSessions(w http.ResponseWriter, r *http.Request, sessions []envoy.Session) ([]envoy.Session, bool) {
@@ -274,7 +274,7 @@ func sessionsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, ids []s
 // registration time when unresponsive. open_asks and last_activity change with work; tmux_place
 // rides every registration. Those fields belong only to the full agents list.
 type agentStateRow struct {
-	SessionID    string   `json:"session_id" sight:"-"`
+	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
 	Dir          string   `json:"dir"`
 	MachineID    string   `json:"machine_id"`

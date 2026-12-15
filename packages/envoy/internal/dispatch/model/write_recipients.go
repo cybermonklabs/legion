@@ -12,16 +12,16 @@ type WriteRecipients struct {
 // records separately from the routing snapshot.
 type WriteRecipient struct {
 	Kind      string                  `json:"kind"`
-	ID        string                  `json:"id" sight:"session:Kind"`
+	ID        string                  `json:"id"`
 	State     string                  `json:"state"`
-	SessionID *string                 `json:"session_id,omitempty" sight:"session"`
+	SessionID *string                 `json:"session_id,omitempty"`
 	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty"`
 }
 
 type WriteRecipientAttempt struct {
 	ItemID    string  `json:"item_id"`
 	Target    string  `json:"target"`
-	SessionID *string `json:"session_id,omitempty" sight:"session"`
+	SessionID *string `json:"session_id,omitempty"`
 	State     string  `json:"state"`
 	Kept      bool    `json:"kept"`
 	Attempt   int     `json:"attempt"`

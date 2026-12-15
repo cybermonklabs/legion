@@ -1036,7 +1036,7 @@ func TestASessionGroupWriteChangesNoMembershipOfASessionTheCallerDoesNotSee(t *t
 // the writer: the priority list's maker and its fault row's claimer, the history's acts, the
 // timeline's group and an edit's answer, and a priority edit's answer.
 //
-// Control: in writersSeen (writer_sight.go), the central writer pass, return body, nil first:
+// Control: make holdAnswers (answer_hold.go) hand next the writer unwrapped for every caller:
 // every subtest fails, the first at "the idle priority's made_by answers the outsider session
 // session-...".
 func TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank(t *testing.T) {

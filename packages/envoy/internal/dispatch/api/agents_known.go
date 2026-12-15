@@ -16,7 +16,7 @@ import (
 // record of. Title is the title the registry copy holds for it, and null where that copy does not
 // list the session or lists it with no title: no table of Dispatch's own keeps a session's title.
 type knownSession struct {
-	SessionID string  `json:"session_id" sight:"-"`
+	SessionID string  `json:"session_id"`
 	Title     *string `json:"title"`
 }
 

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -237,8 +236,11 @@ func TestAReferenceReadAnswersAHiddenNodeAsOneNobodyHolds(t *testing.T) {
 		if ids := sightEdgeIDs(t, sightControl+": "+path+" to SEEN's issue", get(path, url.Values{"to": {seen}}, sightControl)); !slices.Contains(ids, f.hiddenChild) {
 			t.Errorf("%s: %s to SEEN's issue lists %v, want HIDDEN's child %s", sightControl, path, ids, f.hiddenChild)
 		}
-		if ids := sightEdgeIDs(t, sightControl+": "+path+" to HIDDEN's document", get(path, url.Values{"to": {document}}, sightControl)); !slices.Contains(ids, naming) {
-			t.Errorf("%s: %s to HIDDEN's document lists %v, want the comment naming it, %s", sightControl, path, ids, naming)
+		// The comment cites the document from its first block, so the edge's far end is that block
+		// (comment/<id>#<block id>), not the comment itself.
+		ids := sightEdgeIDs(t, sightControl+": "+path+" to HIDDEN's document", get(path, url.Values{"to": {document}}, sightControl))
+		if !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "comment/"+naming+"#") }) {
+			t.Errorf("%s: %s to HIDDEN's document lists %v, want a block of the comment naming it, %s", sightControl, path, ids, naming)
 		}
 	}
 	if read := get("/api/v1/references/questions", question("comment", f.hidden.comment), sightControl); read.Code != http.StatusOK {
@@ -348,11 +350,12 @@ func TestThePersonPageHoldsAHiddenViewerToWhatItSees(t *testing.T) {
 
 // TestABacklinkCountCountsNoEdgeFromANodeTheViewerDoesNotSee drives the counts the issue read and
 // the ask read carry. A comment on HIDDEN's issue names an issue of SEEN filed for the test and the
-// open ask on it, which nothing else names. While HIDDEN is private, sightRestricted and
-// sightOutsider are answered 0 for each count: the issue's in both versions of the issue read, its
-// open ask's in that read, and the ask's in the ask read. sightControl is answered the comment's
-// edge in each. Once HIDDEN is public (hiddenNoLonger) the outsider is answered the control's
-// counts.
+// open ask on it. Rows of SEEN that every viewer sees may name the issue too, so each count is read
+// against sightControl's:
+// while HIDDEN is private, sightRestricted and sightOutsider are answered one fewer than
+// sightControl for each count - the issue's in both versions of the issue read, its open ask's in
+// that read, and the ask's in the ask read - the comment's edge being the one. Once HIDDEN is public
+// (hiddenNoLonger) the outsider is answered the control's counts.
 func TestABacklinkCountCountsNoEdgeFromANodeTheViewerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	var cited, citedAsk string
@@ -409,8 +412,9 @@ func TestABacklinkCountCountsNoEdgeFromANodeTheViewerDoesNotSee(t *testing.T) {
 	}
 	for _, login := range []string{sightRestricted, sightOutsider} {
 		for index, count := range counts(login) {
-			if count != 0 {
-				t.Errorf("%s: %s is %d while HIDDEN is private, want 0: no edge but the comment on HIDDEN's issue points there", login, names[index], count)
+			if count != control[index]-1 {
+				t.Errorf("%s: %s is %d while HIDDEN is private, want %d: the control's %d less the comment on HIDDEN's issue",
+					login, names[index], count, control[index]-1, control[index])
 			}
 		}
 	}
@@ -609,13 +613,15 @@ func TestARunOfTheCommandBarAnswersNoItemItsAskerNoLongerSees(t *testing.T) {
 
 // TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession drives the reads that encode their answer
 // themselves rather than through WriteJSON, each holding a writer that is HIDDEN's session on a row
-// of SEEN every viewer reads: the unpaged listing of one priority's issues (writeIssueSummariesJSON)
-// with a SEEN issue HIDDEN's session claims, SEEN's issue's references (getIssueReferences), whose
-// member is SEEN's document that session made, and the comment lists of SEEN's issue and SEEN's
-// document in both versions, kept as bytes (encodeHeldListAnswer), with a comment of that session's
-// on each. sightControl reads first, so its answers are kept first; then sightOutsider reads each
-// twice, the second time from what the first read kept. sightControl reads the session in each,
-// and sightOutsider each row with the session answered as a session with no id.
+// of SEEN every viewer reads: the unpaged listing of one priority's issues with a SEEN issue
+// HIDDEN's session claims - written by its own encoder or by the general listing, as the fills of
+// priority_members stand, both of which the answer hold reads as bytes - SEEN's issue's references
+// (getIssueReferences), whose member is SEEN's document that session made, and the comment lists
+// of SEEN's issue and SEEN's document in both versions, kept as bytes (listAnswers), with a comment
+// of that session's on each. sightControl reads first, so its answers are kept first; then
+// sightOutsider reads each twice, the second time from what the first read kept. sightControl reads
+// the session in each, and sightOutsider each row with the session answered as a session with no
+// id.
 func TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession(t *testing.T) {
 	t.Parallel()
 	const priority = "sight-own-bytes"
@@ -627,15 +633,6 @@ func TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession(t *testing.T) {
 		}, brokerTestPerson).Key
 		naming = createReferenceAPIComment(t, f.rig.handler, f.seen.issue, "See "+f.refsDocumentRef(f.seen)+".").ID
 	})
-	for name, done := range map[string]func(context.Context) (bool, error){
-		"members":         f.rig.database.PriorityMembersFillDone,
-		"members' fields": f.rig.database.PriorityMembersFieldsFillDone,
-		"members' order":  f.rig.database.PriorityMembersOrderFillDone,
-	} {
-		if filled, err := done(t.Context()); err != nil || !filled {
-			t.Fatalf("the fill of priority_members' %s is not done (%t, %v), so a priority's listing is the general one and never reaches its own encoder", name, filled, err)
-		}
-	}
 	for what, statement := range map[string]string{
 		"claim SEEN's advancing issue":                          `update issues set claimed_by = ` + hiddenWriter + `, claimed_at = now() where key = $2`,
 		"make the comment naming SEEN's document the session's": `update comments set author = ` + hiddenWriter + ` where id = $3::uuid`,
@@ -718,11 +715,11 @@ func TestAWriteNamesNoHiddenSessionInItsAudience(t *testing.T) {
 	}
 }
 
-// TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects drives the person half of the writer
-// pass. SEEN's issue is assigned to a restricted member listed on HIDDEN alone, whom
+// TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects drives the person half of the
+// answer hold. SEEN's issue is assigned to a restricted member listed on HIDDEN alone, whom
 // sightRestricted, listed on SEEN alone, does not see (access.PersonClause). sightRestricted reads
-// the issue in both versions with no assignee and nothing of that login, and sightControl, a full
-// member, who sees every person, reads the login as the assignee.
+// the issue in both versions with its assignee answered "" and nothing of that login, and
+// sightControl, a full member, who sees every person, reads the login as the assignee.
 func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) {
 	t.Parallel()
 	const collaborator = "hidden-collaborator@example.com"
@@ -736,19 +733,94 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: GET %s: %d %s, want 200", login, path, response.Code, response.Body.String())
 			}
-			var want *string
+			want := ""
 			if login == sightControl {
-				want = new(string)
-				*want = collaborator
+				want = collaborator
 			}
 			read := decodeBody[struct {
 				Key      string  `json:"key"`
 				Assignee *string `json:"assignee"`
 			}](t, response)
 			body := response.Body.String()
-			if read.Key != f.seen.issue || !reflect.DeepEqual(read.Assignee, want) || strings.Contains(body, collaborator) != (want != nil) {
-				t.Errorf("%s: GET %s answers %s assigned to %v, want %s assigned to %v: %s", login, path, read.Key, read.Assignee, f.seen.issue, want, body)
+			if read.Key != f.seen.issue || read.Assignee == nil || *read.Assignee != want || strings.Contains(body, collaborator) != (want != "") {
+				t.Errorf("%s: GET %s answers %s assigned to %v, want %s assigned to %q: %s", login, path, read.Key, read.Assignee, f.seen.issue, want, body)
 			}
+		}
+	}
+}
+
+// TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind drives the rows of no project the references
+// reads answer, which no project rule judges: a comment on HIDDEN's session's conversation file
+// (hiddenFile), which names SEEN's issue and SEEN's project document. The comment is of no
+// project, so its own kind's rule decides it (refs.SeenNode through seenNodes, the file's
+// conversation by access.ItemOwnerClause): sightControl, who sees that session, reads it in SEEN's
+// issue's linked_from and in the document's referenced_by, in both versions, and sightOutsider,
+// who does not, reads neither. SEEN's issue's referenced_by_count equals the length of its
+// linked_from for each of them, since both judge a source of no project by the same rule.
+//
+// Controls, each a scratch change that fails the test:
+//   - in seenReferences, keep every link of no project (write `return false` in link's first
+//     arm): the outsider reads the comment, and the test fails at "the outsider reads SEEN's
+//     issue's linked_from naming the comment on HIDDEN's session's file";
+//   - in seenReferencedBy, do the same: the test fails at "the outsider reads SEEN's document's
+//     referenced_by naming it";
+//   - in seenReferences, drop every link of no project (write `return true`): the control reads
+//     none, and the count no longer equals the list, which fails at "SEEN's issue's
+//     referenced_by_count is 1 and its linked_from holds 0 rows".
+func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
+	t.Parallel()
+	var fileComment string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		written := dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/artifacts/"+f.hiddenFile+"/comments",
+			map[string]any{"body": "Of dispatch://" + f.seen.issue + " and " + f.refsDocumentRef(f.seen) + "."}, "alice")
+		if written.Code != http.StatusCreated {
+			t.Fatalf("comment on HIDDEN's session's file: %d %s", written.Code, written.Body.String())
+		}
+		fileComment = decodeBody[model.Comment](t, written).ID
+	})
+	// The comment is a row of no project: its file is its session's, and no project holds it.
+	if project := f.lookup(`select coalesce(a.project_key, '') from comments c join artifacts a on a.id = c.artifact_id
+		where c.id = $1::uuid`, fileComment); project != "" {
+		t.Fatalf("the comment on HIDDEN's session's file is of project %q, want a row of no project", project)
+	}
+
+	read := func(target, login string) string {
+		t.Helper()
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET %s: %d %s, want 200", login, target, response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	for _, target := range []string{
+		"/api/v1/issues/" + f.seen.issue + "/references",
+		"/api/v2/issues/" + f.seen.issue + "/references?relation=linked_from",
+		"/api/v1/artifacts/" + f.seen.document + "/references",
+		"/api/v2/artifacts/" + f.seen.document + "/references?direction=in",
+	} {
+		if body := read(target, sightControl); !strings.Contains(body, fileComment) {
+			t.Errorf("the control reads %s without the comment on HIDDEN's session's file %s: %s", target, fileComment, body)
+		}
+		if body := read(target, sightOutsider); strings.Contains(body, fileComment) {
+			t.Errorf("the outsider reads %s naming the comment on HIDDEN's session's file %s: %s", target, fileComment, body)
+		}
+	}
+
+	// The count and the list judge a source of no project alike, whoever reads them.
+	for _, login := range []string{sightControl, sightOutsider} {
+		linkedFrom := decodeBody[struct {
+			LinkedFrom []struct {
+				Node struct {
+					ID string `json:"id"`
+				} `json:"node"`
+			} `json:"linked_from"`
+		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue+"/references", nil, login)).LinkedFrom
+		counted := decodeBody[struct {
+			Count *int `json:"referenced_by_count"`
+		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue, nil, login)).Count
+		if counted == nil || *counted != len(linkedFrom) {
+			t.Errorf("%s: SEEN's issue's referenced_by_count is %v and its linked_from holds %d rows, want one count per row",
+				login, counted, len(linkedFrom))
 		}
 	}
 }

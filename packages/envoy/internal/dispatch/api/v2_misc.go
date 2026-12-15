@@ -108,7 +108,7 @@ type sessionAnswersV2Query struct {
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
 // session and the window it was read over, to null where the request named none.
 type sessionAnswersV2 struct {
-	SessionID string     `json:"session_id" sight:"session"`
+	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
 	page[model.SessionAnswer]

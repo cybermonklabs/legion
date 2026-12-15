@@ -82,10 +82,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 //
 // A list at the present that asks for no page of threads, and that the kept answers cannot write,
 // is built from the list this server kept at its last build, reading only the comments marked
-// since (commentListAnswer). That list's rows are encoded once for every reader, so a caller whose
-// answers the writer pass holds (writersHeld) is answered the list built whole instead, held to
-// what it sees of each comment's writers before it is encoded (encodeHeldListAnswer) and kept under
-// its own sight (listAnswerSight), as every other list answer here is.
+// since (commentListAnswer).
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
@@ -125,7 +122,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		if page == nil && !writersHeld(r) {
+		if page == nil {
 			answer, err := s.commentListAnswer(r.Context(), owner, artifactFilter, name, trees, basis)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -135,12 +132,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 	}
-	// What is left is a page of threads at the present and the whole list at the present for a
-	// caller whose writers are held, each kept and handed to every reader whose request names this
-	// owner, ETag and sight (listAnswers), and the whole list at a cut, kept under no key. All are
-	// read as everyReader: one reader's view of a block reserved for its author must never be the
-	// answer kept for the next, and the list at a cut shows what the list at the present shows
-	// every reader.
+	// What is left is a page of threads at the present, kept and handed to every reader whose
+	// request names this owner and ETag (listAnswers), and the whole list at a cut, kept under no
+	// key. Both are read as everyReader: one reader's view of a block reserved for its author must
+	// never be the answer kept for the next, and the list at a cut shows what the list at the
+	// present shows every reader.
 	var reads any
 	var err error
 	if page == nil {
@@ -161,7 +157,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	encoded, err := s.encodeHeldListAnswer(r, reads)
+	encoded, err := encodeListAnswer(reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -335,7 +331,7 @@ type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
 	// ReplacedSession names the first recipient only for the requested role attempt.
-	ReplacedSession string `json:"replaced_session,omitempty" sight:"session"`
+	ReplacedSession string `json:"replaced_session,omitempty"`
 }
 
 type commentReadQuery struct {
