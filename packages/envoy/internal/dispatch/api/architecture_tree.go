@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -52,6 +54,9 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	// holds them, and the read stores what it did not.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	issues, err := loadTreeIssues(r.Context(), pool, project)
+	if err == nil {
+		err = s.treeIssuesSeen(r, issues)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -214,6 +219,39 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 		issues = append(issues, issue)
 	}
 	return issues, rows.Err()
+}
+
+// treeIssuesSeen holds the project's issues to the caller of r (callerViewer). The sight gate has
+// held the caller to the project itself, so only what an issue's chain names in another project is
+// read again: an issue whose parent is an issue of a project the caller does not see names no
+// parent, as the issue read answers it, and a priority it resolves from such an issue is none, its
+// source with it (priorityFromSeen). A caller who sees every row reads the issues as they are, and
+// pays no read.
+func (s *server) treeIssuesSeen(r *http.Request, issues []treeIssue) error {
+	viewer, err := s.callerViewer(r)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	keys := map[string]bool{}
+	for _, issue := range issues {
+		for _, key := range []*string{issue.Parent, issue.PriorityFrom} {
+			if key != nil {
+				keys[*key] = true
+			}
+		}
+	}
+	seen, err := issueKeysSeenBy(r.Context(), s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(keys)))
+	if err != nil {
+		return err
+	}
+	for index := range issues {
+		issue := &issues[index]
+		if issue.Parent != nil && !seen[*issue.Parent] {
+			issue.Parent = nil
+		}
+		issue.ResolvedPriority, issue.PriorityFrom = priorityFromSeen(issue.ResolvedPriority, issue.PriorityFrom, seen)
+	}
+	return nil
 }
 
 // attachTreeIssues joins every issue's effective set to the component containment closure

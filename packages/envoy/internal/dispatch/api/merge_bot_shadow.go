@@ -147,7 +147,8 @@ var mergeBotShadowAnswers = []routeAnswer{
 // getMergeBotShadow answers GET /api/v2/merge-bot/shadow: the bot's print-only day of a
 // repository beside GitHub's merge-group runs of it (mergeBotShadow), its groups answered to the
 // projects the caller sees, resolved once from its credential (access.Resolve, as the search
-// records' read resolves them). A Dispatch whose Deps hold no merge bot records is 404
+// records' read resolves them), each rank's priority with them (holdMergeBotPrioritySources). A
+// Dispatch whose Deps hold no merge bot records is 404
 // FEATURE_OFF, as a credential route on a Dispatch with no broker is; one with no GitHub App key
 // 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
 // GITHUB_UNREADABLE naming the read.
@@ -180,6 +181,9 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
+	if err == nil {
+		err = holdMergeBotPrioritySources(r.Context(), pool, viewer, report.Groups)
+	}
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):

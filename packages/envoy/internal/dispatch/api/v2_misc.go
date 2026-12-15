@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -73,8 +74,8 @@ var deliveryUnconfiguredRefusal = apicode.Refusal{Condition: apicode.DeliveryUnc
 // one.
 const sessionGroupText = "The Delivery page " +
 	"shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or " +
-	"agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to " +
-	"one project is refused, since a group belongs to none."
+	"agent but a restricted member writes one, a bearer naming its session in actor, and no event is appended; a " +
+	"credential scoped to one project is refused, since a group belongs to none. " + sessionGroupSightText
 
 func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
@@ -490,11 +491,21 @@ func (s *server) createSessionGroupV2(w http.ResponseWriter, r *http.Request) {
 	s.createDeliverySessionGroupFrom(w, r, v2Body[createDeliverySessionGroupInput](r))
 }
 
-// requireSessionGroupV2 answers whether the group id names exists, and where it does not writes 404
-// SESSION_GROUP_NOT_FOUND (requireHeldV2).
+// requireSessionGroupV2 answers whether the group id names exists for the caller, and where it
+// does not writes 404 SESSION_GROUP_NOT_FOUND (requireHeldV2). A group none of whose sessions the
+// caller sees (access.SessionClause) is one nobody holds to that caller, as the timeline leaves it
+// out (deliveryPopulationSeen) and the group writes answer it (delivery.UpdateSessionGroup,
+// delivery.DeleteSessionGroupAs).
 func (s *server) requireSessionGroupV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups where id = $1::uuid)`,
-		errorf(apicode.SessionGroupNotFound, "no session group %s", id))
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups g where g.id = $1::uuid
+		and (not exists (select 1 from delivery_session_group_members m where m.group_id = g.id)
+			or exists (select 1 from delivery_session_group_members m where m.group_id = g.id and `+access.SessionClause("m.session_id", "$2")+`)))`,
+		errorf(apicode.SessionGroupNotFound, "no session group %s", id), access.VisibilityArgument(viewer))
 }
 
 // deleteSessionGroupV2 answers DELETE /api/v2/session-groups/{id}: the delete DELETE

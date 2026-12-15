@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The merge bot's reads of one repository's day: GET
@@ -193,4 +196,69 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 		return true
 	}
 	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
+}
+
+// holdMergeBotPrioritySources holds the resolved priority of each member's rank of groups, as
+// mergeBotGroupV2Of answered them to viewer, to the issues viewer sees: a rank whose priority comes
+// from an issue of a project viewer does not see answers none (priorityFromSeen), as the issue read
+// answers that issue. The bot records the priority a rank orders by and not the issue it comes
+// from, so the source is the one the rank's issue resolves its priority from now
+// (refs.IssuePriorityTerms), read in one statement for every rank that answers a priority. A
+// viewer that sees every row, and groups whose ranks answer no priority, read nothing.
+func holdMergeBotPrioritySources(ctx context.Context, q queryer, viewer model.Viewer, groups []mergeBotGroupV2) error {
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	keys := map[string]bool{}
+	for _, group := range groups {
+		for _, member := range group.Members {
+			if member.Rank.IssueKey != "" && member.Rank.ResolvedPriority != nil {
+				keys[member.Rank.IssueKey] = true
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
+		select i.key, `+refs.IssuePriorityColumns+`
+		from issues i
+		`+refs.IssuePriorityJoin+`
+		where i.key = any($1)
+	`, slices.Collect(maps.Keys(keys)))
+	if err != nil {
+		return fmt.Errorf("read where the ranks' priorities come from: %w", err)
+	}
+	defer rows.Close()
+	sources := map[string]*string{}
+	for rows.Next() {
+		var key string
+		var resolved *int
+		var from *string
+		if err := rows.Scan(&key, &resolved, &from); err != nil {
+			return fmt.Errorf("read where the ranks' priorities come from: %w", err)
+		}
+		sources[key] = from
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read where the ranks' priorities come from: %w", err)
+	}
+	named := make([]string, 0, len(sources))
+	for _, from := range sources {
+		if from != nil {
+			named = append(named, *from)
+		}
+	}
+	seen, err := issueKeysSeenBy(ctx, q, viewer, named)
+	if err != nil {
+		return err
+	}
+	for _, group := range groups {
+		for index := range group.Members {
+			rank := &group.Members[index].Rank
+			rank.ResolvedPriority, _ = priorityFromSeen(rank.ResolvedPriority, sources[rank.IssueKey], seen)
+		}
+	}
+	return nil
 }

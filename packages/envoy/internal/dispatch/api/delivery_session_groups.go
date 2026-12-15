@@ -1,16 +1,13 @@
 package api
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,10 +18,18 @@ import (
 // Parent agent (api/delivery.go). The timeline carries every group, so these routes only write.
 // Access is the delivery settings' rule, any signed-in person or agent (putDeliverySettings) but a
 // restricted member, whom the sight gate refuses (sightOpenOnly), and, as there, no event is
-// appended: a group has no project, issue or artifact to own one. What a write answers is held to
-// what its caller sees, as the timeline holds the groups (deliveryPopulationSeen): a session the
-// caller does not see is not named, nor is the group it is in, and a group none of whose sessions
-// the caller sees answers as a group nobody holds (sessionGroupWriter).
+// appended: a group has no project, issue or artifact to own one. A write is held to what its
+// caller sees, as the timeline holds the groups (deliveryPopulationSeen): a session the caller
+// does not see is one it neither names nor changes, a group none of whose sessions it sees answers
+// as a group nobody holds, and a write answers no session the caller does not see
+// (delivery.CreateSessionGroup, UpdateSessionGroup and DeleteSessionGroupAs, through
+// sessionGroupWriter).
+
+// sessionGroupSightText is what the session-group writes of both versions say of a caller who
+// does not see every row (sessionGroupWriter).
+const sessionGroupSightText = "A caller who does not see every row writes as if the sessions it does not see did " +
+	"not exist: it names, adds and removes none of them, a group holding none it sees answers as an id no group " +
+	"carries, a delete takes out only the sessions it sees, and the answer names none it does not see."
 
 // createDeliverySessionGroupInput is the body of POST /api/v1/delivery/session-groups and of POST
 // /api/v2/session-groups (createSessionGroupV2).
@@ -77,10 +82,6 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	group, err := delivery.CreateSessionGroup(r.Context(), tx, name, sessions, actor)
 	if err != nil {
 		s.writeSessionGroupError(w, r, err)
-		return
-	}
-	if group, err = sessionGroupAnswer(r.Context(), tx, actor.Viewer, group, sessions); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -146,22 +147,9 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer tx.Rollback(r.Context())
-	hidden, err := sessionGroupHidden(r.Context(), tx, actor.Viewer, id)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if hidden {
-		s.writeSessionGroupError(w, r, delivery.ErrSessionGroupNotFound)
-		return
-	}
 	group, err := delivery.UpdateSessionGroup(r.Context(), tx, id, update, actor)
 	if err != nil {
 		s.writeSessionGroupError(w, r, err)
-		return
-	}
-	if group, err = sessionGroupAnswer(r.Context(), tx, actor.Viewer, group, update.Add); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -184,15 +172,15 @@ func (s *server) deleteDeliverySessionGroup(w http.ResponseWriter, r *http.Reque
 // deleteDeliverySessionGroupAs deletes the path's group for the actor input names, the delete both
 // versions of the route make once each has read its body.
 func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Request, input actorInput) {
-	if _, ok := s.requireActor(w, r, input.Actor); !ok {
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	id, ok := sessionGroupID(w, r)
 	if !ok {
 		return
 	}
-	writer, ok := s.sessionGroupWriter(w, r)
-	if !ok {
+	if actor.Viewer, ok = s.sessionGroupWriter(w, r); !ok {
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -201,16 +189,7 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer tx.Rollback(r.Context())
-	hidden, err := sessionGroupHidden(r.Context(), tx, writer, id)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if hidden {
-		s.writeSessionGroupError(w, r, delivery.ErrSessionGroupNotFound)
-		return
-	}
-	if err := delivery.DeleteSessionGroup(r.Context(), tx, id); err != nil {
+	if err := delivery.DeleteSessionGroupAs(r.Context(), tx, id, actor); err != nil {
 		s.writeSessionGroupError(w, r, err)
 		return
 	}
@@ -221,10 +200,11 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// sessionGroupWriter is what the caller of a group write sees (callerViewer), which the write's
-// refusals and its answer are held to, or nil for a caller who sees every row, whose writes are
-// answered as they were before a project could be private, with no read of what it sees. A viewer
-// that cannot be read is a failed write, written to w, and ok is false.
+// sessionGroupWriter is what the caller of a group write sees (callerViewer), which the write is
+// held to (actor.Viewer of the delivery package's group writes), or nil for a caller who sees every
+// row, whose writes are made and answered as they were before a project could be private, with no
+// read of what it sees. A viewer that cannot be read is a failed write, written to w, and ok is
+// false.
 func (s *server) sessionGroupWriter(w http.ResponseWriter, r *http.Request) (writer *model.Viewer, ok bool) {
 	viewer, err := s.callerViewer(r)
 	if err != nil {
@@ -235,47 +215,6 @@ func (s *server) sessionGroupWriter(w http.ResponseWriter, r *http.Request) (wri
 		return nil, true
 	}
 	return &viewer, true
-}
-
-// sessionGroupHidden reports whether the group id holds sessions and writer sees none of them
-// (access.SessionClause): such a group is one the timeline leaves out for writer
-// (deliveryPopulationSeen), so a write of writer's answers it as a group nobody holds. A writer of
-// nil sees every group, and reads nothing.
-func sessionGroupHidden(ctx context.Context, q queryer, writer *model.Viewer, id string) (bool, error) {
-	if writer == nil {
-		return false, nil
-	}
-	var hidden bool
-	err := q.QueryRow(ctx, `
-		select exists (select 1 from delivery_session_group_members m where m.group_id = $1::uuid)
-			and not exists (select 1 from delivery_session_group_members m where m.group_id = $1::uuid
-				and `+access.SessionClause("m.session_id", "$2")+`)
-	`, id, access.VisibilityArgument(*writer)).Scan(&hidden)
-	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees a session of group %s: %w", id, err)
-	}
-	return hidden, nil
-}
-
-// sessionGroupAnswer is group as a write of writer's answers it: the sessions it holds that writer
-// sees (sessionsSeenBy) or that the write itself named, so the answer names no session the caller
-// does not see that it did not send. A writer of nil reads the group whole, and reads nothing.
-func sessionGroupAnswer(ctx context.Context, q queryer, writer *model.Viewer, group delivery.SessionGroup, named []string) (delivery.SessionGroup, error) {
-	if writer == nil {
-		return group, nil
-	}
-	seen, err := sessionsSeenBy(ctx, q, *writer, group.Sessions)
-	if err != nil {
-		return delivery.SessionGroup{}, err
-	}
-	sessions := make([]string, 0, len(group.Sessions))
-	for _, session := range group.Sessions {
-		if seen[session] || slices.Contains(named, session) {
-			sessions = append(sessions, session)
-		}
-	}
-	group.Sessions = sessions
-	return group, nil
 }
 
 // sessionGroupID is the {id} path value, refusing one that is not a uuid before it reaches the
@@ -320,7 +259,7 @@ func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case errors.Is(err, delivery.ErrSessionGroupNotFound):
 		writeError(w, r, apicode.SessionGroupNotFound, err.Error())
-	case errors.Is(err, delivery.ErrSessionGroupEmpty):
+	case errors.Is(err, delivery.ErrSessionGroupEmpty), errors.Is(err, delivery.ErrSessionGroupNoSessionSeen):
 		writeError(w, r, apicode.SessionGroupInput, err.Error())
 	case errors.As(err, &inGroup):
 		writeError(w, r, apicode.SessionInGroup, err.Error())
