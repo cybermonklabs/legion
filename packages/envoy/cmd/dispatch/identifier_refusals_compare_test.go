@@ -205,6 +205,10 @@ type identifierEffectSnapshot struct {
 	// FillToken is search_text_versions_fill.token, the keyword fill's cursor row's token, read
 	// beside the search_text_versions_spec rows the snapshot reads, "" where it reads none.
 	FillToken string `json:"-"`
+	// OwnerSeqs is, by owner as identifierEventOwner names it, the last_seq of each owner an events
+	// row the snapshot reads names, where the snapshot reads no rows of the owner's table, read by the
+	// owner's key after the rows (identifierReadOwnerSeqs).
+	OwnerSeqs map[string]int64 `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -479,16 +483,27 @@ type identifierEffectConfig struct {
 // identifierConcurrentCalls names calls of one log that a producer makes at once, so their order
 // is not part of what it does: each side's run of them is compared as a set. Source cites the code
 // that makes them. Query, where set, is a query member each named call carries. Apart names calls
-// one goroutine makes in order while another makes the log's other calls in order: the two
-// sequences are compared each in its order, and their interleaving is not part of what the producer
-// does.
+// one goroutine makes in order while another makes, in order, the calls of the kinds Beside names:
+// the two sequences are compared each in its order, their interleaving is not part of what the
+// producer does, and a call of the log neither names is one the cited code does not make.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
 	PathPrefix string
 	Query      string
 	Apart      bool
+	Beside     []identifierCallKind
 	Source     string
+}
+
+// identifierCallKind is a kind of call by its method and the prefix of its escaped path.
+type identifierCallKind struct {
+	Method, PathPrefix string
+}
+
+func (c identifierConcurrentCalls) equal(o identifierConcurrentCalls) bool {
+	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && c.Query == o.Query &&
+		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.Source == o.Source
 }
 
 type identifierComparisonResult struct {
@@ -10695,6 +10710,10 @@ type identifierRequestEffectDelta struct {
 	// copies into a row the window wrote (r4WindowSourceTimes): a case binds the two sides' times of
 	// one source as found before the window (r4BindWindows).
 	SourceTimes map[string]time.Time
+	// OwnerSeqs is, by the owner an events row the window wrote names (identifierEventOwner), the
+	// owner's last_seq as the window's after snapshot holds it or read beside it
+	// (identifierEffectSnapshot.OwnerSeqs), which the row's owed_seq is held to (judgeOwedSeqs).
+	OwnerSeqs map[string]int64
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -10812,6 +10831,7 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 			}
 		}
 	}
+	d.OwnerSeqs = identifierOwnerSeqs(d.Tables["events"], after)
 	for _, name := range sortedMapKeys(before.Probes, after.Probes) {
 		old, lok := before.Probes[name]
 		next, rok := after.Probes[name]
@@ -12453,6 +12473,157 @@ func (c *identifierEffectContext) leaveOutSignInRefreshes(res *identifierCompari
 	c.left, c.right = &left, &right
 }
 
+// identifierEventOwners are the columns of an events row that name its owner, each with the table
+// and key column of the owner's row. An event's append sets the last_seq of the one owner it names
+// to the event's own seq in the insert's own statement (events/broker.go:256, :260 and :262 at W
+// 6cece6d2, B d4ead431 and H); an event that names none advances nothing.
+var identifierEventOwners = []struct{ column, table, key string }{
+	{"issue_key", "issues", "key"}, {"artifact_id", "artifacts", "id"}, {"project_key", "projects", "key"},
+}
+
+// identifierEventOwner is the owner an events row image names, as "<column>=<value>", with the
+// table and key column of the owner's row and the key's value; false where the image names none.
+func identifierEventOwner(image map[string]any) (owner, table, key, value string, ok bool) {
+	for _, o := range identifierEventOwners {
+		if v := image[o.column]; v != nil {
+			value = fmt.Sprint(v)
+			return o.column + "=" + value, o.table, o.key, value, true
+		}
+	}
+	return "", "", "", "", false
+}
+
+func identifierWholeNumber(v any) (int64, error) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, fmt.Errorf("%v is not a number", v)
+	}
+	return n.Int64()
+}
+
+// identifierOwnerSeqs is identifierRequestEffectDelta.OwnerSeqs: for the owner each events row of
+// rows names in its after image, that owner's last_seq as snap read it, beside its rows
+// (identifierEffectSnapshot.OwnerSeqs) or as a row of the owner's table. An owner snap holds no
+// last_seq of, or one that is not a whole number, is left out.
+func identifierOwnerSeqs(rows []r4TableRow, snap identifierEffectSnapshot) map[string]int64 {
+	out := map[string]int64{}
+	for _, row := range rows {
+		after, _ := row.Columns["after"].(map[string]any)
+		owner, table, key, value, ok := identifierEventOwner(after)
+		if !ok {
+			continue
+		}
+		if _, seen := out[owner]; seen {
+			continue
+		}
+		if last, read := snap.OwnerSeqs[owner]; read {
+			out[owner] = last
+			continue
+		}
+		for _, ownerRow := range snap.Rows[table].Rows {
+			if k, err := decodeStrictJSON(ownerRow[key]); err != nil || k == nil || fmt.Sprint(k) != value {
+				continue
+			}
+			if seq, err := decodeStrictJSON(ownerRow["last_seq"]); err == nil {
+				if last, err := identifierWholeNumber(seq); err == nil {
+					out[owner] = last
+				}
+			}
+			break
+		}
+	}
+	return out
+}
+
+// judgeOwedSeqs holds each events.owed_seq a window wrote to its own side, then leaves it out of
+// the cross-side comparison. The outbox's batch record writes the owner's last_seq that the batch
+// read, only while the event is unpublished and under the outbox's hold (outbox/publisher.go:1064
+// at W 6cece6d2, :1081 at B d4ead431, :1082 at H), so the value follows when the batch ran. On each
+// side such a value must be null, or lie between the owner's last_seq the event's own append wrote,
+// which is the event's seq (identifierEventOwners), and the owner's last_seq after the window
+// (identifierRequestEffectDelta.OwnerSeqs); a value outside them is a difference, and so is a value
+// whose owner's last_seq its side's capture does not hold. A row that passes leaves the comparison
+// for this column alone, and leaves it whole, with a binding recorded, where its change is then
+// nothing. An event that names no owner has no bounds and is compared whole. The deltas themselves
+// stay whole; the comparison reads copies.
+func (c *identifierEffectContext) judgeOwedSeqs(res *identifierComparisonResult) {
+	withoutOwedSeq := func(image map[string]any) map[string]any {
+		if image == nil {
+			return nil
+		}
+		image = maps.Clone(image)
+		delete(image, "owed_seq")
+		return image
+	}
+	judged := false
+	judge := func(side string, d *identifierRequestEffectDelta) []r4TableRow {
+		kept := []r4TableRow{}
+		for _, row := range d.Tables["events"] {
+			before, _ := row.Columns["before"].(map[string]any)
+			after, _ := row.Columns["after"].(map[string]any)
+			owed, written := after["owed_seq"]
+			owner, _, _, _, owned := identifierEventOwner(after)
+			last, bounded := d.OwnerSeqs[owner]
+			if !written || !owned || before != nil && jsonEqualExact(before["owed_seq"], owed) {
+				kept = append(kept, row)
+				continue
+			}
+			judged = true
+			at := fmt.Sprintf("table:events[%s].after.owed_seq", row.Key)
+			if owed != nil {
+				seq, seqErr := identifierWholeNumber(after["seq"])
+				value, err := identifierWholeNumber(owed)
+				var failure, detail string
+				switch {
+				case !bounded:
+					failure = fmt.Sprintf("names owner %s, whose last_seq its side's capture does not hold", owner)
+					detail = "owed_seq whose owner's last_seq its side's capture does not hold"
+				case seqErr != nil || err != nil || value < seq || value > last:
+					failure = fmt.Sprintf("is not between its event's seq %v and its owner's last_seq %d after the window", after["seq"], last)
+					detail = "owed_seq outside its event's seq and its owner's last_seq after the window"
+				}
+				if failure != "" {
+					res.differ(fmt.Sprintf("%s %s owed_seq=%v %s", at, side, owed, failure), identifierDifferenceFact{Kind: "owed-seq", Location: at, Detail: side + " " + detail})
+					kept = append(kept, row)
+					continue
+				}
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "owed-seq-" + side, Source: "judgeOwedSeqs"})
+			before, after = withoutOwedSeq(before), withoutOwedSeq(after)
+			if row.Columns["operation"] == "changed" && maps.EqualFunc(before, after, jsonEqualExact) {
+				continue
+			}
+			columns := maps.Clone(row.Columns)
+			if before != nil {
+				columns["before"] = before
+			}
+			columns["after"] = after
+			kept = append(kept, r4TableRow{Key: row.Key, Columns: columns})
+		}
+		return kept
+	}
+	_, lHas := c.left.Tables["events"]
+	_, rHas := c.right.Tables["events"]
+	lKept, rKept := judge("left", c.left), judge("right", c.right)
+	if !judged {
+		return
+	}
+	left, right := *c.left, *c.right
+	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
+	if len(lKept) == 0 && len(rKept) == 0 {
+		delete(left.Tables, "events")
+		delete(right.Tables, "events")
+	} else {
+		if lHas {
+			left.Tables["events"] = lKept
+		}
+		if rHas {
+			right.Tables["events"] = rKept
+		}
+	}
+	c.left, c.right = &left, &right
+}
+
 // pairOwnProofs pairs the one dpop_proofs row each side's request inserted, where the two name one
 // htu once every pair the binder already holds is put for its counterpart, as the raw comparison
 // reads a string carrying bound ids (identifierEmbeddedBoundIDs): an htu holds the request's path,
@@ -13476,8 +13647,9 @@ func identifierInterestReads(right *identifierRequestEffectDelta, rule string, r
 // in the order of their escaped path and then their whole value, so the two sides' runs are
 // compared as sets. For an Apart spec it moves the calls spec names after the log's other calls
 // instead, each keeping its order, so the two goroutines' sequences compare whatever their
-// interleaving and each in its own order, with every call counted.
-func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) []map[string]any {
+// interleaving and each in its own order, with every call counted; it answers too the index of each
+// call that is of neither goroutine's kinds (identifierConcurrentCalls.Beside).
+func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) ([]map[string]any, []int) {
 	out := slices.Clone(calls)
 	matches := func(call map[string]any) bool {
 		path, _ := call["escaped_path"].(string)
@@ -13486,8 +13658,17 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 		return call["method"] == spec.Method && strings.HasPrefix(path, spec.PathPrefix) && (spec.Query == "" || queried)
 	}
 	if spec.Apart {
+		var unassigned []int
+		for i, call := range calls {
+			path, _ := call["escaped_path"].(string)
+			if !matches(call) && !slices.ContainsFunc(spec.Beside, func(kind identifierCallKind) bool {
+				return call["method"] == kind.Method && strings.HasPrefix(path, kind.PathPrefix)
+			}) {
+				unassigned = append(unassigned, i)
+			}
+		}
 		others := slices.DeleteFunc(slices.Clone(out), matches)
-		return append(others, slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })...)
+		return append(others, slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })...), unassigned
 	}
 	key := func(call map[string]any) string {
 		raw, _ := json.Marshal(call)
@@ -13505,7 +13686,7 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 		slices.SortStableFunc(out[start:end], func(a, b map[string]any) int { return strings.Compare(key(a), key(b)) })
 		start = end
 	}
-	return out
+	return out, nil
 }
 
 // identifierPairCalls pairs the calls of one log one to one: a notification, or an agent-stream
@@ -13615,6 +13796,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.bindFixtureTokens()
 	ctx.dropOneSidedTokenUses(res)
 	ctx.leaveOutSignInRefreshes(res)
+	ctx.judgeOwedSeqs(res)
 	left, right = ctx.left, ctx.right
 	res.Bindings = append(res.Bindings, ctx.pairRows()...)
 	ctx.pairOwnProofs(res)
@@ -13648,11 +13830,24 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		}
 	}
 	for _, spec := range cfg.Effects.ConcurrentCalls {
-		if calls, ok := leftCalls[spec.Log]; ok {
-			leftCalls[spec.Log] = identifierOrderConcurrent(calls, spec)
-		}
-		if calls, ok := rightCalls[spec.Log]; ok {
-			rightCalls[spec.Log] = identifierOrderConcurrent(calls, spec)
+		for _, side := range []struct {
+			name  string
+			calls map[string][]map[string]any
+		}{{"left", leftCalls}, {"right", rightCalls}} {
+			calls, ok := side.calls[spec.Log]
+			if !ok {
+				continue
+			}
+			ordered, unassigned := identifierOrderConcurrent(calls, spec)
+			side.calls[spec.Log] = ordered
+			for _, i := range unassigned {
+				at := fmt.Sprintf("effect:%s-calls(%s)[%d]", spec.Log, side.name, i)
+				fact := identifierDifferenceFact{Kind: "effect-call", Location: at, Detail: "call of no goroutine the request's code runs", Left: identifierFactOf(calls[i]), Right: identifierFactPresence(false, nil)}
+				if side.name == "right" {
+					fact.Left, fact.Right = fact.Right, fact.Left
+				}
+				res.differ(at+" is a call of no goroutine the request's code runs", fact)
+			}
 		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:" + spec.Log + "-calls", Kind: "concurrent-set", Source: spec.Source})
 	}
@@ -13705,7 +13900,7 @@ func identifierDeltaEffectConfig(effects identifierEffectConfig, left, right *id
 		return effects
 	}
 	l, r := left.EffectConfig, right.EffectConfig
-	if l == nil || r == nil || l.S3Secret != r.S3Secret || !slices.Equal(l.ConcurrentCalls, r.ConcurrentCalls) ||
+	if l == nil || r == nil || l.S3Secret != r.S3Secret || !slices.EqualFunc(l.ConcurrentCalls, r.ConcurrentCalls, identifierConcurrentCalls.equal) ||
 		!maps.EqualFunc(l.TokenKeys, r.TokenKeys, func(a, b *rsa.PublicKey) bool { return a.Equal(b) }) {
 		return effects
 	}
@@ -14098,17 +14293,23 @@ func identifierBroadcastLookups(method, path string) []identifierConcurrentCalls
 
 var identifierIssueCommentRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/comments$`)
 
-// identifierCommentSendsApart names the listener reads an issue comment's write makes on two
-// goroutines at once: once the comment commits, the handler queues each mention's send on the
-// mention sender (api/comment_create.go:1246), which serves it on a goroutine of its own
-// (comment_mention_sender.go:451 m.work.Go), reading the mention's target and sending to it there,
-// while the handler answers (comment_create.go:1254) through the writer that names the write's
-// recipients (write_recipients.go:188), reading the listener's interests in each subject the write
-// stored its events on, one after another (write_recipients.go:274), the same lines at B d4ead431
-// and H. W makes no interests read of a write (write_recipients.go is absent at 6cece6d2). Each
-// goroutine's reads keep their order; only how the two interleave is not part of what the write
-// does. A message's write sends before it answers (messages.go:713 and :115 at B, :714 and :116 at
-// H), so its reads keep the one order the code fixes.
+// identifierCommentSendsApart names the listener calls an issue comment's write makes on two
+// goroutines at once, each call to its goroutine by its kind: once the comment commits, the handler
+// queues each mention's send on the mention sender (api/comment_create.go:1246), which serves it
+// on a goroutine of its own (comment_mention_sender.go:451 m.work.Go), reading the mention's
+// target (envoy_resolve.go resolveDeliveryTarget, :182 and :187 at B d4ead431, :183 and :188 at H:
+// a role's GET /v1/roles/, a session's GET /v1/registry/, envoy/client.go :896 and :1058 at B,
+// :913 and :1075 at H) and sending to it (comment_delivery.go:268 Send and :401 PublishToRole, at
+// both: POST /v1/messages/send and /v1/messages/publish, client.go :1137-1138 at B, :1167-1168 at
+// H); the mention's resolution before the commit reads its target the same way, ahead of both
+// goroutines' calls. Meanwhile the handler answers (comment_create.go:1254) through the writer
+// that names the write's recipients (write_recipients.go:188), reading the listener's interests in
+// each subject the write stored its events on, one after another (write_recipients.go:274; GET
+// /v1/interests/?subject=, client.go :781 at B, :798 at H). W makes no interests read of a write
+// (write_recipients.go is absent at 6cece6d2). Each goroutine's calls keep their order; only how
+// the two interleave is not part of what the write does, and a call of neither goroutine's kinds
+// fails. A message's write sends before it answers (messages.go:713 and :115 at B, :714 and :116
+// at H), so its calls keep the one order the code fixes.
 func identifierCommentSendsApart(method, path string) []identifierConcurrentCalls {
 	route, _, _ := strings.Cut(path, "?")
 	if method != http.MethodPost || !identifierIssueCommentRoute.MatchString(route) {
@@ -14116,6 +14317,10 @@ func identifierCommentSendsApart(method, path string) []identifierConcurrentCall
 	}
 	return []identifierConcurrentCalls{{
 		Log: "listener", Method: http.MethodGet, PathPrefix: "/v1/interests/", Query: "subject", Apart: true,
+		Beside: []identifierCallKind{
+			{http.MethodGet, "/v1/roles/"}, {http.MethodGet, "/v1/registry/"},
+			{http.MethodPost, "/v1/messages/send"}, {http.MethodPost, "/v1/messages/publish"},
+		},
 		Source: "internal/dispatch/api comment_create.go:1246 queues the mention sends a goroutine of comment_mention_sender.go:451 serves, beside write_recipients.go:274's interests reads in the answer",
 	}}
 }
@@ -15145,6 +15350,15 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			if equal(l, r, comment) {
 				t.Errorf("%s: must fail", name)
 			}
+		}
+		// A session's interests read is of neither goroutine's kinds: it fails though both sides
+		// made it at the same place.
+		stray := call(http.MethodGet, "h", "/v1/interests/s-1", nil)
+		if equal(reads(lWin, role, a, stray, role, b, publish), reads(rWin, role, a, stray, role, b, publish), comment) {
+			t.Error("a call no goroutine's kind assigns must fail, though both sides made it")
+		}
+		if !equal(reads(lWin, role, a, stray, role, b, publish), reads(rWin, role, a, stray, role, b, publish), message) {
+			t.Error("a message's calls, compared in their one order, take no goroutine kinds")
 		}
 	})
 
@@ -16762,6 +16976,90 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if effects(people(lWin, false, lRefresh), people(rWin, true, rRefresh)).Equal {
 			t.Fatal("a row whose refresh columns moved without passing its side's check must be compared whole")
+		}
+	})
+
+	t.Run("an-owed-seq-is-judged-on-its-own-side-then-left-out-of-the-comparison", func(t *testing.T) {
+		raw := func(cols map[string]any) map[string]json.RawMessage {
+			out := map[string]json.RawMessage{}
+			for col, v := range cols {
+				encoded, err := json.Marshal(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out[col] = encoded
+			}
+			return out
+		}
+		// Each side's event 5 took seq 5 and its owner's later events left the owner's last_seq at 7,
+		// so a batch that read the event wrote 5, 6 or 7. The delta is read from the two snapshots, as
+		// a window reads it: an issue's last_seq from the issues rows the snapshot reads, and an
+		// artifact's or a project's, whose table no default snapshot reads, from what the capture
+		// reads beside the rows (identifierEffectSnapshot.OwnerSeqs), unless captured is false.
+		type ownerOf struct {
+			column, key string
+			captured    bool
+		}
+		issue := ownerOf{"issue_key", "K-1", true}
+		artifact := ownerOf{"artifact_id", "0195d1a0-3242-7000-8000-0000000000f1", true}
+		project := ownerOf{"project_key", "P", true}
+		owed := func(win identifierTimeWindow, owner ownerOf, value any, kind string) *identifierRequestEffectDelta {
+			snapshot := func(at time.Time, lastSeq int, events map[string]map[string]json.RawMessage) identifierEffectSnapshot {
+				snap := identifierEffectSnapshot{At: at, Probes: map[string]int64{}}
+				issueSeq := 3
+				if owner == issue {
+					issueSeq = lastSeq
+				} else if owner.captured {
+					snap.OwnerSeqs = map[string]int64{owner.column + "=" + owner.key: int64(lastSeq)}
+				}
+				snap.Rows = map[string]identifierSnapshotTable{
+					"issues": {PrimaryKey: []string{"key"}, Rows: map[string]map[string]json.RawMessage{`{"key":"K-1"}`: raw(map[string]any{"key": "K-1", "last_seq": issueSeq})}},
+					"events": {PrimaryKey: []string{"id"}, Rows: events},
+				}
+				return snap
+			}
+			event := map[string]any{"id": 5, "issue_key": nil, "artifact_id": nil, "project_key": nil, "seq": 5, "type": kind, "owed_seq": value}
+			if owner.column != "" {
+				event[owner.column] = owner.key
+			}
+			d, err := identifierRequestEffectsDelta(snapshot(win.Start, 4, nil), snapshot(win.End, 7, map[string]map[string]json.RawMessage{`{"id":5}`: raw(event)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}
+		judgedOut := func(res identifierComparisonResult, side string) bool {
+			return slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool {
+				return f.Kind == "owed-seq" && strings.HasPrefix(f.Detail, side+" ")
+			})
+		}
+		for _, owner := range []ownerOf{issue, artifact, project} {
+			if res := effects(owed(lWin, owner, 5, "issue.created"), owed(rWin, owner, 7, "issue.created")); !res.Equal ||
+				!bound(res, "owed-seq-left", "judgeOwedSeqs") || !bound(res, "owed-seq-right", "judgeOwedSeqs") {
+				t.Fatalf("%s: values each side's batch wrote between its event's seq and its owner's last_seq must compare equal, their bindings recorded: %v", owner.column, res.Differences)
+			}
+			if res := effects(owed(lWin, owner, nil, "issue.created"), owed(rWin, owner, 6, "issue.created")); !res.Equal {
+				t.Fatalf("%s: a null owed_seq must pass: %v", owner.column, res.Differences)
+			}
+			if res := effects(owed(lWin, owner, 8, "issue.created"), owed(rWin, owner, 8, "issue.created")); res.Equal || !judgedOut(res, "left") || !judgedOut(res, "right") {
+				t.Fatalf("%s: a value above its owner's last_seq after the window must fail on its own side, though the sides agree: %v", owner.column, res.Differences)
+			}
+			if res := effects(owed(lWin, owner, 4, "issue.created"), owed(rWin, owner, 4, "issue.created")); res.Equal || !judgedOut(res, "left") || !judgedOut(res, "right") {
+				t.Fatalf("%s: a value below the last_seq its event's own write set must fail on its own side, though the sides agree: %v", owner.column, res.Differences)
+			}
+		}
+		res := effects(owed(lWin, issue, 5, "issue.created"), owed(rWin, issue, 7, "issue.updated"))
+		if res.Equal || judgedOut(res, "left") || judgedOut(res, "right") ||
+			!slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, ".after.type") }) ||
+			slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "owed_seq") }) {
+			t.Fatalf("a row whose owed_seq passes must still fail on another column's difference, and on it alone: %v", res.Differences)
+		}
+		uncaptured := ownerOf{artifact.column, artifact.key, false}
+		if res := effects(owed(lWin, uncaptured, 5, "issue.created"), owed(rWin, uncaptured, 5, "issue.created")); res.Equal || !judgedOut(res, "left") || !judgedOut(res, "right") {
+			t.Fatalf("an owed_seq whose owner's last_seq its side's capture does not hold must fail, though the sides agree: %v", res.Differences)
+		}
+		if res := effects(owed(lWin, ownerOf{}, 5, "issue.created"), owed(rWin, ownerOf{}, 7, "issue.created")); res.Equal || bound(res, "owed-seq-left", "") || judgedOut(res, "left") {
+			t.Fatalf("an event that names no owner has no bounds, so its owed_seq must stay compared: %v", res.Differences)
 		}
 	})
 
