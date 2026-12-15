@@ -1044,11 +1044,14 @@ const revalidatedEntryBytes = 320
 // full, never by GitHub's Link header: the pages of a pull request's commits (delivery's
 // readGitHubPageWithin). It keeps the last answer GitHub gave each path with an ETag, by the
 // token's installation scope, and sends that ETag as If-None-Match on the next read of the path
-// under the same scope. GitHub answers 304 Not Modified for a page that has not changed and charges
-// no rate-limit point for it
+// under the same scope. GitHub answers 304 Not Modified for a page that has not changed since that
+// ETag and charges no rate-limit point for it
 // (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate),
 // and the 304 comes back as the kept body, status 200, with the 304's own header, which holds no
-// Link: a caller that pages by Link reads with Read or ReadConditionalWithin instead.
+// Link: a caller that pages by Link reads with Read or ReadConditionalWithin instead. GitHub's ETag
+// covers the request's Authorization header, so the saving holds within one installation token's
+// life in one process: after the token changes, the first read of each page is a 200 that costs a
+// point, and keeps the new ETag.
 //
 // Every read asks GitHub, and a kept body is answered only on GitHub's 304 to its own ETag. One
 // installation's ETag or body never serves another's read, and a token this client did not mint,
