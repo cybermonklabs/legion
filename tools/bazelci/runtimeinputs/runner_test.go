@@ -580,7 +580,7 @@ func TestLDDNonzeroExitAndMissingResolvedFile(t *testing.T) {
 
 func TestCachesDigestHardlinksAndLibraries(t *testing.T) {
 	root, host := fixtureRunner(t)
-	r := &runner{host: host, digests: map[fileKey]fileDigest{}, libraries: map[string]map[string]string{}, hash: sha256.New(), buf: make([]byte, 1024)}
+	r := newRunner(host)
 	for _, dir := range []string{"helpers", "templates"} {
 		if _, err := r.tree(root + "/" + dir); err != nil {
 			t.Fatal(err)
@@ -609,7 +609,7 @@ func TestCachesDigestHardlinksAndLibraries(t *testing.T) {
 
 func TestTreeAbsentEmptyAndSymlinkedRoot(t *testing.T) {
 	root, host := fixtureRunner(t)
-	r := &runner{host: host, digests: map[fileKey]fileDigest{}, hash: sha256.New(), buf: make([]byte, 1024)}
+	r := newRunner(host)
 	for _, name := range []string{"missing", "helpers/git-add"} {
 		got, err := r.tree(root + "/" + name)
 		if err != nil || got != nil {

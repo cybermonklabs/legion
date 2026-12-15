@@ -1,7 +1,6 @@
 package runtimeinputs
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 
@@ -54,13 +53,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	if !known {
 		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
 	}
-	r := &runner{
-		host:      Host{Path: b.Path},
-		digests:   map[fileKey]fileDigest{},
-		libraries: map[string]map[string]string{},
-		hash:      sha256.New(),
-		buf:       make([]byte, 64<<10),
-	}
+	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }
 	requiredTree := func(path, name string) (any, error) {
 		files, err := r.tree(path)
