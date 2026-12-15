@@ -128,10 +128,12 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9_]*)`)
 
-// requireOnlyRevisionTablesSQL holds a 304 to the sight gate's one resolve of its caller's viewer
-// (access.VisibleProjectsSQL, which the gate sends before any handler, since the route answers a
-// restricted member RESTRICTED_MEMBER: holdUntilPrivate) and one statement over the three revision
-// tables, and nothing else: no row of the map is read.
+// requireOnlyRevisionTablesSQL holds a 304 to one statement over the three revision tables and
+// nothing else: no row of the map is read, and the caller's viewer is not resolved. The route is
+// sightFiltered, and the gate carries a promise for it rather than a viewer (promiseViewer); the
+// tag reads its caller's sight from the viewer this process already holds for that credential
+// (AnswerNames), so a warm conditional read resolves nothing. A resolve here
+// (access.VisibleProjectsSQL) fails the read, named.
 func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
 	t.Helper()
 	var sqls []string
@@ -140,8 +142,8 @@ func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement,
 	}
 	resolves := slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool { return !isViewerResolve(st.SQL) })
 	stmts = slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool { return isViewerResolve(st.SQL) })
-	if len(resolves) != 1 || len(stmts) != 1 {
-		t.Fatalf("%s: 304 sent %d resolves of the caller's viewer and %d other statements, want the gate's 1 and 1 over the revision tables: %q",
+	if len(resolves) != 0 || len(stmts) != 1 {
+		t.Fatalf("%s: 304 sent %d resolves of the caller's viewer and %d other statements, want none and 1 over the revision tables: %q",
 			what, len(resolves), len(stmts), sqls)
 	}
 	allowed := map[string]bool{
