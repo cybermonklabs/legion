@@ -1006,6 +1006,85 @@ theorem quiet_delivery_preserves (l : Limits) (dl : Delivery.Limits) (s : Workfl
     exact hi
 end
 
+theorem EffectFrame.requeued (st : Delivery.St) (seq : Int64) : EffectFrame st (st.requeued seq) := by
+  unfold Delivery.St.requeued
+  repeat' (first | dsimp only | split)
+  all_goals first | exact EffectFrame.refl _ | exact EffectFrame.openDeliver _ _ _
+
+theorem EffectFrame.requeueOrDrop (st : Delivery.St) (seq : Int64) :
+    EffectFrame st (st.requeueOrDrop seq) := by
+  unfold Delivery.St.requeueOrDrop
+  dsimp only
+  apply EffectFrame.trans (EffectFrame.dropWithdrawn _ _)
+  split
+  · exact EffectFrame.refl _
+  · exact EffectFrame.requeued _ _
+
+theorem EffectFrame.downNotices (st : Delivery.St) (agent : String) (launch : Int64) :
+    EffectFrame st (st.downNotices agent launch) := by
+  unfold Delivery.St.downNotices
+  apply EffectFrame.foldSt
+  intro s id
+  repeat' (first | dsimp only | split)
+  all_goals first
+    | exact EffectFrame.refl _
+    | exact EffectFrame.cancel _ _
+    | exact EffectFrame.onNotice _ _ _
+    | (apply EffectFrame.trans (EffectFrame.cancel _ _); exact EffectFrame.onNotice _ _ _)
+
+section
+attribute [local irreducible] Delivery.St.requeueOrDrop Delivery.St.onTask Delivery.St.emit
+
+theorem EffectFrame.downTask (ev : Delivery.Down) (st : Delivery.St) (seq : Int64) :
+    EffectFrame st (downTask ev st seq) := by
+  unfold Daemon.downTask
+  repeat' (first
+    | exact EffectFrame.refl _
+    | exact EffectFrame.onTask _ _ _
+    | refine EffectFrame.trans ?_ (EffectFrame.requeueOrDrop _ _)
+    | refine EffectFrame.trans ?_ (EffectFrame.onTask _ _ _)
+    | (refine EffectFrame.trans ?_ (EffectFrame.emit _ _ ?_); rotate_left; carry_kind)
+    | dsimp only
+    | split)
+end
+
+theorem EffectFrame.down (st : Delivery.St) (ev : Delivery.Down) : EffectFrame st (st.down ev) := by
+  unfold Delivery.St.down
+  dsimp only
+  split
+  · exact EffectFrame.refl _
+  · rename_i x hx
+    let before := if x.launch == ev.launch then
+      st.onSession ev.agent fun y => { y with
+        up := false, activity := Delivery.ActivityUnknown, turnBy := "" }
+      else st
+    let after := (before.s.tasks.map (·.seq)).foldl (Daemon.downTask ev) before
+    let finish := if ev.cause != "" then
+      after.onSession ev.agent fun y => { y with endToTell := ev.cause, endOOM := ev.oom }
+      else after
+    have hbefore : EffectFrame st before := by
+      dsimp only [before]
+      split
+      · exact EffectFrame.onSession _ _ _
+      · exact EffectFrame.refl _
+    have hafter : EffectFrame before after :=
+      EffectFrame.foldSt (Daemon.downTask ev) (fun st seq => EffectFrame.downTask ev st seq) _ _
+    have hfinish : EffectFrame after finish := by
+      dsimp only [finish]
+      split
+      · exact EffectFrame.onSession _ _ _
+      · exact EffectFrame.refl _
+    change EffectFrame st (finish.downNotices ev.agent ev.launch)
+    exact hbefore.trans (hafter.trans (hfinish.trans (EffectFrame.downNotices _ _ _)))
+
+theorem EffectFrame.applyDown (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventDown) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st.down e.down := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventDown]
+  rw [h]
+  exact EffectFrame.down _ _
+
 section
 attribute [local irreducible] Delivery.step stepWorkflowDelivery
 
@@ -1038,6 +1117,12 @@ theorem restart_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliv
     BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
   quiet_delivery_preserves l dl s e hi (restart_notice_frame dl s.delivery e hk)
     (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyRestart st e hk))
+
+theorem down_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventDown) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi (down_notice_frame dl s.delivery e hk)
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyDown st e hk))
 end
 
 theorem external_notice_ready_refused (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
@@ -1300,6 +1385,20 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms published_preserves
 /-- info: 'Daemon.restart_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms restart_preserves
+/-- info: 'Daemon.EffectFrame.requeued' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.requeued
+/-- info: 'Daemon.EffectFrame.requeueOrDrop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.requeueOrDrop
+/-- info: 'Daemon.EffectFrame.downNotices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.downNotices
+/-- info: 'Daemon.EffectFrame.downTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.downTask
+/-- info: 'Daemon.EffectFrame.down' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.down
+/-- info: 'Daemon.EffectFrame.applyDown' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.applyDown
+/-- info: 'Daemon.down_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms down_preserves
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms external_notice_ready_refused
 /-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
