@@ -10,7 +10,7 @@ import { createProject, editArtifact } from "../api";
 import { runDispatch } from "../dispatch-cli";
 import type { DispatchProcess } from "../harness-processes";
 import { inboxRow } from "../inbox-pane";
-import { searchPath } from "../search";
+import { searchable, searchPath } from "../search";
 import { settledValue } from "../settled";
 import { serveWithoutDisplayTrees } from "../strip-trees";
 import {
@@ -354,6 +354,7 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     ).toEqual(commentLines(first.markdown));
     evidence.add({ diff: blocks });
 
+    await searchable(ORIGIN_QUERY, "document", written.artifactId);
     const answers = watchAnswers(page, (path) => searchPath(new URL(path, "http://x/")));
     const dialog = await openSearch(page, ORIGIN_QUERY);
     await searchOption(dialog, "document", written.artifactId);

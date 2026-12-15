@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,32 @@ const (
 	// whatever the backlog of waits.
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
+	// postSendBy bounds each post's request from its reservation (merge_window_post_attempts'
+	// attempted_at): post sends the request under a context that ends then, so the client sends
+	// nothing of an attempt's write later. It is well past githubapp.RequestTimeout, the client's own
+	// bound on a request, so it ends only a request sent long after its reservation.
+	postSendBy = time.Minute
+	// postSettled is how long after its reservation a complete read of the head settles an attempt
+	// (observePublications): postSendBy, then the ten seconds GitHub documents it works on a request
+	// at most (githubWorks), and room for two replicas' clocks. The read is taken as GitHub's last
+	// word on the write; a request a network held past that is not seen. It is less than
+	// PassInterval, so the read that follows one too early to settle an attempt settles it.
+	postSettled = 2 * time.Minute
+	// githubWorks is the longest GitHub works on a request: it ends one it has spent ten seconds on
+	// (https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api).
+	githubWorks = 10 * time.Second
+	// clockSkew is room for the clocks of two replicas.
+	clockSkew = 5 * time.Second
+	// createLands is how long after its answer was lost a create of a success may still become a
+	// run at GitHub, where the answer came back before GitHub's work ended, as a hop's 5xx or 408
+	// or a reset connection can. Until then post holds the head (success_held_until), which holds
+	// back only a new success there (planPosts), so a second success does not race GitHub's work
+	// on the first.
+	createLands = githubWorks + clockSkew
+	// createHeld is the longest after its reservation that a create can still become a run at
+	// GitHub: its send ends postSendBy after the reservation, and GitHub's work createLands after
+	// that. post holds the head of a create of a success until then from before it sends it.
+	createHeld = postSendBy + createLands
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
@@ -60,6 +87,10 @@ const (
 	// changed checkout, has only this and conflicts.MethodVersion to tell it apart.
 	verdictRules = 8
 )
+
+// A settling read must start after the last moment a write is sent and GitHub's work on it ends,
+// with room for clocks: a postSettled shorter than that does not compile.
+const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
@@ -1428,7 +1459,8 @@ func (e *Evaluator) renew(p *publication) {
 // reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
 // posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
 // is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
-// at a head shows in the log even if recording the verdict fails.
+// at a head shows in the log even if recording the verdict fails. The request is sent only until
+// postSendBy after the reservation, so a read postSettled after it can settle the attempt.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	group := c.verdict.mergeGroup()
@@ -1441,7 +1473,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.capWait {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), e.clock().Now(), perMinute, perHour)
+	reservedAt := e.clock().Now()
+	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error("dispatch: merge window: reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
@@ -1454,7 +1487,17 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	p.left--
-	if err := beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create); err != nil {
+	// A create of a success holds its head from before it is sent until createHeld after the
+	// reservation, the longest it can still become a run, so a pass cut off during the create
+	// leaves the hold behind; a lost answer moves the hold to createLands after the answer, below.
+	// A failure holds nothing: a new failure posts at once, and a success after it races no run of
+	// its own verdict.
+	holdsHead := c.create && c.verdict.Conclusion == "success"
+	var hold time.Time
+	if holdsHead {
+		hold = reservedAt.Add(createHeld)
+	}
+	if err := beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, hold); err != nil {
 		// No HTTP call was made. The dead lease cannot write the journal, but this
 		// exact unsent reservation may still be returned through the shared pool.
 		_, _ = e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id=$1`, reservation)
@@ -1462,15 +1505,17 @@ func (e *Evaluator) post(p *publication, c change) {
 		p.stop(time.Time{})
 		return
 	}
+	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
-		id, err = e.GitHub.CreateCheckRun(ctx, p.token, p.owner, p.name, githubapp.CheckRunPost{
+		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
 			Name: CheckRunName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
-			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: c.verdict.Head,
+			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
 		})
 	} else {
-		err = e.GitHub.UpdateCheckRunOutput(ctx, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
+		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
+	cancel()
 	at := e.clock().Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
@@ -1480,10 +1525,20 @@ func (e *Evaluator) post(p *publication, c change) {
 	}
 	var status *githubapp.StatusError
 	hasStatus := !isLimited && errors.As(err, &status)
-	refused := isLimited || (hasStatus && status.Status < 500)
+	// A 5xx, or a 408 that says GitHub could not answer in time, leaves it unknown whether the write
+	// reached GitHub, as no answer does, so its attempt stays unresolved for the next read of the
+	// head (observePublications); any other status is GitHub's refusal.
+	refused := isLimited || (hasStatus && status.Status < 500 && status.Status != http.StatusRequestTimeout)
 	if err != nil && refused {
 		if restoreErr := refusePublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, c.row.confirmed); restoreErr != nil {
 			log.Error("dispatch: merge window: record a refused check write", "error", restoreErr)
+		}
+	} else if err != nil && holdsHead {
+		// The head gets no new success until createLands from now, and its next read waits for
+		// then too, since a read before it cannot show the run absent.
+		if _, holdErr := lease.Exec(ctx, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
+			log.Error("dispatch: merge window: hold the head of a lost create", "error", holdErr)
 		}
 	}
 	if err != nil {
