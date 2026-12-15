@@ -230,18 +230,18 @@ images:
   # every shell file the change adds or edits with ShellCheck at error severity", in
   # .github/workflows/ci-job-lint.yaml, and the quality report's ShellCheck runs it too, through
   # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
-  # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file a
-  # step runs as a command rather than a service, a base or a builder. It carries the shellcheck
+  # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
+  # as a command rather than a service, a base or a builder. It carries the shellcheck
   # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI
   # runs moves only when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
-  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality), which the lint job runs:
+  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality):
   # `tools/quality/internal/tools/sqruff.go#SqruffImage` names this copy by digest. quarylabs
   # publishes it on ghcr.io for linux/amd64 and linux/arm64, and its entrypoint is sqruff. With
-  # actionlint and squawk, one of the three images of this file a step runs as a command.
+  # actionlint and squawk, one of the three images of this file run as a command.
   - upstream: ghcr.io/quarylabs/sqruff:v0.44.0
     tag: sqruff-v0.44.0-15cd95b8
     digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
@@ -249,7 +249,7 @@ images:
   # Squawk 2.75.0, the PostgreSQL migration linter the envoy-go-build job runs over each migration
   # a change adds under a migrations directory of packages/envoy, with the repository's .squawk.toml.
   # sbdchd publishes it on ghcr.io for linux/amd64 alone, and its entrypoint is squawk. With
-  # actionlint and sqruff, one of the three images of this file a step runs as a command.
+  # actionlint and sqruff, one of the three images of this file run as a command.
   - upstream: ghcr.io/sbdchd/squawk:2.75.0
     tag: squawk-2.75.0-5c1fddee
     digest: sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
