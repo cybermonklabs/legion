@@ -149,9 +149,6 @@ type childrenHold struct {
 //     worker holds that same claim, only the role message names the dropped merge forward.
 //     Otherwise its phase-ended message also tells it not to write in the shared workspace.
 //
-// A released role gets nothing of that role message, which the outbox ends with no publish and no
-// wake as it ends every role message to a released role (the daemon's outbox.roleMessage).
-//
 // A task that stands in awaiting_children already (from) is left as it stands and nothing is sent
 // again: its start is the one the wait holds. No door passes one — each moves a task standing in
 // planning through accepting, except restartTask, whose task stands in the phase its stop left it

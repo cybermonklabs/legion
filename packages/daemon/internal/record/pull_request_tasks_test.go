@@ -311,15 +311,16 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
-// The idle view of an issue in merging reads the pull request of the task that merges
-// (MergePullRequestRow), not the pull request of another task of the issue. LEGION-208 stands in
+// The merge an issue in merging is judged by (MergeRunPullRequestRow, MergedInMerging) is the pull
+// request of the task that merges (MergePullRequestRow), not the pull request of another task of
+// the issue. LEGION-208 stands in
 // merging; its plan holds task a, which started first, so on the issue's own branch, and is done,
 // with its pull request #41 merged, and task b, which needs a and so is the task that merges, at
 // its merge on legion/LEGION-208.b with its pull request #42 open. The merger's claim is not merged
 // in merging (MergedInMerging): #41 is the work of a task that does not merge. Once #42 merges, it
 // is. An issue of one task, LEGION-209, whose one row is on its own branch, reads that row, as it
 // always did.
-func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
+func TestTheMergeRunReadsTheMergingTasksPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

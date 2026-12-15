@@ -4036,9 +4036,9 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 //
 // The machine counts the run and decides when to tell, and this names the notice kind, since
 // supervise records nothing of internal/record. An architect is told in a notice row, which the
-// notice executor delivers, waking it where its pod was released (deliverNotice,
-// wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
-// controller is told in a row of its own, since compacting the agent's session or starting that
+// notice executor delivers (deliverNotice): narrowing the work the provider keeps refusing is the
+// architect's. The controller is told in a row of its own, since compacting the agent's session
+// or starting that
 // agent in a fresh session is the controller's; admission's own check stops a second controller
 // notice while one still waits in the outbox (TellController). The two rows are one transaction.
 // The machine calls it inside its own decision, so the notices are queued on a goroutine of their

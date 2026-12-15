@@ -82,8 +82,8 @@ type Inputs struct {
 	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
 	// HolderClaims are the roles of the project's slot holders as a slot holder's state reads them
-	// (each claim with the oldest start of its role the outbox holds and the wake of a released pod
-	// coming back for it, and each role with a start and no claim yet), read by the caller in this
+	// (each claim with the oldest start of its role the outbox holds, and each role with a start
+	// and no claim yet), read by the caller in this
 	// transaction through the statement the admission pass's tick reads them through
 	// (record.Store.HolderClaims). They are the only claims the slots reading reads: nil reads no
 	// claim, so every

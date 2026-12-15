@@ -2623,10 +2623,8 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 // long the agent has been in the turn it is in.
 //
 // The persisted working state is reported to the daemon (Machine.OnDurableState), because a turn is
-// the one observation that a woken pod's role came back and took work, whether or not the wake
-// carried a delivery for it to confirm: a wake for a delivery the daemon publishes to the role
-// (internal/daemon's wakeForDelivery) carries none, and its resume would otherwise never be
-// measured (R5).
+// the one observation that a launched role came back and took work, whether or not its launch
+// carried a delivery for it to confirm (R5).
 //
 // The question a restart left (askFirst) counts as in flight for every delivery but two. A root
 // architect's task of a run (asksRoot) may be a task nobody has ever sent, held on the claim while

@@ -312,11 +312,10 @@ type pauseHold struct {
 // pauseHolds is the one list of the rows a project's pause holds (decision 9 of
 // dispatch://INFRA-3759): every row that launches a role, hands it a task or a message, or starts
 // or ends a production check's look. Those are a supervise row whose op is `start`, an architect's
-// notice (which resumes a released architect, the daemon's wakeForDelivery), the six messages to
-// one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward), the
-// merger's merge-queue message, the three rows of a production check (check_wake, check_look,
-// check_bound), and the time of a worker's declared wait (wait_due), whose fact hands the worker
-// the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
+// notice, the six messages to one role (phase_ended, hook_prompt, cap_prompt, role_message,
+// update_ask, merge_forward), the merger's merge-queue message, the three rows of a production
+// check (check_wake, check_look, check_bound), and the time of a worker's declared wait (wait_due),
+// whose fact hands the worker the task of its wait's time: a wake of a role the pause stopped
 // waits for the resume, as each task and notice of such a role does, and the wait stands until
 // then. Every other row runs while the project is paused: the stops (a supervise row of
 // any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
@@ -2016,10 +2015,6 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // read that finds work, or that fails, declines that act: the pod stays with the work. A read
 // pushes nothing for a role.
 //
-// Save makes the row the save a move to backlog owes instead: it asks a live role's shim to push
-// each working copy's unsaved work (internal/daemon's saveIssueWorkspace), reads nothing and
-// declines nothing, and a failed save runs again.
-//
 // It stops nothing, so a release cancelled here costs only the read, and a delivery queued while it
 // runs, save a start that waits for its pod, still cancels the whole release (outbox.cancelRelease).
 // The teardown waits for it (store.IssueRelease).
@@ -2056,6 +2051,10 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
 // read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
 // IssueSuspend.PodUID).
+//
+// Save makes the row the save a move to backlog owes instead: it asks a live role's shim to push
+// each working copy's unsaved work (internal/daemon's saveIssueWorkspace); it declines nothing, and
+// a failed save runs again.
 type IssueWorkspaceCheck struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -2136,7 +2135,7 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // since the message is of a moment that has passed by the time anyone claims the role, and every
 // recipient can read the pull request's checks on GitHub for itself.
 //
-// The one exception is a row a project's pause held for a role the pause stopped: without the
+// One exception is a row a project's pause held for a role the pause stopped: without the
 // pause the role would have had the message, so the row waits for the role to come back after the
 // resume and is published to it then (internal/daemon's outbox.roleMessage, R4 of
 // dispatch://INFRA-3759).
@@ -3026,15 +3025,11 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // merger is the one role it is ever for.
 //
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
-// it wakes a released merger and waits until the merger's session holds its role, since
-// a merger whose pod was released would otherwise never learn that its pull request is out of the
-// queue. While the root's design gate is closed, or while the merger is owed news of the approved
-// design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
-// could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
-// row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
-// merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
+// it waits until the merger's session holds its role, since the merger would otherwise never learn
+// that its pull request is out of the queue. The row ends undelivered when the issue has left
+// merging at Head (its phase is not merging, it is out of the workflow, its tree lingers, or its
+// pull request is not open at Head), and when the merger's claim is failed or retired. A merger
+// with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
@@ -3322,9 +3317,9 @@ func ConflictNotice(pr *PullRequest) string {
 // leaving a plain ask (docs/kubernetes.md, "Rolling back the release that holds every worker while
 // a merge forward is owed").
 //
-// It is a row of its own kind rather than a RoleMessage, because a RoleMessage ends undelivered on
-// a released claim, and a released agent of the implementation step must still be woken for the
-// merge; its executor follows the merge-queue removal's (MergeQueueRemoval).
+// It is a row of its own kind rather than a RoleMessage, because a RoleMessage to a role no session
+// holds ends undelivered, and the agent of the implementation step must still be told of the merge;
+// its executor follows the merge-queue removal's (MergeQueueRemoval).
 type MergeForwardMessage struct {
 	Role        claim.Role       `json:"role"`
 	Step        MergeForwardStep `json:"step"`

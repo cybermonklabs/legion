@@ -253,10 +253,10 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 // machine leaves that claim as it stands, idle on its process (supervise's waitOnMachine), and its
 // live session can take a publish now, so the row's first attempt publishes. The claim is a
 // process on an earlier plugin contract whose stale-plugin relaunch waits its turn
-// (parkedOverItsProcess). A row held there would hold every delivery wakeForDelivery wakes for to
-// a live session behind that session's paced relaunch. The negative control is
-// wakeForDelivery's park check without its first half, the claim launching with no process: each
-// row then waits for the relaunch (parkedWait) and publishes nothing.
+// (parkedOverItsProcess). A row held there would hold every delivery to a live session behind that
+// session's paced relaunch. The negative control is parkedLaunch without its first half, the claim
+// launching with no process: each row then waits for the relaunch (parkedWait) and publishes
+// nothing.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	t.Run("a hook prompt", func(t *testing.T) {

@@ -3317,10 +3317,9 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // cleanSessionStop is what a machine calls once a claim's agent process has ended — a probe
 // judged it gone, or a suspension's stop returned (supervise.Deps.SessionGone): it deletes that
 // session's registration from the Envoy listener, so the listener reads the session `gone` at
-// once instead of holding its issue claims for the whole live window, and
-// a message to a released role raises the wake that brings it back rather than being stored for
-// a session nothing reads (the role claim stays until the listener's reaper frees it,
-// notify.HTTPPublisher.DeleteSession). It runs on the same client the daemon's notices go through
+// once instead of holding its issue claims for the whole live window (the role claim stays until
+// the listener's reaper frees it, notify.HTTPPublisher.DeleteSession). It runs on the same client
+// the daemon's notices go through
 // (listenerCredential.publisher), beside controllerProber, on the same base URL and credential: the
 // bearer, or the daemon's own broker token, which the listener takes for this stop of another
 // session's registration because it is a Legion daemon's (its daemonCaller).

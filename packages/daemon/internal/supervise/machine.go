@@ -1184,8 +1184,8 @@ type ClaimView struct {
 	// Machine.WaitingWake, which copies no claim (the daemon's supervision, api.State.WakesWaiting
 	// for a paced wake and the claim's view alone for a held launch); the operator API's
 	// recoveries read it to refuse a claim whose launch waits (api's relaunchWaits); and the
-	// daemon's delivery wake reads it to hold a row until the turn of a launch that waits over no
-	// process (internal/daemon's wakeForDelivery).
+	// daemon's outbox reads it to hold a row until the turn of a launch that waits over no process
+	// (internal/daemon's claimLaunchOf).
 	WakeWaiting *WakeWaiting
 }
 
@@ -6227,8 +6227,7 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // The daemon dates the stop when it is told, and the listener keeps a registration written after
 // that moment. Told after the process has ended, the stop comes after the process's last
 // heartbeat, so the listener deletes the registration rather than reading the session live for
-// the rest of its window, and a message to a released role finds the session gone and raises the
-// wake that brings it back. A death's stop is sent whether or not the take-back and the write that
+// the rest of its window. A death's stop is sent whether or not the take-back and the write that
 // follow it land, because the process has ended either way, and a found-gone process's is sent
 // whatever the runtime's stop of that process answers, for the same reason. A found-gone process's
 // and suspendNow's wait for the suspension's record: a record the store refuses builds the claim

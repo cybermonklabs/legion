@@ -80,7 +80,7 @@ const (
 	// the pacing holds leaves it out (api.PacedWakes): it takes no turn, and a role that fails at
 	// every start would keep that list from emptying. The launch it holds starts a process
 	// (StartsProcess), so a delivery the daemon's outbox holds for that launch waits for its end as
-	// it waits for a paced turn (internal/daemon's wakeForDelivery).
+	// it waits for a paced turn (internal/daemon's claimLaunchOf).
 	WakeLaunchHeld WakeKind = "launch-held"
 )
 
@@ -94,7 +94,7 @@ const (
 // launch an operator's own delivery runs at once (runParkedLaunchNow), the second relaunch a
 // stale registration does not raise over it (staleRegistration), the launch in flight the
 // operator API reports of a claim (api's relaunchWaits) and the launch a delivery of the daemon's
-// outbox waits for (internal/daemon's wakeForDelivery). Most of them reach it through
+// outbox waits for (internal/daemon's claimLaunchOf). Most of them reach it through
 // launchWaits, which is this question asked of the wake a machine holds. A lane added later
 // decides every one of them by answering this, in one place, rather than by being added to a
 // list of kinds in each.

@@ -1438,10 +1438,10 @@ func (r *podUpdateRig) releases(pod string, roles ...claim.Role) {
 	}
 }
 
-// wakesInto is a wake of role's released claim (wakeFor) that brings the issue's pod back as pod,
-// where role starts and its agent registers. The release left nothing unpushed, so a pod on a
+// wakesInto is a resume of role's suspended claim (wakeFor) that brings the issue's pod back as
+// pod, where role starts and its agent registers. The stop left nothing unpushed, so a pod on a
 // volume of its own holds nothing from before it. A pod whose Sandbox owns the issue's kept volume
-// (podUpdateRig.keptSince) mounts the volume the released pod mounted, and its launcher records it
+// (podUpdateRig.keptSince) mounts the volume the pod before it mounted, and its launcher records it
 // with that volume at the role's start (launcherStarts), which marks it as holding work from
 // before it.
 func (r *podUpdateRig) wakesInto(role claim.Role, pod string) {
@@ -1468,8 +1468,7 @@ func (r *podUpdateRig) keptVolumeReplaced() {
 	r.rt.ScriptKeptVolume(podUpdateIssue, time.Time{})
 }
 
-// wakeFor is the resume a wake makes of role's released claim, as the outbox's wake for a
-// delivery the daemon holds for that role makes it (wakeForDelivery).
+// wakeFor is the daemon's resume by its rule of role's suspended claim.
 func (r *podUpdateRig) wakeFor(role claim.Role) supervise.RequestRuleResume {
 	return supervise.RequestRuleResume{Claim: r.tokens[role], Reason: "a wake for a delivery the daemon holds for the " + string(role)}
 }

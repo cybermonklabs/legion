@@ -121,21 +121,14 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the
 // listener keeps its prompt for the role's next holder (publishKeptToRole). Nothing else tells a
 // merger of this removal: its pull request waits out of the queue with nobody to enqueue it again
-// or send the issue back, and a merger whose session nothing is prompting would learn of it only
-// when something woke it. So the row is delivered as
-// deliverHeld delivers a held message: a stopped merger is woken, and the row waits until the
-// session of the merger's current launch holds the role. A copy stored for the session of an
-// earlier launch, whose stop has not reached the listener, would tell the merger of the new launch
-// nothing.
+// or send the issue back. So the row is delivered as deliverHeld delivers a held message: the row
+// waits until the session of the merger's current launch holds the role. A copy stored for the
+// session of an earlier launch, whose stop has not reached the listener, would tell the merger of
+// the new launch nothing.
 //
 // Each attempt first finishes the row undelivered, with one log line naming why, once the issue
 // has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the design gate and the news the merger is owed, the wake and the
-// publish - is deliverHeld's.
-//
-// A merger the design gate holds may not know the gate closed, and woken by this message it could
-// enqueue the pull request again against the gate, which holds the merge; a merger woken before
-// what changed is recorded could enqueue it again before it reads that change.
+// that failed or retired, the launch and the publish - is deliverHeld's.
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
