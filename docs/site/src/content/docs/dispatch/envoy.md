@@ -65,6 +65,10 @@ The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
 stack fields mean no stack. An older listener's payload without `stack_read`
 does not clear membership already recorded in Dispatch.
+A `dequeued` payload, of a pull request that left the merge queue, also has `reason`: why it
+left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends a `reason` with
+the auto-merge actions too. A payload of any other action has no `reason`, and neither does one
+from a listener older than the key.
 
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
@@ -89,8 +93,8 @@ no workflow fact.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
-is keyed by its `X-GitHub-Delivery` GUID, which GitHub gives one event in every webhook that
-receives it, so the copies two Apps installed on one repository deliver are stored once too.
+is keyed by its `X-GitHub-Delivery` GUID. The webhook overlap check measures whether copies
+delivered through separate App webhooks share a GUID.
 
 A workflow run's payload names the run's trigger event as `event` (`schedule`, `push`,
 `workflow_dispatch` and GitHub's others), beside its `run_id`, `head_branch`, `status` and
@@ -119,6 +123,21 @@ line `delivery`. A merge group's `github published` line also names, after `rese
 head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
 them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
 `checks_requested`).
+
+For each verified delivery with a valid JSON body, the listener logs `github delivery identity`
+with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id`,
+`payload_digest`, `head_sha` and `parent`. A review or review comment names its commit, not
+the pull request's current head; `parent` names the pull request or issue a review or comment
+belongs to. Both fields are empty when the event has no such value. The digest is SHA-256 of the
+raw signed body with its top-level `installation` member and its comma removed. Each successful
+CI observation store logs `github recorded` with
+`delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+Body-derived string fields in these two lines are cut to their first 256 bytes before quoting.
+A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
+and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
+number of successful stores, including zero when all observations were ignored. A failed delivery
+logs no outcome, though it can have recorded or published some observations before the failure.
+Fields in these lines are quoted except the numeric `records`.
 
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as

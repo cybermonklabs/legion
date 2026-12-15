@@ -2,12 +2,15 @@ package webhook
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,6 +147,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+		objectID, changeKey, digest := githubDeliveryIdentity(event, payload, body)
+		repository, _ := githubIdentityValue(payload, "repository", "full_name")
+		action, _ := payload["action"].(string)
+		headSHA, parent := githubDeliveryContext(event, payload)
+		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q head_sha=%q parent=%q",
+			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
+			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest,
+			githubLogBodyField(headSHA), githubLogBodyField(parent))
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
@@ -175,12 +186,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
+			recorded := 0
+			logRecorded := func(o contracts.CIObservation) {
+				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+					githubLogBodyField(o.SHA), githubLogBodyField(o.Status), githubLogBodyField(o.Conclusion))
+			}
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
+					logRecorded(o)
+					recorded++
 					continue
 				}
 				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
@@ -198,7 +217,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
+				logRecorded(o)
+				recorded++
 			}
+			effect := "ignored"
+			if recorded > 0 {
+				effect = "ci-recorded"
+			}
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 			return
@@ -214,7 +240,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			EventID:  id.New(),
 			TraceID:  id.New(),
 		}, trigger)
-		action, _ := payload["action"].(string)
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -239,6 +264,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		effect := "ignored"
+		if len(items) > 0 {
+			effect = "published"
+		}
+		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
@@ -312,4 +342,221 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+func githubLogBodyField(value string) string {
+	if len(value) > 256 {
+		return value[:256]
+	}
+	return value
+}
+
+func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
+	var value any = body
+	for _, key := range path {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		value = m[key]
+	}
+	switch value := value.(type) {
+	case string:
+		return value, value != ""
+	case float64:
+		if value < 0 || value > 1<<53-1 || value != math.Trunc(value) {
+			return "", false
+		}
+		return strconv.FormatFloat(value, 'f', -1, 64), true
+	}
+	return "", false
+}
+
+func githubDeliveryContext(event string, body map[string]any) (head, parent string) {
+	get := func(path ...string) string {
+		value, _ := githubIdentityValue(body, path...)
+		return value
+	}
+	switch event {
+	case "pull_request":
+		head = get("pull_request", "head", "sha")
+	case "pull_request_review":
+		head, parent = get("review", "commit_id"), get("pull_request", "number")
+	case "pull_request_review_comment":
+		head, parent = get("comment", "commit_id"), get("pull_request", "number")
+	case "issue_comment":
+		parent = get("issue", "number")
+	case "check_run", "check_suite", "merge_group", "workflow_run", "workflow_job":
+		head = get(event, "head_sha")
+	case "status":
+		head = get("sha")
+	case "push":
+		head = get("after")
+		if head == "0000000000000000000000000000000000000000" {
+			head = ""
+		}
+	}
+	return head, parent
+}
+
+func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest string) {
+	get := func(path ...string) string {
+		value, _ := githubIdentityValue(body, path...)
+		return value
+	}
+	join := func(parts ...string) string {
+		for _, part := range parts {
+			if part == "" {
+				return ""
+			}
+		}
+		return strings.Join(parts, ":")
+	}
+	switch event {
+	case "pull_request":
+		object, change = get("pull_request", "number"), get("pull_request", "updated_at")
+	case "issues":
+		object, change = get("issue", "number"), get("issue", "updated_at")
+	case "issue_comment", "pull_request_review_comment":
+		object, change = get("comment", "id"), get("comment", "updated_at")
+	case "pull_request_review":
+		object = get("review", "id")
+		change = join(get("review", "state"), get("review", "submitted_at"))
+	case "check_run", "check_suite":
+		object = get(event, "id")
+		if status := get(event, "status"); status != "" {
+			change = status + ":" + get(event, "conclusion")
+		}
+	case "merge_group":
+		object = get("merge_group", "head_sha")
+		change = object
+	case "push":
+		object, change = get("ref"), get("after")
+	case "workflow_run":
+		object, change = get("workflow_run", "id"), get("workflow_run", "updated_at")
+	case "sub_issues":
+		object, change = get("parent_issue_id"), get("sub_issue_id")
+	case "status":
+		object = get("id")
+		change = join(get("sha"), get("context"), get("state"))
+	case "repository":
+		object, change = get("repository", "id"), get("repository", "updated_at")
+	case "installation":
+		object, change = get("installation", "id"), get("installation", "updated_at")
+	}
+	return object, change, githubPayloadDigest(raw)
+}
+
+// githubPayloadDigest omits only the App-specific installation member. The
+// original byte spelling of everything else remains part of the comparison.
+func githubPayloadDigest(raw []byte) string {
+	space := func(i int) int {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
+			i++
+		}
+		return i
+	}
+	stringEnd := func(i int) int {
+		if i >= len(raw) || raw[i] != '"' {
+			return -1
+		}
+		for i++; i < len(raw); i++ {
+			switch raw[i] {
+			case '\\':
+				i++
+			case '"':
+				return i + 1
+			}
+		}
+		return -1
+	}
+	valueEnd := func(i int) int {
+		if i >= len(raw) {
+			return -1
+		}
+		if raw[i] == '"' {
+			return stringEnd(i)
+		}
+		if raw[i] == '{' || raw[i] == '[' {
+			depth := 0
+			for ; i < len(raw); i++ {
+				switch raw[i] {
+				case '"':
+					next := stringEnd(i)
+					if next < 0 {
+						return -1
+					}
+					i = next - 1
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+					if depth == 0 {
+						return i + 1
+					}
+				}
+			}
+			return -1
+		}
+		for i < len(raw) && !strings.ContainsRune(",}] \n\r\t", rune(raw[i])) {
+			i++
+		}
+		return i
+	}
+	i := space(0)
+	if i >= len(raw) || raw[i] != '{' {
+		sum := sha256.Sum256(raw)
+		return fmt.Sprintf("%x", sum)
+	}
+	hasher := sha256.New()
+	cursor, previousComma, found := 0, -1, false
+	i = space(i + 1)
+	for i < len(raw) && raw[i] != '}' {
+		keyStart := i
+		keyEnd := stringEnd(i)
+		if keyEnd < 0 {
+			return ""
+		}
+		i = space(keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return ""
+		}
+		valueStart := space(i + 1)
+		end := valueEnd(valueStart)
+		if end < 0 {
+			return ""
+		}
+		next := space(end)
+		if keyEnd-keyStart <= 2+6*len("installation") {
+			var key string
+			err := json.Unmarshal(raw[keyStart:keyEnd], &key)
+			if err != nil {
+				return ""
+			}
+			if key == "installation" {
+				if found {
+					return ""
+				}
+				found = true
+				from, until := keyStart, end
+				if previousComma >= 0 {
+					from = previousComma
+				} else if next < len(raw) && raw[next] == ',' {
+					until = next + 1
+				}
+				_, _ = hasher.Write(raw[cursor:from])
+				cursor = until
+			}
+		}
+		if next >= len(raw) || raw[next] == '}' {
+			break
+		}
+		if raw[next] != ',' {
+			return ""
+		}
+		previousComma = next
+		i = space(next + 1)
+	}
+	_, _ = hasher.Write(raw[cursor:])
+	return fmt.Sprintf("%x", hasher.Sum(nil))
 }

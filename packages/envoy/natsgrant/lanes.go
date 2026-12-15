@@ -37,8 +37,9 @@ import (
 // allows. The stream stores that message under Dispatch's lane or GitHub's, and the Legion daemon
 // trusts it there. No other session can: SessionPattern and Session hold no stream call, so
 // neither a session of a hub's shared session user nor a session the auth service admits can
-// change the stream. The gap stays open until the sessions of a host connect through the auth
-// service and hold Session in place of the shared host user (dispatch://INFRA-840).
+// change the stream. The gap stays open until each session of a host connects through the auth
+// service with its own broker token, holding Session in place of the host user it shares with the
+// listener.
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"

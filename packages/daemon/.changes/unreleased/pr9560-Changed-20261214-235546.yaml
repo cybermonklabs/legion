@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The message that tells a merger its pull request left the merge queue says that the message
+  does not give the reason for the removal, now that the Envoy listener relays GitHub's `reason`
+  with a `dequeued` and the daemon does not pass it on. The merger still reads the removal and
+  its reason on GitHub.
+time: 2026-12-14T23:55:46Z
+custom:
+    Issue: pr9560
