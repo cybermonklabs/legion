@@ -21,10 +21,10 @@ import (
 )
 
 // runsStep gives issue, at generation 1, a plan of one task whose steps are line, each named for
-// its agent as a plan's write names it (record.NameAgents), the task running at the step place,
-// and starts the run of that step under token as the daemon's start writes it (workflow's
-// startStep), raising entry (0 for none): so the record names token the claim of the open run of
-// the role the plan names at place (record.Run.Role).
+// its agent as a plan's write names it (record.NameAgents), the task waiting as the version gives
+// it, moves the task to the step place, and starts the run of that step under token as the daemon's
+// start writes it (workflow's startStep), raising entry (0 for none): so the record names token the
+// claim of the open run of the role the plan names at place (record.Run.Role).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -33,8 +33,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 		records := record.NewStore()
 		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: token, GivenAt: at}
-		planned := record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
+		planned := record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := make([]record.PlanStep, len(line))
 		for i, role := range line {
 			steps[i] = record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: i + 1, Role: string(role), Type: roles[string(role)].Type}
@@ -42,7 +41,12 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
-		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, task), planned.Place, record.RunStart{Claim: token, StartedAt: at,
+		id := storedTaskID(t, tx, records, issue, 1, task)
+		step := record.TaskPlace{Kind: record.PlaceStep, Position: place}
+		if err := records.MoveTask(ctx, tx, id, step, record.TaskRunning); err != nil {
+			return err
+		}
+		_, err := records.StartRun(ctx, tx, id, step, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: entry},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}

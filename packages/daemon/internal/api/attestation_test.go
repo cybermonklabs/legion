@@ -52,16 +52,22 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for _, id := range []string{"a", "b"} {
-			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskWaiting})
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + id)})
 		}
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskWaiting})
 		if joined {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: "tester"})
 		}
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: position, Role: string(role), Type: stepType, Agent: claim.Agent(role), Together: joined})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
+		}
+		first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		for id, state := range map[string]record.TaskState{"a": record.TaskPassed, "b": record.TaskPassed, "c": record.TaskRunning} {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, id), first, state); err != nil {
+				return err
+			}
 		}
 		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
 			return err

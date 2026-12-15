@@ -39,10 +39,10 @@ func owAdmission(t *testing.T, rule record.SlotRule) *Admission {
 }
 
 // owSeedWaiting records spParent, a released parent of one task, waiting in awaiting_children with
-// no slot on its open Dispatch child spChild: version 1 of its owner's plan holds task a,
-// `implementer reviewer`, running at its implementer's step, whose start the wait holds (its owner,
-// named by its stored identity), and z, `tester`, needing a and merging, waiting. It answers the
-// wait as the store reads it.
+// no slot on its open Dispatch child spChild: version 1 of its owner's plan gives task a,
+// `implementer reviewer`, which moves to its implementer's step, whose start the wait holds (its
+// owner, named by its stored identity), and z, `tester`, needing a and merging, waiting. It answers
+// the wait as the store reads it.
 func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -51,8 +51,7 @@ func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 		version := record.PlanVersion{Issue: spParent, Generation: 1, Version: 1, ArtifactID: owArtifact, Source: record.PlanSourceOwner,
 			GivenBy: architectClaim(t, spParent), GivenAt: waited.Add(-time.Hour)}
 		tasks := []record.PlanTask{
-			{Issue: spParent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: spParent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
 			{Issue: spParent, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.", Needs: []string{"a"}, Merges: true,
 				State: record.TaskWaiting},
 		}
@@ -63,6 +62,10 @@ func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 		}
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", spParent, err)
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, spParent, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			record.TaskRunning); err != nil {
+			t.Fatalf("move task a of %s to its implementer's step: %v", spParent, err)
 		}
 		// The plan of several tasks is written first, so the seed holds the owner the test names
 		// by the identity the store gave task a (recordtest.TaskOf) and places no task.
@@ -465,17 +468,23 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		parent := root
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-3 * time.Hour)}
-		task := record.PlanTask{Issue: child, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		task := record.PlanTask{Issue: child, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: child, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: child, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
-			// The child's plan of one task first, so its seed names task a the owner of its wait.
+			// The child's plan of one task first, its task moved to the reviewer's step whose start
+			// the wait holds, so its seed names task a the owner of its wait.
+			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+				record.TaskRunning); err != nil {
+				t.Fatalf("seed: move task a of %s to its reviewer's step: %v", child, err)
+			}
 			for _, put := range []error{
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
