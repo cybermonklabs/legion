@@ -486,11 +486,18 @@ def enterRest (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) 
       merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
   return st
 
-def entrySpec (B : Stepping) (i : Nat) (T : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) : Stepping :=
-  let initial := { B with s.tasks := B.s.tasks.set i T }
-  let h := holdsStart initial T mb c ended
-  if h.1 then h.2 else enterRest h.2 T mb c reason ended
+
+def entryNumbered : Core.EffectID → List Effect → List Effect
+  | _, [] => []
+  | last, e :: es => { e with id := last + 1 } :: entryNumbered (last + 1) es
+
+def entryLast : Core.EffectID → List Effect → Core.EffectID
+  | last, [] => last
+  | last, _ :: es => entryLast (last + 1) es
+
+def EntryOutput (next : State) (prefix suffix : List Effect) (s' : State) (effs : List Effect) : Prop :=
+  s' = { next with lastEffect := entryLast next.lastEffect suffix } ∧
+    effs = prefix ++ entryNumbered next.lastEffect suffix
 
 /--
 From the stepping `B` a move starts at, the move puts `T` as `T'` at its place `T'.at` and enters it (doc.go "To
@@ -506,7 +513,22 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
   let fresh := !T'.retroHeldTold.contains hold.1.code
   let «from» := Case.stands s r
   let ended := ended s t r
-  let entered := entrySpec B i T' movedBack (carried s t r) reason ended
+  let waiting := if step.phase = Retro then { T' with retroHeldTold := [] } else T'
+  let working := { B.s with tasks := B.s.tasks.set i waiting }
+  let claim := claimOf working T' n
+  let busy := agentBusy working T' step claim
+  let row := enteredRow working T' step
+  let rows := if row.2 then putRow B.s.rows row.1 else B.s.rows
+  let matches := fun o : Owed => o.task == T'.id && o.place == n && o.role == step.role
+  let moots := emitted (mootOf B.s.issue Core.EntrySuperseded) B.s.lastEffect (B.s.owed.filter matches)
+  let owed := B.s.owed.filter (fun o => !matches o)
+  let last := lastAfter B.s.lastEffect (B.s.owed.filter matches)
+  let take := step.phase == Merging && takesMergeAtMove working
+  let mergedBase := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
+    working.pullRequest.mergedIntoIssueBase
+  let closeHolds := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
+    !working.pullRequest.mergedIntoIssueBase
+  let suffix := tells ++ tail
   (hold.2 = true →
     s'.tasks = B.s.tasks.set i { T' with
       state := TaskHeldForChildren,
@@ -539,9 +561,43 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
                                                        claim := claimOf B.s T' n } ∧
     s'.rows = B.s.rows ∧ s'.owed = B.s.owed ∧
     Same effs (B.effects ++ [noticeOf ended] ++ tells ++ tail)) ∧
-  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting →
-    (∃ last, s' = { entered.s with lastEffect := last }) ∧
-    ∃ post, effs = entered.effects ++ post ∧ Same post (tells ++ tail))
+  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = true →
+    EntryOutput { B.s with tasks := B.s.tasks.set i { T' with wait := WaitAgent }, lastEffect := B.s.lastEffect + 1 + 1 }
+      (B.effects ++ [{ (default : Effect) with
+        id := B.s.lastEffect + 1, kind := EffectAwaitAgent
+        owe := { (default : Owe) with claim, role := step.role, task := T'.id, place := n, phase := step.phase,
+          movedBack, report := carried s t r, reason } },
+        { noticeOf ended with id := B.s.lastEffect + 1 + 1 }]) suffix s' effs) ∧
+  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = false → take = true →
+    let entry := entryRun B.s.runs T'.id n step.role
+    EntryOutput { B.s with tasks := B.s.tasks.set i { T' with state := TaskVerifying }, rows, owed,
+      mergerOwed := entry.2 && entry.1.given, lastEffect := last + 1 + 1 }
+      (B.effects ++ moots ++ [{ noticeOf ended with id := last + 1 },
+        { (default : Effect) with id := last + 1 + 1, kind := EffectTakeMerge
+          step := { (default : StepRecord) with task := T'.id, place := n, role := step.role, claim }
+          merge := { repo := B.s.pullRequest.repo, number := B.s.pullRequest.number } }]) suffix s' effs) ∧
+  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = false → take = false →
+      mergedBase = true →
+    EntryOutput { B.s with tasks := B.s.tasks.set i waiting, rows, owed, lastEffect := last + 1 }
+      (B.effects ++ moots ++ [{ noticeOf ended with id := last + 1 }]) suffix s' effs) ∧
+  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = false → take = false →
+      mergedBase = false →
+    let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
+    let owe : Owe := { (default : Owe) with
+      claim, role := step.role, task := T'.id, place := n, phase := step.phase, entry, movedBack,
+      report := carried s t r, reason }
+    let close := if closeHolds then
+      [{ (default : Effect) with id := last + 1 + 1 + 1 + 1, kind := EffectTellCloseHolds
+         merge := { repo := B.s.pullRequest.repo, number := B.s.pullRequest.number } }] else []
+    EntryOutput { B.s with
+      tasks := B.s.tasks.set i waiting, rows
+      runs := putRun B.s.runs { (default : Run) with
+        task := T'.id, place := n, role := step.role, claim, entry, movedBack, given := true }
+      linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
+      owed := owed ++ [{ effect := last + 1, claim, task := T'.id, place := n, role := step.role, entry }]
+      lastEffect := if closeHolds then last + 1 + 1 + 1 + 1 else last + 1 + 1 + 1 }
+      (B.effects ++ moots ++ owedEffects working EffectOweTask (last + 1) owe ++
+        [{ noticeOf ended with id := last + 1 + 1 + 1 }] ++ close) suffix s' effs)
 
 /-- The move of a valid passing report from the stepping `B`, `T` the task with its wait left (doc.go "To move on"):
 past the last place T is done (passed where the plan attests and T's line holds no merge), else it stands at the next
