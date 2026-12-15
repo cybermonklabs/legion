@@ -522,6 +522,12 @@ const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() 
 // keptBusy is that refusal as an Oh My Pi that gives it its code sends it.
 var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
 
+// busyAnswer is Oh My Pi's refusal of prompt while a turn streams: session_busy, in the words the
+// pinned Oh My Pi gives.
+func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
+}
+
 // keptSendBound is how long a step that armed the gate waits for the prompt. A send starts inside
 // the event that triggers it, on a goroutine of the machine's own, so the wait is a safety net
 // rather than a step's pace: the step that arms the gate first reads whether the send has anything
