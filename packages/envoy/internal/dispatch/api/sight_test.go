@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The fixture's projects and people. SEEN is public and its list names sightRestricted, a
@@ -620,10 +621,11 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 }
 
 // TestTheLegionReadOfASeenIssueNamesNoHiddenIssue: SEEN's daemon reports SEEN's issue blocked by
-// HIDDEN's issue, by an issue of HIDDEN that no row holds, and by a key of no project at all; the
-// Legion read of SEEN's issue, v1 and the v2 member, names sightOutsider and sightRestricted
-// neither HIDDEN key and keeps the key of no project, while sightControl, who sees HIDDEN, is named
-// all three.
+// HIDDEN's issue, by an issue of HIDDEN that no row holds, and by a key of no project at all, and
+// waiting in a line it shares with HIDDEN's issue; the Legion read of SEEN's issue, v1 and the v2
+// member, names sightOutsider and sightRestricted neither HIDDEN key and no place in the line, and
+// keeps the key of no project, while sightControl, who sees HIDDEN, is named all three and its
+// place.
 func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -632,7 +634,7 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	daemon := newFakeLegionDaemon(t, handler, sightSeen)
 	daemon.read(t, f.rig.database, fmt.Sprintf(`{"daemon":{"project":%[1]q,"stateSeq":1,"stateId":"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"},
 		"settings":{"dispatch_url":"http://dispatch.internal.example"},
-		"admission":{"cap":2,"active":[%[2]q],"waiting":[],"blocked":[{"issue":%[2]q,"blockedBy":[%[3]q,%[4]q,%[5]q]}]},
+		"admission":{"cap":1,"active":[],"waiting":[%[3]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[3]q,%[4]q,%[5]q]}]},
 		"issues":{%[2]q:{"key":%[2]q,"phase":"implementing"}}}`,
 		sightSeen, f.seen.issue, f.hidden.issue, unheld, foreign))
 	for _, path := range []string{"/api/v1/issues/" + f.seen.issue + "/legion", "/api/v2/issues/" + f.seen.issue + "?include=legion"} {
@@ -649,14 +651,69 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 			}
 			return blockers
 		}
-		if control := named(sightControl); !slices.Equal(control, []string{f.hidden.issue, unheld, foreign}) {
-			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, sightControl, control)
+		line := func(login string) bool {
+			read := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+			return strings.Contains(read.Body.String(), `"waiting_line":{`)
+		}
+		if control := named(sightControl); !slices.Equal(control, []string{f.hidden.issue, unheld, foreign}) || !line(sightControl) {
+			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v and a waiting line %t, want all three blockers and its place",
+				path, sightControl, control, line(sightControl))
 		}
 		for _, login := range []string{sightOutsider, sightRestricted} {
 			if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
 				t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
 			}
+			if line(login) {
+				t.Errorf("GET %s as %s names a place in the daemon's waiting line, which holds HIDDEN's issue", path, login)
+			}
 		}
+	}
+}
+
+// TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read and the
+// spec form's approved terms share, to what the caller sees: under SEEN's issue stand a SEEN child,
+// a HIDDEN child and a SEEN grandchild of that HIDDEN child. A viewer that sees both projects is
+// answered all three; one that sees SEEN alone is answered the SEEN child alone, since the walk
+// does not pass below the hidden one; and a request that carries no viewer is answered the walk's
+// own answer, unheld.
+func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	file := func(project, title, parent string) string {
+		return createdIssue(t, "file "+title, dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": project, "title": title, "parent": parent, "force": true}, "alice")).Key
+	}
+	seenChild := file(sightSeen, "A seen child", f.seen.issue)
+	hiddenChild := file(sightHidden, "A hidden child", f.seen.issue)
+	seenGrandchild := file(sightSeen, "A seen child of the hidden one", hiddenChild)
+	whole := []string{hiddenChild, seenChild, seenGrandchild}
+	slices.Sort(whole)
+	walk := func(viewer *model.Viewer) []string {
+		ctx := context.Background()
+		if viewer != nil {
+			ctx = context.WithValue(ctx, viewerKey{}, *viewer)
+		}
+		under, err := refs.IssueDescendants(ctx, f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, f.seen.issue)
+		if err != nil {
+			t.Fatalf("read the issues under %s: %v", f.seen.issue, err)
+		}
+		held, err := seenDescendants(ctx, f.rig.database.Pool, f.seen.issue, under)
+		if err != nil {
+			t.Fatalf("hold the issues under %s to the viewer: %v", f.seen.issue, err)
+		}
+		return held
+	}
+	if every := walk(nil); !slices.Equal(every, whole) {
+		t.Fatalf("the walk for a request that carries no viewer = %v, want %v", every, whole)
+	}
+	both := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}
+	if sees := walk(both); !slices.Equal(sees, whole) {
+		t.Fatalf("the walk for a viewer that sees both projects = %v, want %v", sees, whole)
+	}
+	seenOnly := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}
+	if sees := walk(seenOnly); !slices.Equal(sees, []string{seenChild}) {
+		t.Fatalf("the walk for a viewer that sees SEEN alone = %v, want only %s: %s stands below %s",
+			sees, seenChild, seenGrandchild, hiddenChild)
 	}
 }
 
