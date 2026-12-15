@@ -750,6 +750,12 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     have hn : (st'.s.tasks.map (·.id)).Nodup := by rw [hH.1.2.2.1]; exact hN
     have hti : taskIndex st'.s.tasks t.id = ((taskIndex st.s.tasks t.id).1, true) := by
       simpa only [hj] using taskIndex_nodup hn hl
+    have hti' : taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id =
+        ((taskIndex st.s.tasks t.id).1, true) := by
+      rw [hti]
+      dsimp only
+      rw [hj]
+      exact hti
     frame_split
     · refine Frame.same hH ?_
       repeat' same_step
@@ -760,8 +766,8 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         refine Frame.same ?_ (same_tellEnded _ _)
         refine Frame.trans ?_ (frame_waitAgent _ _ _ _ _ _ _ _ ?_)
         · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
-        · simpa only [mootOwed_tasks] using hti
-    · exact hH.trans (frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti)
+        · simpa only [mootOwed_tasks] using hti'
+    · exact hH.trans (frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti')
   · exact hH.same (same_rememberHeldRetroAgent _ _)
 
 /-! ### `moveOn` and `rejoinAttester` move the task at their index only -/

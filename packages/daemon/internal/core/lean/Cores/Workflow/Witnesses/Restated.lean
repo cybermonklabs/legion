@@ -148,24 +148,25 @@ def busyRetroFreed (children : List OpenChild) : State :=
 
 def agentFree : Event := { (default : Event) with kind := EventAgentAvailable, «at» := 300, agentGeneration := 3 }
 
-/-- No hold applies when the retro waits for its agent, and when the agent frees the retro's new run
-starts with the holds told in the earlier run still recorded. -/
-theorem busy_retro_start_keeps_told_record :
+/-- A retro that waits for its agent starts a new run: its told record empties at the entry and stays
+empty when the agent frees and the retro is owed. -/
+theorem busy_retro_start_empties_told_record :
     (retroHoldOf busyRetroState busyRetroTask).2 = false ∧
     (busyRetroEntered.s.tasks.getD 0 default).wait = WaitAgent ∧
+    (busyRetroEntered.s.tasks.getD 0 default).retroHeldTold = [] ∧
     busyRetroEntered.effects.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
     let next := step (busyRetroFreed []) agentFree
     next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = true ∧
-    (next.1.tasks.getD 0 default).retroHeldTold = ["SIGNOFF_CHILD_OPEN"] := by
+    (next.1.tasks.getD 0 default).retroHeldTold = [] := by
   decide +kernel
 
-/-- A child that opens while the retro waits for its agent neither holds the retro nor tells the owner
-when the agent frees: the retro is owed and running. -/
-theorem busy_retro_start_ignores_open_child :
+/-- A child that opens while the retro waits for its agent holds the retro when the agent frees, and its
+owner is told: nothing is owed. -/
+theorem busy_retro_start_holds_for_open_child :
     let next := step (busyRetroFreed [{ (default : OpenChild) with key := "L-9", status := "todo" }]) agentFree
-    next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = true ∧
-    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeRetroHeld) = false ∧
-    (next.1.tasks.getD 0 default).state = TaskRunning := by
+    next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = false ∧
+    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeRetroHeld) = true ∧
+    (next.1.tasks.getD 0 default).state = TaskHeldForChildren := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.live_hold_keeps_record_and_obligations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -176,9 +177,9 @@ theorem busy_retro_start_ignores_open_child :
 #guard_msgs in #print axioms late_review_reports_step
 /-- info: 'Workflow.Witnesses.row_falls_back_to_latest_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms row_falls_back_to_latest_run
-/-- info: 'Workflow.Witnesses.busy_retro_start_keeps_told_record' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_retro_start_keeps_told_record
-/-- info: 'Workflow.Witnesses.busy_retro_start_ignores_open_child' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_retro_start_ignores_open_child
+/-- info: 'Workflow.Witnesses.busy_retro_start_empties_told_record' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms busy_retro_start_empties_told_record
+/-- info: 'Workflow.Witnesses.busy_retro_start_holds_for_open_child' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms busy_retro_start_holds_for_open_child
 
 end Workflow.Witnesses
