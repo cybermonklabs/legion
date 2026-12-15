@@ -1,13 +1,13 @@
 import Cores.Workflow.C5
 
 /-!
-# MootAnyBy: a stop withdraws its task's owed tasks as superseded entries
+# MootAnyBy: a defect withdraws its task's owed tasks as superseded entries
 
 `returnWork` here is the copy's `returnWork` with one change: where a failed step has no step to
-return to and its task stops, the owed tasks of the task are mooted by `Core.EntrySuperseded` instead
-of `Core.TaskStopped`. `settleRound`, `report` and `step` are the copy's, calling it. `refutes` shows
-that `MootOnlyAtWithdrawal` does not hold of this `step`: no matching owe, join or take-merge is
-emitted, and the pull request is open.
+return to, its defect is recorded (`NoStop`: no task stops) and the owed tasks of the task are mooted
+by `Core.EntrySuperseded` beside it, though no step of that task is entered again. `settleRound`,
+`report` and `step` are the copy's, calling it. `refutes` shows that `MootOnlyAtWithdrawal` does not
+hold of this `step`: no matching owe, join or take-merge is emitted, and the pull request is open.
 -/
 
 namespace Workflow.Faults.MootAnyBy
@@ -52,6 +52,15 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
 
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
+  if isDefect then
+    let t := st.s.tasks.getD ti default
+    -- The planted change: the task's owed tasks are mooted as superseded entries beside the defect,
+    -- though no step of that task is entered again.
+    let st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+    let st := (emit st { (default : Effect) with
+      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why } }).2
+    return moveOn st ti carried ended { worked with result := ResultFailed }
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried round
   if returned then
@@ -59,34 +68,16 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
       return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
     return st
   let mut st := st
-  let mut t := st.s.tasks.getD ti default
-  let mut target := returnTo
+  let t := st.s.tasks.getD ti default
+  let (target, again) := returnPlace t returnTo
   if target == 0 then
-    target := returnTarget t
-  let worked := { worked with result := ResultFailed, returnedTo := target }
-  if target == 0 then
-    let why := unreturnedReason t.«at» (stepAt t t.«at»).1.role
-    t := { t with state := TaskStopped, stoppedReason := why }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-    let (stop, st') := emit st { (default : Effect) with
-      kind := EffectStop
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
-        why := stoppedSentence st.s.issue t.id why } }
-    st := st'
-    st := (emit st { (default : Effect) with
-      kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
-                  owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
-    st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
-  if (stepAt t target).1.lost != "" then
-    return stopLost st ti target worked
+  let mut t := { t with wait := "" }
+  let worked := { worked with result := ResultFailed, returnedTo := target }
   let «from» := t.«at»
   t := { t with «at» := target, pass := t.pass + 1 }
   let mut tells : List Effect := []
-  if round then
+  if round || again then
     let (counted, told) := countRound st.s t st.s.pullRequest «from»
     t := counted
     tells := told
@@ -204,18 +195,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
-  let mut late := false
-  if !current then
-    let left := leftItsPhase s t row entry r
-    late := !left && t.state == TaskStopped && stoodAt t == reported && stepOfRole t r.role == t.«at» &&
-      isStepPlace t t.«at» && ranUnreported row entry r.claim
-    if !left && !late then
-      return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if !current && !leftItsPhase s t row entry r then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if late then
-    return refuseSpent st r "TASK_STOPPED"
-      (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then

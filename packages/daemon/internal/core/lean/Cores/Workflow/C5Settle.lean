@@ -375,7 +375,6 @@ elab "adds_step" : tactic => withMainContext do
       else if c == ``Workflow.Stepping.mk then `(tactic| refine AddsOwes.mk ?_ rfl rfl)
       else if c == ``Workflow.owe then `(tactic| refine AddsOwes.owe rfl rfl ?_)
       else if c == ``Workflow.mootOwed then `(tactic| refine AddsOwes.mootOwed (by decide) ?_)
-      else if c == ``Workflow.stopLost then `(tactic| refine AddsOwes.stopLost (by (try dsimp only); decide) ?_)
       else do
         let lemma := mkIdent (Name.str `Workflow.AddsOwes c.componentsRev.head!.toString)
         `(tactic| apply $lemma)
@@ -425,11 +424,6 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
-  repeat' adds_step
-
-theorem AddsOwes.stopLost {a x : Stepping} {ti : Nat} {lost : Int64} {w : StepRecord} (hw : w.result ≠ ResultStopped)
-    (h : AddsOwes a x) : AddsOwes a (stopLost x ti lost w) := by
-  ok_unfold [Workflow.stopLost]
   repeat' adds_step
 
 theorem AddsOwes.waitAttestation {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
