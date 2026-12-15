@@ -440,76 +440,6 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	}
 }
 
-// TestAScopedStatusChangeMovesAnAncestorOfAnotherProject: a parent may be an issue of another
-// project, so include_parent can move an ancestor of a project other than the one the caller's
-// credential names. A credential scoped to BETA writes each object of another project that a
-// credential naming no project may write, so its status change of its own BETA issue moves the
-// ALPHA ancestor too. Its dry run answers the ancestor's move and the issue's and writes nothing:
-// no status moved and no event appended on either issue. The call itself answers both moves, and
-// a read of each issue answers it in progress.
-func TestAScopedStatusChangeMovesAnAncestorOfAnotherProject(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	caller := newBrokerCaller(t)
-	ctx := context.Background()
-	for _, project := range []string{"ALPHA", "BETA"} {
-		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
-		}
-	}
-	ancestor := createdIssue(t, "create ALPHA's ancestor", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "ALPHA", "title": "Another project's ancestor", "force": true,
-	})).Key
-	named := createdIssue(t, "create BETA's issue under it", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "BETA", "title": "Its own project's issue under it", "parent": ancestor, "force": true,
-	})).Key
-	const token = "a-token-scoped-to-beta"
-	answer := liveNamedToken(caller.jkt)
-	answer.Projects = []string{"BETA"}
-	rig.broker.Says(token, answer)
-	// stored is each issue's status and last_seq, and the events on the two issues.
-	stored := func() string {
-		t.Helper()
-		var held string
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select string_agg(key || ' ' || status || ' ' || last_seq, ', ' order by key)
-			       || '; ' || (select count(*) from events where issue_key = any($1))
-			from issues where key = any($1)
-		`, []string{ancestor, named}).Scan(&held); err != nil {
-			t.Fatalf("read %s and %s: %v", ancestor, named, err)
-		}
-		return held
-	}
-	seq := issueLastSeqs(t, rig.database, ancestor, named)
-	path := "/api/v1/issues/" + named + "/status-change"
-	before := stored()
-	planned := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
-		"status": "in_progress", "include_parent": true, "dry_run": true,
-	}))
-	requireStatusChange(t, "a scoped dry run moving an ancestor of another project", planned, http.StatusOK, map[string]any{
-		"issue": wantChange{named, model.IssueStatusTriage, ancestor, 0, seq[named]}.issue(),
-		"changed": entries([]wantChange{
-			{ancestor, "in_progress", "", seq[ancestor], -1}, {named, "in_progress", ancestor, seq[named], -1},
-		}),
-	})
-	if after := stored(); after != before {
-		t.Fatalf("the dry run moved %s to %s, want nothing written", before, after)
-	}
-	moved := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
-		"status": "in_progress", "include_parent": true,
-	}))
-	requireStatusChange(t, "a scoped status change moving an ancestor of another project", moved, http.StatusOK, wantAnswer(
-		wantChange{named, "in_progress", ancestor, seq[named], seq[named] + 1},
-		wantChange{ancestor, "in_progress", "", seq[ancestor], seq[ancestor] + 2},
-		wantChange{named, "in_progress", ancestor, seq[named], seq[named] + 1},
-	))
-	for _, key := range []string{ancestor, named} {
-		if status := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)).Status; status != "in_progress" {
-			t.Errorf("the scoped status change left %s %s, want in_progress", key, status)
-		}
-	}
-}
-
 // TestAScopedStatusChangeWritesADescendantOfAnotherProject: a child may be an issue of another
 // project, so include_children can move, and unlink_children can unlink, an issue below the
 // caller's own of a project other than the one its credential names. A credential scoped to ALPHA
@@ -535,7 +465,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	answer.Projects = []string{"ALPHA"}
 	rig.broker.Says(token, answer)
 	// family files an ALPHA parent and a BETA child under it, both in triage. With started, a
-	// person's include_parent on the child then moves both into work.
+	// person then moves both into work, the parent first.
 	family := func(t *testing.T, title string, started bool) (string, string) {
 		t.Helper()
 		parent := createdIssue(t, "create ALPHA's parent", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -547,10 +477,10 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 		if !started {
 			return parent, child
 		}
-		if moved := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/status-change", map[string]any{
-			"status": "in_progress", "include_parent": true,
-		}); moved.Code != http.StatusOK {
-			t.Fatalf("move %s and %s into work: status=%d body=%s", child, parent, moved.Code, moved.Body.String())
+		for _, key := range []string{parent, child} {
+			if moved := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}); moved.Code != http.StatusOK {
+				t.Fatalf("move %s into work: status=%d body=%s", key, moved.Code, moved.Body.String())
+			}
 		}
 		return parent, child
 	}
@@ -890,32 +820,32 @@ func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
-	// started starts a new issue on the backlog, under a new parent on the backlog, with
-	// include_parent and actor as the body's actor, sent by send, and answers the parent, which
-	// the call moves into work and comments on, and the issue.
+	// started files a new issue on the backlog with a child on the backlog, and starts it with
+	// include_children and actor as the body's actor, sent by send, and answers the child, which
+	// the call moves to todo and comments on, and the issue.
 	started := func(
 		t *testing.T, label string, actor map[string]any, send func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder,
 	) (string, string) {
 		t.Helper()
-		parent := rig.file(t, label+" parent", "backlog", "")
-		named := rig.file(t, label+" issue", "backlog", parent)
+		named := rig.file(t, label+" issue", "backlog", "")
+		child := rig.file(t, label+" child", "backlog", named)
 		path := "/api/v1/issues/" + named + "/status-change"
-		if response := send(t, path, map[string]any{"status": "todo", "include_parent": true, "actor": actor}); response.Code != http.StatusOK {
+		if response := send(t, path, map[string]any{"status": "todo", "include_children": true, "actor": actor}); response.Code != http.StatusOK {
 			t.Fatalf("POST %s, %s: status=%d body=%s, want 200", path, label, response.Code, response.Body.String())
 		}
-		return parent, named
+		return child, named
 	}
 	shared := func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
 		return sessionRequest(t, rig.handler, http.MethodPost, path, body)
 	}
-	// moved is the comment that the call on named by caller leaves on parent, and listed the one it
+	// moved is the comment that the call on named by caller leaves on child, and listed the one it
 	// leaves on named, which lists that move.
-	moved := func(parent, named, caller string) string {
-		return optionComment(parent, fmt.Sprintf(
-			"Dispatch moved this issue from `backlog` to `in_progress`, because %s's status change of %s passed `include_parent`.", caller, named))
+	moved := func(child, named, caller string) string {
+		return optionComment(child, fmt.Sprintf(
+			"Dispatch moved this issue from `backlog` to `todo` with %s, because %s's status change of %s passed `include_children`.", named, caller, named))
 	}
-	listed := func(parent, named, caller string) string {
-		return namedComment(named, caller, "`include_parent`", movedLine(parent, "backlog", "in_progress", optionIncludeParent))
+	listed := func(child, named, caller string) string {
+		return namedComment(named, caller, "`include_children`", movedLine(child, "backlog", "todo", optionIncludeChildren))
 	}
 
 	t.Run("a session the shared token's body names is code that holds no link, line or block", func(t *testing.T) {
@@ -923,57 +853,57 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 		// The id with no backtick and no line ending, cut at 64 runes: where its block's closing
 		// ::: ends.
 		const quoted = "ses_evil[a link](https://evil.example/x):::decisionWhich one?:::"
-		parent, named := started(t, "Named by the body", map[string]any{"kind": "session", "id": id}, shared)
-		requireComments(t, rig.database, []string{parent, named}, moved(parent, named, "`"+quoted+"`"), listed(parent, named, "`"+quoted+"`"))
+		child, named := started(t, "Named by the body", map[string]any{"kind": "session", "id": id}, shared)
+		requireComments(t, rig.database, []string{child, named}, moved(child, named, "`"+quoted+"`"), listed(child, named, "`"+quoted+"`"))
 		var body string
-		if err := rig.database.Pool.QueryRow(context.Background(), `select body from comments where issue_key = $1`, parent).Scan(&body); err != nil {
-			t.Fatalf("read the comment on %s: %v", parent, err)
+		if err := rig.database.Pool.QueryRow(context.Background(), `select body from comments where issue_key = $1`, child).Scan(&body); err != nil {
+			t.Fatalf("read the comment on %s: %v", child, err)
 		}
 		tree := pmdoc.ReadForDisplay(body, pmdoc.DisplayLatest)
 		if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" {
-			t.Fatalf("the comment on %s reads as %d blocks, want one paragraph: %q", parent, len(tree.Children), body)
+			t.Fatalf("the comment on %s reads as %d blocks, want one paragraph: %q", child, len(tree.Children), body)
 		}
 		var code []string
 		for _, text := range tree.Children[0].Children {
 			for _, mark := range text.Marks {
 				switch mark.Type {
 				case "link":
-					t.Errorf("the comment on %s links %q to %v, want no link", parent, text.Text, mark.Attrs)
+					t.Errorf("the comment on %s links %q to %v, want no link", child, text.Text, mark.Attrs)
 				case "inlineCode":
 					code = append(code, text.Text)
 				}
 			}
 		}
 		if !slices.Contains(code, quoted) {
-			t.Errorf("the code spans of the comment on %s are %q, want the session's id %q among them", parent, code, quoted)
+			t.Errorf("the code spans of the comment on %s are %q, want the session's id %q among them", child, code, quoted)
 		}
 	})
 
 	t.Run("a session id the cleaning empties is a session", func(t *testing.T) {
-		parent, named := started(t, "Named by backticks alone", map[string]any{"kind": "session", "id": "``\n`\t`"}, shared)
-		requireComments(t, rig.database, []string{parent, named}, moved(parent, named, "a session"), listed(parent, named, "a session"))
+		child, named := started(t, "Named by backticks alone", map[string]any{"kind": "session", "id": "``\n`\t`"}, shared)
+		requireComments(t, rig.database, []string{child, named}, moved(child, named, "a session"), listed(child, named, "a session"))
 	})
 
 	t.Run("a session id is quoted with no bidirectional control and no zero-width character", func(t *testing.T) {
 		// U+202E would turn the text after the span right to left. U+200B, the combining grapheme
 		// joiner U+034F, the variation selector U+FE0F and the Hangul filler U+3164 each stay in the
 		// span with no width: only U+200B of them is a format character.
-		parent, named := started(t, "Named with format characters", map[string]any{"kind": "session", "id": "ses_\u202Eevil\u200B\u034F\uFE0F\u3164_id"}, shared)
-		requireComments(t, rig.database, []string{parent, named}, moved(parent, named, "`ses_evil_id`"), listed(parent, named, "`ses_evil_id`"))
+		child, named := started(t, "Named with format characters", map[string]any{"kind": "session", "id": "ses_\u202Eevil\u200B\u034F\uFE0F\u3164_id"}, shared)
+		requireComments(t, rig.database, []string{child, named}, moved(child, named, "`ses_evil_id`"), listed(child, named, "`ses_evil_id`"))
 	})
 
 	t.Run("a session id of format characters and other zero-width characters alone is a session", func(t *testing.T) {
-		parent, named := started(t, "Named by zero-width characters alone", map[string]any{"kind": "session", "id": "\u202E\u200B\u2066\u200E\u061C\uFEFF\u034F\uFE0F\u3164"}, shared)
-		requireComments(t, rig.database, []string{parent, named}, moved(parent, named, "a session"), listed(parent, named, "a session"))
+		child, named := started(t, "Named by zero-width characters alone", map[string]any{"kind": "session", "id": "\u202E\u200B\u2066\u200E\u061C\uFEFF\u034F\uFE0F\u3164"}, shared)
+		requireComments(t, rig.database, []string{child, named}, moved(child, named, "a session"), listed(child, named, "a session"))
 	})
 
 	t.Run("a personal token names its owner, not the session its body names", func(t *testing.T) {
 		token := personalTokenOwnedBy(t, rig.database, "bob")
-		parent, named := started(t, "Named by a personal token", map[string]any{"kind": "session", "id": "ses_personal_token"},
+		child, named := started(t, "Named by a personal token", map[string]any{"kind": "session", "id": "ses_personal_token"},
 			func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodPost, path, body, token)
 			})
-		requireComments(t, rig.database, []string{parent, named}, moved(parent, named, "bob"), listed(parent, named, "bob"))
+		requireComments(t, rig.database, []string{child, named}, moved(child, named, "bob"), listed(child, named, "bob"))
 	})
 }
 
@@ -1018,72 +948,36 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 			removedLine(planned, named), removedLine(running, named)))
 }
 
-// TestIncludeParentMovesTheAncestorsIntoWork: include_parent moves each ancestor of the issue that
-// is not in work to in_progress, highest first, and keeps an ancestor in work as it is. A done
-// ancestor is reopened into in_progress. Each moved ancestor has one comment that names the call,
-// and the issue the call names has one after them, which names the call and lists each move; it
-// has none when every ancestor is in work already.
-func TestIncludeParentMovesTheAncestorsIntoWork(t *testing.T) {
+// TestIncludeParentIsRefusedAsRemoved: include_parent, which moved each issue above the named one
+// into work, is removed: the state machine gives the status of a closed ancestor to rule 1's
+// reopen alone. A status change that still sends it true, on POST
+// /api/v1/issues/{key}/status-change (its dry run too) and on PATCH /api/v2/issues/{key}, is
+// refused 400 STATUS_CHANGE_INPUT with an error that names include_parent as removed, so a client
+// of an earlier release gets a clear answer, and writes nothing. One sent false asks for nothing
+// and is taken as absent (TestAV2StatusOptionSentFalseAsksForNothing).
+func TestIncludeParentIsRefusedAsRemoved(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
-
-	t.Run("two ancestors that have not started, highest first", func(t *testing.T) {
-		top := rig.file(t, "Ancestor in work", "in_progress", "")
-		upper := rig.file(t, "Upper ancestor on the backlog", "backlog", top)
-		lower := rig.file(t, "Lower ancestor on the backlog", "backlog", upper)
-		named := rig.file(t, "Issue started", "backlog", lower)
-		seq := map[string]int{}
-		for _, key := range []string{upper, lower, named} {
-			seq[key] = issueLastSeq(t, rig.database, key)
+	parent := rig.file(t, "Parent the removed option would move", "backlog", "")
+	named := rig.file(t, "Issue started with the removed option", "backlog", parent)
+	before := rig.quiet(t)
+	for _, write := range []ruleWrite{
+		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true}),
+		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true, "dry_run": true}),
+		{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{"status": "todo", "include_parent": true}},
+	} {
+		response := rig.send(t, write)
+		var refusal struct{ Code, Error string }
+		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+		if response.Code != http.StatusBadRequest || refusal.Code != "STATUS_CHANGE_INPUT" ||
+			!strings.Contains(refusal.Error, "include_parent") || !strings.Contains(refusal.Error, "removed") {
+			t.Errorf("%s %v: status=%d body=%.400s, want 400 STATUS_CHANGE_INPUT naming include_parent as removed",
+				write, write.body, response.Code, response.Body.String())
 		}
-		write := statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
-			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
-			wantChange{upper, "in_progress", top, seq[upper], seq[upper] + 2},
-			wantChange{lower, "in_progress", upper, seq[lower], seq[lower] + 2},
-			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
-		))
-		rig.requireIssue(t, top, "in_progress", "")
-		rig.requireIssue(t, upper, "in_progress", top)
-		rig.requireIssue(t, lower, "in_progress", upper)
-		rig.requireIssue(t, named, "todo", lower)
-		moved := func(key string) string {
-			return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `backlog` to `in_progress`, because alice's status change of %s passed `include_parent`.", named))
-		}
-		requireComments(t, rig.database, []string{top, upper, lower, named}, moved(upper), moved(lower),
-			namedComment(named, "alice", "`include_parent`", movedLine(upper, "backlog", "in_progress", optionIncludeParent),
-				movedLine(lower, "backlog", "in_progress", optionIncludeParent)))
-	})
-
-	t.Run("a done ancestor is reopened", func(t *testing.T) {
-		parent := rig.file(t, "Ancestor closed", "in_progress", "")
-		named := rig.file(t, "Issue reopened under it", "done", parent)
-		setIssueStatus(t, rig.handler, parent, "done")
-		seq := map[string]int{parent: issueLastSeq(t, rig.database, parent), named: issueLastSeq(t, rig.database, named)}
-		write := statusChangeOf(named, map[string]any{"status": "backlog", "include_parent": true})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
-			wantChange{named, "backlog", parent, seq[named], seq[named] + 1},
-			wantChange{parent, "in_progress", "", seq[parent], seq[parent] + 2},
-			wantChange{named, "backlog", parent, seq[named], seq[named] + 1},
-		))
-		rig.requireIssue(t, parent, "in_progress", "")
-		rig.requireIssue(t, named, "backlog", parent)
-		requireComments(t, rig.database, []string{parent, named}, optionComment(parent,
-			fmt.Sprintf("Dispatch moved this issue from `done` to `in_progress`, because alice's status change of %s passed `include_parent`.", named)),
-			namedComment(named, "alice", "`include_parent`", movedLine(parent, "done", "in_progress", optionIncludeParent)))
-	})
-
-	t.Run("an ancestor in work is kept, and the issue gets no comment", func(t *testing.T) {
-		parent := rig.file(t, "Ancestor kept in work", "in_progress", "")
-		named := rig.file(t, "Issue started under it", "backlog", parent)
-		seq := issueLastSeq(t, rig.database, named)
-		write := statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
-			wantChange{named, "todo", parent, seq, seq + 1},
-			wantChange{named, "todo", parent, seq, seq + 1},
-		))
-		requireComments(t, rig.database, []string{parent, named})
-	})
+	}
+	assertUnchanged(t, "the calls that sent include_parent", before, databaseFingerprint(t, rig.database))
+	rig.requireIssue(t, parent, "backlog", "")
+	rig.requireIssue(t, named, "backlog", parent)
 }
 
 // statusChangeCase is a call with one option over issues it seeds first, in a state that keeps
@@ -1106,11 +1000,6 @@ var statusChangeCases = []statusChangeCase{
 		named := rig.file(t, label+" parent", "in_progress", "")
 		child := rig.file(t, label+" child", "todo", named)
 		return named, map[string]any{"status": "done", "unlink_children": true}, []string{named, child}
-	}},
-	{optionIncludeParent, func(t *testing.T, rig ruleRig, label string) (string, map[string]any, []string) {
-		parent := rig.file(t, label+" parent", "backlog", "")
-		named := rig.file(t, label+" child", "backlog", parent)
-		return named, map[string]any{"status": "todo", "include_parent": true}, []string{parent, named}
 	}},
 }
 
@@ -1942,29 +1831,6 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 			namedComment(named, "alice", "`include_children`", movedLine(first, "todo", "backlog", optionIncludeChildren),
 				movedLine(child, "in_progress", "backlog", optionIncludeChildren)))
 	})
-
-	t.Run("an ancestor another writer moved into work between two steps keeps that status", func(t *testing.T) {
-		upper := rig.file(t, "Upper ancestor", "backlog", "")
-		lower := rig.file(t, "Lower ancestor moved by another writer", "backlog", upper)
-		named := rig.file(t, "Issue started", "backlog", lower)
-		seq := map[string]int{upper: issueLastSeq(t, rig.database, upper), named: issueLastSeq(t, rig.database, named)}
-		rig.afterStep(t, func(ctx context.Context, step int) {
-			if step == 0 {
-				setIssueStatus(t, rig.handler, lower, "todo")
-			}
-		})
-		write := statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
-			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
-			wantChange{upper, "in_progress", "", seq[upper], seq[upper] + 2},
-			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
-		))
-		rig.requireIssue(t, lower, "todo", upper)
-		// The comment on the named issue lists the one ancestor the call moved, not the plan's two.
-		requireComments(t, rig.database, []string{upper, lower, named}, optionComment(upper,
-			fmt.Sprintf("Dispatch moved this issue from `backlog` to `in_progress`, because alice's status change of %s passed `include_parent`.", named)),
-			namedComment(named, "alice", "`include_parent`", movedLine(upper, "backlog", "in_progress", optionIncludeParent)))
-	})
 }
 
 // TestAStatusChangeChecksItsPlanUnderItsLocks: the route reads its plan again under the owner
@@ -2326,8 +2192,8 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	t.Parallel()
 	const named = "ACME-1"
 	// moved is count moves by include_children of the issues after first, then, past the cut, one
-	// move by include_parent: no call writes in that order, so that only a move the list leaves out
-	// brings its option.
+	// unlink by unlink_children: no call writes in that order, so that only a change the list
+	// leaves out brings its option.
 	moved := func(first, count int) []statusChangeMove {
 		moves := make([]statusChangeMove, 0, count+1)
 		for index := range count {
@@ -2335,7 +2201,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 				Key: fmt.Sprintf("ACME-%d", first+index), Option: optionIncludeChildren, From: "in_progress", To: "done",
 			})
 		}
-		return append(moves, statusChangeMove{Key: "ACME-99999", Option: optionIncludeParent, From: "backlog", To: "in_progress"})
+		return append(moves, statusChangeMove{Key: "ACME-99999", Option: optionUnlinkChildren})
 	}
 	// The moves of an earlier attempt come first, all by include_children, then the attempt's own.
 	earlier := moved(2, 3000)[:3000]
@@ -2349,7 +2215,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	if len(blocks) != 2 {
 		t.Fatalf("the comment is %d blocks, want a paragraph and a list", len(blocks))
 	}
-	want := "Dispatch changed the issues below, because alice's status change of " + named + " passed `include_children` and `include_parent`. " + statusChangeRule
+	want := "Dispatch changed the issues below, because alice's status change of " + named + " passed `include_children` and `unlink_children`. " + statusChangeRule
 	if blocks[0].Text != want {
 		t.Errorf("the paragraph is %q, want %q", blocks[0].Text, want)
 	}
@@ -2374,9 +2240,9 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	// lists it, after its issue and its author.
 	few := &statusChangeRun{key: named, callerName: "alice", moved: moved(2, 2)}
 	got := named + " " + parentStatusRuleActor.Kind + ":" + parentStatusRuleActor.ID + ": " + few.namedComment()
-	if want := namedComment(named, "alice", "`include_children` and `include_parent`",
+	if want := namedComment(named, "alice", "`include_children` and `unlink_children`",
 		movedLine("ACME-2", "in_progress", "done", optionIncludeChildren), movedLine("ACME-3", "in_progress", "done", optionIncludeChildren),
-		movedLine("ACME-99999", "backlog", "in_progress", optionIncludeParent)); got != want {
+		removedLine("ACME-99999", named)); got != want {
 		t.Errorf("the comment for three moves is\n%s\nwant\n%s", got, want)
 	}
 }
@@ -3029,7 +2895,7 @@ var statusChangeFixtures = filepath.Join("testdata", "status-change")
 
 // TestStatusChangeAnswersMatchTheirFixtures holds testdata/status-change, the answers of POST
 // /api/v1/issues/{key}/status-change that the CLI's and the web app's tests answer their stubs
-// with, to what the real server answers: a call that moves a parent and unlinks a child
+// with, to what the real server answers: a call under a held epic that unlinks a child
 // (changed.json), a dry run (dry-run.json), a refusal by the rule before any step (conflict.json)
 // and after one (conflict-midway.json), and a stale expected_sequence (stale.json). Each file is
 // the answer's status and body, every value that differs between runs written as a placeholder
@@ -3051,7 +2917,7 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	started := rig.file(t, "Issue started with its epic", "backlog", epic)
 	rig.file(t, "Child unlinked from the issue", "backlog", started)
 	answers = append(answers, answer{"changed.json", rig.send(t, statusChangeOf(started, map[string]any{
-		"status": "in_progress", "include_parent": true, "unlink_children": true,
+		"status": "in_progress", "unlink_children": true,
 	})), http.StatusOK})
 
 	closing := rig.file(t, "Parent closed with its tree", "in_progress", "")
