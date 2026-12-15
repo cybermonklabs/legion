@@ -84,12 +84,12 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
 				t.Error("an Actions listing did not use the read token")
 			}
-			fmt.Fprint(w, `{"total_count":0}`)
+			_, _ = fmt.Fprint(w, `{"total_count":0}`)
 		case "GET /repos/acme/web/pulls/1/files":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
 				t.Error("the pull request files listing did not use the read token")
 			}
-			fmt.Fprint(w, `[]`)
+			_, _ = fmt.Fprint(w, `[]`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the force-cancel did not use the token the scoped mint answered")
