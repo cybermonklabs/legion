@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -8,6 +10,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -16,8 +21,8 @@ import (
 // names: a session that acted in a private project the caller is not on (access.SessionClause), and
 // a project the caller does not see that a writer's credential named, are named by no answer to that
 // caller, whichever route answers it and whichever field carries it. A model.Actor that is such a
-// session is answered blank, the zero Actor, or null where the field is a *model.Actor; a person's
-// act that such a session made for them loses the act's agent (Act); an actor's Project that names a
+// session keeps its kind and is answered with no id and no origin, the shape the event payloads
+// answer it in; a person's act that such a session made for them loses the act's session; an actor's Project that names a
 // project the caller does not see is left out; a string field tagged `sight:"session"` that holds
 // such a session's id is answered empty, and such an id is left out of a []string so tagged. A field
 // tagged `sight:"session:<Field>"` is read so only where its sibling <Field> holds "session", since
@@ -26,8 +31,9 @@ import (
 // requires one of these tags on every string field of an answer whose name says session, actor or
 // writer.
 //
-// It reads the answer a handler hands WriteJSON, so a body a handler writes as bytes of its own,
-// a kept answer replayed, is held by that handler's own read.
+// It reads the answer a handler hands WriteJSON. An answer a handler or a layer encodes itself - a
+// kept list answer, a body hashed for its ETag, a write's audience, a keyed repeat read again - is
+// held before it is encoded (heldAnswer).
 
 // actorType is model.Actor's type, the one struct the pass reads as a writer.
 var actorType = reflect.TypeFor[model.Actor]()
@@ -69,26 +75,28 @@ func (w *writerSightWriter) writeJSON(status int, body any) {
 	WriteJSON(w.ResponseWriter, status, held)
 }
 
-// writerSight is what the pass hides of the writers one answer names: each session and each
-// project the answer names, true where the caller does not see it.
+// writerSight is what the pass hides of the writers one answer names: each session, each project
+// and each person the answer names, true where the caller does not see it.
 type writerSight struct {
-	sessions, projects map[string]bool
+	sessions, projects, persons map[string]bool
 }
 
 // writersSeen is body with every writer the caller of r does not see answered blank, as the pass
-// describes. An answer that names no session and no project as a writer, and a caller that sees
-// every row, read nothing; one that names sessions reads which of them the caller sees in one
-// statement (sessionsSeenBy), and a project is held to the projects the caller's viewer sees. A
-// caller whose viewer cannot be resolved sees none of them. body itself is never changed: a value on
-// the path to a writer the pass blanks is copied, so a kept or shared value stays whole.
+// describes. An answer that names no session, project or person, and a caller that sees every row,
+// read nothing; one that names sessions reads which of them the caller sees in one statement
+// (sessionsSeenBy), a project is held to the projects the caller's viewer sees, and a restricted
+// member's persons are read in one statement (personsSeenBy), since every other viewer sees every
+// person. A caller whose viewer cannot be resolved sees none of them. body itself is never
+// changed: a value on the path to a writer the pass blanks is copied, so a kept or shared value
+// stays whole.
 func (s *server) writersSeen(r *http.Request, body any) (any, error) {
 	value := reflect.ValueOf(body)
 	if !value.IsValid() || !holdsWriters(value.Type()) {
 		return body, nil
 	}
-	sight := writerSight{sessions: map[string]bool{}, projects: map[string]bool{}}
+	sight := writerSight{sessions: map[string]bool{}, projects: map[string]bool{}, persons: map[string]bool{}}
 	collectWriters(value, sight)
-	if len(sight.sessions) == 0 && len(sight.projects) == 0 {
+	if len(sight.sessions) == 0 && len(sight.projects) == 0 && len(sight.persons) == 0 {
 		return body, nil
 	}
 	r, viewer, resolved, err := s.requestViewer(r)
@@ -99,8 +107,9 @@ func (s *server) writersSeen(r *http.Request, body any) (any, error) {
 		if viewerSeesEveryRow(viewer) {
 			return body, nil
 		}
+		ctx := asof.WithoutCut(r.Context())
 		if len(sight.sessions) > 0 {
-			seen, err := sessionsSeenBy(asof.WithoutCut(r.Context()), s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(sight.sessions)))
+			seen, err := sessionsSeenBy(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(sight.sessions)))
 			if err != nil {
 				return nil, err
 			}
@@ -111,12 +120,59 @@ func (s *server) writersSeen(r *http.Request, body any) (any, error) {
 		for project := range sight.projects {
 			sight.projects[project] = !viewerSeesProject(viewer, project)
 		}
+		seen := map[string]bool{}
+		if viewer.Restricted && len(sight.persons) > 0 {
+			if seen, err = personsSeenBy(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(sight.persons))); err != nil {
+				return nil, err
+			}
+		}
+		for person := range sight.persons {
+			sight.persons[person] = viewer.Restricted && !seen[person]
+		}
 	}
 	held, changed := maskWriters(value, sight)
 	if !changed {
 		return body, nil
 	}
 	return held.Interface(), nil
+}
+
+// personsSeenBy is which of the logins persons names viewer sees, by access.PersonClause, in one
+// statement.
+func personsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, persons []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `select asked.login from unnest($1::text[]) as asked (login) where `+access.PersonClause("asked.login", "$2"),
+		persons, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which persons the caller sees: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which persons the caller sees: %w", err)
+	}
+	seen := make(map[string]bool, len(held))
+	for _, login := range held {
+		seen[login] = true
+	}
+	return seen, nil
+}
+
+// writersHeld reports whether the writer pass holds r's answers: for every caller but one whose
+// viewer the sight gate carried and who sees every row, as holdWriters decides.
+func writersHeld(r *http.Request) bool {
+	viewer, carried := viewerFrom(r.Context())
+	return !carried || !viewerSeesEveryRow(viewer)
+}
+
+// heldAnswer is body as the writer pass answers it to r's caller (writersSeen), for an answer a
+// handler or a layer encodes itself and so never hands WriteJSON: a list answer kept as bytes, a
+// body hashed for its ETag, a write's answer and its audience, an answer the keyed layer reads
+// again. For a caller whose answers the pass does not hold (writersHeld) it is body itself, read
+// no further.
+func (s *server) heldAnswer(r *http.Request, body any) (any, error) {
+	if !writersHeld(r) {
+		return body, nil
+	}
+	return s.writersSeen(r, body)
 }
 
 // writerTypes caches holdsWriters for each type the pass has read.
@@ -163,30 +219,39 @@ func answered(field reflect.StructField) bool {
 	return field.IsExported() || field.Anonymous && field.Type.Kind() == reflect.Struct
 }
 
-// sessionTagged reports whether field can hold session ids: `sight:"session"`, an id that is
+// sessionTagged reports whether field can hold ids the pass reads: `sight:"session"`, an id that is
 // always a session's; `sight:"session:<Field>"`, an id that is a session's only where the sibling
-// field <Field> holds "session" (sessionIn); and `sight:"target"`, a route target, which names a
-// session as "session:<id>".
+// field <Field> holds "session" (sessionIn); `sight:"target"`, a route target, which names a
+// session as "session:<id>"; and `sight:"person"`, a person's login.
 func sessionTagged(field reflect.StructField) bool {
 	tag := field.Tag.Get("sight")
-	return tag == "session" || tag == "target" || strings.HasPrefix(tag, "session:")
+	return tag == "session" || tag == "target" || tag == "person" || strings.HasPrefix(tag, "session:")
 }
 
-// sessionIn reports whether field, a field of the struct v that sessionTagged names, holds session
-// ids in v: always but for `sight:"session:<Field>"`, which does where v's <Field> is "session", so
-// a person's login or a role in the same field is no session to hide.
+// sessionIn reports whether field, a field of the struct v that sessionTagged names, holds the ids
+// its tag names in v: always but for `sight:"session:<Field>"`, which does where v's <Field> is
+// "session", so a person's login or a role in the same field is no session to hide.
 func sessionIn(v reflect.Value, field reflect.StructField) bool {
 	kind, sibling := strings.CutPrefix(field.Tag.Get("sight"), "session:")
 	return !sibling || v.FieldByName(kind).String() == "session"
 }
 
-// taggedSession is the session a value of a field tagged tag names, and false for none: the value
+// taggedSession is the id a value of a field tagged tag names, and false for none: the value
 // itself, or, for `sight:"target"`, the id of a "session:<id>" target.
 func taggedSession(tag, value string) (string, bool) {
 	if tag == "target" {
 		return strings.CutPrefix(value, "session:")
 	}
 	return value, value != ""
+}
+
+// taggedIDs is the set of sight a field tagged tag reads its ids against: the persons for
+// `sight:"person"`, the sessions for every other tag.
+func (sight writerSight) taggedIDs(tag string) map[string]bool {
+	if tag == "person" {
+		return sight.persons
+	}
+	return sight.sessions
 }
 
 // collectWriters puts into sight every session and project v names as a writer, each true until a
@@ -206,6 +271,12 @@ func collectWriters(v reflect.Value, sight writerSight) {
 			if actor.Kind == "session" && actor.ID != "" {
 				sight.sessions[actor.ID] = true
 			}
+			if actor.Kind == "user" && actor.ID != "" {
+				sight.persons[actor.ID] = true
+			}
+			if actor.Owner != nil && *actor.Owner != "" {
+				sight.persons[*actor.Owner] = true
+			}
 			if actor.Act != nil && actor.Act.Session != "" {
 				sight.sessions[actor.Act.Session] = true
 			}
@@ -221,8 +292,9 @@ func collectWriters(v reflect.Value, sight writerSight) {
 			}
 			if sessionTagged(field) {
 				if sessionIn(v, field) {
-					for _, session := range taggedSessions(field.Tag.Get("sight"), v.Field(index)) {
-						sight.sessions[session] = true
+					tag := field.Tag.Get("sight")
+					for _, id := range taggedSessions(tag, v.Field(index)) {
+						sight.taggedIDs(tag)[id] = true
 					}
 				}
 				continue
@@ -269,14 +341,26 @@ func taggedSessions(tag string, v reflect.Value) []string {
 	return sessions
 }
 
-// maskActor is actor with what sight hides of it answered blank, and whether any was.
+// maskActor is actor with what sight hides of it answered blank, and whether any was: a hidden
+// session's own act keeps its kind and loses its id and its origin (the session's title), so a
+// reader still reads "a session" as the event payloads answer it, and a hidden person's act keeps
+// its kind and loses its login; an act made through a hidden session keeps its person and its act,
+// the act losing the session; a hidden owner and a hidden project are left out.
 func maskActor(actor model.Actor, sight writerSight) (model.Actor, bool) {
-	if actor.Kind == "session" && sight.sessions[actor.ID] {
-		return model.Actor{}, true
-	}
 	changed := false
+	if actor.Kind == "session" && sight.sessions[actor.ID] {
+		actor.ID, actor.Origin, changed = "", nil, true
+	}
+	if actor.Kind == "user" && sight.persons[actor.ID] {
+		actor.ID, changed = "", true
+	}
+	if actor.Owner != nil && sight.persons[*actor.Owner] {
+		actor.Owner, changed = nil, true
+	}
 	if actor.Act != nil && sight.sessions[actor.Act.Session] {
-		actor.Act, changed = nil, true
+		act := *actor.Act
+		act.Session, act.SessionProven = "", false
+		actor.Act, changed = &act, true
 	}
 	if actor.Project != nil && sight.projects[*actor.Project] {
 		actor.Project, changed = nil, true
@@ -299,9 +383,6 @@ func maskWriters(v reflect.Value, sight writerSight) (reflect.Value, bool) {
 		elem, changed := maskWriters(v.Elem(), sight)
 		if !changed {
 			return v, false
-		}
-		if v.Type().Elem() == actorType && elem.IsZero() {
-			return reflect.Zero(v.Type()), true
 		}
 		copied := reflect.New(v.Type().Elem())
 		copied.Elem().Set(elem)
@@ -416,13 +497,14 @@ func fieldChanges(v reflect.Value, sight writerSight, prefix []int, changes []fi
 	return changes
 }
 
-// maskSessions is a field tagged tag with each session sight hides answered empty (taggedSession): a
-// string's emptied, a *string's made nil, and such values left out of a []string and such keys out
-// of a map keyed by string.
+// maskSessions is a field tagged tag with each id sight hides answered empty (taggedSession,
+// taggedIDs): a string's emptied, a *string's made nil, and such values left out of a []string and
+// such keys out of a map keyed by string.
 func maskSessions(tag string, v reflect.Value, sight writerSight) (reflect.Value, bool) {
+	hidden := sight.taggedIDs(tag)
 	hides := func(value string) bool {
-		session, named := taggedSession(tag, value)
-		return named && sight.sessions[session]
+		id, named := taggedSession(tag, value)
+		return named && hidden[id]
 	}
 	switch {
 	case v.Kind() == reflect.String:
