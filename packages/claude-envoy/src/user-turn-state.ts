@@ -70,6 +70,9 @@
 //   - the reservations whose transcript row a failed fsync may have dropped (`sync_failed`,
 //     `NativeRowSync`): their write stays unknown and their receipt unposted, also across a
 //     restart, since a later fsync can succeed though the row's pages were dropped.
+//   - the transcript files whose fsync failed (`row_sync_failures`, `RowSyncFailure`): a
+//     restarted server holds by them the rows such a failure may have dropped that no sync had
+//     asked for yet.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -86,6 +89,7 @@ import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import type { RowSyncFailure, RowSyncFailures } from "./claude-transcript"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import type { InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
@@ -180,6 +184,10 @@ export const UserTurnStateSchema = z.object({
     .optional(),
   /** Reserved attempts whose transcript row a failed fsync may have dropped (`NativeRowSync`). */
   sync_failed: z.array(z.string()).optional(),
+  /** Transcript files whose fsync failed (`RowSyncFailure`). */
+  row_sync_failures: z
+    .array(z.object({ file: z.string(), size: z.number(), directory: z.boolean() }))
+    .optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -198,10 +206,14 @@ export interface LateWrite {
  *  posts its receipt (`claudeTranscriptRowSync`, `./claude-transcript`): it reads on to a row that
  *  holds one of `rows` written and fsyncs the handle that read it, answering `"synced"`, or
  *  `"failed"` where a failed fsync may have dropped that row, which is never tried again for it;
- *  a row written after the failure gets a later fsync of its own. A step before any fsync that
- *  fails rejects, and the next sync tries it again. A host with no such transcript, Codex's,
- *  passes none. */
-export type NativeRowSync = (rows: ReadonlySet<string>) => Promise<"synced" | "failed">
+ *  a row written after the failure gets a later fsync of its own. `failures` holds the failed
+ *  fsyncs, which the turn state saves before the answer and restores after a restart. A step
+ *  before any fsync that fails rejects, and the next sync tries it again. A host with no such
+ *  transcript, Codex's, passes none. */
+export type NativeRowSync = (
+  rows: ReadonlySet<string>,
+  failures: RowSyncFailures,
+) => Promise<"synced" | "failed">
 
 /** The receipt of attempt `key` is held: a failed fsync may have dropped its transcript row, so
  *  its write stays unknown. */
@@ -807,6 +819,7 @@ export function userTurnState(
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       ...(syncFailedKeys.length === 0 ? {} : { sync_failed: syncFailedKeys }),
+      ...(rowSyncFailures.size === 0 ? {} : { row_sync_failures: [...rowSyncFailures.values()] }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -893,6 +906,28 @@ export function userTurnState(
    *  reserved, so no saved "written" outlives a row that never reached the disk. */
   const unsynced = new Set<string>()
   const syncFailed = new Set(restored.sync_failed ?? [])
+  const rowSyncFailures = new Map<string, RowSyncFailure>(
+    (restored.row_sync_failures ?? []).map((failure) => [failure.file, failure]),
+  )
+  /** The failed fsyncs a row sync holds rows by: a failure is kept in memory first, so a turn
+   *  file that cannot be written still holds its rows in this process. */
+  const failures: RowSyncFailures = {
+    of: (file) => rowSyncFailures.get(file),
+    record(failure) {
+      const before = rowSyncFailures.get(failure.file)
+      rowSyncFailures.set(
+        failure.file,
+        before === undefined
+          ? failure
+          : {
+              file: failure.file,
+              size: Math.max(before.size, failure.size),
+              directory: before.directory || failure.directory,
+            },
+      )
+      return write()
+    },
+  }
   /** The row ids the write of attempt `key` may be under: its own (`inboxAttemptUUID`), its
    *  message's tag (`inboxUserUUID`), and each row this session recorded as its message's. */
   const syncRows = (key: string): ReadonlySet<string> => {
@@ -913,7 +948,7 @@ export function userTurnState(
     let synced = rowSyncs.get(key)
     if (synced === undefined) {
       unsynced.add(key)
-      synced = syncRow(syncRows(key)).then(
+      synced = syncRow(syncRows(key), failures).then(
         async (outcome) => {
           unsynced.delete(key)
           if (outcome === "synced") return

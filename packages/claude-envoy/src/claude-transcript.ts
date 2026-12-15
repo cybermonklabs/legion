@@ -1027,32 +1027,53 @@ function writtenInputs(data: JsonObject): readonly string[] {
   return typeof source === "string" && source !== "" ? [source] : []
 }
 
+/** A transcript file whose fsync failed, which the turn state keeps across restarts
+ *  (`row_sync_failures`, `./user-turn-state`): the file by device and inode (`dev:ino`), its size
+ *  after the failure, below which a row may be in pages the failure dropped, and whether the
+ *  fsync of its directory failed, which holds every row of the file. */
+export interface RowSyncFailure {
+  readonly file: string
+  readonly size: number
+  readonly directory: boolean
+}
+
+/** The failed fsyncs a row sync holds rows by (`claudeTranscriptRowSync`). */
+export interface RowSyncFailures {
+  /** The failure recorded for `file` (`dev:ino`), by this process or one before it. */
+  of(file: string): RowSyncFailure | undefined
+  /** Records `failure`, merged with the one its file already has, and resolves once the turn file
+   *  holds it. A record that cannot be saved still holds rows in this process. */
+  record(failure: RowSyncFailure): Promise<void>
+}
+
 /**
  * Makes the transcript row of a Send durable before its write is recorded and its receipt posted
  * (`NativeRowSync`, `./user-turn-state`). fsync flushes only what a `write(2)` already put in the
  * file, so the sync first reads the transcript `locate` finds on from where its last read of that
  * inode ended until a row holding one of `rows` written turns up (`writtenInputs`), then fsyncs
- * the read-only handle that read it, and the transcript's directory the first time it sees the
- * file's inode, since a new file's entry is not durable with its data. Each sync opens the file
- * and closes it again, so no handle outlives a sync: Linux since 4.16 reports a writeback error
- * no handle has seen yet to a handle opened after it, and Claude Code, which wrote the file, never
- * fsyncs it.
+ * the read-only handle that read it, and the transcript's directory the first time this process
+ * sees the file's inode, since a new file's entry is not durable with its data. Each sync opens
+ * the file and closes it again, so no handle outlives a sync: Linux since 4.16 reports a
+ * writeback error no handle has seen yet to a handle opened after it, and Claude Code, which
+ * wrote the file, never fsyncs it.
  *
- * A failed fsync of the file answers `"failed"`, and records the file's size after it: every later
- * sync of a row that starts below that size answers it with no fsync, since the kernel may have
- * dropped those dirty pages while still serving them from its cache, and a retried fsync can
- * succeed without writing them. The transcript is append-only, so a row that starts at or past
- * that size was written after the failure, and a later fsync that covers it is made; one that
- * fails records the new size the same way. A failed fsync of the directory answers `"failed"` for
- * every later sync of that inode: each row of the file needs the one directory entry, and a retry
- * can succeed without writing it. A step before any fsync that fails rejects (a failed open or
- * read, the row not there within `ROW_SYNC_WAIT_MS`), and the next sync tries it again.
+ * A failed fsync of the file answers `"failed"`, and records in `failures` the file's size after
+ * it, before the answer: every later sync of a row that starts below that size answers it with no
+ * fsync, also in a later process, since the kernel may have dropped those dirty pages while still
+ * serving them from its cache, and a retried fsync can succeed without writing them. The
+ * transcript is append-only, so a row that starts at or past that size was written after the
+ * failure, and a later fsync that covers it is made; one that fails records the new size the same
+ * way. A failed fsync of the directory records that every row of the file is held: each needs the
+ * one directory entry, and a retry can succeed without writing it. A new file that takes a failed
+ * file's device and inode is held by its record too. A step before any fsync that fails rejects
+ * (a failed open or read, the row not there within `ROW_SYNC_WAIT_MS`), and the next sync tries
+ * it again.
  */
 export function claudeTranscriptRowSync(
   locate: () => Promise<string | undefined>,
   files: RowSyncFiles = NODE_ROW_SYNC_FILES,
   clock: TranscriptClock = REAL_TIME,
-): (rows: ReadonlySet<string>) => Promise<"synced" | "failed"> {
+): (rows: ReadonlySet<string>, failures: RowSyncFailures) => Promise<"synced" | "failed"> {
   /** What the reads of one inode of the transcript found. */
   interface Read {
     readonly path: string
@@ -1064,11 +1085,6 @@ export function claudeTranscriptRowSync(
   }
   let read: Read | undefined
   const directoriesSynced = new Set<string>()
-  /** By inode, the file's size after its latest failed fsync: a row that starts below it may be
-   *  in pages that fsync dropped. */
-  const unsyncedBelow = new Map<string, number>()
-  /** The inodes whose directory's fsync failed. */
-  const entryUnsynced = new Set<string>()
   const decoder = new TextDecoder()
   let running: Promise<unknown> = Promise.resolve()
 
@@ -1109,6 +1125,7 @@ export function claudeTranscriptRowSync(
    *  it does not hold one yet. */
   const syncOnce = async (
     wanted: ReadonlySet<string>,
+    failures: RowSyncFailures,
   ): Promise<"synced" | "failed" | undefined> => {
     const path = await locate()
     if (path === undefined) return undefined
@@ -1129,7 +1146,8 @@ export function claudeTranscriptRowSync(
       if (rowStart() === undefined) await readOn(current, handle, size)
       const start = rowStart()
       if (start === undefined) return undefined
-      if (entryUnsynced.has(inode) || start < (unsyncedBelow.get(inode) ?? 0)) return "failed"
+      const failed = failures.of(inode)
+      if (failed !== undefined && (failed.directory || start < failed.size)) return "failed"
       try {
         await handle.sync()
       } catch {
@@ -1137,9 +1155,9 @@ export function claudeTranscriptRowSync(
         // the failure.
         const after = await handle.stat().then(
           (stats) => stats.size,
-          () => Number.POSITIVE_INFINITY,
+          () => Number.MAX_SAFE_INTEGER,
         )
-        unsyncedBelow.set(inode, Math.max(after, unsyncedBelow.get(inode) ?? 0))
+        await failures.record({ file: inode, size: after, directory: false }).catch(() => undefined)
         return "failed"
       }
     } finally {
@@ -1150,7 +1168,7 @@ export function claudeTranscriptRowSync(
     try {
       await directory.sync()
     } catch {
-      entryUnsynced.add(inode)
+      await failures.record({ file: inode, size: 0, directory: true }).catch(() => undefined)
       return "failed"
     } finally {
       await directory.close().catch(() => undefined)
@@ -1159,10 +1177,10 @@ export function claudeTranscriptRowSync(
     return "synced"
   }
 
-  return async (wanted) => {
+  return async (wanted, failures) => {
     const deadline = clock.now() + ROW_SYNC_WAIT_MS
     for (;;) {
-      const outcome = await exclusive(() => syncOnce(wanted))
+      const outcome = await exclusive(() => syncOnce(wanted, failures))
       if (outcome !== undefined) return outcome
       if (clock.now() >= deadline) {
         throw new Error("the Send's row has not reached Claude Code's transcript")

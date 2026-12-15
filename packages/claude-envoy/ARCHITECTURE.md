@@ -39,6 +39,7 @@
 
 - A Claude Code Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`claudeTranscriptRowSync` in `src/claude-transcript.ts`, `NativeRowSync` in `src/user-turn-state.ts`): the sync reads the transcript on to the row and fsyncs the file, and its directory the first time it sees the file.
   A failed fsync of the file holds unknown for good each Send whose row starts below the file's size after the failure (`sync_failed`), and a Send whose row starts at or past it gets a later fsync of its own; a failed fsync of the directory holds every Send of the file.
+  The turn state saves each failure (`row_sync_failures`, by the file's device and inode) before the Send's answer and hands it to every sync (`RowSyncFailures`), so a restarted plugin holds the same Sends.
 
 - A line to the Legion bridge carries `take_receipts` only where the bridge names its own inbox in `LEGION_CLAUDE_INBOX_RECEIPTS` (`createInboxNotifier` in `src/legion-inbox.ts`).
   A delivery the bridge answers `undecided`, `take_unrecorded` or, for an agent's message, `frame_unrecorded` stays held rather than refused, and only the bridge's settled and refused lines of it decide it: while any is held, the plugin keeps a receipts connection to the bridge open, and the session's turn state keeps the held deliveries (`inbox_holds` in `src/user-turn-state.ts`), so a restarted plugin opens it again.

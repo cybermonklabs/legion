@@ -61,10 +61,15 @@ async function savedWritten(file: string, key: string): Promise<boolean> {
 
 /** The real file system, with each open, read (at its position) and fsync of a handle recorded
  *  in `events` (a directory's as `<name>/`); `syncing` runs before each fsync, and while `fail`
- *  names a code, read at each fsync, the fsync throws it. */
+ *  names a code, read at each fsync, a file's fsync throws it, and while `failDirectory` names
+ *  one, a directory's does. */
 function recordingFiles(
   events: string[],
-  options: { syncing?: (path: string) => Promise<void>; fail?: string | undefined } = {},
+  options: {
+    syncing?: (path: string) => Promise<void>
+    fail?: string | undefined
+    failDirectory?: string | undefined
+  } = {},
 ): RowSyncFiles {
   return {
     async open(path) {
@@ -81,10 +86,9 @@ function recordingFiles(
         async sync() {
           await options.syncing?.(path)
           events.push(`fsync ${name}`)
-          if (options.fail !== undefined) {
-            throw Object.assign(new Error(`${options.fail}: the disk failed`), {
-              code: options.fail,
-            })
+          const code = directory ? options.failDirectory : options.fail
+          if (code !== undefined) {
+            throw Object.assign(new Error(`${code}: the disk failed`), { code })
           }
           await handle.sync()
         },
@@ -232,6 +236,99 @@ test("after a failed fsync, a Send written later gets its written receipt, and e
   expect((await readUserTurnState(file)).sync_failed).toEqual(
     [first, unasked, failing, between].map(keyOf),
   )
+})
+
+// A failed fsync is saved in the turn file before the Send's answer, so a restarted plugin, whose
+// new sync has seen no failure, still holds a Send whose row the file held at the failure, also
+// one no sync had asked for before the restart: its fresh fsync could succeed without writing
+// the pages the failure dropped. A Send written after the failure gets its written receipt.
+test("after a failed fsync and a restart, a Send whose row the file held at the failure, never asked before, stays held, and a Send written after it gets its written receipt", async () => {
+  const first = messageOf(1)
+  const unasked = messageOf(2)
+  const later = messageOf(3)
+  const transcript = await transcriptOf(first, unasked)
+  const file = join(scratch(), "turns.json")
+  const failing = claudeTranscriptRowSync(
+    async () => transcript,
+    recordingFiles([], { fail: "EIO" }),
+  )
+  const state = userTurnState(file, reserved(first, unasked, later), undefined, undefined, failing)
+  await expect(state.settleNativeWrite(keyOf(first), async () => undefined)).rejects.toBeInstanceOf(
+    NativeRowUnsyncedError,
+  )
+  const { size } = await stat(transcript)
+  const events: string[] = []
+  const restarted = userTurnState(
+    file,
+    await readUserTurnState(file),
+    undefined,
+    undefined,
+    claudeTranscriptRowSync(async () => transcript, recordingFiles(events)),
+  )
+  await appendFile(transcript, userRow(later))
+  const posts: string[] = []
+  const settle = (messageId: string) =>
+    restarted.settleNativeWrite(keyOf(messageId), async () => {
+      posts.push(messageId)
+    })
+  await expect(settle(unasked)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  await expect(settle(first)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  await settle(later)
+  expect(posts).toEqual([later])
+  expect(events.filter((event) => event.startsWith("fsync"))).toEqual([
+    "fsync session.jsonl",
+    "fsync project/",
+  ])
+  expect([first, unasked].map((messageId) => restarted.rowUnsynced(keyOf(messageId)))).toEqual([
+    true,
+    true,
+  ])
+  const saved = await readUserTurnState(file)
+  expect(saved.row_sync_failures?.map(({ size, directory }) => ({ size, directory }))).toEqual([
+    { size, directory: false },
+  ])
+})
+
+// A failed fsync of the transcript's directory is saved the same way: after a restart every Send
+// of that file stays held, one written after the failure too, with no fsync, though the new
+// process has fsynced neither the file nor its directory.
+test("after a failed directory fsync and a restart, a Send written later to the same transcript stays held, with no fsync", async () => {
+  const first = messageOf(1)
+  const later = messageOf(2)
+  const transcript = await transcriptOf(first)
+  const file = join(scratch(), "turns.json")
+  const failing = claudeTranscriptRowSync(
+    async () => transcript,
+    recordingFiles([], { failDirectory: "EIO" }),
+  )
+  const state = userTurnState(file, reserved(first, later), undefined, undefined, failing)
+  await expect(state.settleNativeWrite(keyOf(first), async () => undefined)).rejects.toBeInstanceOf(
+    NativeRowUnsyncedError,
+  )
+  const events: string[] = []
+  const restarted = userTurnState(
+    file,
+    await readUserTurnState(file),
+    undefined,
+    undefined,
+    claudeTranscriptRowSync(async () => transcript, recordingFiles(events)),
+  )
+  await appendFile(transcript, userRow(later))
+  const posts: string[] = []
+  await expect(
+    restarted.settleNativeWrite(keyOf(later), async () => {
+      posts.push(later)
+    }),
+  ).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  expect(posts).toEqual([])
+  expect(events.filter((event) => event.startsWith("fsync"))).toEqual([])
+  expect(restarted.rowUnsynced(keyOf(later))).toBe(true)
+  expect(
+    (await readUserTurnState(file)).row_sync_failures?.map(({ size, directory }) => ({
+      size,
+      directory,
+    })),
+  ).toEqual([{ size: 0, directory: true }])
 })
 
 // The transcript's directory is fsynced the first time the sync sees the file's inode, since a
