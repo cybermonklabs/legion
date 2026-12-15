@@ -52,6 +52,7 @@ import {
   markdownLeaves,
   paragraphOwnership,
   personCaret,
+  quotedEmptyItemAsWords,
   sameBlocks,
   sameItems,
   terminalItemRunsBackslashed,
@@ -1136,6 +1137,7 @@ async function compare(args: Args) {
     terminalBreakBackslash: ["LINUX-3425", "R4 final hard-break run written with a literal backslash at its end"],
     htmlPrefix: ["LINUX-3831", "R1: a multiline HTML value's later lines written without its container's prefix"],
     emptyItemBlocks: ["LINUX-3425", "R1: an empty item's later blocks, or a deleted task's box, not written to read back inside it"],
+    quotedEmptyItem: ["LINUX-3425", "an empty item first in a quote right after its parent's words, before its sibling, written as its marker alone (`> *`), which reads as the quote's words"],
   } as const;
   const terminalLinkBreakTexts = new Set<string>();
   // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
@@ -1409,12 +1411,15 @@ async function compare(args: Args) {
               ? [WRITER_PATHS.terminalBreakBackslash]
               : []),
           ];
-    // LINUX-3425 R1 (plan v250) carries what no named path above does, where the document holds an
-    // item whose first paragraph is empty, a task whose words were deleted or one followed by a
-    // block of its own or a sublist, and the stored Markdown does not read back as the document.
-    if (current === EDITOR_DEFECT && carriedPaths.length === 0 && storedReading !== null && !sameReading(storedReading, ownDocument) &&
-      emptyItemHoldsMore(ownDocument))
-      carriedPaths.push(WRITER_PATHS.emptyItemBlocks);
+    // LINUX-3425 carries what no named path above does: its R1 (plan v250), where the document holds
+    // an item whose first paragraph is empty, a task whose words were deleted or one followed by a
+    // block of its own or a sublist; and by its subject (plan v251), an empty item before its sibling
+    // as the first items of a quote's list right after the parent's words, whose marker the writer
+    // writes alone; each where the stored Markdown does not read back as the document.
+    if (current === EDITOR_DEFECT && carriedPaths.length === 0 && storedReading !== null && !sameReading(storedReading, ownDocument)) {
+      if (quotedEmptyItemAsWords(ownDocument, storedReading)) carriedPaths.push(WRITER_PATHS.quotedEmptyItem);
+      else if (emptyItemHoldsMore(ownDocument)) carriedPaths.push(WRITER_PATHS.emptyItemBlocks);
+    }
     if (current === EDITOR_DEFECT && carriedPaths.length === 0) countUp(uncarried, `${record.key} ${record.scope}${stage.typing === undefined ? "" : " typed"} | ${record.textId.includes("/dimensions/") ? record.textId.split("/").slice(0, 3).join("/") : record.textId}`);
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);
     countV129(typedBeforeHtml.read.length > 0, document.reading.leadingBreaks, current, carriedPaths);

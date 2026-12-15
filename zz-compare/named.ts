@@ -1972,7 +1972,8 @@ export function pathsDiffering(
 }
 
 /** The items of `markdown` without their marks: each item's own plain words (by `words`, by
- *  default `plainWords`, its inline code byte for byte, from `pieces`, by default its leaves; ""
+ *  default `plainWords`, its inline code byte for byte but for a line ending, read as one space
+ *  (`proseWords`), from `pieces`, by default its leaves; ""
  *  for an item `read` reads as empty, such as a box-only line's), its parent's, its depth and its
  *  box. */
 function plainItems(
@@ -2000,7 +2001,8 @@ function plainItems(
  *  Every item has the same characters in both boxes, each with the same marks, but the typed
  *  characters (`typedSpan`: where typing put them, from the caret and the typed length, never
  *  found by their spelling, in the box and at the same place in the editor), whose marks alone
- *  may differ. With inline code byte for byte, every item is alike once the typed characters are
+ *  may differ. With inline code byte for byte, but for a line ending read as one space, every
+ *  item is alike once the typed characters are
  *  taken out of their item in both boxes: at a code span's edge they may stand inside the code in
  *  one box and before it in the other, and no other byte of any code may differ. */
 function typedAtEdgeAlike(compared: Compared): boolean {

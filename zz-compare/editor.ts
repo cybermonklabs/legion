@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type CaseSpec, editorPlace, type ItemPlaces, type Key, PLACEHOLDER, type Place, r7Offset } from "./cases.ts";
-import { type Block, type GfmItem, HARD_BREAK, htmlBlockValue, HTML_PARAGRAPH, inlineOffset, type Leaf, serializeLeaves, tableWords, withBodyRow } from "./items.ts";
+import { type Block, type GfmItem, HARD_BREAK, htmlBlockValue, HTML_PARAGRAPH, inlineOffset, type Leaf, serializeLeaves, type SourceLeaf, tableWords, withBodyRow } from "./items.ts";
 import type { TypingHelper, TypingPath } from "./typing.ts";
 
 // ProseMirror, as far as this tool reads and drives it.
@@ -280,7 +280,9 @@ export function editorItems(doc: PmNode): EditorItem[] {
 
 /** The editor's place for `place` of `text`, whose items stand at `items` and are `editor` in the
  *  editor, for `key` and `scope`: where R7 puts the place's offset (`r7Offset`), mapped into the
- *  item's paragraph (`editorPlace`). R2 touches an item whose words are empty where a selection's
+ *  item's paragraph (`editorPlace`). The newline key's caret at the end of a line that ends in a
+ *  hard break takes the break's later edge (O2, plans v202, v220 and v222), so the editor is
+ *  pressed after the break. R2 touches an item whose words are empty where a selection's
  *  end reaches them, but the editor's Tab touches a paragraph with content only where the
  *  selection overlaps that content (`touchesParagraph` in `list-tab.ts`). So where GFM reads the
  *  item's words as empty and the editor's first paragraph of the item still holds content (the
@@ -310,16 +312,20 @@ export function editorPlaceOf(
   }
   const item = (seed?.places ?? items)[index];
   const own = editor[index];
+  const laterEdge = (leaves: readonly SourceLeaf[]) =>
+    key !== "Enter"
+      ? offset
+      : leaves.find((leaf) => leaf.kind === "atom" && leaf.value === HARD_BREAK && leaf.start < offset && leaf.source[offset - leaf.start] === "\n")?.end ?? offset;
   if (key === "Enter") {
     const paragraph = item.ownParagraphs?.find((paragraph) => paragraph.from <= offset && offset <= paragraph.to);
     if (paragraph !== undefined) {
       const target = own.ownParagraphs.find((each) => each.block === paragraph.block);
       if (target === undefined) throw new Error(`no editor paragraph ${paragraph.block} at ${JSON.stringify({ text, offset, item: index })}`);
-      return target.start + inlineOffset(paragraph.leaves, offset);
+      return target.start + inlineOffset(paragraph.leaves, laterEdge(paragraph.leaves));
     }
   }
   const start = own.paragraphStart ?? 0;
-  const at = editorPlace(item, start, offset, emptyTasks);
+  const at = editorPlace(item, start, laterEdge(item.leaves), emptyTasks);
   return end && item.paragraphSize === 0 && own.paragraphStart !== undefined && at === start ? start + own.paragraphSize : at;
 }
 

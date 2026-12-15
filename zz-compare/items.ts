@@ -11,8 +11,11 @@ export type GfmItem = readonly [words: string, parent: string | null, depth: num
  *  outside inline code and inline HTML one space, the ends trimmed, and inline code, from its
  *  opening backtick to its closing one, and each raw HTML tag, comment, processing instruction,
  *  declaration or CDATA section as CommonMark reads inline HTML (`RAW_HTML`), byte for byte, since
- *  R2 keeps code's and HTML's bytes. A text's own backtick and backslash are escaped there, so only
- *  an unescaped backtick opens or closes code. */
+ *  R2 keeps code's and HTML's bytes, but for a line ending inside inline code, which reads as one
+ *  space, as CommonMark reads code: a writer may keep a span's line ending where the other box
+ *  wrote the span on one line, and Dispatch reads `` `js\n` `` and `` `js ` `` as the same code.
+ *  A text's own backtick and backslash are escaped there, so only an unescaped backtick opens or
+ *  closes code, and a hard break in code keeps its backslash apart from a line ending. */
 export function proseWords(words: string): string {
   let out = "";
   let code = false;
@@ -27,6 +30,11 @@ export function proseWords(words: string): string {
     blank = false;
     if (each === "\\" && at + 1 < words.length) {
       out += each + words[++at];
+      continue;
+    }
+    if (code && (each === "\n" || each === "\r")) {
+      if (each === "\r" && words[at + 1] === "\n") at++;
+      out += " ";
       continue;
     }
     if (!code && each === "<") {
@@ -53,7 +61,7 @@ const RAW_HTML = new RegExp(
 );
 
 /** Leaves' words with every mark but code taken off, through `proseWords`: the plain words a
- *  named difference compares when marks may differ, their inline code still byte for byte. */
+ *  named difference compares when marks may differ, their inline code read as `proseWords` reads it. */
 export function plainWords(leaves: readonly Leaf[]): string {
   return proseWords(serializeLeaves(leaves.map((leaf) => ({ ...leaf, marks: leaf.marks.filter((mark) => mark === "code") }))));
 }
@@ -175,6 +183,38 @@ export function emptyItemHoldsMore(document: { readonly items: readonly GfmItem[
     document.items.some(([, parent, itemDepth]) => parent === words && itemDepth === depth + 1) ||
     document.blocks.some(([, , holder, blockDepth]) => holder === words && blockDepth === depth)
   ));
+}
+
+/** A list marker alone as a paragraph's words, as `serializeLeaves` writes one. */
+const LONE_MARKER = /^(?:\\\*|[-+]|\d{1,9}[.)])$/;
+
+/** LINUX-3425's quoted one-marker shape (plan v251): the document holds an empty item followed by
+ *  its sibling as the first items of a list in a quote right after its parent's words, and the
+ *  writer writes that item's marker alone on the quote's first line (`> *`), which GFM reads as the
+ *  quote's paragraph, since an empty item cannot interrupt one. The stored items are the
+ *  document's without that item and its blocks the document's with that paragraph right after the
+ *  quote; every other item, word and block the same. */
+export function quotedEmptyItemAsWords(
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): boolean {
+  return document.blocks.some(([kind, , parent, depth, quotes, before], at) => {
+    const empty = document.items[before];
+    const sibling = document.items[before + 1];
+    const added = stored.blocks[at + 1];
+    if (kind !== "blockquote" || parent === null || empty === undefined || sibling === undefined || added === undefined) return false;
+    const parentFirst = document.items[before - 1]?.[0] === parent &&
+      !document.blocks.some(([, , holder, holderDepth, , holderBefore], index) => index < at && holder === parent && holderDepth === depth && holderBefore === before);
+    const shape = empty[0].trim() === "" && empty[3] === null && empty[1] === parent && empty[2] === depth + 1 && sibling[1] === parent && sibling[2] === depth + 1;
+    if (!parentFirst || !shape || added[0] !== "paragraph" || !LONE_MARKER.test(added[1])) return false;
+    const blocks: Block[] = [
+      ...document.blocks.slice(0, at + 1),
+      ["paragraph", added[1], parent, depth, quotes + 1, before],
+      ...document.blocks.slice(at + 1).map(([each, words, holder, holderDepth, holderQuotes, holderBefore]): Block =>
+        [each, words, holder, holderDepth, holderQuotes, holderBefore > before ? holderBefore - 1 : holderBefore]),
+    ];
+    return sameItems(stored.items, document.items.filter((_, index) => index !== before)) && sameBlocks(stored.blocks, blocks);
+  });
 }
 
 /** R4's exact terminal-run loss identifies the writer path without normalizing a textarea's
@@ -914,8 +954,38 @@ export function withBodyRow(rows: readonly (readonly (readonly Leaf[])[])[]): re
 }
 
 /** A text leaf's characters in its source: an escape or an entity is one, and so is a line break
- *  with the indent and quotes after it. */
-const sourceCharacter = /\\[!-/:-@[-`{-~]|&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);|\n[ \t>]*|[\s\S]/y;
+ *  with the blanks the paragraph strips before it (`softBreak`) and the quotes and indent it strips
+ *  after it (`wordsResume`). */
+const sourceCharacter = /\\[!-/:-@[-`{-~]|&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);|[\s\S]/y;
+
+/** A text's line break with the blanks before it, which CommonMark strips from the line's end. */
+const softBreak = /[ \t]*\n/y;
+
+/** Where the line that starts `at` into `leaf`'s source, right after a line break of its words,
+ *  goes on with them as Dispatch reads them: past the quotes and indent the paragraph strips, at
+ *  the first blank or `>` the leaf's words keep there, which open that line of its value: code's
+ *  blanks past the paragraph's content column, or `>` of a lazy line. A tab whose columns the code
+ *  keeps only in part is in the words. */
+function wordsResume(leaf: SourceLeaf, at: number): number {
+  const lead = /^[ \t>]*/.exec(leaf.source.slice(at))?.[0] ?? "";
+  const line = leaf.source.slice(leaf.valueStart, at).split("\n").length - 1;
+  const kept = /^[ \t>]*/.exec(leaf.value.split("\n")[line] ?? "")?.[0] ?? "";
+  let shared = Math.min(kept.length, lead.length);
+  while (shared > 0 && !lead.endsWith(kept.slice(0, shared))) shared--;
+  const partTab = lead[lead.length - shared - 1] === "\t" && kept[shared] === " ";
+  return at + lead.length - shared - (partTab ? 1 : 0);
+}
+
+/** Where the line of `text` that starts at `lineStart`, one the paragraph of `leaves` goes on
+ *  over, goes on with its words (`wordsResume`), the same place `inlineOffset` puts right after
+ *  the soft break; past all its quotes and indent where no leaf's words go on over that line
+ *  break, as where a mark's delimiters open the line. */
+export function lineWordsStart(text: string, leaves: readonly SourceLeaf[], lineStart: number): number {
+  const leaf = leaves.find((each) => each.kind === "text" && each.start < lineStart && lineStart < each.end);
+  return leaf === undefined
+    ? lineStart + (/^[ \t>]*/.exec(text.slice(lineStart))?.[0].length ?? 0)
+    : leaf.start + wordsResume(leaf, lineStart - leaf.start);
+}
 
 /** How far into the words of the leaves the source offset `offset` stands, counting a text
  *  leaf's characters and one for each atom: an offset between two leaves (in a mark's delimiters,
@@ -929,23 +999,27 @@ export function inlineOffset(leaves: readonly SourceLeaf[], offset: number): num
     if (offset < leaf.end) {
       if (leaf.kind === "atom") return inline;
       // A code span's characters are its words' source past the fence, one each, but a line
-      // break with the indent and quotes after it, which the paragraph strips, is one; an offset
-      // in the opening fence is the start of its words.
+      // break with the quotes and indent the paragraph strips after it is one, and an offset in
+      // those stands after it; an offset in the opening fence is the start of its words.
       if (leaf.valueStart > 0) {
-        const words = leaf.source.slice(leaf.valueStart, Math.max(offset - leaf.start, leaf.valueStart));
-        return inline + Math.min(words.replace(/\n[ \t>]*/g, "\n").length, size);
+        let characters = 0;
+        for (let at = leaf.valueStart; at < offset - leaf.start; characters++)
+          at = leaf.source[at] === "\n" ? wordsResume(leaf, at + 1) : at + 1;
+        return inline + Math.min(characters, size);
       }
       // Count the source characters wholly before `offset`.
       let characters = 0;
-      sourceCharacter.lastIndex = 0;
-      while (sourceCharacter.lastIndex < offset - leaf.start) {
-        const before = sourceCharacter.lastIndex;
-        if (sourceCharacter.exec(leaf.source) === null) break;
-        if (sourceCharacter.lastIndex > offset - leaf.start) {
-          sourceCharacter.lastIndex = before;
-          break;
+      for (let at = 0; at < offset - leaf.start; characters++) {
+        softBreak.lastIndex = at;
+        sourceCharacter.lastIndex = at;
+        let next: number;
+        if (softBreak.test(leaf.source)) next = wordsResume(leaf, softBreak.lastIndex);
+        else {
+          sourceCharacter.exec(leaf.source);
+          next = sourceCharacter.lastIndex;
         }
-        characters++;
+        if (next > offset - leaf.start) break;
+        at = next;
       }
       return inline + Math.min(characters, size);
     }

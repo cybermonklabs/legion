@@ -27,6 +27,7 @@ import {
   personCaret,
   paragraphOwnership,
   proseWords,
+  quotedEmptyItemAsWords,
   sameBlocks,
   sameItems,
   joinLinksSplitAtBreaks,
@@ -266,6 +267,51 @@ for (const afterTyping of [false, true]) {
   );
 }
 want("T1 the same inline code bytes with prose spacing changed are same", classOf({ box: "- Alpha   `co  de`\n- Bravo", editor: "- Alpha `co  de`\n- Bravo" }), "same");
+// A line ending inside inline code reads as one space, as CommonMark reads code (micromark gives
+// `<code>js </code>` for both): the editor's writer keeps a span's line ending where the textarea
+// writes the span on one line. Every other byte of the code still counts, a blank that a continued
+// line keeps past the content column too, and inline HTML and a hard break keep their own.
+want("T1 a line ending in inline code reads as one space in items, parents and later prose blocks", [
+  ["`js\n`", "`js `"],
+  ["`x\ny`", "`x y`"],
+  ["`x\n y`", "`x  y`"],
+  ["**`a\r\nb`**", "**`a b`**"],
+].map(([left, right]) => [
+  sameItems([[left, null, 1, null]], [[right, null, 1, null]]),
+  sameItems([["kid", left, 2, null]], [["kid", right, 2, null]]),
+  sameBlocks([["paragraph", left, null, 0, 0, 0]], [["paragraph", right, null, 0, 0, 0]]),
+]), [[true, true, true], [true, true, true], [true, true, true], [true, true, true]]);
+want("T1 a line ending in inline code against no space, two spaces, a lost blank, a tab or another character differs; inline HTML and a hard break keep theirs", [
+  ["`js\n`", "`js`"],
+  ["`js\n`", "`js  `"],
+  ["`x\n y`", "`x y`"],
+  ["`x\ny`", "`x\ty`"],
+  ["`x\ny`", "`xzy`"],
+  ["<b\ntitle=\"x\">", "<b title=\"x\">"],
+  ["`a\\\nb`", "`a\nb`"],
+].map(([left, right]) => sameItems([[left, null, 1, null]], [[right, null, 1, null]])), [false, false, false, false, false, false, false]);
+for (const afterTyping of [false, true]) {
+  want(
+    `T1 a code span the editor writes over a line break and the textarea on one line is the same code ${afterTyping ? "after typing" : "after the key"}`,
+    [
+      ["- Alpha ```js ```\n- ```Bravo```\n- Charlie", "* Alpha `js\n  `\n* `Bravo`\n* Charlie\n"],
+      ["- a ```x ```\n- ``` y``` z", "* a `x\n  `\n* ` y` z\n"],
+      ["> - Alpha ```js ```\n> - ```Bravo```\n> - Charlie", "> * Alpha `js\n>   `\n> * `Bravo`\n> * Charlie\n"],
+      ["- Alpha ``` js  ```\n- ``` Bravo ```\n- Charlie", "* Alpha `js\n  `\n* `Bravo`\n* Charlie\n"],
+      ["- Alpha\n\n  Para ```js ```\n- Bravo", "* Alpha\n\n  Para `js\n  `\n* Bravo\n"],
+    ].map(([box, editor]) => classOf({ afterTyping, box, editor })),
+    ["same", "same", "same", "same", "same"]
+  );
+  want(
+    `T1 a code span over a line break against a lost line ending, two spaces or a blank kept past the content column differs ${afterTyping ? "after typing" : "after the key"}`,
+    [
+      ["- Alpha ```js```\n- Bravo", "* Alpha `js\n  `\n* Bravo\n"],
+      ["- Alpha ```js  ```\n- Bravo", "* Alpha `js\n  `\n* Bravo\n"],
+      ["- Alpha\n- Bravo `js\n   Delta`\n- Charlie", "* Alpha\n* Bravo `js\n  Delta`\n* Charlie\n"],
+    ].map(([box, editor]) => classOf({ afterTyping, box, editor })),
+    ["differs", "differs", "differs"]
+  );
+}
 for (const [box, editorMarkdown] of [
   ["9. a\n10. \n    -\tb\n\n             code", "9. a\n10. * b\n\n      ```\n      code\n      ```\n"],
   ["9. a\n10. \n    -\t    code", "9. a\n10.\n    *\n      ```\n         code\n      ```\n"],
@@ -1949,6 +1995,26 @@ want(
     ["- Alpha\n  -", true, 3, 2],
   ]
 );
+// Plan v251: a link reference definition on an item's marker line is no paragraph, so R7 reads that
+// line as no list item line and the newline key has no case on it (`ItemPlaces.newlineLine`); R2
+// moves the item from a caret anywhere in it, so Tab and Shift+Tab keep its places and selections.
+// The item after it, and an item after a definition outside the list, keep the newline key.
+want(
+  "5 a definition on the marker line: no newline key there, Tab and Shift+Tab kept; the next item and an item after a definition outside the list keep every key",
+  ["bullet/dimensions/definition-quote/def-in-item-none", "bullet/dimensions/definition-quote/def-in-item-blank", "bullet/dimensions/definition-quote/def-top-none"].map((id) => {
+    const plan = allPlans.find((each) => each.spec.id === id);
+    assert.ok(plan !== undefined, `${id} generated`);
+    return [
+      plan.items.map((item) => [item.itemLine, item.newlineLine, item.places.size]),
+      plan.items.map((_, item) => [...new Set(plan.specs.filter((each) => each.from.item === item).map((each) => each.key))]),
+    ];
+  }),
+  [
+    [[[true, false, 3], [true, true, 4]], [["Tab", "Shift-Tab"], ["Enter", "Tab", "Shift-Tab"]]],
+    [[[true, false, 3], [true, true, 4]], [["Tab", "Shift-Tab"], ["Enter", "Tab", "Shift-Tab"]]],
+    [[[true, true, 4]], [["Enter", "Tab", "Shift-Tab"]]],
+  ]
+);
 // Across the set, no place stands on a line that GFM reads as part of a heading, a quote, a table
 // or code inside an item (not inside a deeper item), but Alpha's two lines in the two
 // `own-marker-dash` texts, plan v78's three padded `-` texts and the tab-padded `-`, which the box reads as an
@@ -2114,6 +2180,42 @@ want(
   "7 the lazy line's start, at column 0, is right after the soft break",
   editorPlace(contLazy.items[1], 0, offsetOf(contLazy.items, { item: 1, name: "cont-1-start" }), false),
   6
+);
+// A continuation line's start is where the paragraph's words go on as Dispatch reads them
+// (`lineWordsStart`): before a blank that a code span keeps past the content column (`<code>x  y`)
+// and before `>` of a lazy line (`ab\n&gt; kid`), not past them; the editor's place there is right
+// after the soft break, the same place. Further in, that blank and that `>` are characters of the
+// words in the editor too, so the lazy line's middle stands inside kid in both boxes.
+want(
+  "7 a continuation line's start before a code span's kept blank or a lazy `>`, in the textarea and in the editor, and one character further in",
+  ["- a ```x\n   y``` z", "- a ```x\n  \ty``` z", "> - a ```x\n>    y``` z", "-    ab\n    > kid"].map((text) => {
+    const items = itemPlaces(text, parse(text), isReference);
+    const start = offsetOf(items, { item: 0, name: "cont-1-start" });
+    return [text.slice(start, start + 2), editorPlace(items[0], 0, start, false), editorPlace(items[0], 0, start + 1, false)];
+  }),
+  [[" y", 4, 5], ["\ty", 4, 5], [" y", 4, 5], ["> ", 3, 4]]
+);
+const lazyQuote = itemPlaces("-    ab\n    > kid", parse("-    ab\n    > kid"), isReference);
+want(
+  "7 the lazy line's middle: inside kid in the textarea and in the editor's words ab, soft break, > kid",
+  [offsetOf(lazyQuote, { item: 0, name: "cont-1-middle" }), editorPlace(lazyQuote[0], 0, offsetOf(lazyQuote, { item: 0, name: "cont-1-middle" }), false)],
+  [15, 6]
+);
+// The blanks that end a line of the paragraph are no words either (CommonMark strips them before
+// the soft break), so they are part of that soft break: in `- A` / `  1. ` / `  2. C`, whose words
+// are `A`, `1.`, `2. C` on three lines, the second line's end is right after `1.` and the third
+// line's start right before `2.`, in the editor as in the textarea. The same text with no blank
+// after `*` keeps its places.
+want(
+  "7 a line's stripped trailing blank is part of its soft break: the line's end and the next line's start in the editor, and with no trailing blank",
+  ["- A\n  1. \n  2. C", "- A\n  *\n  2. C"].map((text) => {
+    const items = itemPlaces(text, parse(text), isReference);
+    return (["cont-1-end", "cont-2-start"] as const).map((name) => {
+      const offset = offsetOf(items, { item: 0, name });
+      return [text.slice(offset - 1, offset + 1), editorPlace(items[0], 0, offset, false)];
+    });
+  }),
+  [[[" \n", 4], [" 2", 5]], [["*\n", 3], [" 2", 4]]]
 );
 // Enter on a continuation line inside a construct the editor holds as one unit reads at the
 // unit's nearer edge, its start only where the unit goes on past that line: in `- [Bold` /
@@ -4707,6 +4809,22 @@ want("R1 shape: an empty item that holds more, or a deleted task", [
   emptyItemHoldsMore({ items: read("> - \n> - b"), blocks: readBlocks("> - \n> - b") }),
   emptyItemHoldsMore({ items: read("- a\n- "), blocks: readBlocks("- a\n- ") }),
 ], [true, true, true, false, false]);
+// Plan v251: LINUX-3425 carries, by its subject, an empty item before its sibling as the first
+// items of a quote's list right after the parent's words, which the writer writes as its marker
+// alone (`> *`) and GFM reads as the quote's words; R1's shape test does not see it. An empty item
+// before its sibling outside a quote, a stored Markdown that reads as the document, and one that
+// lost another word too are not that path.
+want(
+  "LINUX-3425 quoted one-marker shape: R1's test, then the quoted shape, for the writer's `> *`, outside a quote, a stored Markdown read as the document, and another word lost",
+  [
+    ["9. a\n\n   > - \n   > -\tb", "9. a\n   > *\n   > * b\n"],
+    ["- z\n- a\n\n  > - \n  > -\tb", "* z\n* a\n  > *\n  > * b\n"],
+    ["9. a\n\n   - \n   - b", "9. a\n   *\n   * b\n"],
+    ["9. a\n\n   > - \n   > -\tb", "9. a\n\n   > *\n   > * b\n"],
+    ["9. a\n\n   > - \n   > -\tb", "9. a\n   > *\n   > * c\n"],
+  ].map(([document, stored]) => [emptyItemHoldsMore(readStored(document)), quotedEmptyItemAsWords(readStored(document), readStored(stored))]),
+  [[false, true], [false, true], [false, false], [false, false], [false, false]]
+);
 // Plan item 37: the ejection's evidence, each changed alone while the writer pattern stays in the
 // stored Markdown: its ejected bytes, its box state, and its place (more items before it, or a
 // block between the box and the HTML). None is the carried path.
@@ -5948,6 +6066,19 @@ for (const [text, plain, tabbed] of [
     classOf({ beforeKey: text, box: tabbed, editor: plain, key: "Tab", movedLines }),
   ], [plain, undefined, "same", "differs"]);
 }
+// R2's byte rule on a moved line reads the textarea's own bytes, apart from the reading: on the
+// moved line a code span goes on over, the editor's stored Markdown may write the span on one line,
+// which reads as the same code, while a tab the textarea writes in that line's structure differs,
+// though the readings alone read it alike.
+const codeMove = "- z\n- a `x\n  y`";
+const codeMoveLines = movedLinesAt(codeMove, parse, adHoc(codeMove).items, tabAt1);
+want("Model4 F5 a moved line a code span goes on over: plain move and moved lines; the editor's one-line span is the same code, a structural tab differs only by the byte rule", [
+  plainMoveAt(codeMove, parse, adHoc(codeMove).items, tabAt1),
+  codeMoveLines,
+  classOf({ beforeKey: codeMove, box: "- z\n  - a `x\n    y`", editor: "* z\n  * a `x y`\n", key: "Tab", movedLines: codeMoveLines }),
+  classOf({ beforeKey: codeMove, box: "- z\n  - a `x\n\ty`", editor: "* z\n  * a `x y`\n", key: "Tab", movedLines: codeMoveLines }),
+  classOf({ beforeKey: codeMove, box: "- z\n  - a `x\n\ty`", editor: "* z\n  * a `x y`\n", key: "Tab" }),
+], ["- z\n  - a `x\n    y`", { at: [{ line: 1, text: "  - a `x" }, { line: 2, text: "    y`" }], lines: 3 }, "same", "differs", "same"]);
 // Model 4 F7, plan v140: the split column is the marker and padding the key wrote up to the caret;
 // a blank the new item keeps at its words' start, inside marks (difference (5)) or outside them,
 // counts nothing, and a tab in the padding fails.
@@ -6728,6 +6859,38 @@ for (const text of ["- One\n\n  > Two", "- One\n\n  > Later\n  > Two"]) {
       editorPlaceOf(text, items, editorItems(view.state.doc), { item: 0, name: `at-${text.length}` }, "Enter", "caret", true), 6);
   });
 }
+// O2 (plans v202, v220, v222): the newline key's caret at the end of a line that ends in a hard
+// break takes the break's later edge. The editor is pressed after the break, one place past Tab's
+// caret there, and its Enter then keeps the break in the split item as the textarea's row writes
+// it; a caret between a two-space break's spaces is at no line end and stays before the break.
+for (const [text, place, box] of [
+  ["- Alpha\n- [Bold\\\n  text](https://x.y)\n- Charlie", { item: 1, name: "line-end" }, "- Alpha\n- [Bold\\\n  ](https://x.y)\n- [text](https://x.y)\n- Charlie"],
+  ["- Alpha\n  -\\\n  Bravo\n- Charlie", { item: 0, name: "cont-1-end" }, "- Alpha\n  -\\\n  []()\n- Bravo\n- Charlie"],
+] as const) {
+  const items = itemPlaces(text, parse(text), isReference);
+  await editor.open(text, ({ view }) => {
+    const own = editorItems(view.state.doc);
+    const enter = editorPlaceOf(text, items, own, place, "Enter", "caret", true);
+    const tab = editorPlaceOf(text, items, own, place, "Tab", "caret", true);
+    editor.select(view, enter, enter);
+    editor.pressKey(view, "Enter");
+    want(`O2 hard break ${JSON.stringify(text)}: Enter at the line's end is pressed after the break, Tab before it, and the editor's split reads as the textarea's row`, [
+      enter - tab,
+      sameItems(joinLinksSplitAtBreaks(editorItems(view.state.doc).map(({ item }) => item)), joinLinksSplitAtBreaks(read(box))),
+    ], [1, true]);
+  });
+}
+const twoSpaceBreak = "- a  \n  b\n- c";
+const twoSpaceItems = itemPlaces(twoSpaceBreak, parse(twoSpaceBreak), isReference);
+await editor.open(twoSpaceBreak, ({ view }) => {
+  const own = editorItems(view.state.doc);
+  const place = (name: "line-end" | "at-4", key: "Enter" | "Tab") =>
+    editorPlaceOf(twoSpaceBreak, twoSpaceItems, own, { item: 0, name }, key, key === "Enter" ? "mid-line" : "caret", true);
+  want("O2 a two-space hard break: Enter at the line's end after the break; a caret between its spaces before it, where Tab's stands", [
+    place("line-end", "Enter") - place("line-end", "Tab"),
+    place("at-4", "Enter") - place("at-4", "Tab"),
+  ], [1, 0]);
+});
 const thematicPlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/thematic-marker/"));
 const thematicCases = thematicPlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
 const intentLastCase = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/newline-intent/"))

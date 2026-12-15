@@ -3,6 +3,7 @@
 import {
   inlineOffset,
   inlineSize,
+  lineWordsStart,
   type MdNode,
   markdownLeaves,
   type SourceLeaf,
@@ -1656,9 +1657,10 @@ export function generateTexts(): TextSpec[] {
 }
 
 /** A place on a line that continues an item's first paragraph, the n-th such line after the marker
- *  line (1 for the line right after it): `start`, after the line's quotes and indent; `middle`, half
- *  way into the line's first word (its first run of two or more letters or digits); `end`, the
- *  line's end. */
+ *  line (1 for the line right after it): `start`, where the line goes on with the paragraph's words,
+ *  after the quotes and indent the paragraph strips (`lineWordsStart`), so before a blank that code
+ *  keeps past the content column or the `>` of a lazy line; `middle`, half way into the line's first
+ *  word (its first run of two or more letters or digits); `end`, the line's end. */
 export type ContPlaceName = `cont-${number}-${"start" | "middle" | "end"}`;
 
 /** A named place, `col-<n>`, the offset `n` columns into the item's marker line, or a place on a
@@ -1717,6 +1719,11 @@ export interface ItemPlaces {
    *  line underlines (`- Alpha` over `  -`) keeps the box's reading, difference (2): its marker line
    *  is a list item line, and the `-` line has the places of a line that continues the words. */
   readonly itemLine: boolean;
+  /** Whether the newline key has places on the marker line: not where the item's first block there
+   *  is a link reference definition, which is no paragraph, so R7 reads the line as no list item
+   *  line; Tab and Shift+Tab keep its places, R2 moving the item from a caret anywhere in it (plan
+   *  v251). */
+  readonly newlineLine: boolean;
   /** The constructs of the item's first paragraph that the editor holds as one unit (R7), where
    *  a caret or a selection end inside one stands at its nearer edge (`unitEdge`). */
   readonly units: readonly Unit[];
@@ -1835,6 +1842,7 @@ function placesOf(text: string, item: MdNode, isReference: (name: string) => boo
     /\n(?:[ \t]*>[ \t]?)*[ \t]*-[ \t]*$/.test(text.slice(firstAt, firstEnd));
   const itemLine =
     underlined || !(first !== undefined && firstAt !== undefined && firstAt <= lineEnd && OTHER_BLOCKS.includes(first.type));
+  const newlineLine = itemLine && !(first?.type === "definition" && firstAt !== undefined && firstAt <= lineEnd);
   const offsets: Record<string, number | undefined> = itemLine
     ? {
         "line-start": lineStart,
@@ -1859,15 +1867,15 @@ function placesOf(text: string, item: MdNode, isReference: (name: string) => boo
     if (kept.has(name) && offset !== undefined) places.set(name, offset);
   }
   // Each line after the marker line that the first paragraph goes on over, indented or lazy at
-  // column 0, or the bare `-` that underlines the words as a heading: its words start after its
-  // quotes and indent, and it ends at its line's end.
+  // column 0, or the bare `-` that underlines the words as a heading: its words start where the
+  // paragraph's words go on, and it ends at its line's end.
   const contPlaces = new Map<ContPlaceName, number>();
   if ((onLine || opensLater || underlined) && paragraphEnd !== undefined) {
     for (let line = 1, end = lineEnd; end < paragraphEnd; line++) {
       const start = end + 1;
       const next = text.indexOf("\n", start);
       end = next === -1 ? text.length : next;
-      const words = start + (/^(?:[ \t]*>[ \t]?)*[ \t]*/.exec(text.slice(start, end))?.[0].length ?? 0);
+      const words = lineWordsStart(text, leaves, start);
       const word = /[\p{L}\p{N}]{2,}/u.exec(text.slice(words, end));
       const at: Record<"start" | "middle" | "end", number | undefined> = {
         end,
@@ -1907,6 +1915,7 @@ function placesOf(text: string, item: MdNode, isReference: (name: string) => boo
     contPlaces,
     firstLine,
     itemLine,
+    newlineLine,
     leaves,
     lineEnd,
     lineStart,
@@ -1988,8 +1997,9 @@ const SELECTION_STARTS: readonly PlaceName[] = ["line-start", "in-marker", "word
 
 /** The cases of one text on its items' marker lines, whose items stand at `items`, numbered on
  *  from `first`: Enter at the end of each item's marker line (but an item whose line holds an
- *  inner item's marker, or whose line is no list item line, `ItemPlaces.itemLine`), and at each of
- *  its other places before that end; Tab and Shift+Tab with a caret at each place of each item.
+ *  inner item's marker, or whose line is no list item line for that key, `ItemPlaces.newlineLine`),
+ *  and at each of its other places before that end; Tab and Shift+Tab with a caret at each place
+ *  of each item.
  *  The construct item of a text with a construct (`TextSpec.construct`) has every offset of its
  *  marker line as a place (`col-<n>`), and its selections are those with an end inside the
  *  construct (`constructSelections`); any other text has every selection from a start place of
@@ -2007,11 +2017,11 @@ export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: nu
   const placesOfItem = (item: number): PlaceName[] =>
     item === construct?.item ? columns(items[item]) : [...items[item].places.keys()];
   for (let item = 0; item < items.length; item++) {
-    if (!items[item].sharesLine && items[item].itemLine) add({ from: { item, name: "line-end" }, key: "Enter", scope: "caret" });
+    if (!items[item].sharesLine && items[item].newlineLine) add({ from: { item, name: "line-end" }, key: "Enter", scope: "caret" });
   }
   for (let item = 0; item < items.length; item++) {
     for (const name of placesOfItem(item)) {
-      if (offsetOf(items, { item, name }) !== items[item].lineEnd)
+      if (items[item].newlineLine && offsetOf(items, { item, name }) !== items[item].lineEnd)
         add({ from: { item, name }, key: "Enter", scope: "mid-line" });
     }
   }
