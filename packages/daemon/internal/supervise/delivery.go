@@ -2484,7 +2484,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		p.Prompted = true
 	}
 	send := &sending{id: d.ID, generation: generation}
-	m.send, m.helloDuringSend, m.heldSend, m.replaced = send, false, "", ""
+	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
