@@ -192,6 +192,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
+		{"mergeBotCI", func(a *gcp.DispatchArgs) { a.MergeBotCI = "dispatch" }},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
@@ -287,6 +288,18 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 	// The same inputs unset, which is what a cluster-only consumer sends, resolve.
 	_, err := gcp.ResolveDispatch(dispatchClusterOnlyArgs())
 	require.NoError(t, err)
+}
+
+func TestMergeBotModesRefusedUnderClusterOnly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"stage", "land"} {
+		t.Run(mode, func(t *testing.T) {
+			args := dispatchClusterOnlyArgs()
+			args.MergeBotModes = map[string]string{"owner-a/repo-a": mode}
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, "mergeBotModes configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly")
+		})
+	}
 }
 
 // The refusal table above is exactly DispatchArgs' inputs less the six the mode keeps live, so an
