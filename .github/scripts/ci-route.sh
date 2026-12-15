@@ -17,7 +17,8 @@
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
 #                 refs/heads/gh-readonly-queue/main/ ref (a merge group's final tree) that sets
 #                 merge-bot-staging or merge-bot-intent and names neither a job nor
-#                 two-builds-previous (the dispatches of the bot's dispatch and staging CI modes);
+#                 two-builds-previous. A merge-bot dispatch that carries merge-bot-intent must
+#                 also carry merge-bot-staging true; ci-route.sh refuses one that does not (below);
 #                 first attempt or re-run: every required test, slow included, without the targets
 #                 tagged merge-group-excluded; Bazel's test cache answers the tests the change did
 #                 not touch (root R6). Every job starts. A merge group's or the bot's re-run attempt

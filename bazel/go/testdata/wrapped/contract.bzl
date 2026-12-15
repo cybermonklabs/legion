@@ -85,8 +85,10 @@ def wrapper_contract_tests():
     # A part that is no test run of its own, as a rig's executable is: deadline = 0 drops the
     # deadline its base carries, so the part is the Go test binary itself, which a runner calls
     # with test flags, never deadline.sh, which would read the first flag as its deadline.
-    # Its base has a deadline and nothing else that wraps it (no check, no tools), as a rig's
-    # api_test, daemon_test and workflow_test have.
+    # Its base has a deadline and nothing else that wraps it (no check, no tools, no services). A
+    # part takes no check and no tools from its base, each being per target, and the rig's parts
+    # give services = [], so each part of a rig's api_test, daemon_test and workflow_test is the Go
+    # test binary alone, as this part is, though workflow_test has a check.
     go_test(
         name = "deadline_base_test",
         srcs = ["pipeline_test.go"],
