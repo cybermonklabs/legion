@@ -151,8 +151,8 @@ var (
 // performs no reader-dependent payload or graph reads. What the caller sees decides which
 // requested issues it reads (issueEventPagesSeenQuery), where holds says it does not see every row,
 // and which sessions and people its actors name (leaveOutHiddenActors), as the issue's own feed
-// names them. The lateral range reads at most EventsLimit events per existing issue, on one
-// snapshot.
+// names them; the project an actor's token names is the writer pass's, as there. The lateral range
+// reads at most EventsLimit events per existing issue, on one snapshot.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64, viewer model.Viewer, holds bool) ([]issueEventPageV2, error) {
 	statement, arguments := issueEventPagesQuery, []any{query.Issue, before, query.EventsLimit}
 	if holds {
