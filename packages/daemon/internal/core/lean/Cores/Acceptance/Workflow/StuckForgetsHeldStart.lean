@@ -2,19 +2,19 @@ import Cores.Workflow.Proofs
 import Cores.Acceptance.Workflow.Transport
 
 /-!
-# Acceptance defect: a valid report may forget another task's held start
+# Acceptance: a valid report that forgets another task's held start is refused
 
 doc.go: a held start's wait ends only in a `close` (`started`) or a `moot`; "The runner keeps a core-owned await_agent
-until its Close or Moot". No outcome of `ValidReportAdvances` pins `agentWaiters`: `StuckOutcome`
-(`Proofs.lean:3452-3455`), `Stays` (`963-965`) and `EntryOutput` (`515-517`, "∃ last ws ra") leave it free.
+until its Close or Moot" (doc.go:109-110). `StuckOutcome` (clause 19), `Stays` and `EntryOutput` now state the output's
+agent waits: the taken state's for a stuck or still report, the entry's own for an entry.
 
 `Witness.busyHeld` is a reachable state (`busyReview` after its tester's pass): task `a` waits at reviewing for its
 reviewer, whom task `b` holds, under a held start whose obligation is open. `broken` is `Workflow.step` except on one
 input, `b`'s reviewer's valid report at its undecided round, which it takes as the copy does and then empties
-`agentWaiters`, emitting no `moot`. `broken` satisfies `ValidReportAdvances` and every other step-function statement
-of the entry. Once `b` stops and its reviewer is free, the copy starts `a`'s held start at the start's work point
-(`close` started, then `owe_task`); after `broken`, the same work point does nothing, so the open start obligation
-never closes (`held_start_lost`).
+`agentWaiters`, emitting no `moot`. `refutes` shows `ValidReportAdvances` rejects it; it still satisfies every C5
+statement of the entry (`satisfies_c5`). Once `b` stops and its reviewer is free, the copy starts `a`'s held start at
+the start's work point (`close` started, then `owe_task`); after `broken`, the same work point does nothing, so the
+open start obligation never closes (`held_start_lost`).
 -/
 
 namespace AccWf.StuckForgetsHeldStart
@@ -36,37 +36,17 @@ theorem case_facts : Valid busyHeld rb ∧ Stuck busyHeld 200 rb ∧ busyHeld.at
 theorem broken_other {s : State} {e : Event} (h : ¬ (s = busyHeld ∧ e = e0)) : broken s e = step s e := by
   simp only [broken, h, ↓reduceIte]
 
-theorem satisfies_report : ValidReportAdvances broken := by
-  intro s t r
-  by_cases h : s = busyHeld ∧ NewReport t r = e0
-  · obtain ⟨hs, he⟩ := h
-    have ht : t = 200 := congrArg Event.at he
-    have hr : r = rb := congrArg Event.report he
-    subst hs ht hr
-    have hc := valid_report_advances busyHeld 200 rb
-    have hb : broken busyHeld (NewReport 200 rb) = ({ (step busyHeld e0).1 with agentWaiters := [] }, (step busyHeld e0).2) := by
-      simp only [broken, e0, and_self, ↓reduceIte]
-    unfold ValidReportAdvancesAt at hc ⊢
-    rw [hb]
-    obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22,
-      c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36⟩ := hc
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    all_goals first
-      | exact fun h => absurd h (by decide +kernel)
-      | exact fun _ h => absurd h (by decide +kernel)
-      | exact fun _ _ h => absurd h (by decide +kernel)
-      | exact fun _ _ _ h => absurd h (by decide +kernel)
-      | skip
-    · intro hv hst
-      refine ⟨fun ha => ?_, fun ha => absurd ha (by decide)⟩
-      exact (c19 hv hst).1 ha
-    · exact c23
-  · have heq : broken s (NewReport t r) = step s (NewReport t r) := broken_other h
-    have hc := valid_report_advances s t r
-    unfold ValidReportAdvancesAt at hc ⊢
-    rw [heq]
-    exact hc
+theorem refutes : ¬ ValidReportAdvances broken := by
+  intro h
+  have hc := h busyHeld 200 rb
+  have hb : broken busyHeld (NewReport 200 rb) = ({ (step busyHeld e0).1 with agentWaiters := [] }, (step busyHeld e0).2) := by
+    simp only [broken, e0, and_self, ↓reduceIte]
+  unfold ValidReportAdvancesAt at hc
+  rw [hb] at hc
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c19, -⟩ := hc
+  obtain ⟨-, -, -, -, -, L, rows, linked, hs, -⟩ := (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
+  have hw : [] = busyHeld.agentWaiters := congrArg State.agentWaiters hs
+  exact case_facts.2.2.2.2.1 hw.symm
 
 theorem satisfies_c5 : Transport.AllC5 broken := by
   refine Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))
@@ -93,7 +73,7 @@ theorem held_start_lost :
   decide +kernel
 
 #print axioms case_facts
-#print axioms satisfies_report
+#print axioms refutes
 #print axioms satisfies_c5
 #print axioms held_start_lost
 
