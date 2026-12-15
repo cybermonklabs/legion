@@ -1054,6 +1054,8 @@ type actorRowListenerKey struct {
 	session string
 }
 
+// actorRowListenerSessions holds, by stack and session, the body registerListenerSession registered
+// each case session with, which a renewal of that session posts again unchanged (actorRowRenew).
 var actorRowListenerSessions sync.Map
 
 // registerListenerSession subscribes sessionID on the stack's native listener in the shape the
@@ -1067,8 +1069,16 @@ func (c *actorRowCase) registerListenerSession(sessionID string, topics []string
 	if _, done := actorRowListenerSessions.Load(key); done {
 		return
 	}
+	body := actorRowListenerBody(c.t, sessionID, topics)
+	c.postListenerSession(c.t, sessionID, body, false)
+	actorRowListenerSessions.Store(key, body)
+}
+
+// actorRowListenerBody is the registration registerListenerSession posts for sessionID.
+func actorRowListenerBody(t *testing.T, sessionID string, topics []string) string {
+	t.Helper()
 	sum := sha256.Sum256([]byte(sessionID))
-	body := actorRowMarshal(c.t, map[string]any{
+	return actorRowMarshal(t, map[string]any{
 		"session_id":   sessionID,
 		"dir":          "/work/idref-actor-row",
 		"title":        "actor row session",
@@ -1077,27 +1087,55 @@ func (c *actorRowCase) registerListenerSession(sessionID string, topics []string
 		"capabilities": []string{"aside", "btw", "steer"},
 		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + hex.EncodeToString(sum[:6])},
 	})
+}
+
+// renewListenerSession registers sessionID on the case's stack's listener again, posting exactly
+// the body registerListenerSession registered it with there (actorRowRenew), and waits until the
+// listener lists it live. It fails t for a session the case never registered on that stack, which
+// it does not register.
+func (c *actorRowCase) renewListenerSession(t *testing.T, sessionID string) {
+	t.Helper()
+	if !actorRowRenew(&actorRowListenerSessions, c.stack, sessionID, func(id, body string) { c.postListenerSession(t, id, body, true) }) {
+		t.Fatalf("%s renewal of a listener session of %s/%s that the case never registered on this stack", c.stack.Role, c.entry.ID, c.form)
+	}
+}
+
+// actorRowRenew posts again, through post, the body registered holds for sessionID on stack, and
+// answers whether it held one: a session never registered on stack is posted nothing.
+func actorRowRenew(registered *sync.Map, stack *identifierRoleStack, sessionID string, post func(sessionID, body string)) bool {
+	body, ok := registered.Load(actorRowListenerKey{stack: stack, session: sessionID})
+	if ok {
+		post(sessionID, body.(string))
+	}
+	return ok
+}
+
+// postListenerSession posts body to the stack's listener as sessionID's registration and waits until
+// the listener lists the session, and where live is set lists it live.
+func (c *actorRowCase) postListenerSession(t *testing.T, sessionID, body string, live bool) {
+	t.Helper()
 	auth := http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}
 	h := auth.Clone()
 	h.Set("Content-Type", "application/json")
-	ans := doHTTPRequest(c.t, c.stack.DirectHTTP, http.MethodPost, c.stack.Listener.url("/v1/interests/subscribe"), "", h, body)
+	ans := doHTTPRequest(t, c.stack.DirectHTTP, http.MethodPost, c.stack.Listener.url("/v1/interests/subscribe"), "", h, body)
 	if ans.status != http.StatusOK {
-		c.t.Fatalf("%s register listener session for %s/%s: status=%d", c.stack.Role, c.entry.ID, c.form, ans.status)
+		t.Fatalf("%s register listener session for %s/%s: status=%d", c.stack.Role, c.entry.ID, c.form, ans.status)
 	}
 	// The listener lists a session once its registration has landed, which is when a send to it,
 	// or a read of its interest, finds it.
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		list := doHTTPRequest(c.t, c.stack.DirectHTTP, http.MethodGet, c.stack.Listener.url("/v1/sessions"), "", auth, "")
+		list := doHTTPRequest(t, c.stack.DirectHTTP, http.MethodGet, c.stack.Listener.url("/v1/sessions"), "", auth, "")
 		if list.status == http.StatusOK {
 			sessions, err := parseNativeListenerSessions(list.body)
-			if err == nil && slices.ContainsFunc(sessions, func(s nativeListenerSession) bool { return s.SessionID == sessionID }) {
-				actorRowListenerSessions.Store(key, true)
+			if err == nil && slices.ContainsFunc(sessions, func(s nativeListenerSession) bool {
+				return s.SessionID == sessionID && (!live || s.State == "live")
+			}) {
 				return
 			}
 		}
 		if time.Now().After(deadline) {
-			c.t.Fatalf("%s listener never listed the session of %s/%s within 15s (status=%d)", c.stack.Role, c.entry.ID, c.form, list.status)
+			t.Fatalf("%s listener never listed the session of %s/%s within 15s (status=%d live=%t)", c.stack.Role, c.entry.ID, c.form, list.status, live)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

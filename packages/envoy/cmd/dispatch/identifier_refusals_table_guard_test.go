@@ -1897,13 +1897,19 @@ func identifierFixtureRenewalDue(renewedAt, lastSentAt time.Time) bool {
 	return !renewedAt.After(lastSentAt)
 }
 
-// identifierFixtureRenewalPrecedes is the check that the fixture sessions' last renewal, finished
-// at renewedAt (zero for none), was done before the request's window opened at windowOpen.
-func identifierFixtureRenewalPrecedes(renewedAt, windowOpen time.Time) error {
+// identifierFixtureRenewalPrecedes is the check that the last renewal before a request, finished at
+// renewedAt (zero for none), was done before the request's window opened at windowOpen. Where
+// caseRenewal is set, that renewal is the case's renewal of its replier, which follows the fixture
+// sessions' (identifierBuiltRequest.Renew), and the failure names it.
+func identifierFixtureRenewalPrecedes(renewedAt, windowOpen time.Time, caseRenewal bool) error {
 	if renewedAt.IsZero() || renewedAt.Before(windowOpen) {
 		return nil
 	}
-	return fmt.Errorf("the fixture sessions' renewal finished at %s, not before the window opened at %s", renewedAt.UTC().Format(time.RFC3339Nano), windowOpen.UTC().Format(time.RFC3339Nano))
+	renewal := "the fixture sessions' renewal"
+	if caseRenewal {
+		renewal = "the case's renewal of its replier"
+	}
+	return fmt.Errorf("%s finished at %s, not before the window opened at %s", renewal, renewedAt.UTC().Format(time.RFC3339Nano), windowOpen.UTC().Format(time.RFC3339Nano))
 }
 
 // identifierWindowMargin is how far a request's clock window reaches on either side of the
@@ -3535,13 +3541,13 @@ func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
 		t.Error("a request a settle renewed for renewed again inside the caller's window")
 	}
 	open := sent.Add(time.Minute)
-	if err := identifierFixtureRenewalPrecedes(open.Add(-time.Millisecond), open); err != nil {
+	if err := identifierFixtureRenewalPrecedes(open.Add(-time.Millisecond), open, false); err != nil {
 		t.Errorf("a renewal done before the window failed: %v", err)
 	}
-	if err := identifierFixtureRenewalPrecedes(open.Add(time.Millisecond), open); err == nil {
+	if err := identifierFixtureRenewalPrecedes(open.Add(time.Millisecond), open, false); err == nil {
 		t.Error("a renewal whose write landed after the window opened passed")
 	}
-	if err := identifierFixtureRenewalPrecedes(open, open); err == nil {
+	if err := identifierFixtureRenewalPrecedes(open, open, false); err == nil {
 		t.Error("a renewal finished as the window opened passed")
 	}
 	now := open.Add(time.Hour)
@@ -3558,7 +3564,7 @@ func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
 		if wait < 0 || wait > identifierWindowMargin+time.Millisecond {
 			t.Errorf("%s: wait %s outside 0 to the window's margin", c.name, wait)
 		}
-		if err := identifierFixtureRenewalPrecedes(c.renewedAt, now.Add(wait).Add(-identifierWindowMargin)); err != nil {
+		if err := identifierFixtureRenewalPrecedes(c.renewedAt, now.Add(wait).Add(-identifierWindowMargin), false); err != nil {
 			t.Errorf("%s: after the wait of %s the window still opened before the renewal: %v", c.name, wait, err)
 		}
 	}

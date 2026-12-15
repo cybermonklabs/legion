@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -214,6 +215,11 @@ type identifierBuiltRequest struct {
 	// failing the case.
 	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
+	// Renew registers again, on the stack that serves the request, a session of the case's own that
+	// the request acts as, once the stack has renewed its fixture sessions and before the request's
+	// window opens (sendBuiltWitnessed), so that session reads live at the request on every build. A
+	// caller that opens a window of its own before the send gives none: it would write inside it.
+	Renew func(t *testing.T)
 	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
 	// case, at that request (identifierExchangeHook).
 	ExchangeHook     identifierExchangeHook
@@ -2719,27 +2725,92 @@ func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID st
 // listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the
 // rest again after such a wait. It waits out a listener_ready report and a document compaction due
 // within identifierCaseReadyLead. No columns are excluded from table fingerprints; if background
-// work stays busy past the deadline, the case fails naming exactly what remained busy.
+// work stays busy past the deadline, the case fails naming exactly what remained busy. It logs how
+// long each of those phases took on one line prefixed "quiesce-phases:", each settle's beside what
+// it waited on (identifierSettleWaits), so the phase a long settle sits in is read from the log.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
+	phases := newIdentifierPhases()
+	defer func() { t.Logf("quiesce-phases: role=%s case=%s label=%q %s", s.Role, t.Name(), label, phases) }()
+	at := time.Now()
 	partitions, err := s.settlePartitions(context.Background())
+	at = phases.since("partitions", at)
 	s.logPartitionSettle(t, label, partitions)
 	if err != nil {
 		t.Fatalf("%s quiesce (%s): %v", s.Role, label, err)
 	}
 	s.renewFixtureSessions(t)
-	if err := s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead); err != nil {
+	at = phases.since("renewal", at)
+	settled := identifierSettleWaits{}
+	err = s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead, settled)
+	at = phases.since("settle", at)
+	phases.note("settle", settled.String())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if s.awaitSessionReaps(t, label) {
-		if err := s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead); err != nil {
+	held := s.awaitSessionReaps(t, label)
+	at = phases.since("reaps", at)
+	phases.note("reaps", fmt.Sprintf("held=%d", held))
+	if held > 0 {
+		resettled := identifierSettleWaits{}
+		err = s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead, resettled)
+		phases.since("resettle", at)
+		phases.note("resettle", resettled.String())
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// identifierPhases is how long each phase of one settle, seed or send took, which its caller logs on
+// one line, so the phase a case's long wait sits in is read from the run's log.
+type identifierPhases struct {
+	began time.Time
+	order []string
+	took  map[string]time.Duration
+	notes map[string]string
+}
+
+func newIdentifierPhases() *identifierPhases {
+	return &identifierPhases{began: time.Now(), took: map[string]time.Duration{}, notes: map[string]string{}}
+}
+
+// since adds the time from start until now to the phase name and answers now, from which the next
+// phase is timed.
+func (p *identifierPhases) since(name string, start time.Time) time.Time {
+	now := time.Now()
+	if _, timed := p.took[name]; !timed {
+		p.order = append(p.order, name)
+	}
+	p.took[name] += now.Sub(start)
+	return now
+}
+
+// note is what the phase name waited on, logged beside its time.
+func (p *identifierPhases) note(name, what string) {
+	p.notes[name] = what
+}
+
+// String is each phase as name=time, or name=time[what it waited on], in the order first timed,
+// then the time no phase holds as other= and the whole time as total=.
+func (p *identifierPhases) String() string {
+	total := time.Since(p.began)
+	rest := total
+	parts := make([]string, 0, len(p.order)+2)
+	for _, name := range p.order {
+		part := name + "=" + p.took[name].Round(time.Millisecond).String()
+		if what := p.notes[name]; what != "" {
+			part += "[" + what + "]"
+		}
+		parts = append(parts, part)
+		rest -= p.took[name]
+	}
+	parts = append(parts, "other="+rest.Round(time.Millisecond).String(), "total="+total.Round(time.Millisecond).String())
+	return strings.Join(parts, " ")
 }
 
 // settlePartitions is the partition step of the settle before a window on the stack's database
@@ -2816,13 +2887,17 @@ func (w identifierSessionWindows) reapBound() time.Duration {
 // the reaper takes each on time.
 type identifierOwedReaps map[string]time.Time
 
-// hold holds each session of owed it does not hold yet, as found owed at now.
-func (o identifierOwedReaps) hold(owed map[string]bool, now time.Time) {
+// hold holds each session of owed it does not hold yet, as found owed at now, and answers how many
+// it newly holds.
+func (o identifierOwedReaps) hold(owed map[string]bool, now time.Time) int {
+	added := 0
 	for id := range owed {
 		if _, held := o[id]; !held {
 			o[id] = now
+			added++
 		}
 	}
+	return added
 }
 
 // longest is the session held longest and how long it has been held at now, "" while none is.
@@ -2861,22 +2936,23 @@ func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, ho
 
 // awaitSessionReaps waits until the session reaper of the stack's listener owes no reap within
 // identifierSessionReapLead (identifierSessionReapOwed). A session registered once and never
-// refreshed, as each session a case registers is, reaches the listener's gone
-// horizon that long after it registered, and its reap publishes on the stack's notification stream
-// although no request made it. Each owed session is waited for until it registered again, or until
-// its record and its consumer are both gone, for at most the stack's reapBound from the read that
-// first found it owed (identifierOwedReaps). It answers whether it waited, so the caller settles
-// the stack's other writers again.
-func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool {
+// refreshed, as each session a case registers is but the replier a reply case registers again
+// before each of its ordinary replies, reaches the listener's gone horizon that long after it
+// registered, and its reap publishes on the stack's notification stream although no request made
+// it. Each owed session is waited for until it registered again, or until its record and its
+// consumer are both gone, for at most the stack's reapBound from the read that first found it owed
+// (identifierOwedReaps). It answers how many owed sessions it held, none where it did not wait, so
+// the caller settles the stack's other writers again after a wait.
+func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) int {
 	t.Helper()
 	if s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
-		return false
+		return 0
 	}
 	windows := s.listenerSessionWindows(t)
 	owed := identifierOwedReaps{}
-	owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now())
-	if len(owed) == 0 {
-		return false
+	held := owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now())
+	if held == 0 {
+		return 0
 	}
 	testwait.Until(t, label+": the session reaper of "+s.Role+"'s listener to make the reaps it owes", func() (string, bool) {
 		kv := s.sessionBucket(t)
@@ -2886,7 +2962,7 @@ func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool
 			}
 		}
 		if len(owed) == 0 {
-			if owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now()); len(owed) == 0 {
+			if held += owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now()); len(owed) == 0 {
 				return "no reap owed", true
 			}
 		}
@@ -2896,7 +2972,7 @@ func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool
 		}
 		return fmt.Sprintf("%d reap(s) owed", len(owed)), false
 	})
-	return true
+	return held
 }
 
 // listenerSessionWindows is the gone horizon and the reaper's interval the stack's listener runs
@@ -3128,6 +3204,22 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 	}
 }
 
+// identifierSettleWaits is how long one settle (quiesceResult) held for each kind of work it found
+// busy: the time up to each read that found work busy counts to every kind that read found.
+type identifierSettleWaits map[string]time.Duration
+
+// String is each kind as kind=time, longest first, joined by commas, "" where nothing was busy.
+func (w identifierSettleWaits) String() string {
+	kinds := slices.SortedFunc(maps.Keys(w), func(a, b string) int {
+		return cmp.Or(cmp.Compare(w[b], w[a]), strings.Compare(a, b))
+	})
+	parts := make([]string, len(kinds))
+	for i, kind := range kinds {
+		parts[i] = kind + "=" + w[kind].Round(time.Millisecond).String()
+	}
+	return strings.Join(parts, ",")
+}
+
 // quiesceResult waits for the stack's background writers to settle, the search coverage fold among
 // them, which a write's triggers give work (search_coverage_deltas emptied, its completion), and
 // the workers a request's writes start whose tables a case compares: the search index
@@ -3137,8 +3229,9 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 // report, a document compaction (identifierCompactionOwed), a suggestion outcome pass
 // (identifierSuggestionPassOwed) and the lapse of a hook stack's relay viewer's sign-in
 // confirmation (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none
-// of these four.
-func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
+// of these four. It adds to waits, where waits is not nil, how long it held for each kind of work it
+// found busy (identifierSettleWaits).
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
 	}
@@ -3183,8 +3276,15 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	start := time.Now()
 	deadline := start.Add(20 * time.Second)
 	var busy []string
+	kinds := map[string]bool{}
+	mark := func(kind, reason string) {
+		busy = append(busy, reason)
+		kinds[kind] = true
+	}
+	polled := start
 	for {
 		busy = busy[:0]
+		clear(kinds)
 		if hasAskRewrites {
 			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
 			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
@@ -3197,7 +3297,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				if rewriteDeadline := start.Add(90 * time.Second); rewriteDeadline.After(deadline) {
 					deadline = rewriteDeadline
 				}
-				busy = append(busy, fmt.Sprintf("ask_rewrites(rewriting: %d)", rewriting))
+				mark("ask_rewrite", fmt.Sprintf("ask_rewrites(rewriting: %d)", rewriting))
 			}
 		}
 		if hasSettlements {
@@ -3219,7 +3319,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check settlements: %w", s.Role, label, err)
 			}
 			if pending != 0 {
-				busy = append(busy, fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
+				mark("settlement", fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
 			}
 			var activeSettle int
 			if err := s.Pool.QueryRow(ctx, `
@@ -3231,7 +3331,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check active settlement queries: %w", s.Role, label, err)
 			}
 			if activeSettle > 0 {
-				busy = append(busy, fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
+				mark("settlement", fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
 			}
 		}
 		if !s.natsDisabled && hasEvents {
@@ -3248,7 +3348,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check events: %w", s.Role, label, err)
 			}
 			if unpublished > 0 {
-				busy = append(busy, fmt.Sprintf("events(unpublished due non-pending rows: %d)", unpublished))
+				mark("outbox", fmt.Sprintf("events(unpublished due non-pending rows: %d)", unpublished))
 			}
 		}
 		if hasCommentDeliveries {
@@ -3257,7 +3357,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check comment_deliveries: %w", s.Role, label, err)
 			}
 			if pending > 0 {
-				busy = append(busy, fmt.Sprintf("comment_deliveries(pending: %d)", pending))
+				mark("comment_delivery", fmt.Sprintf("comment_deliveries(pending: %d)", pending))
 			}
 		}
 		if hasMessageDeliveries {
@@ -3266,7 +3366,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check message_deliveries: %w", s.Role, label, err)
 			}
 			if pending > 0 {
-				busy = append(busy, fmt.Sprintf("message_deliveries(pending: %d)", pending))
+				mark("message_delivery", fmt.Sprintf("message_deliveries(pending: %d)", pending))
 			}
 		}
 		if !s.natsDisabled && hasFallbackCopies {
@@ -3275,7 +3375,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check comment_fallback_copies: %w", s.Role, label, err)
 			}
 			if unsettled > 0 {
-				busy = append(busy, fmt.Sprintf("comment_fallback_copies(unsettled: %d)", unsettled))
+				mark("fallback_copy", fmt.Sprintf("comment_fallback_copies(unsettled: %d)", unsettled))
 			}
 		}
 		if !s.natsDisabled && hasDutyHolds {
@@ -3289,12 +3389,12 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check active outbox/delivery queries: %w", s.Role, label, err)
 			}
 			if activeOutboxTx > 0 {
-				busy = append(busy, fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
+				mark("outbox_query", fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
 			}
 		}
 		if s.Probes != nil && s.Probes.GitHubRequests != nil {
 			if started, finished := s.Probes.GitHubRequests.Load(), int64(len(s.Probes.GitHubCalls())); started != finished {
-				busy = append(busy, fmt.Sprintf("GitHub calls(in flight: %d)", started-finished))
+				mark("github_call", fmt.Sprintf("GitHub calls(in flight: %d)", started-finished))
 			}
 		}
 		if s.Probes != nil && s.Probes.ListenerDurable != "" {
@@ -3303,7 +3403,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) read listener durable %s: %w", s.Role, label, s.Probes.ListenerDurable, err)
 			}
 			if info.NumPending != 0 || info.NumAckPending != 0 {
-				busy = append(busy, fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
+				mark("listener_durable", fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
 			}
 		}
 		if s.Listener != nil && !s.natsDisabled && readyLead > 0 {
@@ -3325,7 +3425,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 					if readyDeadline := nextReady.Add(15 * time.Second); readyDeadline.After(deadline) {
 						deadline = readyDeadline
 					}
-					busy = append(busy, fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
+					mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
 				}
 			}
 		}
@@ -3338,7 +3438,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				if lapseDeadline := time.Now().Add(lapse + identifierAgentRelayRefreshGrace); lapseDeadline.After(deadline) {
 					deadline = lapseDeadline
 				}
-				busy = append(busy, fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)))
+				mark("relay_confirmation", fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)))
 			}
 		}
 		if readyLead > 0 {
@@ -3354,7 +3454,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				if dueDeadline := time.Now().Add(dueIn + identifierCompactionGrace); dueDeadline.After(deadline) {
 					deadline = dueDeadline
 				}
-				busy = append(busy, fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, dueIn.Round(time.Millisecond)))
+				mark("compaction", fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, dueIn.Round(time.Millisecond)))
 			}
 		}
 		if hasCoverageDeltas {
@@ -3363,7 +3463,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check search coverage deltas: %w", s.Role, label, err)
 			}
 			if deltas > 0 {
-				busy = append(busy, fmt.Sprintf("search coverage deltas the fold has not moved: %d", deltas))
+				mark("coverage_fold", fmt.Sprintf("search coverage deltas the fold has not moved: %d", deltas))
 			}
 		}
 		if hasSearchItemsQueue {
@@ -3372,7 +3472,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check the search index queue: %w", s.Role, label, err)
 			}
 			if reason, owed := identifierSearchIndexBusy(queued); owed {
-				busy = append(busy, reason)
+				mark("search_index", reason)
 			}
 		}
 		if hasKeywordFill {
@@ -3388,7 +3488,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				if fillDeadline := start.Add(identifierKeywordFillBound); fillDeadline.After(deadline) {
 					deadline = fillDeadline
 				}
-				busy = append(busy, reason)
+				mark("keyword_fill", reason)
 			}
 		}
 		if hasTermStats {
@@ -3402,7 +3502,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check active term statistics queries: %w", s.Role, label, err)
 			}
 			if reason, owed := identifierTermStatsRefreshBusy(active); owed {
-				busy = append(busy, reason)
+				mark("term_stats", reason)
 			}
 		}
 		if hasTextTrees {
@@ -3416,7 +3516,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check active display tree stores: %w", s.Role, label, err)
 			}
 			if reason, owed := identifierDisplayTreeStoreBusy(active); owed {
-				busy = append(busy, reason)
+				mark("display_tree", reason)
 			}
 		}
 		if readyLead > 0 && hasSuggestionCursor {
@@ -3428,13 +3528,20 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				if dueDeadline := time.Now().Add(max(dueIn, 0) + identifierSuggestionPassGrace); dueDeadline.After(deadline) {
 					deadline = dueDeadline
 				}
-				busy = append(busy, fmt.Sprintf("suggestion outcome pass due in %s", dueIn.Round(time.Millisecond)))
+				mark("suggestion_pass", fmt.Sprintf("suggestion outcome pass due in %s", dueIn.Round(time.Millisecond)))
 			}
 		}
 		if len(busy) == 0 {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		now := time.Now()
+		if waits != nil {
+			for kind := range kinds {
+				waits[kind] += now.Sub(polled)
+			}
+		}
+		polled = now
+		if now.After(deadline) {
 			return fmt.Errorf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
 		}
 		select {
@@ -3638,6 +3745,8 @@ func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltR
 func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string, map[string]identifierClockValue) {
 	t.Helper()
 	identifierInventoryPhase(t, "request")
+	phases := newIdentifierPhases()
+	defer func() { t.Logf("send-phases: role=%s case=%s method=%s %s", s.Role, t.Name(), req.Method, phases) }()
 	for _, tok := range req.SideTokens {
 		identifierInventoryProtect(tok.Left, tok.Right)
 	}
@@ -3653,11 +3762,23 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	// inside it: here only where no settle has renewed them since the stack's last request
 	// (identifierFixtureRenewalDue), since a caller that settled and then took its own before
 	// snapshot has opened its window already; the capture's settle and before snapshot follow it.
+	// A session of the case's own that the request acts as (Renew) is registered again after them,
+	// so the window's check and its clearance below hold for that renewal too.
+	at := time.Now()
 	s.listenerSessionsMu.Lock()
 	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt)
 	s.listenerSessionsMu.Unlock()
 	if due {
 		s.renewFixtureSessions(t)
+	}
+	at = phases.since("fixture-renewal", at)
+	s.listenerSessionsMu.Lock()
+	renewedAt := s.fixtureRenewedAt
+	s.listenerSessionsMu.Unlock()
+	if req.Renew != nil {
+		req.Renew(t)
+		renewedAt = time.Now()
+		at = phases.since("case-renewal", at)
 	}
 	// The capture's waits come before the credential is signed, so a DPoP proof is as fresh as
 	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
@@ -3668,10 +3789,13 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
 		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req))
+		at = phases.since("capture-settle", at)
 		s.logPartitionSettle(t, "inventory before request", capture.partitions)
 		windowOpen = capture.before.At
 		defer func() {
+			finishAt := time.Now()
 			delta, guard := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables)
+			phases.since("capture-finish", finishAt)
 			*req.inventoryEffects = *delta
 			if len(guard) > 0 {
 				t.Errorf("%s %s: tables outside the compared set changed in the request's capture window:\n  %s", s.Role, req.Method, strings.Join(guard, "\n  "))
@@ -3692,19 +3816,19 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		h.Set("Idempotency-Key", req.IdempotencyKey)
 	}
 	s.logFixtureSessions(t, req)
-	s.listenerSessionsMu.Lock()
-	renewedAt := s.fixtureRenewedAt
-	s.listenerSessionsMu.Unlock()
+	at = phases.since("fixture-listing", at)
 	if windowOpen.IsZero() {
 		time.Sleep(identifierFixtureRenewalClearance(renewedAt, time.Now()))
+		at = phases.since("clearance", at)
 	}
 	s.readAroundExchange(t, req, identifierBeforeExchange)
+	at = phases.since("exchange-read", at)
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-identifierWindowMargin)
 	if windowOpen.IsZero() {
 		windowOpen = winStart
 	}
-	if err := identifierFixtureRenewalPrecedes(renewedAt, windowOpen); err != nil {
+	if err := identifierFixtureRenewalPrecedes(renewedAt, windowOpen, req.Renew != nil); err != nil {
 		t.Errorf("%s %s: %v", s.Role, req.Method, err)
 	}
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
@@ -3712,6 +3836,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(identifierWindowMargin)
+	at = phases.since("request", at)
 	s.listenerSessionsMu.Lock()
 	s.lastSentAt = time.Now()
 	s.listenerSessionsMu.Unlock()
@@ -3722,6 +3847,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 			return beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], req.UserAgent)
 		})
 	}
+	phases.since("access-line", at)
 	out := s.Process.Output.String()
 	var slice string
 	if beforeLogLen <= len(out) {
@@ -6099,7 +6225,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	}
 	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), t), 120*time.Second)
 	defer cancel()
-	if err := s.quiesceResult(ctx, "inventory before request", true, identifierCaptureReadyLead); err != nil {
+	if err := s.quiesceResult(ctx, "inventory before request", true, identifierCaptureReadyLead, nil); err != nil {
 		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
 	}
 	if s.Probes != nil && s.Probes.BrokerFront != nil {
@@ -6130,7 +6256,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), c.t), 120*time.Second)
 	defer cancel()
 	// Inside the window a wait for the next listener_ready report could only bring it in.
-	if err := s.quiesceResult(ctx, "inventory after request", true, 0); err != nil {
+	if err := s.quiesceResult(ctx, "inventory after request", true, 0, nil); err != nil {
 		return identifierFailedEffects("after-quiesce", err), nil
 	}
 	if err := s.settleListenerWakes(ctx); err != nil {
