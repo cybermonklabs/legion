@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -39,7 +40,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// treesWait bounds every wait of the rig for something the daemon does.
+// treesWait bounds the waits of the rig's tests that keep a span of their own (a rendezvous, a quiet
+// window, one publish); the rig's waits for what the daemon does are bounded by the test binary's
+// deadline (testwait).
 const treesWait = 30 * time.Second
 
 // treesRoot is one root of the rig: its key, which is its tree, and its pull request's number and
@@ -89,7 +92,7 @@ func newTreesRig(t *testing.T, n int, at phase.Phase) *treesRig {
 		board.lists = true
 		return board.url
 	})
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg.PostgresDSN = heldTransactionsLast(t, pool.Config().ConnString())
 	cfg.AdmissionCap = 16
 	r := &treesRig{t: t, cfg: cfg, pool: pool, board: board, js: workflowJetStream(t, natsURL), logs: &syncBuffer{}, seq: map[string]int64{},
 		stored: map[string]string{}}
@@ -136,6 +139,26 @@ func newTreesRig(t *testing.T, n int, at phase.Phase) *treesRig {
 		board.sequence(root.key, fmt.Sprintf("M%04d", i+1), 1)
 	}
 	return r
+}
+
+// heldTransactionsLast is dsn with no bound on a session idle in a transaction. The daemon's pool
+// ends such a session after 30 s (pg.Open's idleBound, unless the DSN names the setting), and a
+// hold of the rig keeps one of the daemon's transactions idle at the test's pace: on a loaded
+// machine the bound, not the test, would end the hold, and what the hold keeps waiting would stop
+// waiting before the test reads it.
+func heldTransactionsLast(t *testing.T, dsn string) string {
+	t.Helper()
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return dsn + " idle_in_transaction_session_timeout=0"
+	}
+	address, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("read the rig's database address: %v", err)
+	}
+	query := address.Query()
+	query.Set("idle_in_transaction_session_timeout", "0")
+	address.RawQuery = query.Encode()
+	return address.String()
 }
 
 // workflowStatus is the Dispatch status the board shows a root at in phase.
@@ -300,10 +323,11 @@ func (r *treesRig) barrierHolder(mode string) int32 {
 }
 
 // awaitApplied waits for the processed_events mark of source's eventID, a LIKE pattern, which a
-// fact's transaction makes visible only at its commit.
+// fact's transaction makes visible only at its commit, bounded by the test binary's deadline
+// (testwait.Eventually).
 func (r *treesRig) awaitApplied(source, eventID string) {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, treesWait, 10*time.Millisecond, fmt.Sprintf("the mark of %s %s", source, eventID), func() bool {
+	testwait.Eventually(r.t, fmt.Sprintf("the mark of %s %s", source, eventID), func() bool {
 		return r.applied(source, eventID)
 	})
 }
@@ -540,14 +564,11 @@ func (h *treesHold) tookAt() time.Time {
 	return h.took
 }
 
-// await waits for the hold to be reached.
+// await waits for the hold to be reached, bounded by the test binary's deadline (testwait.Receive):
+// on a loaded machine a fact that is merely slow to be delivered is no failure.
 func (h *treesHold) await(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-h.reached:
-	case <-time.After(treesWait):
-		t.Fatalf("%s never reached its hold", what)
-	}
+	testwait.Receive(t, what+" reaching its hold", h.reached)
 }
 
 // isHeld says whether the hold was reached.
@@ -655,26 +676,27 @@ func issueFactOf(root treesRoot) func(intake.Fact) bool {
 	}
 }
 
-// heldPID is the backend that holds root's tree key.
+// heldPID is the backend that holds root's tree key, waited for until the test binary's deadline
+// (testwait.Eventually).
 func (r *treesRig) heldPID(root string) int32 {
 	r.t.Helper()
 	var pid int32
-	testwait.WithinPolling(r.t, treesWait, 10*time.Millisecond, "a backend holding "+root+"'s key", func() bool {
+	testwait.Eventually(r.t, "a backend holding "+root+"'s key", func() bool {
 		pid = r.treeHolder(root)
 		return pid != 0
 	})
 	return pid
 }
 
-// awaitWhile waits for what to hold within treesWait and fails naming it, with why, where it does
-// not.
+// awaitWhile waits until holds answers true, bounded by the test binary's deadline rather than a
+// fixed span (testwait.Until): on a loaded machine a fact that is merely slow to be delivered is no
+// failure, and a condition that never holds still fails, with what, and why's last reading.
 func (r *treesRig) awaitWhile(what string, holds func() bool, why func() string) {
 	r.t.Helper()
-	deadline := time.Now().Add(treesWait)
-	for !holds() {
-		if time.Now().After(deadline) {
-			r.t.Fatalf("%s; %s", what, why())
+	testwait.Until(r.t, what, func() (string, bool) {
+		if holds() {
+			return "", true
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return why(), false
+	})
 }
