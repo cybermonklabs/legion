@@ -200,6 +200,54 @@ test("bodies whose completion throws leave the rest of the batch renewed, then e
   }
 });
 
+test("a completing body whose state cannot be read, or whose nodes cannot be moved, still completes with no target", () => {
+  const roots = [0, 1].map((index) => {
+    const root = document.createElement("div");
+    root.innerHTML = `<p>Reply ${index} words</p>`;
+    document.body.append(root);
+    return root;
+  });
+  const batches: (() => void)[] = [];
+  const microtask = spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
+    batches.push(callback);
+  });
+  const completed: [number, HTMLElement | undefined][] = [];
+  try {
+    for (const [index, root] of roots.entries()) {
+      renewInboxOpenContent({
+        current: () => {
+          if (index === 0) throw new Error("body 0's state failed");
+          return true;
+        },
+        done: (target) => completed.push([index, target]),
+        identifier: `inbox-open:thread:body-${index}`,
+        portalHosts: [],
+        renewed: () => {
+          throw new Error(`body ${index}'s move failed`);
+        },
+        root,
+      });
+    }
+    let thrown: unknown;
+    try {
+      batches[0]?.();
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as AggregateError).errors.map((error) => (error as Error).message)).toEqual([
+      "body 0's state failed",
+      "body 1's move failed",
+    ]);
+    expect(completed).toEqual([
+      [0, undefined],
+      [1, undefined],
+    ]);
+  } finally {
+    microtask.mockRestore();
+    for (const root of roots) root.remove();
+  }
+});
+
 /** A page laid out by each element's `data-top`: 40 px tall at that top, and not laid out without
  *  one. A renewal's fresh element copies its target's attributes, so it keeps its place. */
 function layOut(): () => void {

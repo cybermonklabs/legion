@@ -565,26 +565,29 @@ function renewBatch(): void {
   const renewals = new Map<InboxOpenRenewal, InboxRenewalReason>();
   for (const { reason, renewal } of queued) {
     recoveryOf(renewal).queued = undefined;
+    const connected = renewal.root.isConnected;
+    let current: boolean | undefined;
     attempt(() => {
-      const connected = renewal.root.isConnected;
-      if (!connected || !renewal.current()) {
+      current = connected && renewal.current();
+    });
+    if (current !== true || claims === 0) {
+      if (current === false) {
         const outcome = connected
           ? INBOX_RENEWAL_OUTCOME.notCurrent
           : INBOX_RENEWAL_OUTCOME.detached;
-        report(renewal, reason, outcome);
-        return;
+        attempt(() => report(renewal, reason, outcome));
+      } else if (reason === "complete") {
+        // A body whose state cannot be read, or one renewed while no open waits, still completes
+        // with no target, which ends its deferred drawing; the renewal stays registered, so the
+        // next open's watch renews this body when it rescans.
+        attempt(() => renewal.done(undefined));
       }
-      // The renewal stays registered, so the next open's watch renews this body when it rescans;
-      // the completion still hands back no target, which ends the body's deferred drawing.
-      if (claims === 0) {
-        if (reason === "complete") renewal.done(undefined);
-        return;
-      }
-      const prior = renewals.get(renewal);
-      if (prior === undefined || REASON_RANK[reason] > REASON_RANK[prior]) {
-        renewals.set(renewal, reason);
-      }
-    });
+      continue;
+    }
+    const prior = renewals.get(renewal);
+    if (prior === undefined || REASON_RANK[reason] > REASON_RANK[prior]) {
+      renewals.set(renewal, reason);
+    }
   }
   const decisions = new Map<InboxOpenRenewal, { candidate: Candidate; target: PaintTarget }>();
   for (const [renewal, reason] of renewals) {
@@ -619,7 +622,12 @@ function renewBatch(): void {
       for (const holder of bodyHolders.get(renewal.root) ?? []) remounts.add(holder);
       continue;
     }
-    attempt(() => renewal.done(renew(renewal, target)));
+    let fresh: HTMLElement | undefined;
+    attempt(() => {
+      fresh = renew(renewal, target);
+    });
+    // A completing body whose nodes could not be moved still completes, with no target.
+    if (fresh !== undefined || reason === "complete") attempt(() => renewal.done(fresh));
   }
   if (claims > 0 && remounts.size > 0) {
     // Remounted now, the holders paint in the same frame as the nodes this batch moved.

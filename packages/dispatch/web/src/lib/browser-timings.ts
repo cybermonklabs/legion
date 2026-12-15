@@ -705,7 +705,8 @@ export function drawInboxOpenResult(
         recover: recoverInboxOpenBodies,
         renewals,
         estimated: () => {
-          // Waiting for a saved estimate's native entry must not turn it into a late-content run.
+          // Waiting for a saved estimate's native entry must not turn a completed result into a
+          // late-content run; the watch itself ends one still incomplete at the bound (`overBound`).
           estimated = true;
           press.cancelBound?.();
         },

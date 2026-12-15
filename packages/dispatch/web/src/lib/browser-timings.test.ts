@@ -2056,15 +2056,7 @@ test("an Inbox open whose result is still incomplete at its bound ends over its 
     timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
     frame(216);
     frame(232);
-    const reply = document.createElement("div");
-    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
-    reply.setAttribute("data-markdown-pending", "true");
-    reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
-    const text = document.createElement("p");
-    text.textContent = "A reply that never formats";
-    text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
-    reply.append(text);
-    result.append(reply);
+    result.append(pendingReply());
     await batchesRun();
     frame(250);
     to(15_099);
@@ -2078,6 +2070,72 @@ test("an Inbox open whose result is still incomplete at its bound ends over its 
     expect(context).not.toHaveProperty("missed_paint");
   });
 });
+
+// The press's own bound is cancelled once a watch takes its frame bound, so a watch armed again
+// after that ends a result still incomplete at the bound itself.
+test("an Inbox open armed again after a frame bound ends over its bound when its result is still incomplete there", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    first?.();
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    result.append(pendingReply());
+    await batchesRun();
+    frame(250);
+    to(15_099);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ over_bound_ms: 15_000 });
+  });
+});
+
+test("an Inbox open whose native-wait decision throws while its result draws waits on, and ends over its bound", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    const reply = pendingReply();
+    result.append(reply);
+    await batchesRun();
+    frame(250);
+    const read = reply.getBoundingClientRect;
+    reply.getBoundingClientRect = () => {
+      throw new Error("layout read failed");
+    };
+    // The page reports the wait's failure as an uncaught error of its timer.
+    const failures: string[] = [];
+    const failed = (event: ErrorEvent) => failures.push(event.message);
+    window.addEventListener("error", failed);
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      to(1_300);
+    } finally {
+      logged.mockRestore();
+      window.removeEventListener("error", failed);
+    }
+    expect(failures).toEqual(["layout read failed"]);
+    reply.getBoundingClientRect = read;
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ over_bound_ms: 15_000 });
+  });
+});
+
+/** A reply in view whose Markdown never finishes formatting. */
+function pendingReply(): HTMLElement {
+  const reply = document.createElement("div");
+  reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  reply.setAttribute("data-markdown-pending", "true");
+  reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+  const text = document.createElement("p");
+  text.textContent = "A reply that never formats";
+  text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+  reply.append(text);
+  return reply;
+}
 
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 

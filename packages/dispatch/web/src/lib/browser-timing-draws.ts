@@ -919,8 +919,20 @@ export class BrowserDraws {
             }
             decided = true;
           });
-          // An open whose answer failed still ends at its estimate.
-          if (!decided && isCurrent()) attempt(() => output(draw));
+          // An open whose decision failed still ends: a completed result at its estimate, one
+          // still drawing at the open's bound.
+          if (!decided && isCurrent()) {
+            attempt(() => {
+              const left = untilBound(started);
+              if (!drawing) {
+                output(draw);
+              } else if (left > 0) {
+                waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+              } else if (finish()) {
+                inboxOpen.overBound();
+              }
+            });
+          }
           rethrow();
         }, wait);
       };
@@ -950,7 +962,11 @@ export class BrowserDraws {
         completeContent();
       }
     );
-    let timeout = setTimeout(finish, untilBound(started));
+    // At the open's bound a watch with no answer yet ends the open over its bound: an earlier
+    // watch's estimate can have cancelled the press's own bound, so this watch sends that mark.
+    let timeout = setTimeout(() => {
+      if (finish()) inboxOpen?.overBound();
+    }, untilBound(started));
     if (inboxOpen !== undefined) {
       // The page may have changed while no watch observed it.
       relayout();
