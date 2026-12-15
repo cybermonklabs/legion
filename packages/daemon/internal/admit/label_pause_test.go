@@ -75,6 +75,41 @@ func TestABootListingThatShowsTheLabelOffARunningRootPausesIt(t *testing.T) {
 	}
 }
 
+// A boot listing at todo of a root the record shows in_progress is no echo of the daemon's own
+// write where it moves the root's legion label: taken off, the root is paused at the todo with its
+// label off, so its save cannot bring it back; put back on a root the label's removal paused and
+// saved, the root carries its label again and its pause returns.
+func TestABootListingAtTodoRecordsTheLabelItMoves(t *testing.T) {
+	t.Parallel()
+	listed := func(seq int64, labelled bool) []dispatch.IssueSummary {
+		return []dispatch.IssueSummary{{Key: labelRoot, ResolvedRepo: "acme/widgets", Title: "run", Status: "todo", Rank: "A", HandedOver: labelled, LastSeq: seq}}
+	}
+	t.Run("the label taken off", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		runningLabelledRoot(t, pool)
+		reconcileWithPosition(t, pool, admission, listed(7, false), 10, 10, true)
+		if got := issue(t, pool, labelRoot); got.Backlog == nil || got.HandedOver || got.Status != "todo" || got.LastDispatchSeq != 7 {
+			t.Fatalf("%s after the listing = %#v, want it paused at todo, its label off, at the listing's sequence", labelRoot, got)
+		}
+	})
+	t.Run("the label put back", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		runningLabelledRoot(t, pool)
+		apply(t, pool, admission, "label-off", labelEvent(6, "in_progress", false), admission.engine)
+		if _, err := pool.Exec(context.Background(), `update issues set backlog_saved_at = now() where key = $1`, labelRoot); err != nil {
+			t.Fatal(err)
+		}
+		reconcileWithPosition(t, pool, admission, listed(8, true), 10, 10, true)
+		if got := issue(t, pool, labelRoot); !got.HandedOver || got.LastDispatchSeq != 8 || (got.Backlog != nil && !got.ReturnsFromBacklog()) {
+			t.Fatalf("%s after the listing = %#v, want its label back at the listing's sequence and its pause returning or resumed", labelRoot, got)
+		}
+	})
+}
+
 // Before its save succeeds, a pause the label's removal made stands through a todo while the label
 // is still off, since only the label hands the root back; the label put back then ends it, as a
 // todo ends a backlog's pause before its save: nothing of the root stopped.

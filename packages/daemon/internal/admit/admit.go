@@ -1796,7 +1796,8 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	if (summary.Status != stored.Status || workflow.LabelMoves(*stored, summary)) && stored.Behind(summary.Seq) {
+	labelMoved := workflow.LabelMoves(*stored, summary)
+	if (summary.Status != stored.Status || labelMoved) && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
 		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
 		// so it runs through the engine's own transition table first — leave/beginLinger out of
@@ -1855,8 +1856,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// and the listing can be the one read that carries them: the first boot after Dispatch resolves
 	// priorities lists a member's inherited P0 at the member's own sequence, with no event of the
 	// member's (C1 of dispatch://INFRA-5636). So the echo writes the own and the resolved priority it
-	// shows, and nothing else of the record.
-	if summary.Status == "todo" && stored.Status == "in_progress" {
+	// shows, and nothing else of the record. A listing that moves a root's legion label is no echo:
+	// the engine paused the root or brought it back above, and the pause keeps the status and the
+	// label Dispatch shows, so the observation is recorded whole.
+	if summary.Status == "todo" && stored.Status == "in_progress" && !labelMoved {
 		if _, running := live[stored.Tree]; running {
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {
 				return nil
