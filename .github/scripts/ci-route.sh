@@ -16,16 +16,18 @@
 #                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
 #                 refs/heads/gh-readonly-queue/main/ ref (a merge group's final tree) that sets
-#                 merge-bot-staging and names neither a job nor
-#                 two-builds-previous. A merge-bot dispatch that carries merge-bot-intent must
-#                 also carry merge-bot-staging true; ci-route.sh refuses one that does not (below);
+#                 merge-bot-staging true, with migration-base and with or without the intent, and
+#                 names neither a job nor two-builds-previous. A merge-bot dispatch that carries
+#                 merge-bot-intent must also carry merge-bot-staging true; ci-route.sh refuses one
+#                 that does not (below);
 #                 first attempt or re-run: every required test, slow included, without the targets
 #                 tagged merge-group-excluded; Bazel's test cache answers the tests the change did
 #                 not touch (root R6). Every job starts. A merge group's or the bot's re-run attempt
 #                 starts them too, and ci-ok fails it: such a run is tested once.
-#   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
-#                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
-#                 Every job starts.
+#   full          a schedule event, or a workflow_dispatch of refs/heads/main or of a
+#                 refs/heads/scratch/ ref naming neither a job nor two-builds-previous (the dispatch
+#                 main-bypass-check.yaml makes, and a worker's proof run on a scratch branch):
+#                 every test. Every job starts.
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
@@ -37,15 +39,17 @@
 #   * two-builds-previous beside a job, on main, or on a train dispatch;
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
 #   * merge-bot-staging or merge-bot-intent beside a job or two-builds-previous, or on any ref but
-#     the bot's two prefixes, and merge-bot-staging neither true, false nor empty; and, as #9216's
-#     scope step refused them, merge-bot-intent beside anything but merge-bot-staging true or not
-#     a UUID, and merge-bot-staging true with no migration-base;
+#     the bot's two prefixes, and merge-bot-staging neither true, false nor empty;
+#     merge-bot-intent without merge-bot-staging true, beside a round-trips other than default,
+#     or not a UUID (of either case); and merge-bot-staging true with no migration-base;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
-#   * any other dispatch off main that names neither a job nor two-builds-previous.
+#   * any other dispatch off main and off a scratch branch that names neither a job nor
+#     two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
-# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
+# refs/heads/Main, of refs/heads/Force-March/x or of refs/heads/Scratch/x is refused here although a
+# job's `if:` reads it as main, the train or a scratch branch. Such a run starts nothing, since
+# every work job needs `targets`.
 #
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
@@ -54,7 +58,9 @@
 #   MERGE_BOT_STAGING      the dispatch's `merge-bot-staging` input, true or false, empty or unset
 #                          elsewhere;
 #   MERGE_BOT_INTENT       the dispatch's `merge-bot-intent` input, empty or unset elsewhere;
-#   MIGRATION_BASE         the dispatch's `migration-base` input, empty or unset elsewhere.
+#   MIGRATION_BASE         the dispatch's `migration-base` input, empty or unset elsewhere;
+#   ROUND_TRIPS            the dispatch's `round-trips` input, default when the dispatch leaves it,
+#                          empty or unset elsewhere.
 # Stdout holds the route and nothing else; the line that says why goes to stderr.
 #
 # Usage: .github/scripts/ci-route.sh
@@ -65,6 +71,8 @@ WORK_JOBS=(test-arm64 test-x86_64 test-browser envoy-go-legs envoy-go-race-docs)
 # The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
+# The branches a worker dispatches ci.yaml on for a proof run, which runs as a dispatch of main.
+SCRATCH_PREFIX=refs/heads/scratch/
 # The refs the merge bot dispatches ci.yaml on: a staging's numbered push, and a merge group's
 # branch, whose final tree no staging tested.
 MERGE_BOT_PREFIXES=(refs/heads/automation/merge-bot/ refs/heads/gh-readonly-queue/main/)
@@ -77,6 +85,7 @@ previous=${TWO_BUILDS_PREVIOUS:-}
 staging=${MERGE_BOT_STAGING:-}
 intent=${MERGE_BOT_INTENT:-}
 migration_base=${MIGRATION_BASE:-}
+round_trips=${ROUND_TRIPS:-}
 UUID='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 refuse() {
@@ -127,6 +136,8 @@ if [ "$staging" = true ] || [ -n "$intent" ]; then
   if [ -n "$intent" ]; then
     [ "$staging" = true ] || refuse "merge-bot-intent needs merge-bot-staging true: the bot binds a run by its intent only on its staging dispatch"
     [[ $intent =~ $UUID ]] || refuse "merge-bot-intent '$intent' is not a UUID"
+    [ -z "$round_trips" ] || [ "$round_trips" = default ] ||
+      refuse "merge-bot-intent runs the workflow's default round-trips, not '$round_trips'"
   fi
   [ "$staging" != true ] || [ -n "$migration_base" ] ||
     refuse "merge-bot-staging needs migration-base, the main commit the staged tree was built on"
@@ -152,6 +163,7 @@ if [ -n "$previous" ]; then
 fi
 
 [ "$ref" != refs/heads/main ] || route full "a dispatch of refs/heads/main"
+[[ $ref != "$SCRATCH_PREFIX"* ]] || route full "a dispatch of $ref, a scratch branch, which runs as a dispatch of main"
 [ -z "$train" ] || route group "the train, $ref, dispatched by $actor"
 [ -z "$forced" ] || refuse "a dispatch of $ref by '$actor', who does not drive the train, must name a job (one of ${WORK_JOBS[*]})"
 refuse "a dispatch of $ref, which is not refs/heads/main, must name a job (one of ${WORK_JOBS[*]}) or two-builds-previous"

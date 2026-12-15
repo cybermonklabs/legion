@@ -249,15 +249,15 @@ CASES = [
     Case("train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/t", actor="sjawhar",
          refusal="which is not refs/heads/main"),
     Case("an event ci.yaml does not run on", "push", "refs/heads/main", refusal="not on push"),
-    # The merge bot's dispatch (#9216): merge-bot-staging true, migration-base and the intent, a
-    # UUID, on its staging ref and on a merge group's ref, naming no job.
+    # The merge bot's dispatch: merge-bot-staging true, migration-base and the intent, a UUID, on
+    # its staging ref and on a merge group's ref, naming no job.
     *[Case(f"merge bot staging on {where}", "workflow_dispatch", ref, actor="merge-bot[bot]",
            inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
            route="group")
       for where, ref in (("its staging ref", f"refs/heads/automation/merge-bot/{INTENT}/1"),
                          ("a merge group's ref", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"))],
-    # #9216's contract: the intent only beside merge-bot-staging true, and a UUID; a staging only
-    # with migration-base, the main commit it was built on.
+    # The bot's contract: the intent only beside merge-bot-staging true, the default round-trips,
+    # and a UUID of either case; a staging only with migration-base, the main commit it was built on.
     Case("merge bot intent without staging", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
          actor="merge-bot[bot]", inputs={"migration-base": "3" * 40, "merge-bot-intent": INTENT},
          refusal="merge-bot-intent needs merge-bot-staging true"),
@@ -287,6 +287,32 @@ CASES = [
          f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}",
          inputs={"merge-bot-staging": True, "two-builds-previous": "legion-envoy-v1.2.2"},
          refusal="merge-bot-staging is the merge bot's group route; dispatch it without two-builds-previous"),
+    Case("merge bot intent beside a round-trips other than default", "workflow_dispatch",
+         f"refs/heads/automation/merge-bot/{INTENT}/1", actor="merge-bot[bot]",
+         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT,
+                 "round-trips": "plain"},
+         refusal="merge-bot-intent runs the workflow's default round-trips, not 'plain'"),
+    Case("merge bot intent in upper case", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
+         actor="merge-bot[bot]",
+         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT.upper()},
+         route="group"),
+    Case("merge bot staging with no intent", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
+         actor="merge-bot[bot]", inputs={"merge-bot-staging": True, "migration-base": "3" * 40}, route="group"),
+    *[Case(f"merge bot staging spelled {value}", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
+           actor="merge-bot[bot]",
+           inputs={"merge-bot-staging": value, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
+           refusal=f"merge-bot-staging is '{value}', not true or false")
+      for value in ("True", "TRUE", "yes", "1", "foo")],
+    # A worker's proof run on a scratch branch runs as a dispatch of main does, and names a job as
+    # any branch may.
+    Case("dispatch of a scratch branch", "workflow_dispatch", "refs/heads/scratch/proof-1", route="full"),
+    Case("named job on a scratch branch", "workflow_dispatch", "refs/heads/scratch/proof-1",
+         inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    Case("scratch prefix in another case", "workflow_dispatch", "refs/heads/Scratch/proof-1",
+         refusal="which is not refs/heads/main"),
+    Case("merge bot staging on a scratch branch", "workflow_dispatch", "refs/heads/scratch/proof-1",
+         inputs={"merge-bot-staging": True, "migration-base": "3" * 40},
+         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
 ]
 
 
@@ -345,6 +371,44 @@ class Routes(unittest.TestCase):
         self.assertEqual({case.route for case in CASES if case.route}, {"pull_request", "group", "full", "release", "named"})
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
+
+    def test_a_bot_run_hands_the_priority_check_its_staging_and_base_and_cancels_nothing(self):
+        # The priority check reads a staging dispatch as a merge group from the run's base, and only
+        # a merge group's first attempt cancels the runs the queue replaced.
+        def faults(document):
+            steps = document["jobs"]["targets"]["steps"]
+            priority = next((s for s in steps if "priority-conflicts.sh" in str(s.get("run", ""))), None)
+            cancel = next((s for s in steps if "cancel-started-act.sh" in str(s.get("run", ""))), None)
+            if priority is None or cancel is None:
+                return ["targets has no priority step or no cancel step"]
+            found = []
+            if not str(priority.get("run", "")).startswith('MIGRATION_BASE=$(cat "$RUNNER_TEMP/ci-targets/base.txt") '):
+                found.append("the priority step does not take the run's base as MIGRATION_BASE")
+            for case in (c for c in CASES if c.bot):
+                context = case.context(document)
+                written = (priority.get("env") or {}).get("BOT_STAGING")
+                given = None if written is None else interpolate(str(written), Evaluator(context))
+                if given not in (True, "true"):
+                    found.append(f"{case.name}: the priority step's BOT_STAGING is {given!r}")
+                if runs(cancel, Evaluator(context), f"{case.name} cancel"):
+                    found.append(f"{case.name}: the queue's cancel step runs")
+            group = next(c for c in CASES if c.name == "merge group")
+            if not runs(cancel, Evaluator(group.context(document)), "merge group cancel"):
+                found.append("a merge group's first attempt does not run the queue's cancel step")
+            return found
+
+        self.assertEqual(faults(load(CI_TEXT)), [])
+        # The controls: a copy whose priority step drops BOT_STAGING, and one whose cancel step runs
+        # on every event but a pull request.
+        dropped = faults(mutate(("          BOT_STAGING: ${{ inputs.merge-bot-staging }}\n", "")))
+        self.assertTrue(any("BOT_STAGING is None" in fault for fault in dropped), dropped)
+        cancelling = faults(mutate(("        if: github.event_name == 'merge_group' && github.run_attempt == '1'\n"
+                                    "        continue-on-error: true\n        env:\n          GH_TOKEN: ${{ github.token }}\n"
+                                    "          HEAD_BRANCH",
+                                    "        if: github.event_name != 'pull_request'\n"
+                                    "        continue-on-error: true\n        env:\n          GH_TOKEN: ${{ github.token }}\n"
+                                    "          HEAD_BRANCH")))
+        self.assertTrue(any("the queue's cancel step runs" in fault for fault in cancelling), cancelling)
 
     def graph_check_invocations(self, document, case, counts=MOST):
         """Evaluate admitted jobs and matrix rows, using the real validator step's outputs.
@@ -897,7 +961,9 @@ class Shape(unittest.TestCase):
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
         "merge bot staging on its staging ref": 45, "merge bot staging on a merge group's ref": 45,
-        "merge bot staging re-run": 44,
+        "merge bot staging re-run": 44, "merge bot intent in upper case": 45,
+        "merge bot staging with no intent": 45, "dispatch of a scratch branch": 44,
+        "named job on a scratch branch": 16,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):

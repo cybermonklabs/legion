@@ -1124,7 +1124,6 @@ harness_test(
     data = [
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
-        "workflow_expression_unit_cases.py",
         "workflow_expressions.py",
         "//:.github/workflows/ci.yaml",
     ],
@@ -1737,7 +1736,7 @@ exports_files(
     ],
 )
 
-# The merge bot's tests read the workflow rules' module, workflow_paths.py, as their data (#9216).
+# The merge bot's tests read the workflow rules' module, workflow_paths.py, as their data.
 exports_files(
     ["workflow_paths.py"],
     visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
