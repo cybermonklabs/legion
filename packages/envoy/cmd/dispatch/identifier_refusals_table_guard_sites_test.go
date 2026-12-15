@@ -106,6 +106,11 @@ type identifierR4Window struct {
 	before      identifierEffectSnapshot
 	images      map[string]*identifierTableImage
 	presentedAt int
+	// caseTables are the tables the window's case compares beside the window
+	// (identifierDeclaredTables), whose token tables the window's own-request judgment leaves to
+	// that comparison but for a token's use (identifierJudgeR4Window); nil where the window alone is
+	// compared.
+	caseTables []string
 	// stack is the stack whose fronts the window reads (r4WindowStackOf), nil where none is; fronts
 	// is what they had recorded as the window opened, readyReports the listener_ready reports the
 	// stack's listener had logged by then, and appStarted when the process then serving the stack
@@ -225,7 +230,7 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		if len(waits) == 0 {
 			database := w.pool.Config().ConnString()
 			processes := w.processLogs(t, after)
-			violations, drop, changes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), time.Now())
+			violations, drop, changes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), time.Now(), w.caseTables)
 			for _, violation := range violations {
 				t.Errorf("%s R4 window: %s", w.label, violation)
 			}
@@ -1252,8 +1257,10 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 // (identifierRequestOwnRows); a row that is not holds no identifier of the request or its answer
 // and is named by no own row: an extra row, or a row on another resource. It calls each, where
 // given, with every changed row of a table in may. What the request's own credential wrote,
-// whatever its answer (identifierOwnRequestTables: the proof it spent, its token's last use), is
-// held to that credential at the window's end (identifierJudgeR4Window) and not judged again here.
+// whatever its answer (identifierOwnRequestTables: the proof it spent, its sign-in's refresh, and
+// a token row whose only change is its last use), is held to that credential at the window's end
+// (identifierJudgeR4Window) and not judged again here; any other change of a token row is judged
+// here as any row is.
 func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, each func(table, rowName string, before, after map[string]any)) []string {
 	var problems []string
 	allowed := map[string]bool{}
@@ -1262,14 +1269,20 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 	}
 	var rows []identifierChangedRow
 	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
-		if identifierOwnRequestTables[table] {
+		changed := delta.Tables[table]
+		switch {
+		case slices.Contains(identifierTokenTables, table):
+			if changed = slices.DeleteFunc(slices.Clone(changed), identifierTokenUseOnly); len(changed) == 0 {
+				continue
+			}
+		case identifierOwnRequestTables[table]:
 			continue
 		}
 		if !allowed[table] {
-			problems = append(problems, fmt.Sprintf("table %s: %d rows changed outside the tables this request may change (status %d)", table, len(delta.Tables[table]), ans.status))
+			problems = append(problems, fmt.Sprintf("table %s: %d rows changed outside the tables this request may change (status %d)", table, len(changed), ans.status))
 			continue
 		}
-		for _, row := range delta.Tables[table] {
+		for _, row := range changed {
 			before, _ := row.Columns["before"].(map[string]any)
 			after, _ := row.Columns["after"].(map[string]any)
 			rows = append(rows, identifierChangedRow{
@@ -1287,6 +1300,23 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		}
 	}
 	return problems
+}
+
+// identifierTokenUseOnly reports whether row, a changed row of a token table, changed its
+// last_used_at alone: a token's use (agentTokenUse), which the own-request rule holds.
+func identifierTokenUseOnly(row r4TableRow) bool {
+	if row.Columns["operation"] != "changed" {
+		return false
+	}
+	before, _ := row.Columns["before"].(map[string]any)
+	after, _ := row.Columns["after"].(map[string]any)
+	var moved []string
+	for _, column := range sortedMapKeys(before, after) {
+		if !jsonEqualExact(before[column], after[column]) {
+			moved = append(moved, column)
+		}
+	}
+	return slices.Equal(moved, []string{"last_used_at"})
 }
 
 // identifierChangedRow is one row of a window's delta: its table, its key as the window wrote it,
@@ -1593,7 +1623,9 @@ func TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns(t *testing.T) {
 // server-derived columns hold values the request never sent passes, where the H-only oracle
 // (identifierOwnWriteProblems) fails it; and it fails a change in a table outside the request's
 // set, a row with no identifier of the request, a refused form that wrote a row, and a change in a
-// table no snapshot of the case names.
+// table no snapshot of the case names. A revoke of the token the request names passes beside the
+// presented token's use, which the window's own-request rule holds and this oracle leaves out; the
+// same revoke by a refused form fails, its use still left out.
 func TestIdentifierMainControlJudgesTablesAndOwnRowsAlone(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -1644,6 +1676,19 @@ func TestIdentifierMainControlJudgesTablesAndOwnRowsAlone(t *testing.T) {
 	stored := window(map[string][]r4TableRow{"request_keys": added(map[string]any{"id": "k-1", "status": json.Number("400")})})
 	if problems := identifierOwnRowProblems(req, refused, stored, identifierMayChange(req, refused, true)); len(problems) != 0 {
 		t.Fatalf("a refusal the keyed layer stores under the request's own key must pass where the existing rule stores it: %v", problems)
+	}
+	revoke := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/me/agent-tokens/tok-1", ExtraTables: []string{"agent_tokens"}}
+	revoked := httpAnswer{status: http.StatusNoContent, header: http.Header{}}
+	changed := func(id, column string) r4TableRow {
+		return r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "changed",
+			"before": map[string]any{"id": id, column: nil}, "after": map[string]any{"id": id, column: at.Format(time.RFC3339Nano)}}}
+	}
+	tokens := window(map[string][]r4TableRow{"agent_tokens": {changed("tok-own", "last_used_at"), changed("tok-1", "revoked_at")}})
+	if problems := identifierOwnRowProblems(revoke, revoked, tokens, identifierMayChange(revoke, revoked, false)); len(problems) != 0 {
+		t.Fatalf("a revoke of the token the request names, beside the presented token's use, must pass: %v", problems)
+	}
+	if problems := identifierOwnRowProblems(revoke, refused, tokens, identifierMayChange(revoke, refused, false)); len(problems) != 1 || !strings.Contains(problems[0], "table agent_tokens: 1 rows") {
+		t.Fatalf("a refused form's revoke must fail main-control, its token's use left out: %v", problems)
 	}
 }
 
@@ -2174,7 +2219,7 @@ func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 	for _, p := range presented {
 		lines = append(lines, identifierAccessLine{UserAgent: p.UserAgent, CallerKind: "token", Caller: owner})
 	}
-	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window)
+	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false)
 	if want := "agent_tokens row unpresented is the row of no token a request in the window presented"; len(violations) != 1 || violations[0] != want {
 		t.Fatalf("violations=%q, want only %q", violations, want)
 	}
