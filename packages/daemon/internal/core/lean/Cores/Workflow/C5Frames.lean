@@ -2,6 +2,11 @@ import Cores.Workflow.ProofsBase
 
 namespace Workflow.C5Frames
 
+/-- The state's tasks have distinct ids: the workflow State's input contract. `plan.FromBlocks` refuses
+one id on two task blocks (`packages/daemon/internal/plan/blocks.go`, `FromBlocks`; `plan_test.go`, "two
+tasks, one id"); `plan_tasks` is keyed by `(issue, generation, task)` (migration
+`20261117034837_issue_plans.up.sql`); the runner loads one generation's tasks
+(`corerun/workflowcore/generation_test.go`, `TestLoadOnlyIncludesTasksOfTheCurrentGeneration`). -/
 def DistinctTasks (s : State) : Prop := (s.tasks.map (·.id)).Nodup
 
 /-- A task's identity and line come from the input, unless its line is empty. -/
@@ -100,6 +105,32 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
+/-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
+
+/-- A taken report moves its own task on (rule 17), returns it to the report's `returnTo` or, where
+that is 0 or a review round is rejected, to its return target. -/
+def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  task = source.id ∧ (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source)
+
+/-- A failed attestation returns an input to its last implementation. -/
+def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+
+/-- An agent-available fact or a start's work point starts a held start at its place. -/
+def StartEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ w.task = task ∧ w.place = place
+
+/-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
+report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
+event's move of the task it reaches; a held start started. -/
+def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  e.kind = EventReport ∧ Taken s e.report ∧
+      (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
+        WaitingAttestationPlaceCandidate s task place) ∨
+    e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
+    (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place
+
 /-! ## The task of an id -/
 
 theorem taskIndex_loop (id : String) : ∀ (l : List Task) (k : Nat),
@@ -175,5 +206,27 @@ theorem map_id_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).
 theorem getD_set_self {α : Type} [Inhabited α] {l : List α} {i : Nat} {x : α} (h : i < l.length) :
     (l.set i x).getD i default = x := by
   simp [List.getD_eq_getElem?_getD, h]
+
+/-- With distinct ids, the task of an id is the one at its own place. -/
+theorem taskIndex_nodup {l : List Task} (hN : (l.map (·.id)).Nodup) {n : Nat} (hn : n < l.length) :
+    taskIndex l (l.getD n default).id = (n, true) := by
+  rw [taskIndex_eq]
+  have hf : l.findIdx? (fun t => t.id == (l.getD n default).id) = some n := by
+    rw [List.findIdx?_eq_some_iff_getElem]
+    refine ⟨hn, by simp [List.getD_eq_getElem?_getD, hn], fun j hj hc => ?_⟩
+    have hj' : j < l.length := by omega
+    have he : (l.map (·.id))[j]'(by simpa using hj') = (l.map (·.id))[n]'(by simpa using hn) := by
+      simp only [List.getElem_map]
+      simpa [List.getD_eq_getElem?_getD, hn] using hc
+    have := (List.Nodup.getElem_inj hN).mp he
+    omega
+  rw [hf]
+
+/-- The task at `j` of a list with distinct ids, found again by its id after the list's ids are kept. -/
+theorem reload {l l' : List Task} {j : Nat} (hN : (l.map (·.id)).Nodup) (hj : j < l.length)
+    (hids : l'.map (·.id) = l.map (·.id)) :
+    taskIndex l' (l.getD j default).id = (j, true) := by
+  rw [taskIndex_ids hids]
+  exact taskIndex_nodup hN hj
 
 end Workflow.C5Frames
