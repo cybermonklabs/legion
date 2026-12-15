@@ -1116,12 +1116,6 @@ func (a *lookIDAgent) busy(prompt shimwire.Prompt) {
 	a.sh.send(busyAnswer(prompt))
 }
 
-// busyAnswer is Oh My Pi's refusal of prompt while a turn streams: session_busy, in the words the
-// pinned Oh My Pi gives.
-func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
-	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
-}
-
 // refuse is Oh My Pi refusing prompt for a cause of its own while its session is in no turn: a
 // refusal with no code, which the daemon charges to the claim's prompt failures once the agent's
 // answer to its state probe says it streams nothing (supervise's agentRefusalOutcome).

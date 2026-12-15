@@ -15,15 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole daemon.
-// The implementer of a parent with a done child completes but keeps its turn open. The tester's
-// start waits with "Text one". The owner changes only the text to "Text two", then the implementer's
-// turn ends and the daemon sends the tester's task. The stored task's line after the closing fence
-// is the daemon's base-merge sentence, which workflow's
+// The implementer of a parent with a done child completes and ends its turn. The tester's agent is
+// in a turn of its own when its claim comes ready, so it answers the send of its start task busy,
+// and the start waits with "Text one": a ready task goes out at once, whatever turn another agent
+// of the issue is in, so only the tester's own turn holds it. The owner changes only the text to
+// "Text two", then the tester's turn ends and the daemon sends the tester's task again. The stored
+// task's line after the closing fence is the daemon's base-merge sentence, which workflow's
 // TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine checks word for word; the sent task
 // keeps that line unchanged.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
@@ -50,17 +53,20 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	}); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
+	implementer.endTurn()
 	r.waitPhase(phase.Testing)
-	tester := r.worker(claim.RoleTester)
+	tester := r.workerInATurn(claim.RoleTester)
 	var queued *api.DeliveryView
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester's start task to queue", func() bool {
-		queued = r.d.claim(tester.token).Pending
-		return queued != nil && queued.Phase == phase.Testing
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester's agent to answer the send of its start task busy", func() bool {
+		held := r.d.claim(tester.token)
+		queued = held.Pending
+		return tester.busyRefusals() > 0 && held.State == string(supervise.StateWorking) &&
+			queued != nil && queued.Phase == phase.Testing && queued.DeliveredAt == nil
 	})
 	select {
 	case prompt := <-tester.prompts:
-		t.Fatalf("the tester was sent %q while the implementer's turn was open, want no prompt", prompt.Message)
-	case <-time.After(liveSettle):
+		t.Fatalf("the tester took %q, want its agent's busy answer: it is in a turn of its own", prompt.Message)
+	default:
 	}
 	stored := r.entryTask(claim.RoleTester)
 	holdsText(t, "stored tester", stored, one, two)
@@ -78,7 +84,7 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 		t.Fatalf("after version 2 the tester holds %+v, want delivery %s still queued and unsent", pending, queued.ID)
 	}
 
-	implementer.endTurn()
+	tester.endBusyTurn()
 	sent := takeText(tester)
 	holdsText(t, "tester", sent, two, one)
 	if sentLine := lineAfterFence(t, "sent tester", sent, two); sentLine != storedLine {
