@@ -2847,6 +2847,10 @@ The cutover, in this order:
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-this-release.md`](rollbacks/sections/rolling-back-this-release.md#rolling-back-this-release).
 
+#### Rolling back the release that lists a head's checks in its CI wake
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md`](rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md#rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake).
+
 #### Rolling back the release whose check report names its check
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md`](rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md#rolling-back-the-release-whose-check-report-names-its-check).
