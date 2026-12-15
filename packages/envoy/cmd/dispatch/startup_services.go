@@ -154,6 +154,11 @@ func (startup *startupState) configureRuntime() {
 	// (textversions.Run, in prepareServer) and the BM25 counts fill (api.RunBM25CountsFill, in
 	// startStoreLoops) pause on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
+	// The answer hold's memory of the names it reads. It is made here, where the API's
+	// dependencies are built, and registered on the listener hub once that exists
+	// (configureWakes), which is the only place a hub's handlers may be registered: until then it
+	// keeps nothing and every answer reads its names again.
+	answerNames := api.NewAnswerNames()
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -179,6 +184,7 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+		AnswerNames:    answerNames,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
@@ -235,6 +241,7 @@ func (startup *startupState) configureRuntime() {
 	// startStoreLoops and prepareServer start them.
 	startup.serving = make(chan struct{})
 	startup.built = built
+	startup.answerNames = answerNames
 	startup.met = met
 }
 

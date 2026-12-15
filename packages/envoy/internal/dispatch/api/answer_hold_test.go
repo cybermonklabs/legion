@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // heldAnswerTo is what the answer hold (holdAnswers) writes login, whose viewer the gate carried
@@ -141,52 +144,156 @@ func TestAWriteAnswerNamesNoHiddenSession(t *testing.T) {
 
 // TestTheAnswerHoldCostOfALargeAnswer measures the hold of a representative large answer for a
 // caller it holds: a listing of 500 issues, each with a session that made it, a person it is
-// assigned to, a claimant, a project and a title, a fifth of them made by HIDDEN's session. It logs
-// the time one answer takes, which the pull request reports, and fails only where the hold leaves a
-// name of HIDDEN's session in it.
+// assigned to, a claimant, a project and a title. It measures the listing that names no hidden
+// session, which is almost every answer and takes the fast path, and the same listing with a fifth
+// of its rows made by HIDDEN's session, which is read and masked, and logs p50 and p99 of each
+// over 200 warm runs. It asserts nothing about time; it fails only where the hold leaves a name of
+// HIDDEN's session in the second listing.
 func TestTheAnswerHoldCostOfALargeAnswer(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), nil)
-	viewer, err := access.Resolve(context.Background(), tour.database.Pool, model.BrowserActor(sightOutsider))
-	if err != nil {
-		t.Fatalf("resolve %s's viewer: %v", sightOutsider, err)
-	}
-	type row struct {
-		Key       string      `json:"key"`
-		Title     string      `json:"title"`
-		Project   string      `json:"project"`
-		CreatedBy model.Actor `json:"created_by"`
-		Assignee  string      `json:"assignee"`
-		Claim     model.Actor `json:"claimed_by"`
-		Labels    []string    `json:"labels"`
-	}
-	rows := make([]row, 500)
-	for index := range rows {
-		maker := fmt.Sprintf("session-of-SEEN-%04d", index)
-		if index%5 == 0 {
-			maker = f.hiddenSession
+	database := f.rig.database
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	held := &server{deps: Deps{Store: database, AnswerNames: names}}
+	viewer := resolvedViewer(t, database, sightOutsider)
+	listing := func(hidden string) []byte {
+		type row struct {
+			Key       string      `json:"key"`
+			Title     string      `json:"title"`
+			Project   string      `json:"project"`
+			CreatedBy model.Actor `json:"created_by"`
+			Assignee  string      `json:"assignee"`
+			Claim     model.Actor `json:"claimed_by"`
+			Labels    []string    `json:"labels"`
 		}
-		rows[index] = row{
-			Key: fmt.Sprintf("SEEN-%d", index+1), Title: fmt.Sprintf("Work item %d of the listing, with words enough to be a title", index),
-			Project: sightSeen, CreatedBy: model.Actor{Kind: "session", ID: maker}, Assignee: "alice",
-			Claim: model.Actor{Kind: "user", ID: "alice"}, Labels: []string{"backend", "review"},
+		rows := make([]row, 500)
+		for index := range rows {
+			maker := fmt.Sprintf("session-of-SEEN-%04d", index)
+			if hidden != "" && index%5 == 0 {
+				maker = hidden
+			}
+			rows[index] = row{
+				Key: fmt.Sprintf("SEEN-%d", index+1), Title: fmt.Sprintf("Work item %d of the listing, with words enough to be a title", index),
+				Project: sightSeen, CreatedBy: model.Actor{Kind: "session", ID: maker}, Assignee: "alice",
+				Claim: model.Actor{Kind: "user", ID: "alice"}, Labels: []string{"backend", "review"},
+			}
 		}
+		body := httptest.NewRecorder()
+		WriteJSON(body, http.StatusOK, rows)
+		return body.Body.Bytes()
 	}
-	body := httptest.NewRecorder()
-	WriteJSON(body, http.StatusOK, rows)
-	const rounds = 20
-	started := time.Now()
-	var held []byte
-	for range rounds {
-		held, _, err = tour.served.holdAnswer(context.Background(), viewer, !viewer.Open && !viewer.All, "", body.Body.Bytes())
-		if err != nil {
-			t.Fatalf("hold the listing: %v", err)
+	const rounds = 200
+	measure := func(what string, body []byte) []byte {
+		t.Helper()
+		var answer []byte
+		times := make([]time.Duration, 0, rounds)
+		for round := range rounds + 1 {
+			started := time.Now()
+			bytes, _, err := held.holdAnswer(context.Background(), viewer, !viewer.Open && !viewer.All, "", body)
+			if err != nil {
+				t.Fatalf("hold %s: %v", what, err)
+			}
+			// The first run decides the names the rest read off this process's memory, as a
+			// warm process answers; its time is not one of the measurements.
+			if round > 0 {
+				times, answer = append(times, time.Since(started)), bytes
+			}
 		}
+		slices.Sort(times)
+		t.Logf("the answer hold of a %d-byte %s for %s over %d warm runs: p50 %s, p99 %s",
+			len(body), what, sightOutsider, rounds, times[rounds/2], times[rounds*99/100])
+		return answer
 	}
-	per := time.Since(started) / rounds
-	t.Logf("the answer hold of a %d-byte listing of %d issues for %s: %s per answer", body.Body.Len(), len(rows), sightOutsider, per)
-	if strings.Contains(string(held), f.hiddenSession) {
+	measure("listing that names no hidden session", listing(""))
+	if masked := measure("listing that names a hidden session", listing(f.hiddenSession)); strings.Contains(string(masked), f.hiddenSession) {
 		t.Errorf("the held listing names HIDDEN's session")
+	}
+}
+
+// TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName drives the fast path's miss: an answer
+// that names no session the store knows, no login and no project the caller cannot see passes
+// through byte for byte, and the process sends no statement for it once its known set is loaded.
+//
+// Control: make scanAnswerCandidates take every session-shaped string for a candidate (drop the
+// `known == nil` test of sessionCandidate so it reads text.IsSessionID always): the uuids and keys
+// of the answer are then asked about, and the statement count is no longer zero.
+func TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	counter := &storetest.StatementCounter{}
+	held := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}, AnswerNames: names}}
+	viewer := resolvedViewer(t, database, sightOutsider)
+	body := answerNamingSession(t, uuid.NewString())
+	warm, _, err := held.holdAnswer(context.Background(), viewer, false, "", body)
+	if err != nil {
+		t.Fatalf("the first answer: %v", err)
+	}
+	if string(warm) != string(body) {
+		t.Fatalf("an answer that names nothing hidden answers %s, want its own bytes %s", warm, body)
+	}
+	at := counter.Count()
+	again, changed, err := held.holdAnswer(context.Background(), viewer, false, "", body)
+	if err != nil {
+		t.Fatalf("the second answer: %v", err)
+	}
+	if changed || string(again) != string(body) {
+		t.Errorf("the second answer answers changed=%t %s, want its own bytes unchanged", changed, again)
+	}
+	if read := counter.Count() - at; read != 0 {
+		t.Errorf("an answer that names nothing hidden sent %d statements, want none", read)
+	}
+}
+
+// TestTheAnswerHoldMasksEverySpellingOfAHiddenName drives the fast path's hit in each spelling a
+// name can take in an answer: a session id as a value, as a "session:<id>" route, written with \u
+// escapes, as an object key and as an array entry, and a login hidden from a restricted reader.
+// The answer is held in each case, and the names the viewer sees stay.
+//
+// Control: in scanAnswerCandidates, read every token as its raw bytes (pass escaped as false to
+// answerString): the escaped spelling is then no candidate, and the "\u escapes" line fails with
+// the session still named.
+func TestTheAnswerHoldMasksEverySpellingOfAHiddenName(t *testing.T) {
+	t.Parallel()
+	const collaborator = "hidden-collaborator@example.com"
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	seedMember(t, database, f.rig.deps, collaborator, "restricted", sightHidden)
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	held := &server{deps: Deps{Store: database, AnswerNames: names}}
+	session, seen := f.hiddenSession, "ses-the-caller-sees"
+	escaped := `\u` + fmt.Sprintf("%04x", session[0]) + session[1:]
+	for _, read := range []struct {
+		what, body, want string
+		persons          bool
+	}{
+		{"a value", `{"recorder":"` + session + `","kept":"` + seen + `"}`, `{"recorder":"","kept":"` + seen + `"}`, false},
+		{"a route target", `{"route":"` + sessionTargetPrefix + session + `"}`, `{"route":""}`, false},
+		{"\\u escapes", `{"recorder":"` + escaped + `"}`, `{"recorder":""}`, false},
+		{"an object key", `{"titles":{"` + session + `":"Hidden","` + seen + `":"Seen"}}`, `{"titles":{"` + seen + `":"Seen"}}`, false},
+		{"an array entry", `{"listed":["` + session + `","` + seen + `"]}`, `{"listed":["` + seen + `"]}`, false},
+		{"a login", `{"assignee":"` + collaborator + `","owner":"` + brokerTestPerson + `"}`,
+			`{"assignee":"","owner":"` + brokerTestPerson + `"}`, true},
+	} {
+		login := sightOutsider
+		if read.persons {
+			login = sightRestricted
+		}
+		viewer := resolvedViewer(t, database, login)
+		answer, changed, err := held.holdAnswer(context.Background(), viewer, read.persons, "", []byte(read.body))
+		if err != nil {
+			t.Errorf("hold a hidden name written as %s: %v", read.what, err)
+			continue
+		}
+		if got := strings.TrimSpace(string(answer)); !changed || got != read.want {
+			t.Errorf("a hidden name written as %s answers changed=%t %s, want %s", read.what, changed, got, read.want)
+		}
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
 	"slices"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The answer hold keeps every JSON answer of the table to what its caller sees of the sessions,
@@ -28,15 +26,20 @@ import (
 // replay, a write's audience, a refusal. It reads the bytes, not the Go value, so no field needs a
 // mark to be read.
 //
-// A JSON answer is read as an order-preserving tree, and every string in it, value or object key,
-// is a candidate: a session id (text.IsSessionID), the id of a "session:<id>" route target, and,
+// Almost no answer names anything the caller may not see, and such an answer is never decoded:
+// one pass over its bytes says so (scanAnswerCandidates, answer_scan.go), and the bytes go out as
+// they came in. A session is a candidate only where the store knows it - a session_projects pair,
+// a session_owners pair or a record of the stored roster names it - which one set per process
+// holds (AnswerNames), so an answer's uuids, keys and enums name none. An answer that does name a
+// candidate is decoded into an order-preserving tree, each name decided (once per sight, and kept
+// until a write of that name notifies), and the tree masked and written out again.
+//
+// The candidates of an answer are: a session id, the id of a "session:<id>" route target, and,
 // for a viewer that is not open - a restricted reader, and a caller whose viewer cannot be
-// resolved - a canonical login; and the "project" of an actor-shaped object (one with a "kind"
-// and an "id"). A candidate is hidden
-// only where the store knows it and the viewer does not see it: a session a session_projects,
-// session_owners or listener record names that access.SessionClause hides, a person a people row
-// holds that access.PersonClause hides, a project the viewer does not see. So a uuid of another
-// row is never taken for a session.
+// resolved - a canonical login; and a project a "project" member names that the viewer does not
+// see. A candidate is hidden only where the viewer does not see it: a session
+// access.SessionClause hides, a person a people row holds that access.PersonClause hides, a
+// project the viewer does not see. So a uuid of another row is never taken for a session.
 //
 // A hidden name answers "" where it is a scalar, is left out of an array, and takes its member
 // with it where it is an object's key (a map keyed by session id). A session actor whose id is
@@ -54,30 +57,19 @@ const sessionTargetPrefix = "session:"
 // holdAnswers wraps one route of the table in the answer hold, just inside the sight gate
 // (holdToSight), which has carried the viewer it reads, and outside the keyed layer, so a keyed
 // replay and every refusal of the layers inside pass through it as the handler's answer does. A
-// route the gate carries no viewer for (sightOwn, sightDeployment) has its caller's viewer
-// resolved here (requestViewer). A caller that sees every row, and a server with no store, which
-// holds no row to see, are handed the writer as it is: their answers are today's bytes. A caller
-// whose viewer cannot be resolved is held as a viewer that sees nothing, and a resolve that fails
-// answers the server's error.
+// server with no store, which holds no row to see, is handed the writer as it is.
+//
+// Whose answer it is is read at the moment the writer finds a JSON body to hold and not before
+// (answerHoldWriter.decide), so a 204, a 304, a HEAD and a file resolve no viewer and read no row:
+// a route the gate carries no viewer for (sightOwn, sightDeployment) would otherwise resolve one
+// for every request, the reads of a validator's 304 included.
 func (s *server) holdAnswers(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.deps.Store == nil || s.deps.Store.Pool == nil {
 			next(w, r)
 			return
 		}
-		resolvedRequest, viewer, resolved, err := s.requestViewer(r)
-		if err != nil {
-			s.writeHandlerError(w, resolvedRequest, err)
-			return
-		}
-		if resolved && viewerSeesEveryRow(viewer) {
-			next(w, r)
-			return
-		}
-		if !resolved {
-			viewer = model.Viewer{}
-		}
-		hold := &answerHoldWriter{ResponseWriter: w, server: s, request: r, viewer: viewer, persons: !viewer.Open && !viewer.All}
+		hold := &answerHoldWriter{ResponseWriter: w, server: s, request: r}
 		next(hold, r)
 		hold.finish()
 	}
@@ -97,6 +89,9 @@ type answerHoldWriter struct {
 	// persons is whether the hold reads logins: for a viewer that is not open, the one viewer
 	// access.PersonClause hides a person from; every open viewer sees every person.
 	persons bool
+	// failed is the refusal of a viewer that could not be resolved at the decision, which finish
+	// answers in place of the body.
+	failed error
 
 	decided, holding bool
 	status           int
@@ -122,12 +117,32 @@ func (w *answerHoldWriter) WriteHeader(status int) {
 }
 
 // decide fixes whether the answer is held, by its status, its Content-Type, its
-// Content-Disposition and the request's method, and writes the status of one that is not.
+// Content-Disposition and the request's method, and writes the status of one that is not. A JSON
+// body is held only for a caller that does not see every row, so this is where the caller's
+// viewer is read (requestViewer): a caller whose viewer cannot be resolved is held as a viewer
+// that sees nothing, and a resolve that fails is kept for finish, which answers the server's
+// error in place of the body - nothing of the answer has been written yet.
 func (w *answerHoldWriter) decide(status int) {
 	w.decided, w.status = true, status
 	mediaType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
 	w.holding = mediaType == "application/json" && w.Header().Get("Content-Disposition") == "" &&
 		status != http.StatusNoContent && status != http.StatusNotModified && w.request.Method != http.MethodHead
+	if w.holding {
+		// The resolve carries the viewer on the request it answers, which the hold's own read
+		// then runs under.
+		resolved, viewer, held, err := w.server.requestViewer(w.request)
+		w.request = resolved
+		switch {
+		case err != nil:
+			w.failed = err
+		case held && viewerSeesEveryRow(viewer):
+			w.holding = false
+		case held:
+			w.viewer, w.persons = viewer, !viewer.Open && !viewer.All
+		default:
+			w.viewer, w.persons = model.Viewer{}, true
+		}
+	}
 	if !w.holding {
 		w.ResponseWriter.WriteHeader(status)
 	}
@@ -174,7 +189,7 @@ func (w *answerHoldWriter) finish() {
 	}
 	header := w.Header()
 	header.Del("Content-Length")
-	held, changed, err := w.server.holdAnswer(w.request.Context(), w.viewer, w.persons, header.Get("Content-Encoding"), w.body.Bytes())
+	held, changed, err := w.heldBody(header.Get("Content-Encoding"))
 	if err != nil {
 		header.Del("Content-Encoding")
 		header.Del("ETag")
@@ -189,12 +204,25 @@ func (w *answerHoldWriter) finish() {
 	_, _ = w.ResponseWriter.Write(held)
 }
 
+// heldBody is the answer's bytes held to the caller's sight (holdAnswer), and the refusal of a
+// viewer that could not be resolved where the decision met one: an answer whose caller's sight
+// cannot be read is not written.
+func (w *answerHoldWriter) heldBody(encoding string) ([]byte, bool, error) {
+	if w.failed != nil {
+		return nil, false, w.failed
+	}
+	return w.server.holdAnswer(w.request.Context(), w.viewer, w.persons, encoding, w.body.Bytes())
+}
+
 // holdAnswer is body, a JSON answer under the content coding encoding, held to what viewer sees,
 // as the hold describes, and whether holding changed it: body itself where it did not, and
-// otherwise the held values encoded compactly, each closed by the newline encoding/json writes, and
-// uncoded. persons is whether logins are read. A kept list answer arrives gzip-coded
+// otherwise the held values encoded compactly, each closed by the newline encoding/json writes,
+// and uncoded. persons is whether logins are read. A kept list answer arrives gzip-coded
 // (writeListAnswerBytes), and is read uncoded; any other coding, and a body that is no JSON, is an
 // error.
+//
+// It reads nothing and decodes nothing for an answer that names no candidate (scanAnswerCandidates),
+// and nothing for one whose every candidate this process has decided already (AnswerNames).
 func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bool, encoding string, body []byte) ([]byte, bool, error) {
 	plain := body
 	switch encoding {
@@ -210,20 +238,28 @@ func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bo
 	default:
 		return nil, false, fmt.Errorf("hold a JSON answer under the content coding %q, which the answer hold does not read", encoding)
 	}
-	values, err := parseAnswerJSON(plain)
+	ctx = asof.WithoutCut(ctx)
+	known, _, err := s.deps.AnswerNames.knownSessions(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return nil, false, err
+	}
+	candidates, err := scanAnswerCandidates(plain, known, persons, viewer)
 	if err != nil {
 		return nil, false, fmt.Errorf("read a JSON answer to hold it: %w", err)
 	}
-	candidates := answerNames{sessions: map[string]bool{}, persons: map[string]bool{}, projects: map[string]bool{}}
-	for index := range values {
-		candidates.collect(&values[index], persons)
+	if len(candidates.sessions) == 0 && len(candidates.persons) == 0 && len(candidates.projects) == 0 {
+		return body, false, nil
 	}
-	hidden, err := s.hiddenNamesOf(asof.WithoutCut(ctx), viewer, candidates)
+	hidden, err := s.hiddenNamesOf(ctx, viewer, persons, candidates)
 	if err != nil {
 		return nil, false, err
 	}
 	if len(hidden.sessions) == 0 && len(hidden.persons) == 0 && len(hidden.projects) == 0 {
 		return body, false, nil
+	}
+	values, err := parseAnswerJSON(plain)
+	if err != nil {
+		return nil, false, fmt.Errorf("read a JSON answer to hold it: %w", err)
 	}
 	changed := false
 	for index := range values {
@@ -364,53 +400,9 @@ func appendAnswerNode(out []byte, node *answerNode) []byte {
 }
 
 // answerNames is a set of names an answer holds of each kind the hold reads: first every
-// candidate (collect), then those the viewer does not see (hiddenNamesOf).
+// candidate (scanAnswerCandidates), then those the viewer does not see (hiddenNamesOf).
 type answerNames struct {
 	sessions, persons, projects map[string]bool
-}
-
-// collect puts into names every candidate node holds, as the hold describes; persons is whether
-// logins are candidates.
-func (names answerNames) collect(node *answerNode, persons bool) {
-	switch node.kind {
-	case '"':
-		names.collectText(node.text, persons)
-	case '[':
-		for index := range node.items {
-			names.collect(&node.items[index], persons)
-		}
-	case '{':
-		for index := range node.members {
-			names.collectText(node.members[index].key, persons)
-			names.collect(&node.members[index].value, persons)
-		}
-		if project, named := actorProject(node); named {
-			names.projects[project] = true
-		}
-	}
-}
-
-// collectText puts into names what the one string value can name.
-func (names answerNames) collectText(value string, persons bool) {
-	if id, routed := strings.CutPrefix(value, sessionTargetPrefix); routed && id != "" {
-		names.sessions[id] = true
-	}
-	if text.IsSessionID(value) {
-		names.sessions[value] = true
-	}
-	if persons && strings.Contains(value, "@") && model.CanonicalLogin(value) == value {
-		names.persons[value] = true
-	}
-}
-
-// actorProject is the project an actor-shaped object names, an object with a "kind" and an "id"
-// member, and false for any other object or one that names no project.
-func actorProject(node *answerNode) (string, bool) {
-	if !isAnswerActor(node) {
-		return "", false
-	}
-	project, named := memberText(node, "project")
-	return project, named && project != ""
 }
 
 // isAnswerActor reports whether node is actor-shaped: an object with a "kind" and an "id" member.
@@ -454,40 +446,43 @@ var hiddenPersonsStatement = `
 	where exists (select 1 from people where people.email = asked.login)
 	  and not (` + access.PersonClause("asked.login", "$2") + `)`
 
-// hiddenNamesOf is, of candidates, the names viewer does not see: the sessions and the persons
-// each in one statement, and the projects by viewerSeesProject.
-func (s *server) hiddenNamesOf(ctx context.Context, viewer model.Viewer, candidates answerNames) (answerNames, error) {
-	hidden := answerNames{sessions: map[string]bool{}, persons: map[string]bool{}, projects: map[string]bool{}}
+// hiddenNamesOf is, of candidates, the names viewer does not see: each one this process has
+// decided already read off its memory of that sight (AnswerNames.decided), the rest in one
+// statement each for the sessions and the persons, and the projects the scan decided as it read
+// them. What the statements decide is kept for the next answer, where nothing has moved since
+// (AnswerNames.keep).
+func (s *server) hiddenNamesOf(ctx context.Context, viewer model.Viewer, persons bool, candidates answerNames) (answerNames, error) {
+	names := s.deps.AnswerNames
+	hidden, ask, at := names.decided(viewer, persons, candidates)
+	if len(ask.sessions) == 0 && len(ask.persons) == 0 {
+		return hidden, nil
+	}
 	argument := access.VisibilityArgument(viewer)
 	for _, read := range []struct {
 		what      string
 		statement string
-		asked     map[string]bool
+		asked     []string
 		into      map[string]bool
 	}{
-		{"sessions", hiddenSessionsStatement, candidates.sessions, hidden.sessions},
-		{"persons", hiddenPersonsStatement, candidates.persons, hidden.persons},
+		{"sessions", hiddenSessionsStatement, ask.sessions, hidden.sessions},
+		{"persons", hiddenPersonsStatement, ask.persons, hidden.persons},
 	} {
 		if len(read.asked) == 0 {
 			continue
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, read.statement, slices.Collect(maps.Keys(read.asked)), argument)
+		rows, err := s.deps.Store.Pool.Query(ctx, read.statement, read.asked, argument)
 		if err != nil {
 			return answerNames{}, fmt.Errorf("read which %s an answer names that its caller does not see: %w", read.what, err)
 		}
-		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return answerNames{}, fmt.Errorf("read which %s an answer names that its caller does not see: %w", read.what, err)
 		}
-		for _, name := range names {
+		for _, name := range found {
 			read.into[name] = true
 		}
 	}
-	for project := range candidates.projects {
-		if !viewerSeesProject(viewer, project) {
-			hidden.projects[project] = true
-		}
-	}
+	names.keep(viewer, persons, at, ask, hidden)
 	return hidden, nil
 }
 
