@@ -563,6 +563,29 @@ func cardWords(id, content string) (message, body string, at time.Time, ok bool)
 	return message, body, at, true
 }
 
+// legacyAgentCard is whether content, a line of claude-envoy 7.3.0 of wire id id, is a card whose
+// envelope names no person's Send: its header reads as legacyCardMessage reads it through the
+// envelope's id, which is the line's own, and no field of the envelope after it is the dispatch
+// object, which carries the Dispatch event of every message a person sends a session. A card
+// whose header cannot be read so, or whose text holds such a line, is not one.
+func legacyAgentCard(id, content string) bool {
+	rest, ok := strings.CutPrefix(content, "envoy:\n")
+	if !ok {
+		return false
+	}
+	card := cardLines{rest: rest}
+	envelope, ok := card.fields("  ", legacyEnvelope[:4], "id")
+	if !ok || envelope != id && envelope != `"`+id+`"` {
+		return false
+	}
+	for line, more := card.next(); more; line, more = card.next() {
+		if strings.HasPrefix(line, "  dispatch:") {
+			return false
+		}
+	}
+	return true
+}
+
 // toonString is the string a TOON value on one line is: the value as written, or, where it is
 // quoted, what its escapes stand for.
 func toonString(value string) (string, bool) {

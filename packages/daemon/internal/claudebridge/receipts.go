@@ -823,9 +823,9 @@ func (b *bridge) gone(d delivery) bool {
 //
 //   - Where that line did not leave Claude Code's queue unrun (gone), it may still run: nothing
 //     more of d is written, and d waits for that line's evidence, held undecided (awaitRead).
-//   - Where it left it and d is an agent's message (agentLine), d goes to Claude Code again under
-//     a new row id of the bridge's own with no announcement: no client maps an agent's rows, and
-//     the answer and receipts lines of d name its own uuid alone (namedRow).
+//   - Where it left it and d is no person's Send (notPersonsSend), d goes to Claude Code again
+//     under a new row id of the bridge's own with no announcement: no client maps such a line's
+//     rows, and the answer and receipts lines of d name its own uuid alone (namedRow).
 //   - Where it left it and d's line is not marked rehand_uuid, d's client knows no row id of the
 //     bridge's own: d is held undecided (holdUndecided) until the next start, whose Claude Code has
 //     read no uuid, and the queue behind it waits as long (seenHeld, framesHold).
@@ -841,7 +841,7 @@ func (b *bridge) gone(d delivery) bool {
 // d's attempt's (relate).
 func (b *bridge) announceRehand() {
 	held := false
-	for len(b.queue) > 0 && b.seen(b.queue[0]) && !(b.gone(b.queue[0]) && (b.queue[0].mark || agentLine(b.queue[0]))) {
+	for len(b.queue) > 0 && b.seen(b.queue[0]) && !(b.gone(b.queue[0]) && (b.queue[0].mark || notPersonsSend(b.queue[0]))) {
 		d := b.queue[0]
 		b.queue[0] = delivery{}
 		b.queue = b.queue[1:]
@@ -863,11 +863,11 @@ func (b *bridge) announceRehand() {
 	d := &b.queue[0]
 	if _, wrote := b.wrote[d.row]; d.row == "" || wrote {
 		d.row = uuid.NewString()
-		if agentLine(*d) {
-			b.log.Printf("Envoy delivery %s, an agent's message a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row %s, which no client is told of", d.id, d.row)
+		if notPersonsSend(*d) {
+			b.log.Printf("Envoy delivery %s, which is no person's Send and a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row %s, which no client is told of", d.id, d.row)
 		}
 	}
-	if agentLine(*d) {
+	if notPersonsSend(*d) {
 		return
 	}
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
@@ -910,19 +910,33 @@ func (b *bridge) awaitRead(d delivery) {
 }
 
 // awaitsRehand is whether the delivery at the queue's head is a seen one whose row no client has
-// acknowledged yet (announceRehand); an agent's message waits for no client.
+// acknowledged yet (announceRehand); a line that is no person's Send waits for no client.
 func (b *bridge) awaitsRehand() bool {
-	if len(b.queue) == 0 || !b.seen(b.queue[0]) || agentLine(b.queue[0]) {
+	if len(b.queue) == 0 || !b.seen(b.queue[0]) || notPersonsSend(b.queue[0]) {
 		return false
 	}
 	w, d := b.rehanding, b.queue[0]
 	return w == nil || !w.acked || w.attempt != (JournalAttempt{ID: d.id, UUID: d.uuid}) || w.row != d.row
 }
 
-// agentLine is whether d is a line that names no Dispatch message, an agent's message: its client
-// never marks it rehand_uuid and keeps no row id of the bridge's own for it.
-func agentLine(d delivery) bool {
-	return d.message == ""
+// notPersonsSend is whether d is a line that is no person's Send, which its client never marks
+// rehand_uuid and keeps no row id of the bridge's own for: a line of the current claude-envoy that
+// names no Dispatch message, an agent's message or a relay's notice, or a line of claude-envoy
+// 7.3.0, which carries no uuid of its own (derived), that is a relay's notice (noticeEvent) or a
+// card whose envelope names no person's Send (legacyAgentCard). That client writes a person's
+// Send's card with no message too (legacyCardMessage), so any other 7.3.0 line that names none, a
+// card whose envelope cannot be read among them, counts as a person's Send.
+func notPersonsSend(d delivery) bool {
+	switch {
+	case d.message != "":
+		return false
+	case !d.derived:
+		return true
+	}
+	if _, notice := noticeEvent(d); notice {
+		return true
+	}
+	return legacyAgentCard(d.id, d.content)
 }
 
 // rehandAcked takes a client's ack of the rehand line announced: the client holds the row, so the
@@ -988,9 +1002,9 @@ func (b *bridge) underRow(d delivery) delivery {
 }
 
 // namedRow is the row id of the bridge's own that attempt a went to Claude Code under, where a's
-// newest handover names a Dispatch message, and "" otherwise: an agent's message goes under a row
-// id no client is told of (announceRehand), so its answer and receipts lines name its own uuid
-// alone.
+// newest handover names a Dispatch message, and "" otherwise: a line that is no person's Send goes
+// under a row id no client is told of (announceRehand), so its answer and receipts lines name its
+// own uuid alone.
 func (b *bridge) namedRow(a JournalAttempt) string {
 	if s := b.attempts[a]; s == nil || s.handover == nil || s.handover.Message == "" {
 		return ""
