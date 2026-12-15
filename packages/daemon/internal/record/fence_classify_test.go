@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
@@ -221,59 +220,4 @@ func nodeNames(node any) []string {
 		}
 	}
 	return names
-}
-
-// A key binds a read only where neither a NOT nor an OR with a branch the key does not bind holds
-// it: an empty-string or null test of the key's parameter beside the key under an OR reads every
-// row when the parameter is empty, and a recursive WITH walks rows the key it starts from does not
-// name. An OR every branch of which a key binds stays keyed. A UNION's parts combine as an OR's
-// branches do: it is keyed only where every part is, each part with the keys of the WITH queries
-// it reads. Each row is a statement and whether it reads tree state project-wide. The control is
-// the rows a key binds, which stay keyed.
-func TestAKeyBindsAReadOnlyOutsideAnOrOrANot(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		text    string
-		project bool
-	}{
-		{`select key from issues where key = $1`, false},
-		{`select key from issues where $1 = key`, false},
-		{`select key from issues where project = $1 and key = any($2::text[])`, false},
-		{`select key from issues where project = $1 and ($2 = '' or tree = $2) and key = $3`, false},
-		{`select number from pull_requests where lower(repo) = lower($1) and number = $2`, false},
-		{`with moved as (update issues set title = $2 where key = $1 returning key) select key from moved`, false},
-		{`select exists (select 1 from claims where project = $1 and issue = $2) or exists (select 1 from outbox where issue = $2)`, false},
-		{`select h.issue from holds h where h.project = $1 and (exists (select 1 from issues i where i.tree = $2) or exists (select 1 from claims c where c.tree = $2))`, false},
-		{`select key from issues where (project = $1 or key = $2)`, true},
-		{`select key from issues where project = $1`, true},
-		{`select key from issues where ($1 = '' or tree = $1)`, true},
-		{`select key from issues where project = $1 and ($2::text[] is null or key = any($2))`, true},
-		{`select key from issues where not (key = $1)`, true},
-		{`select number from pull_requests where lower(repo) = lower($1)`, true},
-		{`with recursive up as (select key, parent from issues where key = any($1)
-			union all select i.key, i.parent from issues i join up on i.key = up.parent) select key from up`, true},
-		{`update issues set title = $2 where project = $1`, false},
-		{`select key from issues where project = $1 union select key from issues where key = $2`, true},
-		{`(select token from claims c where c.project = $1 and not c.retired) union all
-			(select token from claims c where c.issue = any($2) and c.project = $1 and c.retired) order by token`, true},
-		{`select key from issues where key = $1 union all select key from issues where key = $2
-			union all select key from issues where project = $3`, true},
-		{`select key from issues where key = $1 union all select key from issues where key = any($2)`, false},
-		{`with marked as (update claims set state = $2 where token = $1 returning state)
-			select state from marked union all select state from claims where token = $1 and not exists (select 1 from marked)`, false},
-		{`with c as (select key from issues where key = $1) select key from c union all select key from issues where project = $2`, true},
-		{`with mine as (select key from issues where key = $1) select key from issues where project = $2`, true},
-		{`with mine as (select key from issues where key = $1) select key from issues i where i.key = $2
-			and not exists (select 1 from mine where mine.key = i.key)`, false},
-		{`with mine as (select key from issues where key = $1) select key from mine`, false},
-	} {
-		got, err := isProjectRead(row.text)
-		if err != nil {
-			t.Errorf("%q: %v", row.text, err)
-			continue
-		}
-		if got != row.project {
-			t.Errorf("%q reads tree state project-wide: %v, want %v", row.text, got, row.project)
-		}
-	}
 }

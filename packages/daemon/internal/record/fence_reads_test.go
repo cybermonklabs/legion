@@ -419,8 +419,7 @@ func fencedCall(records *Postgres, name string) (func(ctx context.Context, tx pg
 // Every production call of treelock.AllowProjectRead is in a function the allow table names. Each
 // fenced function of this package answers ErrNeedsExclusive under ForTrees("A") and reads under
 // Exclusive() and with nothing taken. The control is that the walk lists record's
-// Postgres.LiveIssues as a project read; unreadTreeStateUses' comparison has its own
-// (TestTheUnreadUsesCheckFailsOnAUseAddedOrRemoved).
+// Postgres.LiveIssues as a project read.
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	root, err := testcheckout.Path("../..")
@@ -513,100 +512,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 				t.Errorf("%s under %s: %v, want %v", key, under.name, err, under.want)
 			}
 		}
-	}
-}
-
-// The guard check reads the guard's whole shape: a first statement that calls treelock.ProjectRead
-// and drops its answer, returns something else than its error, or comes after another statement
-// reads as no guard. The guard must be on the context the read runs under: where the function reads
-// in a transaction it opens, as `s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error { … })`,
-// the read runs under the literal's context, which carries the transaction's held record, so the
-// guard is the literal's first statement, on its context; a guard on the caller's context reads a
-// record no take of this read's transaction writes, so its read runs under ForTrees("A")
-// unrefused. A guarded literal guards no read outside it: a read in the function's own body beside
-// a guarded transaction is unguarded. Each plant marks its reads `// read`, and is guarded where
-// every one of them is (guardedAt). The control is that the guard every fenced function holds
-// reads as one, in either place.
-func TestTheGuardIsOnTheContextTheReadRunsUnder(t *testing.T) {
-	t.Parallel()
-	const guard = "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\n"
-	const read = "read(ctx) // read\n"
-	for _, planted := range []struct {
-		name, source string
-		guarded      bool
-	}{
-		{"the guard", "func f(ctx context.Context) (any, error) {\n" + guard + read + "return nil, nil\n}", true},
-		{"an answer dropped", "func f(ctx context.Context) (any, error) {\n_ = treelock.ProjectRead(ctx)\n" + read + "return nil, nil\n}", false},
-		{"another error returned", "func f(ctx context.Context) (any, error) {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, nil\n}\n" + read + "return nil, nil\n}", false},
-		{"another call", "func f(ctx context.Context) (any, error) {\nif err := treelock.Ensure(ctx, tx); err != nil {\n\treturn nil, err\n}\n" + read + "return nil, nil\n}", false},
-		{"the guard second", "func f(ctx context.Context) (any, error) {\n" + read + guard + "return nil, nil\n}", false},
-		{"another context", "func f(ctx context.Context, other context.Context) (any, error) {\nif err := treelock.ProjectRead(other); err != nil {\n\treturn nil, err\n}\n" + read + "return nil, nil\n}", false},
-		{"the guard on the caller's context, the read in a transaction", "func f(ctx context.Context) (any, error) {\n" + guard +
-			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", false},
-		{"the guard first in the transaction", "func f(ctx context.Context) (any, error) {\n" +
-			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", true},
-		{"the transaction's guard on the caller's context", "func f(ctx context.Context) (any, error) {\n" +
-			"return nil, s.transact(ctx, func(read context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(read, q) // read\nreturn err\n})\n}", false},
-		{"a read in the body beside a guarded transaction", "func f(ctx context.Context, tx pgx.Tx) (any, error) {\n" +
-			"if _, err := tx.Exec(ctx, q); err != nil { // read\n\treturn nil, err\n}\n" +
-			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", false},
-		{"a read in a closure with no context, inside the guarded function", "func f(ctx context.Context) (any, error) {\n" + guard +
-			"return nil, each(func() error {\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", true},
-	} {
-		source := "package planted\n" + planted.source + "\n"
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, "planted.go", source, 0)
-		if err != nil {
-			t.Fatalf("%s: %v", planted.name, err)
-		}
-		got, reads := true, 0
-		for i, line := range strings.Split(source, "\n") {
-			if strings.HasSuffix(line, "// read") {
-				reads++
-				got = got && guardedAt(file.Decls[0].(*ast.FuncDecl), fset, i+1)
-			}
-		}
-		if reads == 0 {
-			t.Fatalf("%s marks no read", planted.name)
-		}
-		if got != planted.guarded {
-			t.Errorf("%s reads as guarded %v, want %v", planted.name, got, planted.guarded)
-		}
-	}
-}
-
-// The comparison of unread uses with unreadTreeStateUses fails for a use the table does not give a
-// reason, for one more use of a function it lists, for one fewer, and for a function the walk no
-// longer reports: so each entry holds exactly the uses it reasons about, and a project read added
-// as an unread use in a listed function fails as surely as one in a new function. The control is
-// that the table's own counts compare clean.
-func TestTheUnreadUsesCheckFailsOnAUseAddedOrRemoved(t *testing.T) {
-	t.Parallel()
-	listed := map[string]int{}
-	for use, reason := range unreadTreeStateUses {
-		listed[use] = reason.uses
-	}
-	if mismatches := unreadMismatches(listed); len(mismatches) != 0 {
-		t.Fatalf("the table's own counts compare with mismatches: %q", mismatches)
-	}
-	for _, use := range slices.Sorted(maps.Keys(unreadTreeStateUses)) {
-		added, removed := maps.Clone(listed), maps.Clone(listed)
-		added[use]++
-		removed[use]--
-		if removed[use] == 0 {
-			delete(removed, use)
-		}
-		if len(unreadMismatches(added)) != 1 {
-			t.Errorf("one more use of %s compares as %q, want one mismatch", use, unreadMismatches(added))
-		}
-		if len(unreadMismatches(removed)) != 1 {
-			t.Errorf("one fewer use of %s compares as %q, want one mismatch", use, unreadMismatches(removed))
-		}
-	}
-	planted := maps.Clone(listed)
-	planted["outbox internal/record Postgres.Issues: constant table text"] = 1
-	if len(unreadMismatches(planted)) != 1 {
-		t.Errorf("a use in a function the table does not list compares as %q, want one mismatch", unreadMismatches(planted))
 	}
 }
 

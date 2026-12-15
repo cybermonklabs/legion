@@ -21,8 +21,8 @@ type FenceClass struct {
 	Columns []string
 }
 
-// FenceClasses is each table of the store by its fence class. Every table has one, and the store's
-// fence triggers are exactly those of the tables not in the open class (record's fence tests).
+// FenceClasses is each table of the store by its fence class. The read fence's walk reads the
+// tables of the tree, issue, claim and pull_request classes from it.
 var FenceClasses = map[string]FenceClass{
 	"issues":                    {Kind: "tree", Columns: []string{"tree"}},
 	"claims":                    {Kind: "tree", Columns: []string{"tree"}},

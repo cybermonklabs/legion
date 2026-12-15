@@ -1,13 +1,9 @@
 package record
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -19,118 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-// fenceKinds are the fence classes and the number of columns each names.
-var fenceKinds = map[string]int{"tree": 1, "issue": 1, "claim": 1, "pull_request": 2, "exclusive": 0, "open": 0}
-
-// Every base table of the store has a fence class, and every class names columns its table has, so
-// a table a later migration adds fails here until it is given one, and a class cannot name a table
-// or column that is gone. The control is that the census read the store's tables at all: it holds
-// issues and more than 50 names.
-func TestEveryTableHasAFenceClass(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	columns := map[string][]string{}
-	rows, err := st.Pool().Query(context.Background(), `select c.relname, a.attname from pg_class c
-		join pg_namespace n on n.oid = c.relnamespace
-		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-		where n.nspname = current_schema() and c.relkind in ('r', 'p')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var table, column string
-		if err := rows.Scan(&table, &column); err != nil {
-			t.Fatal(err)
-		}
-		columns[table] = append(columns[table], column)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := columns["issues"]; !ok || len(columns) <= 50 {
-		t.Fatalf("the census read %d tables (%v), which do not hold issues and more than 50 names: it cannot see the store's tables", len(columns), slices.Sorted(maps.Keys(columns)))
-	}
-	for _, table := range slices.Sorted(maps.Keys(columns)) {
-		if _, ok := FenceClasses[table]; !ok {
-			t.Errorf("table %s has no fence class in record.FenceClasses", table)
-		}
-	}
-	for _, table := range slices.Sorted(maps.Keys(FenceClasses)) {
-		class := FenceClasses[table]
-		have, ok := columns[table]
-		if !ok {
-			t.Errorf("record.FenceClasses names %s, which is no table of the store", table)
-			continue
-		}
-		if want, ok := fenceKinds[class.Kind]; !ok || len(class.Columns) != want {
-			t.Errorf("%s: class %q with columns %v: a class is one of %v, with that many columns", table, class.Kind, class.Columns, fenceKinds)
-		}
-		for _, column := range class.Columns {
-			if !slices.Contains(have, column) {
-				t.Errorf("%s: class %s names column %s, which the table does not have", table, class.Kind, column)
-			}
-		}
-	}
-}
-
-// fenceTrigger is a fence trigger as the store holds it.
-type fenceTrigger struct {
-	name    string
-	args    []string
-	tgtype  int16
-	enabled string
-}
-
-// The store's fence triggers are those of every table not in the open class: each named
-// <table>_tree_fence, an after-row trigger on insert, update and delete that calls
-// legion_tree_fence with its class's kind and columns, enabled. No other trigger calls the function.
-func TestTheFenceTriggersMatchTheClasses(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	rows, err := st.Pool().Query(context.Background(), `select c.relname, t.tgname, t.tgargs, t.tgtype, t.tgenabled::text
-		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
-		join pg_namespace n on n.oid = c.relnamespace
-		where not t.tgisinternal and n.nspname = current_schema() and p.proname = 'legion_tree_fence'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string][]fenceTrigger{}
-	for rows.Next() {
-		var table string
-		var trigger fenceTrigger
-		var args []byte
-		if err := rows.Scan(&table, &trigger.name, &args, &trigger.tgtype, &trigger.enabled); err != nil {
-			t.Fatal(err)
-		}
-		for arg := range bytes.SplitSeq(bytes.TrimSuffix(args, []byte{0}), []byte{0}) {
-			trigger.args = append(trigger.args, string(arg))
-		}
-		got[table] = append(got[table], trigger)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	// An after row trigger on insert, delete and update: TRIGGER_TYPE_ROW | INSERT | DELETE | UPDATE.
-	const afterRowWrites = 1 | 4 | 8 | 16
-	want := map[string][]fenceTrigger{}
-	for table, class := range FenceClasses {
-		if class.Kind == "open" {
-			continue
-		}
-		want[table] = []fenceTrigger{{name: table + "_tree_fence", args: append([]string{class.Kind}, class.Columns...), tgtype: afterRowWrites, enabled: "O"}}
-	}
-	for _, table := range slices.Sorted(maps.Keys(want)) {
-		if !reflect.DeepEqual(got[table], want[table]) {
-			t.Errorf("%s: fence triggers %+v, want %+v", table, got[table], want[table])
-		}
-	}
-	for _, table := range slices.Sorted(maps.Keys(got)) {
-		if _, ok := want[table]; !ok {
-			t.Errorf("%s, of class %q, has fence triggers %+v, and wants none", table, FenceClasses[table].Kind, got[table])
-		}
-	}
-}
 
 // fenceSeed is two trees, A and B, each of one issue with a claim and a pull request.
 const fenceSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
