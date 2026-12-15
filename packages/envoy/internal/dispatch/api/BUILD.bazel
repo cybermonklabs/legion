@@ -2127,16 +2127,275 @@ go_test(
     ],
 )
 
-# The tags of api_test's parts that start their own Postgres and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s, and
-# without the sandbox exits. A part gives these in place of the tags it would inherit;
-# daily-compare is each target's own, so no part inherits it.
+# The tags of api_pg_stat_test and api_norace_test, which start their own Postgres and run at or
+# under 600 s uncached in .github/ci/test-times.json: api_test's without slow, which is only for a
+# test above 600 s. A part gives these in place of the tags it would inherit; daily-compare is each
+# target's own, so no part inherits it.
 _API_PART_TAGS = ["resources:memory:7500"]
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each takes the database-skip count over its own run (check), and skips the dispatch command's
-# test wherever its group puts it. Pairing and tools belong to each target, so the two paired parts
-# give daily-compare explicitly.
+# api_group2b_test's tests: the tests of race group 2 (GROUPS[1], test_groups.bzl) in these files,
+# each file under its comment; api_group2_test runs the rest of the group. Group 2 ran 712.7 s and
+# 660.9 s uncached in the sandbox (runs 49479920046 and 49483589090), over slow's 600 s, so its
+# files are split in two. go test's schedule of each part (its serial tests one after another, then
+# its parallel tests on -parallel 8 slots, in file order), over those runs' mean per-test times,
+# predicts 559 s for each part, against 744 s for the whole group. The group's two longest tests,
+# TestEveryProjectRouteWritesAnotherPublicProjectsObject (491 s, api_group2_test) and
+# TestAPriorityListAnswersAsTheMergeBaseAnswers (390 s, here), are in different parts. Both parts
+# take only names GROUPS[1] holds, so a name here that a new deal moves out of group 2 runs where
+# GROUPS puts it, and the two parts always run the whole group.
+GROUP2_SECOND_PART = [
+    # access_log_test.go
+    "TestTheMarksRoutesNameHowManyThreadsTheyDismissed",
+    "TestTheRepliesReadNamesItsStateAndPage",
+    "TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero",
+    "TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote",
+    "TestADismissThatWaitedForAnOwnReplyNamesItsDismissal",
+    "TestEachSearchParameterMovesTheKey",
+    # anchored_write_concurrency_test.go
+    "TestConcurrentAnchoredWritesDoNotWedgeTheirPool",
+    # answer_ended_by_delete_test.go
+    "TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText",
+    # approval_request_batch_test.go
+    "TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction",
+    # approval_versions_test.go
+    "TestApprovalHandBackWaitsOnTheHuman",
+    "TestANewVersionMovesTheOpenApprovalAsk",
+    # approve_only_token_test.go
+    "TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler",
+    # artifact_removal_test.go
+    "TestADeletedDocumentsRoomClosesOnEveryProcess",
+    "TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock",
+    # as_of_equality_test.go
+    "TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen",
+    # as_of_relations_test.go
+    "TestAPastTimeStatementReadsNoShadowedTableDirectly",
+    # ask_block_drop_test.go
+    "TestAReplaceIntoAnAsksQuestionIsHeldToTheAsksContentRule",
+    # ask_block_edit_settlement_test.go
+    "TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock",
+    "TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock",
+    # ask_turn_test.go
+    "TestInboxGroupsProgressNotedAskWithThoseWaitingOnAgents",
+    # block_edits_test.go
+    "TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask",
+    "TestAdjacentListsAnEditLeavesReadBackAsTwoLists",
+    "TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack",
+    "TestAcceptingASuggestionAroundATypedBlock",
+    "TestDocumentEditsReplaceInACodeBlockWritesWithAsSent",
+    "TestDocumentEditsChargeAConditionalBatchItsPaddingOnce",
+    # block_index_deferral_test.go
+    "TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite",
+    # block_index_owed_cache_test.go
+    "TestASecondReferencesReadOfAnOwedVersionParsesItNoMore",
+    # block_index_owed_test.go
+    "TestTheStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
+    "TestAWriteOnABlockTheOwedVersionDroppedIsRefused",
+    "TestTheSettleSettlesAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
+    "TestTheFindingRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
+    "TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck",
+    "TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
+    "TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
+    "TestAPointersFromAtAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks",
+    "TestARiskUnderAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks",
+    # block_pointer_links_test.go
+    "TestAPointerAndAProseCitationOfOneTargetAreTwoEdges",
+    # block_references_test.go
+    "TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes",
+    "TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments",
+    # body_drain_test.go
+    "TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst",
+    # closed_settlement_reopen_approval_test.go
+    "TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle",
+    # comment_delete_retired_test.go
+    "TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument",
+    # comment_delete_suggestion_kind_test.go
+    "TestDeletingAnOrphanedSuggestionOfARowWithNoStoredKindComparesItsQuote",
+    "TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt",
+    # comment_document_authors_test.go
+    "TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt",
+    # comment_mention_lost_refresh_test.go
+    "TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead",
+    "TestALostRefreshNeverRevivesALapsedClaim",
+    # conditional_reads_v1_test.go
+    "TestTheV1ConditionalReadsAnswerAnETagAndA304",
+    # deleted_document_reads_test.go
+    "TestTheSearchArmsLeaveOutADeletedDocument",
+    "TestTheRestoreBringsBackEveryVersionCommentAskAndLink",
+    # delivery_live_hub_test.go
+    "TestAReconnectCatchesUpWhatTheListenerMissed",
+    "TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView",
+    # delivery_sweep_test.go
+    "TestTheDeliverySweepFinishesEveryDeliveringRouteOnce",
+    # deliverytest_seed_test.go
+    "TestTheDeliveryHistoryAnswersTheDeliveryRoutes",
+    # document_delete_asks_test.go
+    "TestAClosedIssuesAskRewritesAreQuietResolutions",
+    # expert_press_answer_bytes_test.go
+    "TestExpertPressAnswerBytesMatchBaseline",
+    # expert_press_trace_test.go
+    "TestExpertPressStatementCounts",
+    # file_upload_precondition_test.go
+    "TestFileUploadNamesTheTokenOfTheVersionItReplaces",
+    # gate_acceptance_test.go
+    "TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed",
+    "TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase",
+    "TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails",
+    "TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken",
+    # gone_subtree_test.go
+    "TestANodeTakenGoneTakesItsWholePartOfSubtree",
+    # growth_test.go
+    "TestASpecOfFrontMatterAndTheMostHeadingsIsTaken",
+    "TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold",
+    "TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold",
+    "TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText",
+    "TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold",
+    "TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry",
+    # handoff_bodies_test.go
+    "TestAnIssuesHandoffBodiesRead",
+    # id_prefix_test.go
+    "TestEveryResolvingIDRouteAnswersTheNotFoundItNames",
+    # inbox_approval_gate_test.go
+    "TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements",
+    "TestTheInboxGateReadsOneReviewPerDocumentWithHistory",
+    # inbox_read_test.go
+    "TestInboxReadRacingASessionReply",
+    "TestInboxReadRacingOneThreadsOwnMark",
+    "TestInboxReadRacingAnotherMarkAll",
+    # insert_in_typed_block_test.go
+    "TestAnInsertAnchoredInsideATypedBlockLandsInsideIt",
+    "TestAMoveAnchoredInsideATypedBlockLandsInsideIt",
+    # interaction_credential_test.go
+    "TestInteractionNodesAreTuplesReadByTheirOwnCredential",
+    # issue_as_of_candidates_test.go
+    "TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered",
+    "TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates",
+    # issue_attribute_test.go
+    "TestAVersionsBlocksCarryTheIssueOfATaskBlock",
+    # issue_close_asks_test.go
+    "TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled",
+    "TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuildServes",
+    # issue_close_races_test.go
+    "TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord",
+    # issue_create_scope_test.go
+    "TestIssueCreationRequiresPersonOrIssueCreateWhenEnabled",
+    # issue_cross_project_dependencies_test.go
+    "TestBlockedByCrossesAProjectAndStillRefusesACycle",
+    "TestParentCrossesAProjectAndStillRefusesACycle",
+    "TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject",
+    # issue_link_window_test.go
+    "TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow",
+    # issue_list_plan_test.go
+    "TestTheListingReadsOpenAsksThroughTheirIndex",
+    "TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows",
+    "TestThePriorityFilterClimbsOnceFromItsProjectsIssues",
+    # issue_needs_change_test.go
+    "TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere",
+    "TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock",
+    # issue_read_count_plan_test.go
+    "TestIssueReadCountKeepsItsCustomPlan",
+    # issue_read_count_statement_test.go
+    "TestIssueReadAnswerUnchangedInEveryForm",
+    "TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers",
+    # issue_resolved_events_test.go
+    "TestAWriteAppendsAQuietEventOnEachIssueWhoseResolvedPriorityItChanged",
+    # late_index_publication_test.go
+    "TestALateIndexPublishesTheMentionsNoReadCouldHaveListed",
+    "TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent",
+    # legion_board_payload_test.go
+    "TestWhatOneBoardComputeCostsAtInfrasSize",
+    # legion_board_read_path_test.go
+    "TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget",
+    "TestNoCodeOnTheBoardsReadPathComputesAFact",
+    # legion_issue_live_test.go
+    "TestAnIssuesLegionLiveView",
+    # lenses_v2_test.go
+    "TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule",
+    "TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest",
+    "TestTheWholeChainReadSendsAFixedNumberOfStatements",
+    # live_agent_replay_test.go
+    "TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay",
+    # live_events_horizon_test.go
+    "TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset",
+    "TestTheRelaysFirstStartDoesNotReadTheWholeEventLog",
+    "TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen",
+    # live_socket_build_test.go
+    "TestALiveSocketIsServedUnlessItsBuildIsRetired",
+    # lone_cr_actor_writes_test.go
+    "TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp",
+    # lone_cr_plain_writes_test.go
+    "TestPlainFieldWritesStoreLineFeeds",
+    "TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck",
+    # lone_cr_reply_writes_test.go
+    "TestReplyAndAnchorWritesStoreLineFeeds",
+    # lone_cr_writes_test.go
+    "TestMarkdownFieldWritesStoreLineFeeds",
+    # markdown_round_trip_test.go
+    "TestMarkdownRoundTripAnswersWhatTheStoreWouldHold",
+    "TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores",
+    "TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate",
+    # merge_bot_shadow_test.go
+    "TestTheShadowReportRequiresTheTestedBase",
+    # message_accept_test.go
+    "TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession",
+    # move_read_back_test.go
+    "TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved",
+    # move_resolvers_test.go
+    "TestEachResolverFollowsAMove",
+    # no_reach_test.go
+    "TestTheStoreAddsNoReachAndNoReadChangesShape",
+    # node_model_display_trees_test.go
+    "TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader",
+    # node_visibility_test.go
+    "TestNoReadAnswersANodeTheActingPersonMayNotSee",
+    # object_node_lock_steps_test.go
+    "TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+    # parent_status_fix_test.go
+    "TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess",
+    # parent_status_rule_test.go
+    "TestAParentIsDoneOnlyWhenEachChildIsDone",
+    # premortem_convert_test.go
+    "TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce",
+    # present_ask_plan_test.go
+    "TestPresentAskReadsDoNotUseEventsAskState",
+    # priorities_read_test.go
+    "TestPrioritiesRead",
+    # priority_list_equality_test.go
+    "TestAPriorityListAnswersAsTheMergeBaseAnswers",
+    "TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart",
+    # priority_newest_event_test.go
+    "TestPriorityNewestEventAnswersMainsTime",
+    # references_linked_into_test.go
+    "TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks",
+    # rewrite_define_test.go
+    "TestARewriteReadsTheWritersAnswerOnlyWithinItsWait",
+    "TestEachBreakOfWhatARewriteKeepsLeavesTheAskAsItWas",
+    "TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords",
+    # search_busy_test.go
+    "TestRelatedCheckHoldsNoSlotWhileItsTermsWait",
+    "TestDecisionBlockChecksLeaveASlotForSearch",
+    # search_meaning_bound_test.go
+    "TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout",
+    "TestEverySearchStatementRunsInsideItsBoundedTransaction",
+    "TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff",
+    "TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead",
+    "TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff",
+    "TestASearchWithNoHedgeFallsBackAfterTheBound",
+    # search_pathological_test.go
+    "TestSavingAPathologicalBodyIsBounded",
+    # search_record_test.go
+    "TestTheWorstSearchRecordRowFitsNineThousandBytes",
+    "TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback",
+]
+
+_GROUP2_FIRST_PART = [name for name in GROUPS[1] if name not in GROUP2_SECOND_PART]
+
+_GROUP2_SECOND_PART = [name for name in GROUPS[1] if name in GROUP2_SECOND_PART]
+
+# The race legs' first two groups of the package's tests (test_groups.bzl), the second as two
+# parts by file (GROUP2_SECOND_PART); api_test runs the rest. Each takes the database-skip count
+# over its own run (check), and skips the dispatch command's test wherever its group puts it.
+# Pairing and tools belong to each target, so the three paired parts give daily-compare
+# explicitly.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2164,7 +2423,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[1]),
+        anchored(_GROUP2_FIRST_PART),
         "-test.skip",
         anchored(DISPATCH_CLI),
     ],
@@ -2181,10 +2440,30 @@ go_test_part(
     ],
 )
 
+# keep
+go_test_part(
+    name = "api_group2b_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_GROUP2_SECOND_PART),
+        "-test.skip",
+        anchored(DISPATCH_CLI),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 4200,
+    race = "on",
+    tags = [
+        "daily-compare",
+        "resources:memory:7500",
+    ],
+    tools = ["go"],
+)
+
 # The dispatch command's test (DISPATCH_CLI) in the race build, outside the sandbox and on the
 # job's Postgres: bun runs packages/envoy-client/bin/dispatch.ts with the node_modules bun_checkout
 # publishes into the checkout. Its data is that command's, so an edit to envoy-client reaches this
-# part alone.
+# part and the repository walks (`//:tree`), and no other part of api_test.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
