@@ -250,11 +250,13 @@ fail() {
 # rc_options <rc file>: the lines of an rc file that set an option, in the order Bazel reads them,
 # each `import %workspace%/bazel/rc/<name>.bazelrc` line replaced by the option lines of the file it
 # names, so a line moved between those files changes no identity and a line edited in any of them
-# does. A file it cannot read fails, and so does any other import (a try-import, a path outside
-# bazel/rc/): the runtime identity and the pull request's selection (ci-targets/targets.py) read
-# only the files directly under bazel/rc/.
+# does. A file it cannot read fails, and so do a symbolic link, whose target git's diff of
+# bazel/rc/ does not read, and any other import (a try-import, a path outside bazel/rc/): the
+# runtime identity and the pull request's selection (ci-targets/targets.py) read only the files
+# directly under bazel/rc/.
 rc_options() {
   local line
+  [ ! -L "$1" ] || fail "$1 is a symbolic link: the pull request's selection reads the options of bazel/rc/'s own files alone"
   [ -f "$1" ] && [ -r "$1" ] || fail "$1 is missing or unreadable: it is part of the test runtime identity"
   while IFS= read -r line || [ -n "$line" ]; do
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue

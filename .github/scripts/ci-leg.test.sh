@@ -685,6 +685,16 @@ for refused in 'try-import %workspace%/user.bazelrc' 'import %workspace%/bazel/r
   check "names the line" "$(contains "$err" "has \"$refused\"")"
   check "runs no Bazel" "$(is "$calls" "")"
 done
+new_case "an imported rc file that is a symbolic link fails the leg"
+printf 'build:ci --lockfile_mode=error\n' > "$root/elsewhere.bazelrc"
+ln -s ../../elsewhere.bazelrc "$root/bazel/rc/linked.bazelrc"
+printf 'import %%workspace%%/bazel/rc/linked.bazelrc\n' > "$root/.bazelrc"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the link" "$(contains "$err" 'bazel/rc/linked.bazelrc is a symbolic link')"
+check "runs no Bazel" "$(is "$calls" "")"
+rm "$root/elsewhere.bazelrc"
 printf '# comment\nbuild:ci --lockfile_mode=error\n' > "$root/.bazelrc"
 rm -r "$root/bazel/rc"
 
