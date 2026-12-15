@@ -8,14 +8,14 @@ They run on each caller's actual HTTP rows, not copied rules or fixtures.
 
 ## Isolated runner and CI
 
-From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary):
+From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary, or `LEGION_ENVOY_STACK_BIN` names a directory holding `dispatch` built from this checkout):
 
 ```bash
 DISPATCH_TEST_DATABASE_URL=<test Postgres URL> bun packages/envoy/scripts/count-filters/run.ts
 ```
 
 `run.ts` starts `startDispatchStack` from `packages/envoy-client/test/dispatch-stack.ts` with cookie identity and loopback-only dev sign-in.
-The shared launcher builds this checkout's real Dispatch, owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
+The shared launcher builds this checkout's real Dispatch (or copies it from `LEGION_ENVOY_STACK_BIN`, as the `envoy-session-stall` job does), owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
 The shared launcher gives out no database URL, so the runner reads its database's name through the stack's `readDatabase` and gives the driver that database on the `DISPATCH_TEST_DATABASE_URL` server, which is where the launcher made it.
 The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.

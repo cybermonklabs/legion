@@ -22,11 +22,12 @@ const {
 } = process.env;
 
 /**
- * Whether the tests that run a real Dispatch server run: they build `./cmd/dispatch` with Go and
- * write to the Postgres `DISPATCH_TEST_DATABASE_URL` names, neither of which a Bun-only job has,
- * so they run only where `LEGION_E2E_DISPATCH_STACK=1` says both are there. With it set, a
- * missing `go`, a missing DSN, a failed build and a server that never answers each fail the test
- * instead of skipping it.
+ * Whether the tests that run a real Dispatch server run: they build `./cmd/dispatch` with Go, or
+ * copy it from LEGION_ENVOY_STACK_BIN (buildGoBinaries), and write to the Postgres
+ * `DISPATCH_TEST_DATABASE_URL` names, neither of which a Bun-only job has, so they run only where
+ * `LEGION_E2E_DISPATCH_STACK=1` says both are there. With it set, a missing `go` or binary, a
+ * missing DSN, a failed build and a server that never answers each fail the test instead of
+ * skipping it.
  */
 export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 
@@ -119,8 +120,8 @@ export interface DispatchStackOptions {
 }
 
 // The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
-// comes first, so it is given twice the Envoy stack's budget; 20 lines of its log say why a boot
-// that never answered stopped.
+// comes first where LEGION_ENVOY_STACK_BIN names no prebuilt one, so it is given twice the Envoy
+// stack's budget; 20 lines of its log say why a boot that never answered stopped.
 const DISPATCH_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 
 /** The test server's DSN, or the error that says the run has none: the CI results stack makes its

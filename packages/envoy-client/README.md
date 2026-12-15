@@ -453,8 +453,8 @@ and the issue and document a row writes about; each file keeps the constants and
 that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
 `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
 negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it
-needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than
-skips. So, to run them here:
+needs `DISPATCH_TEST_DATABASE_URL`, and `go` on `PATH` unless `LEGION_ENVOY_STACK_BIN` holds the
+commands it starts; with the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
