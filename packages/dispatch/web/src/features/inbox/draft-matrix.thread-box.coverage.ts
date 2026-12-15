@@ -500,6 +500,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | - | form | if (id === paneSelection.id) return …", {
     reason: REASONS[13],
   }),
+  // A press on another row first drops that row's own read when an event left it stale and
+  // nothing draws it (`dropStaleRowRead`); it draws nothing either.
+  ...answers("InboxBody | - | form | if (id !== paneSelection.id)", {
+    reason: REASONS[13],
+  }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
   // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.
   ...answers("InboxBody | - | form | if (!keysOnShownRow) return …", { reason: REASONS[15] }),

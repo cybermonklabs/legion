@@ -296,6 +296,40 @@ function startDecisionDocumentReads(client: QueryClient, answer: AskRead, thread
   startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
 }
 
+/** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
+ *  conversation's, a live event has marked it stale since it was last read, and nothing draws it.
+ *  The base drew these threads from their owner's list, which the issue page reads again when that
+ *  event lands there, so drawing the stale read could show less than the base. It runs before the
+ *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's cold,
+ *  timed read, which the open waits on. */
+export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+  if (row?.kind !== "thread") return;
+  const thread = inboxThreadRow(row.thread);
+  let queryKey: QueryKey | undefined;
+  if (thread.kind === "message") {
+    if (thread.issue !== undefined) {
+      queryKey = inboxMessageQuery(thread.issue.key, thread.thread_id).queryKey;
+    }
+  } else if (
+    thread.kind !== "agent" &&
+    thread.kind !== "ask" &&
+    (thread.issue !== undefined || thread.document !== undefined)
+  ) {
+    queryKey = inboxCommentQuery(thread.thread_id).queryKey;
+  }
+  if (queryKey === undefined) return;
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (
+    query === undefined ||
+    !query.state.isInvalidated ||
+    query.state.fetchStatus !== "idle" ||
+    query.getObserversCount() > 0
+  ) {
+    return;
+  }
+  client.getQueryCache().remove(query);
+}
+
 /** Starts only the pressed thread's own cold read; its body keeps the query and its errors. */
 export function startInboxRowRead(
   client: QueryClient,
