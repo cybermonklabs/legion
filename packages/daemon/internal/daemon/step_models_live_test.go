@@ -76,7 +76,8 @@ import (
 // stepModelsAnswerDelay is what every stand-in of the chain waits before each answer, the same for
 // every request, as a model's own latency. A step's start read is made before its prompt reaches
 // the pane. So this puts the read more than the comparator's two seconds from the first response of
-// the turn that prompt starts.
+// the turn that prompt starts. The pane's response before the read is kept away from it by the
+// completion that makes the read, which waits for the pane to go quiet (awaitQuiet).
 const stepModelsAnswerDelay = 3 * time.Second
 
 // stepModelsReply is the text a stand-in answers a turn it makes no call in, the tool's result
@@ -127,10 +128,11 @@ func (s servedResponse) main() bool {
 // agent ends the step itself or another fact ends it.
 //
 //   - ended: a text block and a shell call under one id, then a subagent call. Then the call of the
-//     `legion` tool that completes the step with its report. Then the text that ends the turn after
-//     the tool's result. The end read comes as the third response's call is applied. The fourth
-//     waits three seconds, so it ends after that read. The record answers the three calls of the
-//     set model and none of the subagent's.
+//     `legion` tool that completes the step with its report, answered only once the issue's other
+//     pane has gone quiet (awaitQuiet). Then the text that ends the turn after the tool's result.
+//     The end read comes as the third response's call is applied. The fourth waits three seconds,
+//     so it ends after that read. The record answers the three calls of the set model and none of
+//     the subagent's.
 //   - stopped: the first two as above, then the `legion` tool's declare_wait, the one declaration
 //     of a phase worker that waits, which keeps the phase reminder from starting another turn, and
 //     then the text that ends the turn. The architect ends the step over the daemon's route while
@@ -177,6 +179,9 @@ type stepModelsStandin struct {
 	// when the run ends, which lets a held answer go.
 	events  chan<- stepModelsEvent
 	stopped <-chan struct{}
+	// partner is the stand-in of the issue's other driven pane, whose step a completion of this
+	// one's starts; nil for a capture's.
+	partner *stepModelsStandin
 
 	mu sync.Mutex
 	// next is the step the next prompt carrying marker starts, and step the one being answered.
@@ -186,8 +191,8 @@ type stepModelsStandin struct {
 	inTurn             bool
 	list               []servedResponse
 	// asking is how many Messages requests this stand-in holds unanswered, and answered when it
-	// last ended an answer of any kind. They are what tells the driver the pane has gone quiet
-	// (quietFor).
+	// last ended an answer of any kind. They are what tells the driver, and the partner's
+	// completion, that the pane has gone quiet (quietFor).
 	asking   int
 	answered time.Time
 }
@@ -245,6 +250,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	s.mu.Lock()
 	s.asking++
+	partner := s.partner
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -265,7 +271,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
 
 	var answer stepModelsAnswer
-	var turnEnded bool
+	var turnEnded, completes bool
 	step := -1
 	switch {
 	case served.Subagent:
@@ -285,8 +291,9 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		if place > 0 {
 			served.Step, served.Place = step+1, place
 		}
+		completes = place == 3 && script.ended
 		report := ""
-		if place == 3 && script.ended && s.events != nil {
+		if completes && s.events != nil {
 			var told bool
 			if report, told = s.reportOf(req.Context(), step); !told {
 				return
@@ -298,6 +305,9 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	// The same wait before every answer, a model's own latency. So a read made before a prompt is
 	// more than the comparator's two seconds from the response that prompt earns.
 	time.Sleep(stepModelsAnswerDelay)
+	if completes && partner != nil && !s.awaitQuiet(req.Context(), partner) {
+		return
+	}
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
 	s.mu.Lock()
@@ -336,6 +346,29 @@ func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, b
 	case <-asked.Done():
 		return "", false
 	}
+}
+
+// awaitQuiet holds the answer that completes a step until partner has held no request and ended
+// no answer for stepModelsAnswerDelay, and says whether to answer: the run's end answers at once,
+// and the request's own end not at all. The completion starts partner's step, and the daemon reads
+// partner's calls for that step's start as it applies the completion. The daemon hands a ready
+// task over at once, while the other agent may still be in its turn, and Claude Code starts a turn
+// of its own after that one when its background subagent finishes. Without the hold, that turn's
+// response ends within the comparator's two seconds of the start read, and the comparator takes
+// no step of partner's. stopTask holds an end read the same way.
+func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for !partner.quietFor(stepModelsAnswerDelay) {
+		select {
+		case <-poll.C:
+		case <-s.stopped:
+			return true
+		case <-asked.Done():
+			return false
+		}
+	}
+	return true
 }
 
 // stepModelsAnswer writes one response to w and answers its id.
@@ -438,6 +471,14 @@ func (s *stepModelsStandin) quietFor(d time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.asking == 0 && time.Since(s.answered) >= d
+}
+
+// pairWith makes partner the stand-in whose quiet this one's completions wait for (awaitQuiet).
+// It takes the lock ServeHTTP reads partner under, since the server already serves.
+func (s *stepModelsStandin) pairWith(partner *stepModelsStandin) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.partner = partner
 }
 
 // servedList is every response this stand-in answered, oldest first.
@@ -1130,10 +1171,13 @@ func (r *stepModelsLive) serveStandins() {
 		script := scripts[issue.name]
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
-		r.panes[issue.implementer] = newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
+		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
 			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
-		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
+		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+		implementerPane.pairWith(testerPane)
+		testerPane.pairWith(implementerPane)
+		r.panes[issue.implementer], r.panes[issue.tester] = implementerPane, testerPane
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	// Registered after every stand-in's own close, so it runs first. An answer held for a report
