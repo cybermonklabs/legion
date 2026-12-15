@@ -1208,9 +1208,13 @@ step_test(
 # exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
-# deadline: in a test-x86_64 leg no fill holds darwin objects, so each set compiles the module for
-# darwin: 545.8 s with the two tag sets (run 49611523548, job 152793902218). The slowest runner
-# measured ran 2.68 times a normal one, and 1.15 times that keeps 1,800 s.
+# deadline: in a test-x86_64 leg no fill holds the envoy module's darwin objects, so each set
+# compiles them: 545.8 s with the two tag sets (run 49611523548, job 152793902218), against 572.3 s
+# and 643.3 s with main's eleven (runs 49611481386 and 49615939433). A runner of ubuntu-24.04-arm
+# that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times the time of three
+# runs of the same leg that day (49556314839, 49559487974, 49560278571), summed over the packages
+# of 5 s or more they share, and 1.82 to 2.26 at the median of those packages. At 1.15 times a
+# 2.16-times-slower run, 1,800 s covers a two-set vet of up to 724 s.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
