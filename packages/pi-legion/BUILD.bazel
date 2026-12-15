@@ -169,7 +169,6 @@ bun_test(
         "cpu:4",
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],
 )

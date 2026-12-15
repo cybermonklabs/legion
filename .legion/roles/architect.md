@@ -21,7 +21,7 @@
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
 - **A check that CI proves** names a check run of the pull request's run.
-  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A pull request leaves out every test tagged `merge-group-placement` and every test the newest `test-times` artifact measures above 600 s uncached, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
   So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`: for a test's own result, the check's `run` is `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says.
 

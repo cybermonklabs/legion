@@ -7,8 +7,8 @@
 # the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
 # .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
 # native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
-# exactly one class population; pull_request leaves out
-# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
+# exactly one class population; pull_request leaves out the tests the test times measure above
+# 600 s and merge-group-placement, which every other route keeps; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
@@ -23,9 +23,9 @@
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
-# slow: every test tagged slow measures above 600 s uncached in the table, a test tagged slow with no
-# row or a row at or below it refuses by name, and no test carries both slow and
-# merge-group-placement; select places by the tags alone.
+# test times: select reads them from --times, records their run in the manifest, and with none, or a
+# file that cannot be read, estimates every test and runs a test of no row on pull requests; it
+# never refuses for them.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
 # when the base predates its options, with an undefined-config refusal as a negative control.
@@ -78,10 +78,6 @@ FAKE_BAZEL = textwrap.dedent(r'''
         labels = [label for label in labels if not ({"ci-inner", "ci-service-inner"} & set(graph[label].get("tags", [])))]
         rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
-    elif text in ('attr(tags, "\\bslow\\b", tests(//...))', 'attr(tags, "\\bmerge-group-placement\\b", tests(//...))'):
-        tag = re.search(r'\\b([a-z-]+)\\b', text).group(1)
-        labels = [label for label in graph if is_test(label)
-                  and any(re.search(r"\b" + re.escape(tag) + r"\b", t) for t in graph[label].get("tags", []))]
     elif text.startswith("set("):
         labels = listed(text)
         if any(not label.startswith("//") for label in labels):
@@ -112,7 +108,8 @@ GRAPH = {
     "//a:arm_test": {"kind": "go_test"},
     "//a:arm2_test": {"kind": "sh_test", "tags": ["deadline:3600"], "data": ["//a:arm2_test_inner"]},
     "//a:arm2_test_inner": {"kind": "go_test", "tags": ["ci-inner", "manual"]},
-    "//a:slow_test": {"kind": "go_test", "tags": ["slow"]},
+    # The two tests the test times of SLOW_TIMES measure above 600 s; no tag sets that.
+    "//a:slow_test": {"kind": "go_test"},
     # #8816's with_tools_test: @bun_checkout's install in its own data, in its canonical form.
     "//a:api_test": {"kind": "sh_test", "tags": ["daily-compare"],
                      "data": ["//a:api_inner", "@@+_repo_rules+bun_checkout//:install", "//a:fixture.json"]},
@@ -122,7 +119,7 @@ GRAPH = {
     "//b:wrapped_tools": {"kind": "sh_test", "tags": ["ci-inner", "manual"], "data": ["@bun_checkout//:install"]},
     "//.github/scripts:disk_watch_test": {"kind": "sh_test", "tags": ["requires-userns"]},
     "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
-    "//x:x86_slow_test": {"kind": "go_test", "tags": ["x86_64", "slow"]},
+    "//x:x86_slow_test": {"kind": "go_test", "tags": ["x86_64"]},
     "//packages/dispatch:e2e_ask_card": {"kind": "sh_test",
                                          "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "merge-group-excluded"],
                                          "data": [E2E_DATA]},
@@ -173,6 +170,10 @@ PLACED = ["//packages/dispatch:e2e_cross_build_previous",
 # What a pull request selects of the x86_64 class: every test but the placed ones.
 X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
+# Test times that measure the two slow tests above 600 s, and nothing else: a pull request leaves
+# them out.
+SLOW_TIMES = {"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {"uncached_seconds": 900}},
+              "limits": {}}
 
 
 def git(*args, cwd):
@@ -237,8 +238,13 @@ class Graph:
         self.tmp = root
         self.root = root / "repo"
         (self.root / ".github/ci").mkdir(parents=True)
+        # The test times, as .github/scripts/test-times.sh fetch writes them: none where table is
+        # None, as when no artifact could be fetched.
+        self.times = root / "times"
+        self.times.mkdir()
         if table is not None:
-            (self.root / ".github/ci/test-times.json").write_text(json.dumps(table))
+            (self.times / "test-times.json").write_text(json.dumps(table))
+            (self.times / "run").write_text("49999999999\n")
         for path, text in CI_TREE.items():
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_text(text)
@@ -269,7 +275,7 @@ class Graph:
                 "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}
 
     def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge"):
-        args = ["select", "--route", route, "--out", str(self.out)]
+        args = ["select", "--route", route, "--times", str(self.times), "--out", str(self.out)]
         if job:
             args += ["--job", job]
         if impacted is not None:
@@ -331,7 +337,7 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.selection()["legs"]["test-x86_64"][graph.image_leg()]["labels"], sorted(image))
 
     def test_pull_request_leaves_out_slow_and_placed_and_keeps_e2e_ask_card(self):
-        graph = Graph()
+        graph = Graph(table=SLOW_TIMES)
         impacted = [*EVERYTHING, "//a:lib", "@@rules_go+//go:def", "@//a:arm_test"]
         self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
         self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
@@ -342,7 +348,7 @@ class Routes(unittest.TestCase):
         self.assertIn('except labels(binaries, kind("^rig_binaries rule$", //...))', population)
         self.assertNotIn("@@rules_go", population)
         # Only what the impacted file names: an impacted set without the browser tests selects none.
-        narrow = Graph()
+        narrow = Graph(table=SLOW_TIMES)
         self.assertEqual(narrow.select("pull_request", impacted=["//a:arm_test", "//x:x86_slow_test"]).returncode, 0)
         self.assertSelected(narrow, ["//a:arm_test"], [], [])
 
@@ -443,7 +449,7 @@ class Routes(unittest.TestCase):
         self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
         self.assertIn("tests(//...)", graph.queries()[0])
         # impacted.sh's //... (the two commits could not be compared) is the whole graph too.
-        whole = Graph()
+        whole = Graph(table=SLOW_TIMES)
         self.assertEqual(whole.select("pull_request", impacted=["//..."]).returncode, 0, whole.stderr)
         self.assertIn("tests(//...)", whole.queries()[0])
         self.assertSelected(whole, ARM, X86_PR, BROWSER, IMAGE)
@@ -550,7 +556,7 @@ class Routes(unittest.TestCase):
         # A change reaching only //a:arm_test through the graph selects every test the route can
         # select when it touches a file a run of ci.yaml executes, on a pull request.
         for path in [*EXECUTED, *EXECUTION_DATA]:
-            graph = Graph()
+            graph = Graph(table=SLOW_TIMES)
             graph.change(path)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], path)
@@ -578,13 +584,13 @@ class Routes(unittest.TestCase):
         # reaches no test from it: a change that adds, removes or edits a line setting an option
         # selects every test on a pull request, and one to a comment or a blank line alone does not.
         for text in ("test --test_env=EXAMPLE=1\n", "  build --jobs=8  # a trailing comment\n"):
-            graph = Graph()
+            graph = Graph(table=SLOW_TIMES)
             graph.change(".bazelrc", text)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], text)
             self.assertIn("an option line of .bazelrc", graph.stderr, text)
             self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
-        removed = Graph()
+        removed = Graph(table=SLOW_TIMES)
         (removed.root / ".bazelrc").write_text("# the options of every Bazel command\n")
         git("commit", "-q", "-am", "remove the option", cwd=removed.root)
         self.assertEqual(removed.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, removed.stderr)
@@ -667,7 +673,7 @@ class Partition(unittest.TestCase):
                 self.assertEqual(part, graph.selection()["legs"][job][str(n)]["labels"])
         self.assertIn("dealt in turn", graph.stderr)
         self.assertIn("//extra:test_00", graph.stderr)
-        self.assertIn("no table", graph.stderr)
+        self.assertIn("no test times", graph.stderr)
         for leg in legs.values():
             self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]))
 
@@ -719,7 +725,7 @@ class Partition(unittest.TestCase):
         self.assertEqual([legs[str(n)]["labels"] for n in range(1, 4)],
                          [["//a:api_test"], ["//a:arm2_test"],
                           ["//.github/scripts:disk_watch_test", "//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
-        self.assertIn("::notice::test-arm64: 1 test has no row in .github/ci/test-times.json and is packed at "
+        self.assertIn("::notice::test-arm64: 1 test has no row in the test times and is packed at "
                       "500 s, the 90th percentile of the job's rows this run: //a:arm2_test", graph.stderr)
 
     def test_all_legs_cover_each_selected_target_once_when_targets_outnumber_legs(self):
@@ -1183,79 +1189,71 @@ class LegCounts(unittest.TestCase):
             self.assertTrue(graph.selection()["legs"][job]["1"]["dispatch_host"], job)
 
 
-class Slow(unittest.TestCase):
-    """The slow tag keeps a test off pull requests: the table must measure it above 600 s."""
+class TestTimes(unittest.TestCase):
+    """A pull request leaves out a test the test times measure above 600 s, and runs a test they
+    hold no measurement of; the test times never make a run refuse."""
 
-    def slow(self, table=None, graph=None):
-        result = Graph(graph, table=table)
-        status = result.run(["slow"]).returncode
-        return status, result.stderr
+    def pr_selected(self, graph):
+        self.assertEqual(graph.select("pull_request", impacted=EVERYTHING).returncode, 0, graph.stderr)
+        return {label for job in JOBS for label in graph.labels(job)}
 
-    def table(self, **seconds):
-        return {"targets": {label: {"uncached_seconds": value} for label, value in seconds.items()}}
-
-    def test_a_slow_tag_on_a_test_measured_above_600_seconds_passes(self):
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 601, "//x:x86_slow_test": 900, "//a:arm_test": 1}))
-        self.assertEqual(status, 0, stderr)
-        self.assertIn("slow: 2 tests carry the tag, each measured above 600 s uncached", stderr)
-
-    def test_a_slow_tag_on_a_fast_row_refuses_by_name(self):
-        for seconds in (1, 600):
+    def test_a_test_measured_above_600_seconds_leaves_pull_requests_alone(self):
+        for seconds, left_out in ((601, True), (600, False), (1, False)):
             with self.subTest(seconds=seconds):
-                status, stderr = self.slow(self.table(**{"//a:slow_test": seconds, "//x:x86_slow_test": 900}))
-                self.assertEqual(status, 1, stderr)
-                self.assertIn(f"//a:slow_test is tagged slow and measures {seconds} s uncached in "
-                              f".github/ci/test-times.json, not above 600 s", stderr)
-                self.assertNotIn("//x:x86_slow_test is tagged slow", stderr)
+                graph = Graph(table={"targets": {"//a:arm_test": {"uncached_seconds": seconds}}})
+                self.assertEqual("//a:arm_test" not in self.pr_selected(graph), left_out, graph.stderr)
+                self.assertEqual("measured above 600 s uncached run in the merge group" in graph.stderr, left_out)
+        # The merge group, the daily run and a named dispatch still select it.
+        for route, kwargs in (("group", {"event": "merge_group", "impacted": EVERYTHING}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch"})):
+            with self.subTest(route=route):
+                graph = Graph(table={"targets": {"//a:arm_test": {"uncached_seconds": 900}}})
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                self.assertIn("//a:arm_test", graph.labels("test-arm64"))
 
-    def test_a_slow_tag_with_no_row_refuses_by_name(self):
-        for table in (self.table(**{"//x:x86_slow_test": 900}), {"targets": {"//a:slow_test": {}}}, None):
-            with self.subTest(table=table):
-                status, stderr = self.slow(table)
-                self.assertEqual(status, 1, stderr)
-                self.assertIn("//a:slow_test is tagged slow and .github/ci/test-times.json holds no uncached_seconds "
-                              "for it", stderr)
-
-    def test_an_untagged_fast_test_passes(self):
-        # //a:arm_test measures 1 s and carries no slow tag: nothing to refuse.
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 1}))
-        self.assertEqual(status, 0, stderr)
-        self.assertNotIn("//a:arm_test", stderr)
-
-    def test_the_table_does_not_place_a_test(self):
-        # select reads the tags alone: a fast row tagged slow is still left off a pull request (the
-        # slow check refuses that tag), and a slow untagged row still runs on one.
-        table = self.table(**{"//a:arm_test": 900, "//a:slow_test": 1})
-        graph = Graph(table=table)
-        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"]).returncode, 0,
-                         graph.stderr)
-        selected = {label for leg in graph.selection()["legs"]["test-arm64"].values() for label in leg["labels"]}
-        self.assertIn("//a:arm_test", selected)
+    def test_a_test_with_no_measurement_runs_on_pull_requests(self):
+        graph = Graph(table={"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {}}})
+        selected = self.pr_selected(graph)
         self.assertNotIn("//a:slow_test", selected)
-        self.assertEqual(self.slow(table)[0], 1)
+        self.assertIn("//x:x86_slow_test", selected)
 
-    def test_slow_and_merge_group_placement_cannot_both_be_set(self):
-        both = dict(GRAPH)
-        both["//x:x86_slow_test"] = {"kind": "go_test", "tags": ["x86_64", "merge-group-placement", "slow"]}
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900}), graph=both)
-        self.assertEqual(status, 1, stderr)
-        self.assertIn("//x:x86_slow_test is tagged slow and merge-group-placement", stderr)
+    def test_no_test_times_estimate_every_test_and_place_none_off_pull_requests(self):
+        graph = Graph()
+        selected = self.pr_selected(graph)
+        self.assertTrue({"//a:slow_test", "//x:x86_slow_test"} <= selected, selected)
+        self.assertIn("::notice::no test times in", graph.stderr)
+        self.assertIn("dealt in turn (no test times)", graph.stderr)
+        self.assertIsNone(graph.selection()["times_run"])
+        for job in JOBS:
+            for leg in graph.selection()["legs"][job].values():
+                self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]), job)
 
-    def test_an_untagged_test_measured_above_600_seconds_refuses_by_name(self):
-        # The other direction: a suite above ten minutes that pull requests would still run.
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 601}))
-        self.assertEqual(status, 1, stderr)
-        self.assertIn("//a:arm_test measures 601 s uncached in .github/ci/test-times.json, above 600 s, and is tagged "
-                      "neither slow nor merge-group-placement", stderr)
-        self.assertNotIn("//x:x86_slow_test measures", stderr)
+    def test_test_times_that_cannot_be_read_are_none_and_refuse_nothing(self):
+        for name, text, run in (("not JSON", "{not json", "1\n"), ("no targets", '{"limits": {}}', "1\n"),
+                                ("a list", "[]", "1\n"), ("no run file", json.dumps(SLOW_TIMES), None)):
+            with self.subTest(name=name):
+                graph = Graph()
+                (graph.times / "test-times.json").write_text(text)
+                if run is not None:
+                    (graph.times / "run").write_text(run)
+                selected = self.pr_selected(graph)
+                self.assertIn("//a:slow_test", selected)
+                self.assertIn("each selected test runs at its estimate", graph.stderr)
+                self.assertNotIn("::error::", graph.stderr)
+                self.assertIsNone(graph.selection()["times_run"])
 
-    def test_a_placed_test_measured_above_600_seconds_passes(self):
-        # merge-group-placement keeps a test off pull requests too, so it needs no slow tag.
+    def test_the_manifest_records_the_run_of_the_test_times(self):
+        graph = Graph(table=SLOW_TIMES)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(graph.selection()["times_run"], "49999999999")
+        self.assertIn("packed by the test times of run 49999999999", graph.stderr)
+
+    def test_merge_group_placement_still_leaves_pull_requests_whatever_its_time(self):
         placed = dict(GRAPH)
         placed["//a:arm_test"] = {"kind": "go_test", "tags": ["merge-group-placement"]}
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 1500}),
-                                   graph=placed)
-        self.assertEqual(status, 0, stderr)
+        graph = Graph(placed, table={"targets": {"//a:arm_test": {"uncached_seconds": 1}}})
+        self.assertNotIn("//a:arm_test", self.pr_selected(graph))
 
 
 class Impacted(unittest.TestCase):

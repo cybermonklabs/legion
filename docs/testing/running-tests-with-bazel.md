@@ -14,8 +14,8 @@ bazel/test-inventory.sh                                            # check every
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
 The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, or an option line of `.bazelrc`), and every test on a merge group, the merge train, a schedule or a dispatch of `main`, less those tagged `merge-group-excluded` on all but a schedule; Bazel's test cache answers each cacheable test whose inputs did not change.
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
-A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
-A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
+A pull request leaves out the tests tagged `merge-group-placement` and the tests the newest `test-times` artifact measures above 600 s uncached.
+`.github/workflows/test-times.yaml` writes that artifact on each push to `main` from the merge groups' runs, and a test it has not measured runs on pull requests until a merge group measures it; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 The envoy-go legs and the document service's race legs still run natively, in the jobs `envoy-go-legs` and `envoy-go-race-docs`; no run selects a Bazel target tagged `native-envoy-go`, every test of which one of those jobs runs.
 

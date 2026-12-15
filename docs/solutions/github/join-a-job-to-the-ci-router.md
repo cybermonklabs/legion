@@ -14,7 +14,6 @@ symptoms:
   - "a new test never runs in CI"
   - "a test runs in CI on the wrong machine"
   - "a slow test holds up every pull request"
-  - "the targets job refuses a slow tag on a test the times table measures at 600 s or less"
 ---
 
 # Join a Test to CI: Make It a Bazel Test Target
@@ -40,16 +39,10 @@ CI by being a Bazel test target, and by nothing else.
    that runs in the browser image; a test with neither runs on arm64. The class picks the job:
    `test-arm64`, `test-x86_64` or `test-browser`.
 4. The tags that change where or when it runs:
-   - `slow`: left out of pull requests, and run on merge groups, the daily run and dispatches.
-     A test carries it only when the times table, `.github/ci/test-times.json`, measures its
-     uncached time (its row's `uncached_seconds`) above 600 s. The `targets` job's step "Check
-     test placement tags" (`targets.py slow`) refuses the tag on a test whose row is 600 s or
-     less, or that has no row. The placement is not tied to a fix issue or an issue's state.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
      dispatches, whatever its measured time: work that ran only in the merge group before the
      graph chose CI's work and keeps that place, such as the full browser shards, the
-     dispatch-two-builds tests and the worker image's build. A test carries it or `slow`, never
-     both.
+     dispatch-two-builds tests and the worker image's build.
    - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
      `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
      tests to Bazel takes the tag off with the job.
@@ -65,20 +58,26 @@ CI by being a Bazel test target, and by nothing else.
    or a service owner that names the server in `job_services`, through the `env_inherit` its
    macro adds (`bazel/go/services.bzl`, `JOB_URLS`); the leg's runtime.bazelrc
    (`.github/scripts/ci-leg.sh`, its `service` step) gives every test the services' identities.
-6. A row in the times table, `.github/ci/test-times.json`, which packs the legs by each test's
-   measured time. A test with no row still runs: it is packed at the 90th percentile of the
-   measured tests its job selected (or of the whole table's, or at 60 s), and the `targets` job names it in
-   a notice ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
-   `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
-   artifacts.
+6. A row in the times table, the `test-times` artifact, which packs the legs by each test's
+   measured time and leaves a test measured above 600 s uncached out of pull requests; merge
+   groups, the daily run and dispatches still run it. A test with no row still runs, on pull
+   requests too: it is packed at the 90th percentile of the measured tests its job selected (or of
+   the whole table's, or at 60 s), and the `targets` job names it in a notice
+   ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)).
+   `.github/workflows/test-times.yaml` writes the artifact on each push to `main`: it reads the
+   leg artifacts of the successful merge-group runs the previous artifact has not read, and merges
+   them into that artifact with `bazel run //tools/bazelci/cmd/test-times -- table`. No pull
+   request writes timing data.
 
-## Listing the slow tests at a head
+## Listing the tests a pull request leaves out for their time
 
-The tests tagged `slow`, then the tests the table measures above 600 s, the only ones that may
-carry the tag ([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
+The tests the newest `test-times` artifact measures above 600 s uncached
+([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
 
-    bazel query 'attr(tags, "\bslow\b", tests(//...))'
-    jq -r '.targets | to_entries[] | select(.value.uncached_seconds > 600) | .key' .github/ci/test-times.json
+    id=$(gh run list -R cybermonklabs/legion -w test-times.yaml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
+    dir=$(mktemp -d)
+    gh run download "$id" -R cybermonklabs/legion -n test-times -D "$dir"
+    jq -r '.targets | to_entries[] | select(.value.uncached_seconds > 600) | .key' "$dir/test-times.json"
 
 ## What a test does not need
 

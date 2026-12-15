@@ -9,9 +9,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
-  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
-  A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
-  A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
+  A pull request runs the tests its change reaches, less those tagged `merge-group-placement` and those the newest `test-times` artifact measures above 600 s uncached.
+  `.github/workflows/test-times.yaml` writes that artifact on each push to `main` from the merge groups' runs, and a test it has not measured runs on pull requests until a merge group measures it.
+  A merge group or authorized train selects every test, those included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
   No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
@@ -26,7 +26,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
   Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
-  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits; it measures above 600 s, so it is tagged `slow` and runs in merge groups and the daily run, not on a pull request.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits; it measures above 600 s uncached, so it runs in merge groups and the daily run, not on a pull request.
   `//scripts:check_comment_citations` refuses a comment line that the change adds to a Go, TypeScript or JavaScript file outside the `test-data` and `history` classes when it cites a Dispatch issue or a pull request of this repository (`scripts/check-comment-citations.ts`).
   The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.

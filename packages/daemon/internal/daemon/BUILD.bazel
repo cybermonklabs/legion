@@ -1226,7 +1226,6 @@ go_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -1424,8 +1423,6 @@ go_test_part(
     ],
     deadline = 1800,
     race = "on",
-    # daemon_test's tags without slow: this part is at or under 600 s uncached in
-    # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
         "exclusive",
         "no-sandbox",
@@ -1492,7 +1489,7 @@ go_test_part(
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
     env_inherit = ["HOME"],
-    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
+    # daemon_test's tags without exclusive: no wall-clock bound of a race leg runs here.
     tags = [
         "no-sandbox",
         "requires-network",

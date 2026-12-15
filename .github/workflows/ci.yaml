@@ -212,6 +212,15 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # The test times main's newest test-times artifact holds (.github/workflows/test-times.yaml):
+      # without them each selected test runs at its estimate, so a failure here fails nothing.
+      # why: .github/ci-notes/ci-job-targets.md#test-times
+      - name: Fetch the newest test times
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/test-times.sh fetch "$RUNNER_TEMP/test-times"
       - name: Select each leg's tests from the graph
         id: select
         env:
@@ -225,7 +234,7 @@ jobs:
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --times "$RUNNER_TEMP/test-times" --out "$RUNNER_TEMP/ci-targets"
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
       # refuses a name the run already holds. The legs and ci-ok then read the one left, this
@@ -238,8 +247,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
-      - name: Check test placement tags
-        run: .github/scripts/ci-targets/targets.py slow
       # These routes admit no arm64 leg: keep the same graph command here without widening their
       # test populations. No job condition reads this step output.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks

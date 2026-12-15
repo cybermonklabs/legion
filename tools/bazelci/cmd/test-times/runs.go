@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,48 +20,61 @@ import (
 
 const workflowPath = ".github/workflows/ci.yaml"
 
-var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// groupEvents are the events of a group run: the train's dispatches, merge groups and the
+// scheduled runs of main, whose legs, like a merge group's, run each test the cache cannot answer.
+var groupEvents = []string{"workflow_dispatch", "merge_group", "schedule"}
+
+// pairEvents are the events of a run whose legs bound the pair limits: named-job dispatches and
+// the scheduled runs of main, which run the daily pair.
+var pairEvents = []string{"workflow_dispatch", "schedule"}
 
 // runInfo is the part of a run's API object the table reads.
 type runInfo struct {
-	ID      int64  `json:"id"`
-	Event   string `json:"event"`
-	HeadSHA string `json:"head_sha"`
-	Path    string `json:"path"`
+	ID    int64  `json:"id"`
+	Event string `json:"event"`
+	Path  string `json:"path"`
 }
 
-// readRunInfo reads <dir>/run.json and holds it to the run id, to CI's workflow and to the event
-// the run's list says it is.
-func readRunInfo(artifacts, id, event string) (runInfo, error) {
+// checkRun reads <dir>/run.json and holds it to the run id, to CI's workflow and to the events
+// the run's list takes.
+func checkRun(artifacts, id string, events ...string) error {
 	var info runInfo
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "run.json"))
 	if err != nil {
-		return info, fmt.Errorf("run %s: %w", id, err)
+		return fmt.Errorf("run %s: %w", id, err)
 	}
 	if err := json.Unmarshal(data, &info); err != nil {
-		return info, fmt.Errorf("run %s: run.json: %w", id, err)
+		return fmt.Errorf("run %s: run.json: %w", id, err)
 	}
 	switch {
 	case strconv.FormatInt(info.ID, 10) != id:
-		return info, fmt.Errorf("run %s: run.json is run %d's", id, info.ID)
+		return fmt.Errorf("run %s: run.json is run %d's", id, info.ID)
 	case info.Path != workflowPath && !strings.HasPrefix(info.Path, workflowPath+"@"):
-		return info, fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
-	case !fullSHA.MatchString(info.HeadSHA):
-		return info, fmt.Errorf("run %s: head_sha %q is not a full commit", id, info.HeadSHA)
-	case info.Event != event:
-		return info, fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, event)
+		return fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
+	case !slices.Contains(events, info.Event):
+		return fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, strings.Join(events, " or "))
 	}
-	return info, nil
+	return nil
 }
 
-// sample is the largest sum of executed attempts over the target's shards in one run.
+// sample is one run's measurement of a target.
 type sample struct {
-	pack float64
+	run string
+	// seconds is the largest sum of executed attempts over the target's shards among the run's
+	// streams.
+	seconds float64
+	// lead is, in that stream, the seconds from BuildStarted to the target's earliest executed
+	// attempt, floored at 0: when its inputs were built and it was queued. hasLead is false where
+	// the stream has no start time, and where the stream configured the target with the tag
+	// exclusive or exclusive-if-local (CI's legs run tests locally): Bazel runs such a test only
+	// after every other test and all build work have ended, so its start is its place in that
+	// serial phase, not a build lead. buildTable drops a fresh run's lead.
+	lead    float64
+	hasLead bool
 }
 
 // runRead is what one run's streams hold.
 type runRead struct {
-	info runInfo
 	// samples holds each target the run executed; reached holds every target a stream of the run
 	// has a result of, executed or served.
 	samples map[string]*sample
@@ -75,15 +87,14 @@ func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads every build-event stream under a run and rejects incomplete streams.
-func readRun(artifacts, id, event string) (*runRead, error) {
-	info, err := readRunInfo(artifacts, id, event)
-	if err != nil {
+// readRun reads every build-event stream under a run whose event is one of events.
+func readRun(artifacts, id string, events ...string) (*runRead, error) {
+	if err := checkRun(artifacts, id, events...); err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(artifacts, id)
 	var streams []string
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -99,7 +110,7 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
 	}
 	slices.Sort(streams)
-	r := &runRead{info: info, samples: map[string]*sample{}, reached: map[string]bool{}}
+	r := &runRead{samples: map[string]*sample{}, reached: map[string]bool{}}
 	for _, path := range streams {
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
@@ -114,7 +125,14 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 		if err != nil {
 			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
 		}
+		exclusive := map[string]bool{}
+		for _, c := range stream.Configured {
+			if slices.Contains(c.Tags, "exclusive") || slices.Contains(c.Tags, "exclusive-if-local") {
+				exclusive[c.Label] = true
+			}
+		}
 		shards := map[string]map[int32]float64{}
+		first := map[string]time.Time{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
 			if !executed(t) {
@@ -124,21 +142,45 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 				shards[t.ID.Label] = map[int32]float64{}
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
+			if earliest, ok := first[t.ID.Label]; !t.Start.IsZero() && (!ok || t.Start.Before(earliest)) {
+				first[t.ID.Label] = t.Start
+			}
 		}
 		for label, byShard := range shards {
 			var total float64
 			for _, seconds := range byShard {
 				total += seconds
 			}
-			s := r.samples[label]
-			if s == nil {
-				s = &sample{}
-				r.samples[label] = s
+			if s := r.samples[label]; s != nil && s.seconds >= total {
+				continue
 			}
-			s.pack = max(s.pack, total)
+			s := &sample{run: id, seconds: total}
+			if start, ok := first[label]; ok && !exclusive[label] && stream.Started != nil && !stream.Started.Start.IsZero() {
+				s.lead, s.hasLead = max(0, start.Sub(stream.Started.Start).Seconds()), true
+			}
+			r.samples[label] = s
 		}
 	}
 	return r, nil
+}
+
+// readRuns reads each run's samples, by label, from runs whose event is one of events, and marks
+// in reached every target a run has a result of.
+func readRuns(artifacts string, ids []string, reached map[string]bool, events ...string) (map[string][]sample, error) {
+	samples := map[string][]sample{}
+	for _, id := range ids {
+		r, err := readRun(artifacts, id, events...)
+		if err != nil {
+			return nil, err
+		}
+		for label := range r.reached {
+			reached[label] = true
+		}
+		for label, s := range r.samples {
+			samples[label] = append(samples[label], *s)
+		}
+	}
+	return samples, nil
 }
 
 // job is the part of the jobs API used to calculate leg limits.
@@ -209,18 +251,19 @@ func familyOf(name string) string {
 }
 
 // legTimes reads each run's jobs and returns, per family, the longest successful leg in seconds
-// (its start to its end) and the longest time a leg spent outside its ordinary test step. A limit
-// is a maximum, not a p90, so the p90's rule of success or failure does not apply: a leg that
-// failed may have ended early, so it reads only the legs that concluded success.
-func legTimes(artifacts string, ids []string) (longest, setup map[string]float64, err error) {
-	longest, setup = map[string]float64{}, map[string]float64{}
+// (its start to its end), the longest time a leg spent outside its ordinary test step, and the runs
+// with a successful leg of the family. A limit is a maximum, not a p90, so the p90's rule of
+// success or failure does not apply: a leg that failed may have ended early, so it reads only the
+// legs that concluded success.
+func legTimes(artifacts string, ids []string, events ...string) (longest, setup map[string]float64, runs map[string][]string, err error) {
+	longest, setup, runs = map[string]float64{}, map[string]float64{}, map[string][]string{}
 	for _, id := range ids {
-		if _, err := readRunInfo(artifacts, id, "workflow_dispatch"); err != nil {
-			return nil, nil, err
+		if err := checkRun(artifacts, id, events...); err != nil {
+			return nil, nil, nil, err
 		}
 		jobs, err := readJobs(artifacts, id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, j := range jobs {
 			family := familyOf(j.Name)
@@ -228,10 +271,13 @@ func legTimes(artifacts string, ids []string) (longest, setup map[string]float64
 				continue
 			}
 			if j.StartedAt.IsZero() || j.CompletedAt.Before(j.StartedAt) {
-				return nil, nil, fmt.Errorf("run %s: job %q has no start before its end", id, j.Name)
+				return nil, nil, nil, fmt.Errorf("run %s: job %q has no start before its end", id, j.Name)
 			}
 			seconds := j.CompletedAt.Sub(j.StartedAt).Seconds()
 			longest[family] = max(longest[family], seconds)
+			if !slices.Contains(runs[family], id) {
+				runs[family] = append(runs[family], id)
+			}
 			for _, step := range j.Steps {
 				if step.Name != ordinaryStep || step.StartedAt.IsZero() || step.CompletedAt.Before(step.StartedAt) {
 					continue
@@ -240,7 +286,7 @@ func legTimes(artifacts string, ids []string) (longest, setup map[string]float64
 			}
 		}
 	}
-	return longest, setup, nil
+	return longest, setup, runs, nil
 }
 
 // limitMinutes is 1.5 times the seconds, in minutes, rounded up to 5 minutes.

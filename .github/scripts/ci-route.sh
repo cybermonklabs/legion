@@ -11,7 +11,8 @@
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py), every one
 # without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
-#                 without the targets tagged slow or merge-group-placement. Every job starts.
+#                 without the targets tagged merge-group-placement and the tests the newest
+#                 test-times artifact measures above 600 s uncached. Every job starts.
 #   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
 #                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
@@ -19,18 +20,19 @@
 #                 merge-bot-staging and names neither a job nor
 #                 two-builds-previous. A merge-bot dispatch that carries merge-bot-intent must
 #                 also carry merge-bot-staging true; ci-route.sh refuses one that does not (below);
-#                 first attempt or re-run: every required test, slow included, without the targets
-#                 tagged merge-group-excluded; Bazel's test cache answers the tests the change did
-#                 not touch (root R6). Every job starts. A merge group's or the bot's re-run attempt
-#                 starts them too, and ci-ok fails it: such a run is tested once.
+#                 first attempt or re-run: every required test, those measured above 600 s
+#                 included, without the targets tagged merge-group-excluded; Bazel's test cache
+#                 answers the tests the change did not touch (root R6). Every job starts. A merge
+#                 group's or the bot's re-run attempt starts them too, and ci-ok fails it: such a
+#                 run is tested once.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
-#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
-#                 included. `targets` and that job start.
+#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, the
+#                 tests measured above 600 s included. `targets` and that job start.
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on;
 #   * a job no route starts (only the work jobs below can be named);

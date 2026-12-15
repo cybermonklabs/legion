@@ -212,6 +212,43 @@ func TestResultKeepsAttemptStartAndDuration(t *testing.T) {
 	}
 }
 
+// tools/bazelci/cmd/test-times measures a test's build lead from its command's start.
+func TestStartedKeepsCommandStart(t *testing.T) {
+	t.Parallel()
+	want := time.Date(2026, 12, 5, 22, 23, 35, 882_000_000, time.UTC)
+	if s := readShape(t, "cold"); !s.Started.Start.Equal(want) {
+		t.Errorf("cold: BuildStarted start %v, want %v (startTime)", s.Started.Start, want)
+	}
+	for _, row := range []struct {
+		name, fields string
+		want         time.Time
+	}{
+		{"startTime", `"startTime":"2026-12-05T22:23:35.882Z"`, want},
+		{"startTimeMillis alone", `"startTimeMillis":"1796509415882"`, want},
+		{"startTime over startTimeMillis", `"startTime":"2026-12-05T22:23:35.882Z","startTimeMillis":"1"`, want},
+		{"neither", ``, time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fields := `"uuid":"u","command":"test"`
+			if row.fields != "" {
+				fields += "," + row.fields
+			}
+			s, err := bep.ReadPrefix(strings.NewReader(`{"id":{"started":{}},"started":{` + fields + "}}\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !s.Started.Start.Equal(row.want) || s.Started.Start.Location() != time.UTC {
+				t.Errorf("BuildStarted start %v, want %v in UTC", s.Started.Start, row.want)
+			}
+		})
+	}
+	_, err := bep.ReadPrefix(strings.NewReader(`{"id":{"started":{}},"started":{"startTime":"yesterday"}}` + "\n"))
+	if err == nil || !strings.Contains(err.Error(), "BuildStarted startTime") {
+		t.Errorf("an unreadable startTime read with error %v, want a refusal that names it", err)
+	}
+}
+
 // tools/bazelci/cmd/ci-test-results reads a result's race detector and Go build tags from the
 // canonical command line, where Bazel has already expanded each --config.
 func TestCanonicalOptionsAreTheOptionsTheCommandRan(t *testing.T) {
