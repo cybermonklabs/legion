@@ -2522,8 +2522,9 @@ answered ask.
 ## Save the pods' unpushed work before a project moves
 
 Before a project moves to another database or another release, pause it and push the commits its
-issue pods hold and GitHub lacks. The project must be paused, and its pause must wait on no claim,
-or an agent can still change a working copy while it is read:
+issue pods hold and GitHub lacks.
+The project must be paused, and its pause must wait on no claim, or an agent can still change a
+working copy while it is read:
 
 ```sh
 kubectl -n legion port-forward deploy/legion-widgets-daemon 13370:13370 &
@@ -2534,15 +2535,17 @@ legion project save-workspaces --work-dir ~/legion-cutover --port 13370
 
 `save-workspaces` reads the pause from the daemon's state route, which takes no bearer, so it takes
 no `--operator-token-file`; it finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL`
-as `legion state` does. A pause that waits on no claim does not prove every agent stopped, so the
-run lists each pod's disk again once it has read it, and reports a pod whose disk changed meanwhile
+as `legion state` does.
+A pause that waits on no claim does not prove every agent stopped, so the run lists each pod's
+disk again once it has read it, and reports a pod whose disk changed meanwhile
 as not read; once every pod is read it reads the pause again, and its last line says whether the
 same pause still stands and waits on no claim.
 
 For each working copy of each issue pod, the commits under its HEAD that no branch, tag or pull
 request head on GitHub holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after
-it for a task's copy. Where the copy is a jj workspace whose working-copy commit holds an edit or a
-description, the run pushes that commit in the place of HEAD, so what jj snapshotted is saved too.
+it for a task's copy.
+Where the copy is a jj workspace whose working-copy commit holds an edit or a description, the
+run pushes that commit in the place of HEAD, so what jj snapshotted is saved too.
 That name can also be a task's branch, so the run creates such a branch, or takes one only where a
 run in the same `--work-dir` pushed its tip, and then moves it only by a fast-forward; any other
 branch of that name refuses the copy, even one that holds its commits.
@@ -2552,15 +2555,18 @@ If that check cannot be resolved on the operator's machine, the run withholds th
 If the pod runs no shared check, the push runs none and the report says so.
 The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
-The run saves commits alone. Each tracked file that matches neither the copy's HEAD, nor its own
-bookmark's child of HEAD on origin, nor the jj working-copy commit that origin holds, is listed with
+The run saves commits alone.
+Each tracked file that matches neither the copy's HEAD, nor its own bookmark's child of HEAD on
+origin, nor the jj working-copy commit that origin holds, is listed with
 its status, not saved: `M`, `D`, `T`, `A` (in the index and in no tree), `U` (unmerged), or `?` and
-why for a path the run could not compare, such as a submodule, which counts as not read. A file
-whose bytes differ only in line endings is listed as `M`, even where git normalizes them. A file
-holding the Git LFS object its pointer names is clean. A git worktree outside the workspaces, such
-as a pre-push check's scratch checkout, is no working copy: nothing of it is pushed, and its HEAD and its tracked files
-are compared as a ref's and a copy's are. A new file jj has not snapshotted yet is in no commit and
-no index, and is neither saved nor listed: to keep a pod's edits, carry them out by hand as
+why for a path the run could not compare, such as a submodule, which counts as not read.
+A file whose bytes differ only in line endings is listed as `M`, even where git normalizes them.
+A file holding the Git LFS object its pointer names is clean.
+A git worktree outside the workspaces, such as a pre-push check's scratch checkout, is no working
+copy: nothing of it is pushed, and its HEAD and its tracked files
+are compared as a ref's and a copy's are.
+A new file jj has not snapshotted yet is in no commit and no index, and is neither saved nor listed:
+to keep a pod's edits, carry them out by hand as
 [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)
 says.
 
@@ -2569,10 +2575,11 @@ jj ref (`refs/remotes/*`, `refs/jj/*`) — a branch, a tag, `refs/stash` and the
 `refs/notes`, a ref of any other name, a git worktree's own — or a head jj shows holds that
 origin lacks and no saved copy holds, where one of its commits has a change or a description; each
 commit that changes a file under `.github/workflows/`; each commit the leak guard refuses; and the
-working copies and refs of a clone of another repository than the issue's. A clone whose origin
-could not be fetched or whose jj view could not be read, a directory with a `.git` or a `.jj` that
-no git worktree names, and a kept volume no running pod mounts are reported as not read. The run
-changes nothing in the pods, and it exits 1 when it could not read something, did not save a
+working copies and refs of a clone of another repository than the issue's.
+A clone whose origin could not be fetched or whose jj view could not be read, a directory with a
+`.git` or a `.jj` that
+no git worktree names, and a kept volume no running pod mounts are reported as not read.
+The run changes nothing in the pods, and it exits 1 when it could not read something, did not save a
 commit that origin lacks, or the pause did not hold until the last pod was read.
 
 The machine it runs on needs `kubectl` with an operator's context that may list the namespace's
