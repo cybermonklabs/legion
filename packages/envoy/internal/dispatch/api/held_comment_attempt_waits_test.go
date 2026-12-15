@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldCommentList is what another writer of the comment list of issue holds through its commit:
@@ -105,10 +106,9 @@ type commentAttemptWriter struct {
 	wrote   func(t *testing.T, rig commentAttemptRig)
 }
 
-// commentAttemptWriters are the six writers of a comment's attempt that hold its list's owner
-// (writeHoldingCommentOwners): the sender's record of its resolution, its re-check of its claim
-// and its release of a role mention's claim, a keyed repeat's claim, and the mention sender's
-// release and refresh.
+// commentAttemptWriters are the callers of writeHoldingCommentOwners, each called as its production
+// caller calls it, so a test that ranges over them holds every attempt writer to what that helper
+// promises.
 var commentAttemptWriters = []commentAttemptWriter{
 	{
 		name: "recordCommentDeliveryResolution", claimed: true,
@@ -220,7 +220,7 @@ func TestCommentAttemptWritersWaitForTheirListsOwnerOutsideTheirTransactions(t *
 		t.Run(row.name, func(t *testing.T) {
 			rig := newCommentAttemptRig(t, "LOCK", row.claimed)
 			call, pid := oneConnectionServer(t, rig.deps)
-			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, heldCommentList(rig.issue, store.OwnerHoldStatement),
+			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, heldCommentList(rig.issue, store.OwnerHoldStatement).Writing("comment_deliveries"),
 				func() bool { return row.write(t, call, rig) })
 			samples.RequireOutside(t, store.OwnerHoldStatement)
 			if !wrote {
@@ -238,7 +238,7 @@ func TestCommentAttemptWritersWaitForTheirListsOwnerOutsideTheirTransactions(t *
 		secondClaim := mentionClaim{key: mentionKey{comment: second.ID, target: "session:s1", attempt: 1},
 			claimedAt: *rig.seedAttempt(t, second.ID, true)}
 		call, pid := oneConnectionServer(t, rig.deps)
-		refreshed, samples := storetest.HoldPastTries(t, rig.database, pid, heldCommentList(rig.issue, store.OwnerHashHoldStatement),
+		refreshed, samples := storetest.HoldPastTries(t, rig.database, pid, heldCommentList(rig.issue, store.OwnerHashHoldStatement).Writing("comment_deliveries"),
 			func() []mentionClaim {
 				refreshed, err := call.refreshMentionClaims(context.Background(), []mentionClaim{rig.mentionClaim(), secondClaim})
 				if err != nil {
@@ -258,27 +258,27 @@ func TestCommentAttemptWritersWaitForTheirListsOwnerOutsideTheirTransactions(t *
 	})
 }
 
-// A mention sender that writes a comment's attempt holding no owner - the release a rolling deploy
-// replaces has one - holds the attempt row from its update to its commit, and its list's watermark
-// row at its commit. Here a transaction holds one of those rows past storetest.HeldWaitSpan with no
-// owner lock, while each writer of commentAttemptWriters runs on a backend of its own: each waits
-// for the row on its wait statement (commentAttemptRows, commentWatermarkRows) with no
-// transaction of its own older than storetest.HeldWaitTransactionBound, and once the row is let go
-// writes the attempt, holding the list's owner, in another virtualtransaction than its waits.
+// A mention sender that writes a comment's attempt holding no owner lock holds the attempt row from
+// its update to its commit, and its list's watermark row at its commit. Here a transaction holds
+// one of those rows past storetest.HeldWaitSpan with no owner lock, while each writer of
+// commentAttemptWriters runs on a backend of its own: each waits for the row on its wait statement
+// (commentAttemptWait, commentWatermarkWait) with no transaction of its own older than
+// storetest.HeldWaitTransactionBound, and once the row is let go writes the attempt, holding the
+// list's owner, in another virtualtransaction than its waits.
 func TestCommentAttemptWritersWaitForAnOwnerlessSendersRowsOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks HeldWaitTransactionBound over a hold longer than 5 s.
 	for _, held := range []struct {
 		name, statement string
 		take            func(rig commentAttemptRig) func(context.Context, pgx.Tx) error
 	}{
-		{"attempt row", commentAttemptRows, func(rig commentAttemptRig) func(context.Context, pgx.Tx) error {
+		{"attempt row", commentAttemptWait, func(rig commentAttemptRig) func(context.Context, pgx.Tx) error {
 			return func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `select 1 from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1 for no key update`,
 					rig.comment.ID)
 				return err
 			}
 		}},
-		{"watermark row", commentWatermarkRows, func(rig commentAttemptRig) func(context.Context, pgx.Tx) error {
+		{"watermark row", commentWatermarkWait, func(rig commentAttemptRig) func(context.Context, pgx.Tx) error {
 			return func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `select 1 from comment_watermarks where issue_key = $1 for update`, rig.issue)
 				return err
@@ -290,7 +290,7 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersRowsOutsideTheirTransacti
 				rig := newCommentAttemptRig(t, "ROWS", row.claimed)
 				call, pid := oneConnectionServer(t, rig.deps)
 				lock := storetest.HeldWaitLock{Take: held.take(rig), Statement: held.statement}.
-					Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue)))
+					Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue))).Writing("comment_deliveries")
 				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, call, rig) })
 				samples.RequireOutside(t, held.statement)
 				if !wrote {
@@ -320,7 +320,7 @@ func TestTheMentionSendersRefreshAndReleaseWaitForAnEarlierBuildsOwnerRowOutside
 		t.Run(row.name, func(t *testing.T) {
 			rig := newCommentAttemptRigOn(t, earlierBuildStore(t), "LEGACY", row.claimed)
 			call, pid := oneConnectionServer(t, rig.deps)
-			lock := heldEarlierBuildRow(t, rig.database, store.IssueOwner(rig.issue))
+			lock := heldEarlierBuildRow(t, rig.database, store.IssueOwner(rig.issue)).Writing("comment_deliveries")
 			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, call, rig) })
 			samples.RequireOutside(t, lock.Statement)
 			if !wrote {
@@ -328,5 +328,115 @@ func TestTheMentionSendersRefreshAndReleaseWaitForAnEarlierBuildsOwnerRowOutside
 			}
 			row.wrote(t, rig)
 		})
+	}
+}
+
+// dropWatermark leaves the rig's list with no watermark row, as a list stands that no write has
+// raised since migration 20261106020619 made the table and filled no row. The guard refuses every
+// delete, so the delete runs with it off, in a transaction that turns it back on for every session.
+func (r commentAttemptRig) dropWatermark(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table comment_watermarks disable trigger comment_watermarks_guard`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from comment_watermarks where issue_key = $1`, r.issue); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `alter table comment_watermarks enable always trigger comment_watermarks_guard`)
+		return err
+	}); err != nil {
+		t.Fatalf("drop the watermark row of %s: %v", r.issue, err)
+	}
+}
+
+// A list that no write has raised has no watermark row, and the first write of it inserts one at
+// its commit. A mention sender that holds no owner lock can hold that insert uncommitted, and every
+// other insert of the row waits for it. Here a transaction holds such an insert past
+// storetest.HeldWaitSpan while each writer of commentAttemptWriters runs on a backend of its own:
+// each waits for it where it makes the row before its transaction (commentWatermarkMade), with no
+// transaction of its own older than storetest.HeldWaitTransactionBound, and once the insert is let
+// go writes the attempt, holding the list's owner, in another virtualtransaction than its waits.
+func TestCommentAttemptWritersWaitForAnOwnerlessSendersInsertOfTheirListsWatermarkOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: every row checks HeldWaitTransactionBound over a hold longer than 5 s.
+	for _, row := range commentAttemptWriters {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCommentAttemptRig(t, "MADE", row.claimed)
+			rig.dropWatermark(t)
+			call, pid := oneConnectionServer(t, rig.deps)
+			lock := storetest.HeldWaitLock{
+				Take: func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `insert into comment_watermarks (issue_key, seq) values ($1, 1)`, rig.issue)
+					return err
+				},
+				Statement: commentWatermarkMade,
+			}.Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue))).Writing("comment_deliveries")
+			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, call, rig) })
+			samples.RequireOutside(t, commentWatermarkMade)
+			if !wrote {
+				t.Fatal("the writer answered that it wrote nothing once the insert was let go")
+			}
+			row.wrote(t, rig)
+		})
+	}
+}
+
+// A mention sender that holds no owner lock writes the claims of several attempts in one bulk
+// update, which locks their rows in whatever order its plan reads them. Here a transaction locks the
+// later of two attempt rows of one list and then, once a refresh of both claims waits for it, the
+// earlier one: the reverse of the order the attempts sort in. The refresh holds no row while it
+// waits, so the holder takes the earlier row at once, and once the holder ends the refresh writes
+// both claims. The holder's second lock waits less than deadlock_timeout, so a refresh that kept
+// the earlier row while it waited fails it with a lock timeout before Postgres could break the
+// deadlock by ending either side.
+func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
+	t.Parallel()
+	rig := newCommentAttemptRig(t, "ORDER", true)
+	second := createThreadComment(t, rig.handler, rig.issue, map[string]any{"body": "A second comment a send waits on."}, "alice")
+	claims := []mentionClaim{rig.mentionClaim(),
+		{key: mentionKey{comment: second.ID, target: "session:s1", attempt: 1}, claimedAt: *rig.seedAttempt(t, second.ID, true)}}
+	earlier, later := rig.comment.ID, second.ID
+	if later < earlier {
+		earlier, later = later, earlier
+	}
+	call, pid := oneConnectionServer(t, rig.deps)
+	ctx := context.Background()
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	lockAttempt := func(comment string) error {
+		_, err := holder.Exec(ctx, `select 1 from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1 for no key update`, comment)
+		return err
+	}
+	if err := lockAttempt(later); err != nil {
+		t.Fatalf("lock the later attempt row: %v", err)
+	}
+	type refresh struct {
+		claims []mentionClaim
+		err    error
+	}
+	answered := make(chan refresh, 1)
+	go func() {
+		refreshed, err := call.refreshMentionClaims(ctx, claims)
+		answered <- refresh{refreshed, err}
+	}()
+	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
+		t.Fatalf("the refresh answered %d claims (%v) before it waited for the held row", len(early.claims), early.err)
+	}
+	if _, err := holder.Exec(ctx, `select set_config('lock_timeout', '500ms', true)`); err != nil {
+		t.Fatalf("bound the holder's second lock: %v", err)
+	}
+	if err := lockAttempt(earlier); err != nil {
+		t.Fatalf("lock the earlier attempt row behind the waiting refresh: %v", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the rows go: %v", err)
+	}
+	done := testwait.Receive(t, "the refresh to answer once the rows are let go", answered)
+	if done.err != nil || len(done.claims) != 2 {
+		t.Fatalf("the refresh wrote %d claims (%v) once the rows were let go, want both", len(done.claims), done.err)
 	}
 }
