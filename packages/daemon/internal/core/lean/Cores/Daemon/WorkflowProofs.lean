@@ -459,7 +459,8 @@ theorem workPoint_eq (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID)
   unfold workPoint
   dsimp only
   split
-  · rcases hc : cut ref.subject with ⟨issue, c⟩
+  · rcases hc : cut (if ref.kind = Workflow.ObligationNotice then
+        (ref.subject.dropPrefix ("workflow:" : String)).toString else ref.subject) with ⟨issue, c⟩
     cases c
     · exact ⟨rfl, rfl⟩
     · obtain ⟨ht, he⟩ := core_workPoint l st issue at_ ref.kind ref.subject ref.episode
