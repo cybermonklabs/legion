@@ -1473,6 +1473,9 @@ A default-branch result is compared with the default branch alone.
   );
   if (apart !== "other_commit") return `the result at the unrelated commit stands ${apart}`;
 
+  // The after_merge result's place on main and its hold of the landing are owed answers, which
+  // passes of the delivery reconcile store, one after the other.
+  await awaitCommitStands(basesIssue, "after", commits.comparedOnMain, "at_basis");
   const after = await checkOf(basesIssue, "after");
   note(`the API's after_merge check compares with ${comparedOf(after)}`);
   const branches = (after.compared_with ?? []).map(
@@ -1796,7 +1799,7 @@ await runCase("live-subject", async () => {
   // Step 5: the second build deployed, which no result is recorded at.
   const secondDeployedAt = await deploy(5, commits.liveSecondBuild);
   const secondLine = `A pass stands: not known, as no result counts for ${program} at ${commits.liveSecondBuild}, deployed ${secondDeployedAt}.`;
-  const secondOutput = await resultsCommand(issue);
+  const secondOutput = await awaitCommandLines(issue, [secondLine]);
   for (const line of commandHeadLines(secondOutput)) note(line);
   if (!secondOutput.includes(secondLine)) return `step 5: the command omitted ${secondLine}`;
   const notCounted =
