@@ -2,7 +2,7 @@ name: CI
 # A merge-bot dispatch is titled by its merge-bot-intent, the exact title the merge bot finds its
 # run by. Any other dispatch is titled by its request_id, which `legion gh` sends and finds this run
 # by after a lost answer (docs/deployment.md); a run of any other start, a merge group's replacement
-# among them, keeps the title GitHub gives it, which is this workflow's name.
+# among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 on:
