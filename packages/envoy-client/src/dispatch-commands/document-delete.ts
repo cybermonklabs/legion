@@ -23,12 +23,12 @@ import { withWriteRecipients, writeResultDetails } from "./results";
 /** The words a result names `resolved`'s document with: its name and slug and its issue, or the
  *  `<project>/<slug>` label of a project document. The owner's issue is its key
  *  (`documentOwner`). */
-function documentNames(resolved: ResolvedArtifact): { readonly text: string } {
+function documentNames(resolved: ResolvedArtifact): string {
   const { owner, artifact } = resolved;
   const named = `${artifact.name} (${artifact.slug}) of`;
   return owner.kind === "project"
-    ? { text: `${named} ${documentLabel(owner.project, artifact.slug)}` }
-    : { text: `${named} ${owner.issue}` };
+    ? `${named} ${documentLabel(owner.project, artifact.slug)}`
+    : `${named} ${owner.issue}`;
 }
 
 /**
@@ -48,8 +48,8 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   const names = documentNames(resolved);
   const text =
     at === undefined
-      ? `Removed ${names.text} permanently: Dispatch keeps no row of it, and its name takes a new upload.`
-      : `${names.text} was already deleted${by === undefined ? "" : ` by ${actorText(by)}`} at ${at}; this delete changed nothing, and this Dispatch does not restore documents yet.`;
+      ? `Removed ${names} permanently: Dispatch keeps no row of it, and its name takes a new upload.`
+      : `${names} was already deleted${by === undefined ? "" : ` by ${actorText(by)}`} at ${at}; this delete changed nothing, and this Dispatch does not restore documents yet.`;
   return withWriteRecipients(
     {
       text,
@@ -77,7 +77,7 @@ export async function artifactRestoreCommand(context: CommandContext): Promise<D
   const resolved: ResolvedArtifact = { ...named, artifact: answered };
   return withWriteRecipients(
     {
-      text: `Dispatch answered the restore of ${documentNames(resolved).text}.`,
+      text: `Dispatch answered the restore of ${documentNames(resolved)}.`,
       details: writeResultDetails(resolved, { artifact: resolved.artifact.id }),
     },
     { write_recipients }
