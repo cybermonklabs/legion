@@ -47,7 +47,6 @@ const REMINDER = owedReminder(WORK)
 /** The stand-in daemon's answers to `POST /legion/v1/claims/owed`. */
 const owesWork = () => Response.json({ owes: true, work: WORK })
 const owesNothing = () => Response.json({ owes: false, work: "" })
-/** The daemon's answer to a claim it has failed: nothing owed (main's #8975). */
 
 /**
  * The four numbers every case runs on, through the environment the endpoint is given: no test
