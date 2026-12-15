@@ -214,7 +214,7 @@ func newWindow(s Snapshot) *window {
 	for i, p := range prs {
 		required := s.RequiredChecks
 		if s.BotHeadChecks {
-			required = RequiredHeadChecks(s.Repo, s.DefaultBranch, p.BaseRef, required)
+			required = RequiredHeadChecks(required)
 		}
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {

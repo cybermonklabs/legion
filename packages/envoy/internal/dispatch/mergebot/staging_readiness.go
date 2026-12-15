@@ -56,7 +56,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 				return false, false
 			}
 		}
-		if !Ready(s.Repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
 		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef])
@@ -64,7 +64,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			return false, true
 		}
-		if !Ready(s.Repo, pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
 	}

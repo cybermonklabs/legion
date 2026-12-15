@@ -34,8 +34,6 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # group, and private-names, which .github/workflows/private-names.yaml posts on a pull request's
 # head and ci.yaml's private-names job on a merge group's first attempt.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
-# Checks the merge bot requires at each member's head, independent of the ruleset.
-BOT_READINESS_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks another workflow posts on a pull request's head, each mapped to that
 # workflow, whose job of the check's own id is, with a ci.yaml job of that id, the only job that may
 # carry the check's name (check-workflow-files.sh, rule 9). A ci.yaml job of that id would run

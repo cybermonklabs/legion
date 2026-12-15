@@ -1,35 +1,20 @@
 package mergewindow
 
-import (
-	"slices"
-	"strings"
-)
+import "slices"
 
-var legionHeadChecks = []string{"ci-ok", "pr-title", "private-names"}
-var defaultHeadChecks = []string{"ci-ok"}
-
-// RepositoryRequiredChecks is the bot's repository-specific head-check policy.
-func RepositoryRequiredChecks(repo string) []string {
-	if strings.EqualFold(repo, "cybermonklabs/legion") {
-		return legionHeadChecks
+// RequiredHeadChecks is what the merge bot and its window require at a pull request's head: the
+// ruleset's checks, ci-ok first so it is the first refusal, as the bot has always named it, and
+// without the window's and the bot's own checks, which would make readiness circular.
+func RequiredHeadChecks(rules []string) []string {
+	checks := make([]string, 0, len(rules))
+	if slices.Contains(rules, "ci-ok") {
+		checks = append(checks, "ci-ok")
 	}
-	return defaultHeadChecks
-}
-
-// RequiredHeadChecks combines the bot's policy with the ruleset for one head, the
-// repository's own checks first so ci-ok is the first refusal, as the bot has always named it.
-// A stacked head skips private-names only where the repository's own policy requires it; another
-// repository's ruleset keeps it.
-func RequiredHeadChecks(repo, defaultBranch, base string, rules []string) []string {
-	policy := RepositoryRequiredChecks(repo)
-	checks := make([]string, 0, len(rules)+3)
-	for _, names := range [][]string{policy, rules} {
-		for _, name := range names {
-			if name == CheckRunName || name == BotCheckRunName || name == "private-names" && base != defaultBranch && slices.Contains(policy, name) || slices.Contains(checks, name) {
-				continue
-			}
-			checks = append(checks, name)
+	for _, name := range rules {
+		if name == CheckRunName || name == BotCheckRunName || slices.Contains(checks, name) {
+			continue
 		}
+		checks = append(checks, name)
 	}
 	return checks
 }

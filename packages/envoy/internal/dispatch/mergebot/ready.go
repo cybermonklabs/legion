@@ -1,8 +1,6 @@
 package mergebot
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -47,9 +45,8 @@ type Readiness struct {
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
-// It requires the repository's list from mergewindow.RepositoryRequiredChecks beside the
-// snapshot's ruleset checks. A Legion stacked head needs no private-names check, including when
-// the ruleset requires it.
+// It requires the snapshot's ruleset checks (mergewindow.RequiredHeadChecks), at a stacked head as
+// at any other.
 // Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
 // The first fact that does not hold is the answer's code:
 //
@@ -88,15 +85,12 @@ type Readiness struct {
 //     contain only clean base merges (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
 //     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
-func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
 	approvalRules := required
-	if pr.BaseRef != defaultBranch && slices.Contains(mergewindow.RepositoryRequiredChecks(repo), PrivateNamesCheck) {
-		approvalRules = slices.DeleteFunc(slices.Clone(approvalRules), func(name string) bool { return name == PrivateNamesCheck })
-	}
-	headChecks := mergewindow.RequiredHeadChecks(repo, defaultBranch, pr.BaseRef, required)
+	headChecks := mergewindow.RequiredHeadChecks(required)
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}

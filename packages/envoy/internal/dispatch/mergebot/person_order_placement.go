@@ -77,7 +77,7 @@ func placePersonOrders(in Input, ordered []mergewindow.Admission, prs map[int]me
 			continue
 		}
 		a.Kind = mergewindow.Free
-		if Ready(in.Repo, pr, a, in.Results[a.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck).Ready {
+		if Ready(pr, a, in.Results[a.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck).Ready {
 			eligible[a.Number] = order
 		}
 	}

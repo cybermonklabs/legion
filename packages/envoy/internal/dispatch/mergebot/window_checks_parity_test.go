@@ -17,7 +17,7 @@ func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) 
 	low.PassedChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
 	low.SuccessfulChecks = append([]string(nil), low.PassedChecks...)
 	in := botInput([]mergewindow.PullRequest{high, low}, 4)
-	in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", "merge-bot"}
+	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict", "merge-bot"}
 	in.Snapshot.BotHeadChecks = true
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(in.Snapshot) {
@@ -58,7 +58,7 @@ func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
 				low.PassedChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
 				low.SuccessfulChecks = append([]string(nil), low.PassedChecks...)
 				in := botInput([]mergewindow.PullRequest{high, low}, 4)
-				in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", "merge-bot"}
+				in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict", "merge-bot"}
 				in.Snapshot.BotHeadChecks = (mergebot.Modes{botRepo: tc.mode}).HeadChecksEnabled(botRepo)
 				answers := mergewindow.Answers{}
 				for _, q := range mergewindow.Needed(in.Snapshot) {
@@ -76,36 +76,6 @@ func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
 					t.Fatalf("bot did not refuse %s: %+v", check, bot)
 				}
 			})
-		}
-	}
-}
-
-func TestBotHeadPolicyDoesNotChangeOtherRepositories(t *testing.T) {
-	high, low := readyPull(1, 1), readyPull(2, 2)
-	high.FailedChecks = []string{"ci-ok"}
-	high.PassedChecks = []string{"pr-title"}
-	high.SuccessfulChecks = []string{"pr-title"}
-	low.PassedChecks = []string{"ci-ok", "pr-title"}
-	low.SuccessfulChecks = []string{"ci-ok", "pr-title"}
-	for _, tc := range []struct {
-		modes     mergebot.Modes
-		lowerFree bool
-	}{
-		{mergebot.Modes{botRepo: mergebot.ModeLand}, false},
-		{mergebot.Modes{"example-org/other-repo": mergebot.ModeStage}, true},
-	} {
-		in := botInput([]mergewindow.PullRequest{high, low}, 4)
-		in.Snapshot.Repo = "example-org/other-repo"
-		in.Snapshot.RequiredChecks = []string{"pr-title"}
-		in.Snapshot.BotHeadChecks = tc.modes.HeadChecksEnabled(in.Snapshot.Repo)
-		answers := mergewindow.Answers{}
-		for _, q := range mergewindow.Needed(in.Snapshot) {
-			answers[mergewindow.ConflictKey{Base: in.Snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict, Method: conflicts.MethodVersion}
-		}
-		got := mergewindow.Evaluate(in.Snapshot, answers)
-		free := slices.ContainsFunc(got.Admissions, func(a mergewindow.Admission) bool { return a.Number == 2 && a.Kind == mergewindow.Free })
-		if free != tc.lowerFree {
-			t.Fatalf("modes=%v lower free=%t, want %t: %+v", tc.modes, free, tc.lowerFree, got.Admissions)
 		}
 	}
 }

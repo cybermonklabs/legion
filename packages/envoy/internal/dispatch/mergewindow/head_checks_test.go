@@ -7,18 +7,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func TestRequiredHeadChecksUnionsOnlyApplicableChecks(t *testing.T) {
+// The bot requires at a head exactly the ruleset's checks, ci-ok first, without the window's and
+// its own: no repository adds a check of its own, and a stacked head is held to the same checks.
+func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 	for _, tc := range []struct {
-		name, repo, base string
-		rules, want      []string
+		name        string
+		rules, want []string
 	}{
-		{"default", "cybermonklabs/legion", "main", []string{"pr-title", "merge-bot", "custom", "merge-window", "custom"}, []string{"ci-ok", "pr-title", "private-names", "custom"}},
-		{"stacked", "cybermonklabs/legion", "lower", []string{"private-names", "custom"}, []string{"ci-ok", "pr-title", "custom"}},
-		{"other", "example-org/other-repo", "main", []string{"custom", "merge-window"}, []string{"ci-ok", "custom"}},
-		{"other stacked", "example-org/other-repo", "lower", []string{"private-names", "custom"}, []string{"ci-ok", "private-names", "custom"}},
+		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title"}},
+		{"no ci-ok", []string{"custom", "merge-window"}, []string{"custom"}},
+		{"none", nil, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := mergewindow.RequiredHeadChecks(tc.repo, "main", tc.base, tc.rules)
+			got := mergewindow.RequiredHeadChecks(tc.rules)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("checks = %v, want %v", got, tc.want)
 			}

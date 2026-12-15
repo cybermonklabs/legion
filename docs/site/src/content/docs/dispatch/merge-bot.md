@@ -60,14 +60,12 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 ## Readiness and issue acceptance
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
-merely the window's readiness from being in the queue. For `cybermonklabs/legion`, the bot
-requires `BOT_READINESS_CHECKS` in `.github/scripts/workflow_paths.py` alongside the ruleset's checks.
-Its current head needs strict success for `ci-ok` and `pr-title`, and also `private-names`
-when its base is the default branch. Stage mode can test a stacked layer without `private-names`;
-land mode waits until GitHub retargets that layer to the default branch and the check passes.
-While stage or land mode is active, the window uses the same head-check list and requires strict
-success, so neutral and skipped runs do not count. Off and print modes leave the window's policy unchanged.
-Both exclude the window's `merge-window` check and the bot's `merge-bot` check.
+merely the window's readiness from being in the queue. Its current head needs strict success for
+each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any other; no
+repository adds a check of its own. While stage or land mode is active, the window uses the same
+head-check list and requires strict success, so neutral and skipped runs do not count. Off and
+print modes leave the window's policy unchanged. Both exclude the window's `merge-window` check
+and the bot's `merge-bot` check.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,

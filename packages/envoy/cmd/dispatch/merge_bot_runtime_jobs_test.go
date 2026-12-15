@@ -7,22 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
-
-func TestRuntimeRepositoryHasPrivateNamesPolicy(t *testing.T) {
-	if !slices.Contains(mergewindow.RepositoryRequiredChecks(runtimeRepo), mergebot.PrivateNamesCheck) {
-		t.Fatalf("runtime repository %q does not require private-names", runtimeRepo)
-	}
-	if slices.Contains(mergewindow.RepositoryRequiredChecks("acme/widgets"), mergebot.PrivateNamesCheck) {
-		t.Fatal("another repository unexpectedly requires private-names")
-	}
-}
 
 // The stand-in's jobs carry ci.yaml's own verdict names on a merge-bot staging dispatch: jobs.json
 // holds the verdict jobs ci.yaml runs there, by its names there (pr-title skips every dispatch),
