@@ -6460,10 +6460,15 @@ session writes an expiry of the site's issue's first event, owed a keep, for the
 `short-transactions-expiry` at stream sequence 999991, which no one publishes on, so the pass
 reads no copy back and records it, in one holder transaction: the expiry settled undelivered, the
 event's `role.undelivered` record appended on its owner, and the publisher hold's row read
-`for share` last. That record runs under its own 5 s (`recordTimeout`), at the base and the head,
-so no base transaction can stand past 5 s: each site's base control is its contention drive's
-shared virtualtransaction, and each holds 8 s once the record waits, after which the next pass,
-once the claim has lapsed (a minute), records it, which the proof reads. `expiry-event-owner`
+`for share` last. The pass runs its deferred records under one client context of 5 s
+(`recordTimeout`), which the record of its other copies and every record of a copy that cannot be
+kept share in turn, at the base (`outbox/role_expiry.go:313-323`) and the head (`:464-475`). It
+is a deadline on the client: the server's statement, its rollback or the connection's end can
+outlast it. So each site takes the bounded-base control, its contention drive's shared
+virtualtransaction, only where its base drive, the holder past 5 s, shows no waiting transaction
+past 5 s in the samples or in R3; one that shows one takes the ordinary control, a transaction
+seen past 5 s and confirmed long by R3. Each holds 8 s once the record waits, after which the next
+pass, once the claim has lapsed (a minute), records it, which the proof reads. `expiry-event-owner`
 holds the event's issue owner, staged under the hold; the head waits for it before the
 transaction (`eventOwnerHold`), the base inside its append; its contention drive lets go 2 s
 after the wait is seen. `expiry-publisher-hold-row` holds the `dispatch-outbox` row of
@@ -6475,11 +6480,18 @@ its last statement (`lockPublisherHold`), the head's fails its no-wait take, rol
 outside (`waitForPublisherHoldRow`). Duty's renewals and a standby's take wait on the row too, so
 only a backend in the record's read of the row for share is the reach, and it pairs with the
 expiry's one settle from the row capture (`outbox_role_copy_expiries` is a `CAPTURE_ROW_TABLES`
-table): at the base in the transaction that waited, before its wait; at the head the settle at
-or after the request. Its contention drive lets go 2 s after the wait, inside the 2.75 s stall
-the hold survives from any offset to its last renewal (`publisherHoldOptions`), so the record
-still holds the hold at its take. No two sites that need the publisher hold's row (these two and
-the parked lanes) share a wave (`outbox-publisher-hold`).
+table): at the base in the transaction that waited, before its wait; at the head a settle at or
+after the request. In the contention drive that settle must be under the claim the waiting record
+held, the row's `next_attempt_at` read as the reach is seen, which the record settles under
+without moving it: a record that times out or loses the hold commits nothing, and a later pass,
+once the claim lapses, settles under a claim of its own. Only the long hold may complete through
+such a later pass. The row stalls duty's renewals from the holder's take of it, and the hold
+survives a stall of 2.75 s from any offset to its last renewal (`publisherHoldOptions`), so the
+contention drive counts its 2.75 s from just before that take (`SiteContention.from`): it lets go
+2 s after the wait is seen, or two polls short of 2.75 s from the take if that comes first, and an
+attempt that held the row 2.75 s or more from its take is unusable and has no verdict. No two
+sites that need the publisher hold's row (these two and the parked lanes) share a wave
+(`outbox-publisher-hold`).
 
 Two of the comment-list fix's writers are covered by these drives rather than driven apart.
 `holdCommentDeliveryClaim`, the Retry's renewal of its claim after the copy rule, makes the same
@@ -6674,8 +6686,11 @@ keeps its rows (artifact_deletions). Its drive past 5 s, with the 500 refusal an
 6,050 ms transaction, stays as it was.
 
 A wait the pull request's lock audit adds that the base bounds itself carries `Site.baseBound`: its
-bound in ms and what sets it. Such a wait can show no base transaction over 5 s. At the base it
-needs its contention drive's "shared" verdict in place of a transaction over 5 s.
+bound in ms and what sets it. Where its base drive, the holder past 5 s, shows no waiting
+transaction of it over 5 s, in the samples or in R3, it needs its contention drive's "shared"
+verdict at the base in place of a transaction over 5 s. A bound set on the client, a context's
+deadline, does not end the server's statement, its rollback or the connection, so a base drive that
+shows a transaction over 5 s takes the ordinary control: one seen past 5 s and confirmed long by R3.
 
 The holder, watch and administrative staging connection are sessions of the recipe's own, named
 `short-transactions-holder`, `short-transactions-watch` and `short-transactions-staging`. The
@@ -6776,9 +6791,9 @@ session lock taken outside its transactions (`duty/exclusive.go`), and each of i
 its own transaction: the record of the fleet's builds of unknown version in `text_tree_builds`,
 the read of the build-aware bound (this build's version and the version of the build that served
 before it, from `text_tree_builds`, with the two newest versions of `text_trees` as its fallback),
-each batch delete of at most 4 MiB of stored tree, and the cursors' delete. Its deletes lock only
-rows below that bound, which no other session writes or locks. It is the census path
-`text-tree-retention`.
+each batch delete of at most 4 MiB of stored tree, or one oversized tree, and the cursors' delete.
+Its deletes lock only rows below that bound, which no other session writes or locks. It is the
+census path `text-tree-retention`.
 
 The owner-lock audit at `5e03e96a` found nine more call sites that take an owner lock inside a
 transaction they began. Their fixes are not integrated. Four have drives now, which fail at a
