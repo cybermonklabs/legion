@@ -8007,59 +8007,6 @@ func r4RawQuotedHasLoneCR(seg string) bool {
 	return false
 }
 
-// r4StoredAnswerBytesCheck is the Check of an r4TablePermission at a stored answer's bytes, a
-// bytea column the capture keeps beside its decoded JSON (identifierEffectPayload): H's bytes are
-// B's with only the string of the answer's top-level member written as transform computes it
-// from B's string, in the escaping B's bytes give that string. The raw comparison binds generated
-// ids and times alone (compareIdentifierRawJSON), and a fixed transform takes strings only
-// (verifyR4Transform), so a stored copy of a transformed answer is held to the transform here.
-func r4StoredAnswerBytesCheck(member string, transform func(bVal string) (string, error)) func(left, right any) error {
-	encode := func(value string, escapeHTML bool) []byte {
-		var out bytes.Buffer
-		enc := json.NewEncoder(&out)
-		enc.SetEscapeHTML(escapeHTML)
-		_ = enc.Encode(value)
-		return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
-	}
-	return func(left, right any) error {
-		bRaw, bOK := identifierEffectBytes(left)
-		hRaw, hOK := identifierEffectBytes(right)
-		if !bOK || !hOK {
-			return fmt.Errorf("expected stored bytes, got left=%T right=%T", left, right)
-		}
-		decoded, err := decodeStrictJSON(bRaw)
-		if err != nil {
-			return fmt.Errorf("B's stored bytes are not one JSON text: %w", err)
-		}
-		object, _ := decoded.(map[string]any)
-		bVal, ok := object[member].(string)
-		if !ok {
-			return fmt.Errorf("B's stored answer has no string member %q", member)
-		}
-		hVal, err := transform(bVal)
-		if err != nil {
-			return err
-		}
-		if hVal == bVal {
-			return fmt.Errorf("the transform leaves B's %q as it is", member)
-		}
-		key := encode(member, true)
-		for _, escapeHTML := range []bool{true, false} {
-			from := slices.Concat(key, []byte(":"), encode(bVal, escapeHTML))
-			if bytes.Count(bRaw, from) != 1 {
-				continue
-			}
-			want := bytes.Replace(bRaw, from, slices.Concat(key, []byte(":"), encode(hVal, escapeHTML)), 1)
-			if !bytes.Equal(hRaw, want) {
-				return fmt.Errorf("H's stored bytes are not B's with only %q transformed (b_sha=%s h_sha=%s want_sha=%s)",
-					member, sha256HexString(string(bRaw))[:16], sha256HexString(string(hRaw))[:16], sha256HexString(string(want))[:16])
-			}
-			return nil
-		}
-		return fmt.Errorf("B's stored bytes do not hold member %q once as their encoder writes it", member)
-	}
-}
-
 // compareR4StoredMember compares a stored answer, its bytes or a JSON text a string holds, under an
 // R4 permission of one of its members (identifierR4Permission.Member): Check verifies H's string at
 // the member from B's, B's answer holds that string nowhere else, and the rest of the answer
@@ -14551,9 +14498,13 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 	}
 	var bindings []identifierBindingRecord
 	member := ""
+	// B's string a member permission verified must stand in B's bytes only at the one token H
+	// changed to H's string: a member name a JSON text repeats hides a copy of it from the decoded
+	// answer that compareR4StoredMember counts.
+	storedAt := 0
 	for i, j, n := 0, 0, 0; ; n++ {
 		if i == len(left) || j == len(right) {
-			if i != len(left) || j != len(right) {
+			if i != len(left) || j != len(right) || (cfg.storedMember[0] != "" && storedAt != 1) {
 				return false
 			}
 			res.Bindings = append(res.Bindings, bindings...)
@@ -14566,6 +14517,10 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 			if isKey(left, li) {
 				if key, err := decodeStrictJSON(lraw); err == nil {
 					member, _ = key.(string)
+				}
+			} else if cfg.storedMember[0] != "" && lraw[0] == '"' {
+				if text, _ := decodeStrictJSON(lraw); text == cfg.storedMember[1] {
+					return false
 				}
 			}
 			continue
@@ -14590,6 +14545,7 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		at := fmt.Sprintf("%s.token[%d]", path, n)
 		if ls, isText := lv.(string); isText && cfg.storedMember[0] != "" {
 			if rs, _ := rv.(string); cfg.storedMember == [3]string{member, ls, rs} {
+				storedAt++
 				bindings = append(bindings, identifierBindingRecord{Path: at, Kind: "r4-stored-member", Source: member + ": the stored answer's member its R4 permission verified"})
 				continue
 			}
@@ -17461,37 +17417,20 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
-	t.Run("a-stored-answer's-bytes-take-its-member's-transform-alone", func(t *testing.T) {
+	t.Run("a-stored-answer's-top-level-error-takes-its-transform-in-the-encoder's-spelling", func(t *testing.T) {
 		const slot, key = "HOLDA\rHOLDB", "login=agent-token,idempotency_key=k"
-		words := func(b string) (string, error) {
-			return computeR4Expected(r4PermittedTransform{Kind: r4TransformWholeIdentifier, Slot: slot}, b)
-		}
-		check := r4StoredAnswerBytesCheck("error", words)
-		stored := func(s string) any { return identifierRawJSONBytes(s) }
-		bBody := `{"code":"ISSUE_CLAIMED","error":"session HOLDA\rHOLDB holds the claim"}` + "\n"
-		hBody := `{"code":"ISSUE_CLAIMED","error":"session ` + r4LoneCRWords + ` holds the claim"}` + "\n"
-		if err := check(stored(bBody), stored(hBody)); err != nil {
-			t.Fatalf("H's bytes that are B's with only the member transformed must pass: %v", err)
-		}
-		if err := check(stored(`{"error":"<HOLDA\rHOLDB>"}`), stored(`{"error":"<`+r4LoneCRWords+`>"}`)); err != nil {
-			t.Fatalf("a member B's encoder left unescaped must be compared in that escaping: %v", err)
-		}
-		for name, pair := range map[string][2]string{
-			"unchanged":              {bBody, bBody},
-			"another-member-changed": {bBody, `{"code":"CLAIM_CONTENDED","error":"session ` + r4LoneCRWords + ` holds the claim"}` + "\n"},
-			"members-reordered":      {bBody, `{"error":"session ` + r4LoneCRWords + ` holds the claim","code":"ISSUE_CLAIMED"}` + "\n"},
-			"escaped-otherwise":      {`{"error":"<HOLDA\rHOLDB>"}`, `{"error":"\u003c` + r4LoneCRWords + `\u003e"}`},
-			"member-held-twice":      {`{"error":"HOLDA\rHOLDB","detail":{"error":"HOLDA\rHOLDB"}}`, `{"error":"` + r4LoneCRWords + `","detail":{"error":"HOLDA\rHOLDB"}}`},
-			"slot-absent-on-B":       {`{"error":"session HOLDA holds the claim"}`, `{"error":"session ` + r4LoneCRWords + ` holds the claim"}`},
-		} {
-			if check(stored(pair[0]), stored(pair[1])) == nil {
-				t.Errorf("%s: the stored bytes must fail", name)
+		rawPath := "answer:window:claim:table:request_keys[" + key + "].after.response.raw"
+		words := func(l, r any) error {
+			ls, _ := l.(string)
+			want, err := computeR4Expected(r4PermittedTransform{Kind: r4TransformWholeIdentifier, Slot: slot}, ls)
+			if err != nil {
+				return err
 			}
+			if rs, _ := r.(string); rs == ls || rs != want {
+				return fmt.Errorf("H's error is not B's with the holder written as words")
+			}
+			return nil
 		}
-		if check("a", "b") == nil {
-			t.Error("a value that is not stored bytes must fail")
-		}
-
 		window := func(win identifierTimeWindow, body string) r4Observation {
 			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"request_keys": {{
 				Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
@@ -17506,13 +17445,38 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			return location
 		}
 		member := r4PermittedTransform{RuleID: "R4/holder", Location: at("after.response.json.error"), Kind: r4TransformWholeIdentifier, Slot: slot}
-		raw := r4TablePermission{RuleID: "R4/holder-stored", Location: at("after.response.raw"), Check: check}
-		b, h := window(lWin, bBody), window(rWin, hBody)
-		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{member}, TablePermissions: []r4TablePermission{raw}}); !res.Equal {
-			t.Fatalf("a window's stored answer whose member and bytes each take the transform must pass: %v", res.Differences)
+		raw := r4TablePermission{RuleID: "R4/holder-stored", Location: at("after.response.raw"), Member: "error", Check: words}
+		compareStored := func(bBody, hBody string, perms ...r4TablePermission) identifierComparisonResult {
+			return compareR4BToH(window(lWin, bBody), window(rWin, hBody), r4ComparisonConfig{Permitted: []r4PermittedTransform{member}, TablePermissions: perms})
 		}
-		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{member}}); res.Equal || !located(res, "answer:window:claim:table:request_keys["+key+"].after.response.raw") {
+		bBody := `{"code":"ISSUE_CLAIMED","error":"session HOLDA\rHOLDB holds the claim"}` + "\n"
+		hBody := `{"code":"ISSUE_CLAIMED","error":"session ` + r4LoneCRWords + ` holds the claim"}` + "\n"
+		if res := compareStored(bBody, hBody, raw); !res.Equal {
+			t.Fatalf("H's stored bytes that are B's with only the error transformed must pass: %v", res.Differences)
+		}
+		// The raw comparison takes a substitution only in the spelling Go's encoder gives by default,
+		// which escapes < and > as the server's WriteJSON does.
+		escaped := func(s string) string { return `{"error":"\u003c` + s + `\u003e"}` }
+		if res := compareStored(escaped(`HOLDA\rHOLDB`), escaped(r4LoneCRWords), raw); !res.Equal {
+			t.Fatalf("an error in the encoder's escaping on both sides must pass: %v", res.Differences)
+		}
+		if res := compareStored(bBody, hBody); res.Equal || !located(res, rawPath) {
 			t.Fatalf("the stored bytes with no permission of their own must fail there: %v", res.Differences)
+		}
+		for name, pair := range map[string][2]string{
+			"unescaped-on-both":               {`{"error":"<HOLDA\rHOLDB>"}`, `{"error":"<` + r4LoneCRWords + `>"}`},
+			"escaped-otherwise":               {escaped(`HOLDA\rHOLDB`), `{"error":"<` + r4LoneCRWords + `>"}`},
+			"another-member-changed":          {bBody, `{"code":"CLAIM_CONTENDED","error":"session ` + r4LoneCRWords + ` holds the claim"}` + "\n"},
+			"members-reordered":               {bBody, `{"error":"session ` + r4LoneCRWords + ` holds the claim","code":"ISSUE_CLAIMED"}` + "\n"},
+			"member-held-twice":               {`{"error":"HOLDA\rHOLDB","detail":{"error":"HOLDA\rHOLDB"}}`, `{"error":"` + r4LoneCRWords + `","detail":{"error":"HOLDA\rHOLDB"}}`},
+			"member-name-repeated":            {`{"error":"HOLDA\rHOLDB","error":"HOLDA\rHOLDB"}`, `{"error":"HOLDA\rHOLDB","error":"` + r4LoneCRWords + `"}`},
+			"member-name-repeated-both-taken": {`{"error":"HOLDA\rHOLDB","error":"HOLDA\rHOLDB"}`, `{"error":"` + r4LoneCRWords + `","error":"` + r4LoneCRWords + `"}`},
+			"slot-absent-on-B":                {`{"error":"session HOLDA holds the claim"}`, `{"error":"session ` + r4LoneCRWords + ` holds the claim"}`},
+			"not-a-json-text":                 {"session HOLDA\rHOLDB holds the claim", "session " + r4LoneCRWords + " holds the claim"},
+		} {
+			if res := compareStored(pair[0], pair[1], raw); res.Equal || !located(res, rawPath) {
+				t.Errorf("%s: the stored bytes must fail there: %v", name, res.Differences)
+			}
 		}
 	})
 

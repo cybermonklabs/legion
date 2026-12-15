@@ -1767,7 +1767,7 @@ func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4Prepared
 		if raw, ok := resource.Row["claimed_at"].(string); ok {
 			at, err := time.Parse(time.RFC3339Nano, raw)
 			if err == nil {
-				needle := " claimed this issue at " + at.UTC().Format(time.RFC3339)
+				needle := r4PreparedClaimedAt(at)
 				if strings.Count(text, needle) == 1 {
 					parts = append(parts, r4PreparedClockPart{needle, catalog.identity("issues", resource.Row) + ".claimed_at/RFC3339"})
 				}

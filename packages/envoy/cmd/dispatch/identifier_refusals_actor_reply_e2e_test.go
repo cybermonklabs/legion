@@ -269,6 +269,17 @@ func runActorReplyBranch(
 		if branch == "definition" {
 			wantFirst, wantRepeat = http.StatusAccepted, http.StatusAccepted
 		}
+		answered := seeded
+		if branch == "definition" {
+			// A definition takes its writer's answer only within the side question's wait of its
+			// creation, which the probes and the LF and CRLF replies before this can outlast, so the
+			// ordinary replies answer a definition seeded just before them, in a project of its own so
+			// its issue meets no near copy.
+			fresh := *c
+			fresh.project = actorRowProjectKey(entry.ID+"|"+branch+"|answered", baseSeq)
+			answered = seedActorReplyBranch(&fresh, routeIdx, rt, branch, 0)
+			c.seeds = fresh.seeds
+		}
 		firstKey := fmt.Sprintf("ar1-rp-%s-%s-%d-first", rt.name, branch, baseSeq)
 		repeatKey := fmt.Sprintf("ar1-rp-%s-%s-%d-repeat", rt.name, branch, baseSeq)
 		steps := []struct {
@@ -282,8 +293,11 @@ func runActorReplyBranch(
 			{"repeat", baseSeq + 22, repeatKey, wantRepeat},
 		}
 		for _, st := range steps {
-			req := actorReplyBuildReq(t, c, st.seq, rt, seeded.itemID, seeded.replier, st.key, nil, sources, extraTables)
+			req := actorReplyBuildReq(t, c, st.seq, rt, answered.itemID, answered.replier, st.key, nil, sources, extraTables)
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + st.name)
+			if branch == "definition" && st.name == "first" {
+				actorReplyAssertSideQuestionOpen(t, stack, answered.itemID)
+			}
 			ans, win, logLines := stack.sendBuilt(t, req)
 			if ans.status != st.wantStatus {
 				t.Fatalf("%s %s/%s (%s): status=%d, want %d (body=%s)", stack.Role, rt.name, branch, st.name, ans.status, st.wantStatus, string(ans.body))
@@ -343,8 +357,8 @@ func runActorReplyBranch(
 }
 
 // seedActorReplyBranch seeds branch's item and the session that may reply to it. probe 0 is the
-// branch's own seed, which the LF, CRLF and ordinary replies take; probe n is the seed of the n-th
-// lone-CR probe alone.
+// branch's own seed, which the LF, CRLF and ordinary replies take, and on the definition branch
+// the ordinary replies' own seed too; probe n is the seed of the n-th lone-CR probe alone.
 func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, branch string, probe int) actorReplySeed {
 	c.t.Helper()
 	sid := func(who string) string {
@@ -669,6 +683,26 @@ func actorReplyEventCount(t *testing.T, stack *identifierRoleStack) int {
 		t.Fatalf("%s count events: %v", stack.Role, err)
 	}
 	return n
+}
+
+// actorReplySideQuestionWait is how long after its creation a definition takes its writer's
+// answer, the same at W, B and H (sideQuestionWait).
+const actorReplySideQuestionWait = time.Minute
+
+// actorReplyAssertSideQuestionOpen fails t, naming the time since definition id was created by
+// the stack's clock, once that time has reached the side question's wait: the writer's answer
+// would then be refused 409 DEFINITION_ANSWER_LATE.
+func actorReplyAssertSideQuestionOpen(t *testing.T, stack *identifierRoleStack, id string) {
+	t.Helper()
+	var created, now time.Time
+	if err := stack.Pool.QueryRow(context.Background(),
+		`SELECT created_at, clock_timestamp() FROM definitions WHERE id = $1::uuid`, id).Scan(&created, &now); err != nil {
+		t.Fatalf("%s read the creation of definition %s: %v", stack.Role, id, err)
+	}
+	if elapsed := now.Sub(created); elapsed >= actorReplySideQuestionWait {
+		t.Fatalf("%s definition %s was created %s before its first answer, past its side question's wait of %s",
+			stack.Role, id, elapsed, actorReplySideQuestionWait)
+	}
 }
 
 func actorReplyAttemptRow(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) (state, session string) {

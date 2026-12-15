@@ -1171,7 +1171,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					sources = append(sources, r4EffectCopySource{RuleID: "D27", Stored: c.location(), Transform: project})
 				}
 			}
-			r4AddEffectCopies(t, &bh, lObs, hObs, sources)
+			r4AddEffectCopies(t, &bh, lObs, hObs, sources, r4EventPayloadError)
 		}
 		caseID := "r4/listener-reason/" + tc.name + "/writeEnvoyError"
 		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, hObs, wb, bh)
@@ -1344,7 +1344,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 		copies := roleNotKeptCopies(agedObs("left", l), agedObs("right", r), map[string]string{"rnk_pref_retry": prefSlot, "rnk_bare_retry": bareSlot})
 		cfg.Permitted = append(cfg.Permitted, copies...)
-		r4AddEffectCopies(t, &cfg, agedObs("left", l), agedObs("right", r), r4PermitSources(copies))
+		r4AddEffectCopies(t, &cfg, agedObs("left", l), agedObs("right", r), r4PermitSources(copies), r4EventPayloadError)
 		r4OutputsRequestLogConfig(&cfg, agedLogs(l), agedLogs(r), true)
 		return cfg
 	}
@@ -1392,7 +1392,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
 			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
 		})
-		r4AddEffectCopies(t, &cfg, l.windows, r.windows, r4PermitSources(cfg.Permitted))
+		r4AddEffectCopies(t, &cfg, l.windows, r.windows, r4PermitSources(cfg.Permitted), r4EventPayloadError)
 		return cfg
 	}
 	var bWindows *r4Observation

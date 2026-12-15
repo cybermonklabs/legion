@@ -257,6 +257,9 @@ func r4PreparedScanClaim(t *testing.T, label string, stack *r4PreparedStack, ans
 // claim text (claimHolder) or, for the unreachable listener, in the client's path-escaped GET
 // target (P04). Each holds in the first answer, its replays and its stored answer, the stored
 // answer's copy in the row the first answer's window wrote among them; head is H's observation.
+// An issue-claimed refusal also names the stored claim's time, each side's own, which the window
+// copy's permission puts in place of B's (r4PreparedClaimedAtTransform); the answers and the case's
+// own rows bind it as a source clock (r4PreparedSourceCatalog.diagnostic).
 func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedClaimVariant, base, head *r4Observation, bToH *r4ComparisonConfig) {
 	t.Helper()
 	titleReaches := kind == "issue-claimed" || (kind == "contended" && source == "origin-fallback")
@@ -300,7 +303,12 @@ func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedCla
 				continue
 			}
 			bToH.Permitted = append(bToH.Permitted, stored)
-			r4PermitStoredErrors(bToH, *base, *head, strings.TrimSuffix(table, "|request_keys"), stored.RuleID, r4FixedTransform(stored))
+			route := strings.TrimSuffix(table, "|request_keys")
+			transform := r4FixedTransform(stored)
+			if kind == "issue-claimed" {
+				transform = r4PreparedClaimedAtTransform(transform, r4PreparedClaimRowTime(t, base, route), r4PreparedClaimRowTime(t, head, route))
+			}
+			r4PermitStoredErrors(bToH, *base, *head, route, stored.RuleID, transform)
 		}
 	}
 }
@@ -329,6 +337,45 @@ func r4PreparedClaimRowHolder(t *testing.T, obs *r4Observation, routePrefix stri
 		t.Fatalf("%s: the stored claim row names no holder", routePrefix)
 	}
 	return id
+}
+
+// r4PreparedClaimedAt is how an issue-claimed refusal names the stored claim's time
+// (api/issue_claim.go claimConflict.Error, the same at B and H).
+func r4PreparedClaimedAt(at time.Time) string {
+	return " claimed this issue at " + at.UTC().Format(time.RFC3339)
+}
+
+// r4PreparedClaimRowTime is the claimed_at the issue's stored claim row held right after the
+// route's first answer, the time an issue-claimed refusal names (r4PreparedClaimedAt).
+func r4PreparedClaimRowTime(t *testing.T, obs *r4Observation, routePrefix string) time.Time {
+	t.Helper()
+	rows := obs.Tables[routePrefix+"|claim_row"]
+	if len(rows) != 1 {
+		t.Fatalf("%s: %d stored claim rows read after the answer, want 1", routePrefix, len(rows))
+	}
+	raw, _ := rows[0].Columns["claimed_at"].(string)
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t.Fatalf("%s: the stored claim row holds no claim time: %v", routePrefix, err)
+	}
+	return at
+}
+
+// r4PreparedClaimedAtTransform is transform of B's issue-claimed refusal with the claim time it
+// names, bAt, B's own stored claimed_at, given as hAt, H's: each side's refusal names its own
+// stored claim's time, which no identifier change moves.
+func r4PreparedClaimedAtTransform(transform func(bVal string) (string, error), bAt, hAt time.Time) func(bVal string) (string, error) {
+	from, to := r4PreparedClaimedAt(bAt), r4PreparedClaimedAt(hAt)
+	return func(bVal string) (string, error) {
+		want, err := transform(bVal)
+		if err != nil {
+			return "", err
+		}
+		if strings.Count(want, from) != 1 {
+			return "", fmt.Errorf("B's refusal does not name B's stored claim time once")
+		}
+		return strings.Replace(want, from, to, 1), nil
+	}
 }
 
 // r4PreparedStoredHolder reads the holder id issueKey's claim row names now.
@@ -562,7 +609,7 @@ func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, met
 		if method == http.MethodPost || method == http.MethodPut {
 			alternative = "or a human can force the claim"
 		}
-		want = label + " claimed this issue at " + at.UTC().Format(time.RFC3339) + " and is still running; ask that session to release it, " + alternative
+		want = label + r4PreparedClaimedAt(at) + " and is still running; ask that session to release it, " + alternative
 	}
 	if got, _ := r4PreparedDecodeMember(answer.body, "error").(string); got != want {
 		t.Errorf("%s: claim sentence differs from selected title, stored holder and source time (got %s want %s)", variant.name, r4PreparedShape(got), r4PreparedShape(want))
@@ -778,5 +825,39 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 			}
 			r4PreparedCompare(t, "claim-title/historical-replay/"+producer.Name, nil, nil, pObs, hObs, r4ComparisonConfig{}, bToH)
 		})
+	}
+}
+
+func TestPreparedClaimedAtTransformNamesEachSidesClaimTime(t *testing.T) {
+	t.Parallel()
+	const title = "R4CLTITLEA\rR4CLTITLEB"
+	bAt := time.Date(2026, 12, 15, 12, 0, 1, 500, time.UTC)
+	hAt := bAt.Add(3*time.Minute + 7*time.Second)
+	refusal := func(title string, at time.Time) string {
+		return "session r4p-claim-holder-a (" + title + ")" + r4PreparedClaimedAt(at) +
+			" and is still running; ask that session to release it, or a human can force the claim"
+	}
+	transform := r4PreparedClaimedAtTransform(r4FixedTransform(r4PermittedTransform{Kind: r4TransformLoneCRToLF, Slot: title}), bAt, hAt)
+	check := r4NativeExactStringPerm("P16-title-stored", "", transform).Check
+	b := refusal(title, bAt)
+	if err := check(b, refusal(r4PreparedLineFeeds(title), hAt)); err != nil {
+		t.Fatalf("H's refusal with the title's lone CR as LF and H's own claim time must pass: %v", err)
+	}
+	for name, h := range map[string]string{
+		"b's-claim-time":    refusal(r4PreparedLineFeeds(title), bAt),
+		"another-time":      refusal(r4PreparedLineFeeds(title), hAt.Add(time.Second)),
+		"title-unconverted": refusal(title, hAt),
+	} {
+		if check(b, h) == nil {
+			t.Errorf("%s: H's refusal must fail", name)
+		}
+	}
+	for name, b := range map[string]string{
+		"names-no-claim-time-of-b": refusal(title, hAt),
+		"names-it-twice":           refusal(title, bAt) + r4PreparedClaimedAt(bAt),
+	} {
+		if _, err := transform(b); err == nil {
+			t.Errorf("%s: B's refusal must not transform", name)
+		}
 	}
 }
