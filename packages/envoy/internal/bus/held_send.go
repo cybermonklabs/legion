@@ -120,13 +120,11 @@ func (s *heldSend) wait(watched context.Context) (result heldResult, answered, u
 		case result = <-s.result:
 			return result, true, false
 		case <-publishing:
-			publishing, spent = nil, nil
+			publishing = nil
 		case <-spent:
-			if s.gate.CompareAndSwap(gateOpen, gateShut) {
-				return s.leave(true)
-			}
-			// The publish passed the gate as the bound ran out, and may have gone out.
-			publishing, spent = nil, nil
+			// MUTANT: the bound answers unsent whatever the gate says.
+			s.gate.CompareAndSwap(gateOpen, gateShut)
+			return s.leave(true)
 		case <-watched.Done():
 			return s.leave(s.gate.CompareAndSwap(gateOpen, gateShut))
 		}
