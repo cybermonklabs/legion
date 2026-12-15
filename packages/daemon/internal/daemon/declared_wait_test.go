@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
@@ -87,6 +89,50 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
 	}
 	return answer.Secret
+}
+
+// A declared wait of a claim that was never released or suspended reaches its worker at its time.
+// The implementer stands idle in its live session after the turn that declared the wait a minute
+// ago; the wait's timer row comes due, the daemon applies its time (workflow's waitDue), and the
+// start that time queues reaches the running session as one prompt naming the wait, with no launch
+// of any kind. Idle pod release and its backstop are gone (plan p-agents), so this is what wakes a
+// live worker whose wait heard no news.
+func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
+	t.Parallel()
+	const waitingOn = "the remote check"
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+	r.boot()
+	sh := r.dialShim(pauseRigBootToken(implementer.Token))
+	var run record.Run
+	if err := store.TransactWith(t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, implementer.Token)
+		if err == nil && !found {
+			t.Fatalf("%s works no stored run of %s", implementer.Token, issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	declared := r.clock.Now().UTC().Add(-workflow.MinWaitAhead)
+	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
+		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(workflow.MinWaitAhead), TakenEntry: run.Entry.Entry})
+
+	prompt := promptWithin(t, sh, 10*time.Second)
+
+	if !strings.Contains(prompt.Message, "The time of your wait live-wait came.") || !strings.Contains(prompt.Message, waitingOn) {
+		t.Fatalf("the live implementer was prompted %q, want its wait's time task naming live-wait and %q", prompt.Message, waitingOn)
+	}
+	if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
+		t.Fatalf("the implementer was launched %+v, want its time task sent to the session that stood idle", launched)
+	}
+	if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
+		t.Fatalf("the implementer holds the task %+v, want the time task of wait live-wait", held.Pending)
+	}
 }
 
 // A merger in merging that waits on a hold it cannot move declares its wait through the daemon's
