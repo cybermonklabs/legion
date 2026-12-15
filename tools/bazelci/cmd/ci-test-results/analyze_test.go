@@ -157,7 +157,7 @@ func TestAFailAtOneKeyAndAPassAtAnotherIsNoEntry(t *testing.T) {
 		fakeRun{id: 2, onMain: true, hoursBefore: 20, invocations: []results.Invocation{relabel(shape(t, "cold"), "//:fail_test", otherKey, "")}},
 		fakeRun{id: 3, hoursBefore: 5, invocations: []results.Invocation{shape(t, "failure")}},
 	)
-	ev := run(t, files)
+	ev := run(t, split(files, nil)...)
 	if len(ev.Entries) != 0 {
 		t.Errorf("entries %+v, want none: no pass at the failing key", ev.Entries)
 	}
@@ -297,17 +297,44 @@ func TestSkippedAndForeignSourcesAreNamedAndLeaveTheEvidenceComplete(t *testing.
 	}
 }
 
-func TestTheFailureWindowIsTheFailedAttemptsOwn(t *testing.T) {
+// split divides a window's rows into two readings at 24 hours before its end: the runs created
+// before then, except those carried, in the reading before, and the rest in the newest reading.
+func split(f *rowsFile, carried []int64) []*rowsFile {
+	cut := windowEnd.Add(-24 * time.Hour)
+	older := &rowsFile{Version: f.Version, Repository: f.Repository, From: f.From, Through: cut, Complete: true, Unread: []unread{}}
+	newest := &rowsFile{Version: f.Version, Repository: f.Repository, From: cut, Through: f.Through, Complete: true, Unread: []unread{}}
+	in := map[int64]*rowsFile{}
+	for _, r := range f.Runs {
+		to := newest
+		if r.CreatedAt.Before(cut) && !slices.Contains(carried, r.ID) {
+			to = older
+		}
+		to.Runs = append(to.Runs, r)
+		in[r.ID] = to
+	}
+	for _, inv := range f.Invocations {
+		in[inv.Run].Invocations = append(in[inv.Run].Invocations, inv)
+	}
+	return []*rowsFile{older, newest}
+}
+
+func TestTheFailureWindowIsTheFailedAttemptsOwnAndTheNewestReadingsRuns(t *testing.T) {
 	t.Parallel()
 	// A run created 30 hours before the end, which the reading before left pending, whose attempts
 	// ran 2 hours before the end: its failure and the evidence attempt's pass confirm.
-	carried := run(t, window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 2, invocations: []results.Invocation{shape(t, "flaky")}}))
-	if len(carried.Entries) != 1 || len(carried.Diagnosis) != 1 || !carried.Diagnosis[0].Confirmed {
-		t.Errorf("entries %+v, diagnosis %+v; want the carried run's failure confirmed", carried.Entries, carried.Diagnosis)
+	late := run(t, split(window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 2, invocations: []results.Invocation{shape(t, "flaky")}}), []int64{7})...)
+	if len(late.Entries) != 1 || len(late.Diagnosis) != 1 || !late.Diagnosis[0].Confirmed {
+		t.Errorf("entries %+v, diagnosis %+v; want the carried run's failure confirmed", late.Entries, late.Diagnosis)
 	}
-	// The control: the same run with its attempts 30 hours before the end confirms nothing.
-	if early := run(t, window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 30, invocations: []results.Invocation{shape(t, "flaky")}})); len(early.Diagnosis) != 0 {
-		t.Errorf("diagnosis %+v, want none for attempts before the last day", early.Diagnosis)
+	// Its attempts ran 26 hours before the end, before the reading before ended: the newest
+	// reading read the run, so it judges them, and the failure confirms.
+	carried := run(t, split(window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 26, invocations: []results.Invocation{shape(t, "flaky")}}), []int64{7})...)
+	if len(carried.Entries) != 1 || len(carried.Diagnosis) != 1 || !carried.Diagnosis[0].Confirmed {
+		t.Errorf("entries %+v, diagnosis %+v; want the carried run's early failure judged and confirmed", carried.Entries, carried.Diagnosis)
+	}
+	// The control: the same run read by the reading before is not judged again.
+	if early := run(t, split(window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 26, invocations: []results.Invocation{shape(t, "flaky")}}), nil)...); len(early.Diagnosis) != 0 {
+		t.Errorf("diagnosis %+v, want none for a run the reading before read", early.Diagnosis)
 	}
 }
 
@@ -338,7 +365,7 @@ func TestAnAttemptBeforeTheWindowGivesNoObservation(t *testing.T) {
 
 func TestAFailureBeforeTheLastDayIsOnMainButConfirmsNothing(t *testing.T) {
 	t.Parallel()
-	ev := run(t, window(fakeRun{id: 7, onMain: true, hoursBefore: 30, invocations: []results.Invocation{shape(t, "flaky")}}))
+	ev := run(t, split(window(fakeRun{id: 7, onMain: true, hoursBefore: 30, invocations: []results.Invocation{shape(t, "flaky")}}), nil)...)
 	if len(ev.Entries) != 0 || len(ev.Diagnosis) != 0 || len(ev.FailingOnMain) != 1 {
 		t.Errorf("entries %+v, diagnosis %+v, failing %+v; want only the failure on main", ev.Entries, ev.Diagnosis, ev.FailingOnMain)
 	}

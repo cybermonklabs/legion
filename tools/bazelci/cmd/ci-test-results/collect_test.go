@@ -356,9 +356,10 @@ func TestAReadGitHubAnswersWithA5xxIsTriedAgainAndThenLeftToTheNextReading(t *te
 		f.jobs[id] = failed
 		f.artifact(t, id*10+1, id, "bazel-bep-envoy-go-alone-1", "", "failure")
 	}
-	// Run 101's jobs answer 502 twice and then answer; run 102's answer 502 on each try.
+	// Run 101's jobs answer 502 twice and then answer; run 102's answer 502 on each try, in pages
+	// of 100 and of 30 alike.
 	f.bad["/actions/runs/101/attempts/1/jobs"] = 2
-	f.bad["/actions/runs/102/attempts/1/jobs"] = 3
+	f.bad["/actions/runs/102/attempts/1/jobs"] = 6
 	file := collected(t, f.serve(t), collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 	if len(file.Runs) != 1 || file.Runs[0].ID != 101 || len(file.Invocations) != 1 {
 		t.Errorf("runs %+v, %d invocations; want run 101 read after its retries", file.Runs, len(file.Invocations))
@@ -505,9 +506,15 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 		"uncached-old/bep.json":            native("cold", "bep.json"),
 		"uncached-old/targets.txt":         []byte("//:pass_test\n"),
 	})
-	// A cancelled run's invocation that Bazel did not finish is skipped, not unread.
+	// A cancelled run's invocation that Bazel did not finish is skipped, not unread; one whose
+	// build events and log are of two invocations is no unfinished file, and stays unread.
 	f.run(102, "schedule", "main", main1, tree1, "completed", "cancelled", at, false)
 	f.artifact(t, 1021, 102, "bazel-bep-envoy-go-alone-1", "", "")
+	f.store(t, 1022, 102, "bazel-bep-envoy-go-alone-2", map[string][]byte{
+		"invocation.json":         fmt.Appendf(nil, `{"head":%q,"run_id":"102","run_attempt":"1"}`, main1),
+		"bep.json":                native("flaky", "bep.json"),
+		"execution-log.binpb.zst": native("cold", "execution-log.binpb.zst"),
+	})
 	client := f.serve(t)
 	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 
@@ -521,13 +528,25 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 	}
 	var unreadArtifacts []int64
 	for _, u := range file.Unread {
-		if u.Run != 101 || !strings.Contains(u.Reason, "no bep.json") {
-			t.Errorf("unread %+v: want run 101 and no build events", u)
+		if u.Run != 102 || !strings.Contains(u.Reason, "two invocations") {
+			t.Errorf("unread %+v: want run 102's mismatched pair alone", u)
 		}
 		unreadArtifacts = append(unreadArtifacts, u.Artifact)
 	}
-	if !slices.Equal(unreadArtifacts, []int64{1012, 1013}) || file.Complete {
-		t.Errorf("unread artifacts %v, complete %v; want 1012 and 1013 unread and the reading incomplete", unreadArtifacts, file.Complete)
+	if !slices.Equal(unreadArtifacts, []int64{1022}) || file.Complete {
+		t.Errorf("unread artifacts %v, complete %v; want 1022 unread and the reading incomplete", unreadArtifacts, file.Complete)
+	}
+	// Run 101 concluded: its leg with no build events and its leg that failed before Bazel started
+	// can never be read.
+	var unreadable []int64
+	for _, u := range file.Unreadable {
+		if u.Run != 101 || !strings.Contains(u.Reason, "no later read can finish it") {
+			t.Errorf("unreadable %+v: want run 101's unfinished invocations", u)
+		}
+		unreadable = append(unreadable, u.Artifact)
+	}
+	if !slices.Equal(unreadable, []int64{1012, 1013}) {
+		t.Errorf("unreadable artifacts %v, want 1012 and 1013", unreadable)
 	}
 	var foreign []string
 	for _, u := range file.Foreign {

@@ -328,14 +328,21 @@ func (o Origin) validate() error {
 	return nil
 }
 
+// ErrNoInvocationID is a compact log that names no invocation, and ErrNoBuildStarted build events
+// with no BuildStarted: what a Bazel that did not finish writing them leaves.
+var (
+	ErrNoInvocationID = errors.New("the compact execution log has no Invocation.id, so the pair is incomplete")
+	ErrNoBuildStarted = errors.New("bep.json has no BuildStarted.uuid, so the pair is incomplete")
+)
+
 // sameInvocation fails unless the stream's BuildStarted.uuid, the log's Invocation.id and the
 // manifest's UUID (when given) are one value, byte for byte.
 func sameInvocation(s *Stream, log *execlog.Log, manifestUUID string) error {
 	if s.Started == nil || s.Started.UUID == "" {
-		return errors.New("bep.json has no BuildStarted.uuid, so the pair is incomplete")
+		return ErrNoBuildStarted
 	}
 	if log.Invocation == nil || log.Invocation.ID == "" {
-		return errors.New("the compact execution log has no Invocation.id, so the pair is incomplete")
+		return ErrNoInvocationID
 	}
 	if s.Started.UUID != log.Invocation.ID {
 		return fmt.Errorf("bep.json's BuildStarted.uuid %s and the compact log's Invocation.id %s differ: they are two invocations", s.Started.UUID, log.Invocation.ID)

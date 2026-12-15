@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
@@ -77,8 +78,13 @@ type rowsFile struct {
 	Foreign []unread `json:"foreign"`
 	// Skipped names the invocations of a cancelled run that Bazel did not finish writing: the run
 	// was stopped, so they hold no evidence, and the file is complete without them.
-	Skipped []unread    `json:"skipped"`
-	Cost    collectCost `json:"cost"`
+	Skipped []unread `json:"skipped"`
+	// Unreadable names the invocations of a run that concluded failure or timed_out whose files
+	// Bazel did not finish (a cut or id-less log, a leg that failed before Bazel started, an
+	// evidence attempt that died): the run is over and its artifact final, so no later read can
+	// read them, and the file is complete without them.
+	Unreadable []unread    `json:"unreadable"`
+	Cost       collectCost `json:"cost"`
 }
 
 // pendingRun is a run a reading listed and did not read: it had not completed by the cutoff, the
@@ -214,8 +220,8 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	c := file.Cost
-	fmt.Printf("collect: %s to %s, %d runs read, %d invocations, %d unread, %d pending; complete %v. %.0f s: %d API calls, %d artifacts of %.0f MiB downloaded in %.0f s and read in %.0f s (each summed over %d workers)\n",
-		file.From.Format(time.RFC3339), file.Through.Format(time.RFC3339), len(file.Runs), len(file.Invocations), len(file.Unread), len(file.Pending), file.Complete,
+	fmt.Printf("collect: %s to %s, %d runs read, %d invocations, %d unread, %d skipped, %d unreadable, %d foreign, %d pending; complete %v. %.0f s: %d API calls, %d artifacts of %.0f MiB downloaded in %.0f s and read in %.0f s (each summed over %d workers)\n",
+		file.From.Format(time.RFC3339), file.Through.Format(time.RFC3339), len(file.Runs), len(file.Invocations), len(file.Unread), len(file.Skipped), len(file.Unreadable), len(file.Foreign), len(file.Pending), file.Complete,
 		c.Seconds, c.APICalls, c.Artifacts, float64(c.DownloadedBytes)/(1<<20), c.DownloadSeconds, c.ReadSeconds, *workers)
 	if c.Left != "" {
 		fmt.Printf("collect: %s; read %d of %d runs; the rest at the next run\n", c.Left, len(file.Runs), c.Runs)
@@ -290,6 +296,7 @@ type runRead struct {
 	unread      []unread
 	foreign     []unread
 	skipped     []unread
+	unreadable  []unread
 	// left says why the run is left to the next reading, "" where it was read: the API budget
 	// refused a call it needed, GitHub answered none of the tries of one, or the reading reached
 	// its time limit before starting it.
@@ -304,7 +311,7 @@ type runRead struct {
 // also unread until a later reading reads it.
 func collect(ctx context.Context, client *gh.Client, o collectOptions, now func() time.Time) (*rowsFile, error) {
 	file := &rowsFile{Version: rowsVersion, Repository: o.repository, From: o.from, Through: o.through, Explicit: o.runs, ContinuesFrom: o.continuesFrom,
-		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}, Pending: []pendingRun{}, Foreign: []unread{}, Skipped: []unread{}}
+		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}, Pending: []pendingRun{}, Foreign: []unread{}, Skipped: []unread{}, Unreadable: []unread{}}
 	start := now()
 	spent := &meter{}
 	leave := func(id int64, created time.Time, reason string) {
@@ -388,6 +395,7 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 		file.Unread = append(file.Unread, r.unread...)
 		file.Foreign = append(file.Foreign, r.foreign...)
 		file.Skipped = append(file.Skipped, r.skipped...)
+		file.Unreadable = append(file.Unreadable, r.unreadable...)
 	}
 	slices.SortFunc(file.Invocations, func(a, b invocationRows) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Directory, b.Directory))
@@ -495,6 +503,7 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 		r.unread = append(r.unread, read.unread...)
 		r.foreign = append(r.foreign, read.foreign...)
 		r.skipped = append(r.skipped, read.skipped...)
+		r.unreadable = append(r.unreadable, read.unreadable...)
 	}
 	return r
 }
@@ -674,14 +683,23 @@ type artifactRead struct {
 	foreign []unread
 	// skipped names each invocation of a cancelled run that Bazel did not finish writing.
 	skipped []unread
+	// unreadable names each invocation of a run that concluded otherwise that Bazel did not finish.
+	unreadable []unread
 	// left is why the run is left to the next reading (leftOver), "" where it is not; the read
 	// then holds nothing else.
 	left string
 }
 
 // errCut is an invocation whose native files Bazel did not finish: no build events, no compact
-// log beside them, or files that stop short or name no invocation.
+// log beside them, a log cut short, or a pair that names no invocation. A pair that is malformed or
+// of two invocations is no errCut.
 var errCut = errors.New("Bazel did not finish this invocation's files")
+
+// unfinished says the native reader refused a pair because Bazel did not finish writing it.
+func unfinished(err error) bool {
+	var cut *execlog.Cut
+	return errors.As(err, &cut) || errors.Is(err, bep.ErrNoInvocationID) || errors.Is(err, bep.ErrNoBuildStarted)
+}
 
 // readArtifact downloads one artifact and reads each invocation in it. bazel-shards run writes,
 // before Bazel starts, an invocation.json for each invocation it runs: the leg's, at the archive's
@@ -763,27 +781,29 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 			}
 		}
 	}
+	member := func(dir, base string) *zip.File {
+		if dir == "" {
+			return members[base]
+		}
+		return members[dir+"/"+base]
+	}
 	var read artifactRead
+	// The leg's root is its invocation where bazel-shards wrote its identity or its request there;
+	// build events at the root with neither, as an older tool wrote, are foreign.
 	invocations := maps.Clone(identities)
-	if events[""] || requests[""] {
+	if requests[""] {
 		invocations[""] = true
 	}
 	for _, dir := range slices.Sorted(maps.Keys(events)) {
 		if invocations[dir] {
 			continue
 		}
-		if _, bound := identityOf(dir); bound && members[dir+"/execution-log.binpb.zst"] != nil {
+		if _, bound := identityOf(dir); bound && member(dir, "execution-log.binpb.zst") != nil {
 			invocations[dir] = true
 			continue
 		}
 		read.foreign = append(read.foreign, unread{Run: run.ID, Artifact: a.ID, Name: a.Name,
 			Reason: fmt.Sprintf("its directory %q holds build events another tool wrote with no invocation.json above it or no compact log beside them, so nothing keys them to the run", dir)})
-	}
-	member := func(dir, base string) *zip.File {
-		if dir == "" {
-			return members[base]
-		}
-		return members[dir+"/"+base]
 	}
 	for _, dir := range slices.Sorted(maps.Keys(invocations)) {
 		var ident *zip.File
@@ -799,9 +819,16 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 			if dir != "" {
 				where = "its invocation " + dir
 			}
+			// Every run collect reads has concluded, and its artifacts are final: files Bazel did not
+			// finish can never be read.
 			if errors.Is(err, errCut) && run.Conclusion == "cancelled" {
 				read.skipped = append(read.skipped, unread{Run: run.ID, Artifact: a.ID, Name: a.Name,
 					Reason: fmt.Sprintf("%s: run %d was cancelled, which stopped it, so it is no evidence: %v", where, run.ID, err)})
+				continue
+			}
+			if errors.Is(err, errCut) {
+				read.unreadable = append(read.unreadable, unread{Run: run.ID, Artifact: a.ID, Name: a.Name,
+					Reason: fmt.Sprintf("%s: run %d concluded %s, so no later read can finish it: %v", where, run.ID, run.Conclusion, err)})
 				continue
 			}
 			read.unread = append(read.unread, unread{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: where + ": " + err.Error()})
@@ -852,8 +879,11 @@ func readInvocation(ctx context.Context, tested *testedCommits, events, compact,
 	}
 	defer c.Close()
 	inv, err := results.Read(e, c)
-	if err != nil {
+	if err != nil && unfinished(err) {
 		return nil, fmt.Errorf("%w: %w", errCut, err)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return &invocationRows{Run: run.ID, RunAttempt: attempt, Commit: id.Head, Invocation: *inv}, nil
 }

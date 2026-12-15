@@ -14,8 +14,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 const statusIncomplete = 3
@@ -195,6 +197,18 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s: complete manifest requests no work for this entry\n", e.Entry)
 		return 0
 	}
+	// The evidence attempt must end before the bazel-test step's own limit: it starts only where
+	// its failed targets' measured time fits before this deadline.
+	start := time.Now()
+	deadline := start
+	if slices.ContainsFunc(e.Groups, func(g group) bool { return len(g.Evidence) > 0 }) {
+		limit, err := configurations.StepLimit(fromWorkingDirectory(*selection.workflow), e.Job, e.Unit)
+		if err != nil {
+			fmt.Fprintf(stdout, "bazel-shards: no evidence attempt: the step's limit cannot be read: %v\n", err)
+		} else {
+			deadline = start.Add(limit - evidenceMargin)
+		}
+	}
 	failed, incomplete := false, false
 	for _, g := range e.Groups {
 		if g.Execution != "bazel" {
@@ -276,7 +290,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		failed = failed || state == 1
 		incomplete = incomplete || state == statusIncomplete
 		if state == 1 && len(g.Evidence) > 0 {
-			if err := evidenceAttempt(g, *selection.root, dir, *bazel, identity, commandEnvironment(p), stdout, stderr); err != nil {
+			if err := evidenceAttempt(g, *selection.root, dir, *bazel, identity, commandEnvironment(p), deadline, stdout, stderr); err != nil {
 				fmt.Fprintln(stderr, err)
 			}
 		}

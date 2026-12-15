@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The execroot the captured shapes of tools/bazelci/testdata/bazel name in their test log URIs.
@@ -56,7 +57,7 @@ func TestTheEvidenceAttemptRerunsTheFailedTestsUncachedAndKeepsTheirFirstLogs(t 
 	g := group{Configuration: "example", Command: "test", Flags: []string{"--test_timeout=60"}, Evidence: []string{"--nocache_test_results", "--noremote_upload_local_results"}}
 	identity := []byte(`{"head":"h","run_id":"42"}`)
 	var out, errBuf bytes.Buffer
-	if err := evidenceAttempt(g, filepath.Dir(dir), dir, bazel, identity, os.Environ(), &out, &errBuf); err != nil {
+	if err := evidenceAttempt(g, filepath.Dir(dir), dir, bazel, identity, os.Environ(), time.Now().Add(time.Hour), &out, &errBuf); err != nil {
 		t.Fatalf("%v: %s", err, errBuf.String())
 	}
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "args.txt"))
@@ -90,10 +91,23 @@ func TestTheEvidenceAttemptRerunsTheFailedTestsUncachedAndKeepsTheirFirstLogs(t 
 	}
 }
 
+func TestNoEvidenceAttemptStartsThatTheStepHasNoTimeFor(t *testing.T) {
+	dir, _, bazel := evidenceFixture(t, "failure")
+	g := group{Configuration: "example", Command: "test", Evidence: []string{"--nocache_test_results", "--noremote_upload_local_results"}}
+	var out, errBuf bytes.Buffer
+	// The failed test took longer than the second the step has left.
+	if err := evidenceAttempt(g, filepath.Dir(dir), dir, bazel, nil, os.Environ(), time.Now().Add(time.Millisecond), &out, &errBuf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "args.txt")); !os.IsNotExist(err) || !strings.Contains(out.String(), "no evidence attempt") {
+		t.Errorf("Bazel ran (%v), output %q; want no second invocation and the reason", err, out.String())
+	}
+}
+
 func TestNoEvidenceAttemptFollowsAGroupWithNoFailedTest(t *testing.T) {
 	dir, _, bazel := evidenceFixture(t, "cold")
 	var out, errBuf bytes.Buffer
-	if err := evidenceAttempt(group{Command: "test", Evidence: []string{"--nocache_test_results"}}, filepath.Dir(dir), dir, bazel, nil, nil, &out, &errBuf); err != nil {
+	if err := evidenceAttempt(group{Command: "test", Evidence: []string{"--nocache_test_results"}}, filepath.Dir(dir), dir, bazel, nil, nil, time.Now().Add(time.Hour), &out, &errBuf); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "args.txt")); !os.IsNotExist(err) {

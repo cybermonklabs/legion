@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -113,15 +114,20 @@ type Client struct {
 	token  string
 	http   *http.Client
 	budget *budget
-	// backoff is the wait before get's second try; the third waits twice as long.
+	// backoff is the wait before read's second try; the third waits twice as long.
 	backoff time.Duration
 }
+
+// requestTimeout bounds one try of a read, its body included: a stalled read is a fault of the
+// moment, which read tries again and then leaves to the next reading, inside the reading's step.
+const requestTimeout = 10 * time.Minute
 
 // NewClient is a client of the repository repo (owner/name) at the REST API base, whose requests
 // carry token; an empty token sends none.
 func NewClient(base, repo, token string) *Client {
 	b := &budget{}
-	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{Transport: b.transport(http.DefaultTransport)}, budget: b, backoff: time.Second}
+	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token,
+		http: &http.Client{Transport: b.transport(http.DefaultTransport), Timeout: requestTimeout}, budget: b, backoff: time.Second}
 }
 
 // newRequest is a request of the repository's path, with the API's headers.
@@ -149,45 +155,61 @@ func unwrapURL(err error) error {
 	return err
 }
 
-// ErrTransient is a read that failed with a 5xx answer or a transport error on each of its tries:
-// a fault of the moment, which a later read can clear.
+// ErrTransient is a read that failed with a 5xx answer, a transport error or a body cut short on
+// each of its tries: a fault of the moment, which a later read can clear.
 var ErrTransient = errors.New("GitHub answered no try of the read")
 
-// tries is how many times get asks before it answers ErrTransient.
+// errBody marks an answer's body that could not be read whole, which read tries again.
+var errBody = errors.New("the answer's body was cut short")
+
+// bodyReader marks each error of reading an answer's body, but its end, with errBody.
+type bodyReader struct{ r io.Reader }
+
+func (b bodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = fmt.Errorf("%w: %w", errBody, unwrapURL(err))
+	}
+	return n, err
+}
+
+// tries is how many times read asks before it answers ErrTransient.
 const tries = 3
 
-// get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound. It
-// tries again, after c.backoff and then twice that, on a 5xx answer or a transport error, and
-// wraps the last in ErrTransient. Transport errors unwrap *url.Error so redirected signed storage
-// URLs never appear in error text.
-func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
+// read reads the repository's path and hands a 200 answer's body to consume. Each try is the whole
+// read: the request, the answer and the body consume reads. It tries again, after c.backoff and
+// then twice that, on a 5xx answer, a transport error, or an error of consume's that wraps
+// errBody, and wraps the last in ErrTransient. A 404 is ErrNotFound; any other answer, and any
+// other error of consume's, fails at once. Transport errors unwrap *url.Error so redirected signed
+// storage URLs never appear in error text.
+func (c *Client) read(ctx context.Context, path string, consume func(io.Reader) error) error {
 	var last error
 	for try := range tries {
 		if try > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, ctx.Err())
+				return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, ctx.Err())
 			case <-time.After(c.backoff << (try - 1)):
 			}
 		}
 		if err := c.budget.check(); err != nil {
-			return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
+			return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
 		}
 		req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 		if err != nil {
-			return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
+			return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
+				return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))
 			}
 			last = unwrapURL(err)
 			continue
 		}
 		if resp.StatusCode == http.StatusNotFound {
 			resp.Body.Close()
-			return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, ErrNotFound)
+			return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, ErrNotFound)
 		}
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -196,23 +218,42 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 				last = fmt.Errorf("%s: %s", resp.Status, body)
 				continue
 			}
-			return nil, fmt.Errorf("GET /repos/%s%s: %s: %s", c.repo, path, resp.Status, body)
+			// GitHub's primary or secondary rate limit: the budget's refusal, which a later
+			// reading reads past.
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden &&
+				(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" || strings.Contains(strings.ToLower(string(body)), "rate limit")) {
+				return fmt.Errorf("GET /repos/%s%s: %w: GitHub answered %s: %s", c.repo, path, ErrBudget, resp.Status, body)
+			}
+			return fmt.Errorf("GET /repos/%s%s: %s: %s", c.repo, path, resp.Status, body)
 		}
-		return resp, nil
+		err = consume(bodyReader{resp.Body})
+		resp.Body.Close()
+		switch {
+		case err == nil:
+			return nil
+		case !errors.Is(err, errBody):
+			return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
+		case ctx.Err() != nil:
+			return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
+		}
+		last = err
 	}
-	return nil, fmt.Errorf("GET /repos/%s%s: %w after %d tries: %v", c.repo, path, ErrTransient, tries, last)
+	return fmt.Errorf("GET /repos/%s%s: %w after %d tries: %v", c.repo, path, ErrTransient, tries, last)
 }
 
+// getJSON decodes the answer to path into v, which is set only from a whole answer.
 func (c *Client) getJSON(ctx context.Context, path string, v any) error {
-	resp, err := c.get(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-		return fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
-	}
-	return nil
+	return c.read(ctx, path, func(body io.Reader) error {
+		fresh := reflect.New(reflect.TypeOf(v).Elem())
+		if err := json.NewDecoder(body).Decode(fresh.Interface()); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, errBody) {
+				return fmt.Errorf("%w: %w", errBody, err)
+			}
+			return err
+		}
+		reflect.ValueOf(v).Elem().Set(fresh.Elem())
+		return nil
+	})
 }
 
 // Run reads the run id.
@@ -306,31 +347,31 @@ func (c *Client) MergeBase(ctx context.Context, base, head string) (string, erro
 }
 
 // Download writes the artifact's zip archive into the file dst. It takes exactly the SizeInBytes
-// the listing gave: an archive longer than that fails, named, and so does one that ends short of
-// it, a read of GitHub that did not complete, which a new read can change (ErrTransient).
+// the listing gave: an archive longer than that fails, named, and one that ends short of it is a
+// read that did not complete, which read tries again, writing dst afresh.
 func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	path := fmt.Sprintf("/actions/artifacts/%d/zip", a.ID)
-	resp, err := c.get(ctx, path)
+	err := c.read(ctx, path, func(body io.Reader) error {
+		f, err := os.Create(dst)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(f, io.LimitReader(body, a.SizeInBytes+1))
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		switch {
+		case err != nil:
+			return err
+		case n > a.SizeInBytes:
+			return fmt.Errorf("its archive holds more than the %d bytes its listing gives", a.SizeInBytes)
+		case n < a.SizeInBytes:
+			return fmt.Errorf("%w: its download ended after %d of the %d bytes its listing gives", errBody, n, a.SizeInBytes)
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	f, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, a.SizeInBytes+1))
-	switch {
-	case err != nil:
-		err = fmt.Errorf("GET /repos/%s%s: %w: %w", c.repo, path, ErrTransient, unwrapURL(err))
-	case n > a.SizeInBytes:
-		err = fmt.Errorf("its archive holds more than the %d bytes its listing gives", a.SizeInBytes)
-	case n < a.SizeInBytes:
-		err = fmt.Errorf("%w: its download ended after %d of the %d bytes its listing gives", ErrTransient, n, a.SizeInBytes)
-	}
-	if err != nil {
-		f.Close()
 		return fmt.Errorf("download of artifact %s (%d): %w", a.Name, a.ID, err)
 	}
-	return f.Close()
+	return nil
 }

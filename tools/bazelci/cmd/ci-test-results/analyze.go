@@ -60,14 +60,16 @@ type evidence struct {
 	ReadThrough time.Time `json:"read_through"`
 	// FailuresFrom starts the window in which a failure establishes a new confirmation.
 	FailuresFrom time.Time `json:"failures_from"`
-	// Complete says every source of the window was read, but for those Skipped and Foreign name,
-	// which hold no test result to read: invocations a cancelled run stopped before Bazel finished
-	// their files, and build events no invocation of bazel-shards binds to their run.
-	Complete  bool       `json:"complete"`
-	Unread    []unread   `json:"unread"`
-	Skipped   []unread   `json:"skipped"`
-	Foreign   []unread   `json:"foreign"`
-	Intervals []interval `json:"intervals"`
+	// Complete says every source of the window was read, but for those Skipped, Unreadable and
+	// Foreign name, which hold no test result to read: invocations a cancelled run stopped before
+	// Bazel finished their files, invocations of a concluded run whose files Bazel never finished,
+	// and build events no invocation of bazel-shards binds to their run.
+	Complete   bool       `json:"complete"`
+	Unread     []unread   `json:"unread"`
+	Skipped    []unread   `json:"skipped"`
+	Unreadable []unread   `json:"unreadable"`
+	Foreign    []unread   `json:"foreign"`
+	Intervals  []interval `json:"intervals"`
 	// Rehearsal is set where the reading took commits off main as main's: no publisher takes it.
 	Rehearsal *rehearsal `json:"rehearsal,omitempty"`
 	// Control is set where the reading joined failures and passes by target alone: no publisher
@@ -228,8 +230,8 @@ func analyzeCommand(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 	}
-	fmt.Printf("analyze: %d confirmations, %d failing on main, %d failures diagnosed, %d unread; complete %v\n",
-		len(ev.Entries), len(ev.FailingOnMain), len(ev.Diagnosis), len(ev.Unread), ev.Complete)
+	fmt.Printf("analyze: %d confirmations, %d failing on main, %d failures diagnosed, %d unread, %d skipped, %d unreadable, %d foreign; complete %v\n",
+		len(ev.Entries), len(ev.FailingOnMain), len(ev.Diagnosis), len(ev.Unread), len(ev.Skipped), len(ev.Unreadable), len(ev.Foreign), ev.Complete)
 	return 0, nil
 }
 
@@ -278,7 +280,7 @@ type targetKey struct{ target, key string }
 // no file covers is unread.
 func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 	ev := &evidence{Version: evidenceVersion, Repository: o.repository, ReadFrom: o.from, ReadThrough: o.through, FailuresFrom: o.failure,
-		Unread: []unread{}, Skipped: []unread{}, Foreign: []unread{}, Intervals: []interval{}, Entries: []entry{}, FailingOnMain: []mainFailure{}, Diagnosis: []diagnosis{}}
+		Unread: []unread{}, Skipped: []unread{}, Unreadable: []unread{}, Foreign: []unread{}, Intervals: []interval{}, Entries: []entry{}, FailingOnMain: []mainFailure{}, Diagnosis: []diagnosis{}}
 	if len(o.assumed) > 0 {
 		ev.Rehearsal = &rehearsal{AssumedOnMain: slices.Sorted(slices.Values(o.assumed))}
 	}
@@ -328,6 +330,7 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 			ev.Unread = append(ev.Unread, u)
 		}
 		ev.Skipped = append(ev.Skipped, f.Skipped...)
+		ev.Unreadable = append(ev.Unreadable, f.Unreadable...)
 		ev.Foreign = append(ev.Foreign, f.Foreign...)
 		if !f.Complete && len(f.Unread) == 0 {
 			ev.Unread = append(ev.Unread, unread{Reason: fmt.Sprintf("the rows of %s..%s say they are incomplete and name nothing unread", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339))})
@@ -337,6 +340,14 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 		ev.Unread = append(ev.Unread, unread{Reason: fmt.Sprintf("no rows of %s..%s", cursor.Format(time.RFC3339), o.through.Format(time.RFC3339))})
 	}
 	ev.Complete = len(ev.Unread) == 0
+	// The runs the newest reading read, its own and the ones it carried: each failure of theirs is
+	// judged, whenever its attempt started.
+	newestRuns := map[int64]bool{}
+	if len(files) > 0 {
+		for _, r := range files[len(files)-1].Runs {
+			newestRuns[r.ID] = true
+		}
+	}
 
 	assumed := map[string]bool{}
 	for _, sha := range o.assumed {
@@ -420,9 +431,11 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 		if reason == "" {
 			onMainFailures[tk] = append(onMainFailures[tk], f)
 		}
-		// The failure window is the failed attempt's own: a run the reading before left pending
-		// was created before it, and its failures can still fall in this one.
-		if f.at().Before(o.failure) {
+		// The failure window is the failed attempt's own, and every failure of a run the newest
+		// reading read is judged too: a run the reading before left pending was created before
+		// that reading's end, and some of its attempts can have started before it, which no
+		// earlier reading judged.
+		if f.at().Before(o.failure) && !newestRuns[f.run.ID] {
 			continue
 		}
 		if reason == "" && len(passes[join(tk)]) == 0 {

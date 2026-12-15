@@ -9,9 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
+
+// evidenceMargin is the time the bazel-test step keeps after the evidence attempt, for keeping the
+// test logs and uploading the leg's artifact.
+const evidenceMargin = 2 * time.Minute
 
 // evidenceAttempt is the flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md).
 // After a group's invocation whose tests failed, it runs those test targets once more in a second
@@ -21,23 +26,33 @@ import (
 // at a failure's key is evidence that the test is flaky at that key; it never changes the group's
 // verdict, which the first invocation decided, and no later run is served it.
 //
+// It runs only where the failed targets' own measured time fits before deadline, the end of the
+// step's time less evidenceMargin, so the attempt never makes the step overrun its limit.
+//
 // Bazel writes the second invocation's test logs over the first's, so it first keeps every test
 // log directory of the targets it reruns in dir/testlogs, where the bazel-test action keeps each
 // other target's, and afterwards keeps the second invocation's own in dir/evidence/testlogs.
-func evidenceAttempt(g group, root, dir, bazel string, identity []byte, env []string, stdout, stderr io.Writer) error {
+func evidenceAttempt(g group, root, dir, bazel string, identity []byte, env []string, deadline time.Time, stdout, stderr io.Writer) error {
 	stream, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
 	if err != nil {
 		return err
 	}
 	var labels []string
+	var need time.Duration
 	for _, r := range stream.TestResults {
 		if r.Status == "FAILED" || r.Status == "TIMEOUT" {
 			labels = append(labels, r.ID.Label)
+			need += r.Duration
 		}
 	}
 	slices.Sort(labels)
 	labels = slices.Compact(labels)
 	if len(labels) == 0 {
+		return nil
+	}
+	if left := time.Until(deadline); need > left {
+		fmt.Fprintf(stdout, "bazel-shards: %s: no evidence attempt: its %d failed test targets took %s, and the step has %s left for it\n",
+			g.Configuration, len(labels), need.Round(time.Second), max(left, 0).Round(time.Second))
 		return nil
 	}
 	if err := keepTestLogs(stream, labels, filepath.Join(dir, "testlogs")); err != nil {

@@ -17,6 +17,7 @@ go_test(
     srcs = [
         "budget_test.go",
         "lists_test.go",
+        "read_test.go",
     ],
     embed = [":github"],
 )

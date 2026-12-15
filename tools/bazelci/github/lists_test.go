@@ -3,10 +3,12 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -55,5 +57,45 @@ func TestWorkflowRunsReadsAnIntervalOfMoreThanOneQueryListsInParts(t *testing.T)
 	// The control: an interval that holds the first 1,000 runs alone needs one query's pages.
 	if few, err := c.WorkflowRuns(context.Background(), "ci.yaml", start, created(1000)); err != nil || len(few) != 1000 {
 		t.Errorf("the first 1,000: %d runs, %v", len(few), err)
+	}
+}
+
+// TestAJobListIsReadInPagesOf100OrElse30 lists a run of 130 jobs from a server that answers pages
+// of 100, and from one that, as GitHub does for such a run, answers 502 to a page of 100.
+func TestAJobListIsReadInPagesOf100OrElse30(t *testing.T) {
+	t.Parallel()
+	const jobs = 130
+	serve := func(refuse100 bool) (*Client, map[int]int) {
+		var mu sync.Mutex
+		sizes := map[int]int{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			size, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			mu.Lock()
+			sizes[size]++
+			mu.Unlock()
+			if refuse100 && size > 30 {
+				http.Error(w, `{"message": "Server Error"}`, http.StatusBadGateway)
+				return
+			}
+			var list []map[string]any
+			for id := (page-1)*size + 1; id <= min(page*size, jobs); id++ {
+				list = append(list, map[string]any{"id": id, "name": "j"})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"total_count": jobs, "jobs": list})
+		}))
+		t.Cleanup(server.Close)
+		c := NewClient(server.URL, "o/r", "")
+		c.backoff = time.Millisecond
+		return c, sizes
+	}
+	answers, sizes := serve(false)
+	if got, err := answers.Jobs(context.Background(), 1, 2); err != nil || len(got) != jobs || !maps.Equal(sizes, map[int]int{100: 2}) {
+		t.Errorf("a server that answers pages of 100: %d jobs, %v, requests by page size %v; want all %d in two pages of 100", len(got), err, sizes, jobs)
+	}
+	refuses, sizes := serve(true)
+	got, err := refuses.Jobs(context.Background(), 1, 2)
+	if err != nil || len(got) != jobs || got[jobs-1].ID != jobs || !maps.Equal(sizes, map[int]int{100: 3, 30: 5}) {
+		t.Errorf("a server that refuses pages of 100: %d jobs, %v, requests by page size %v; want all %d after three tries at 100 and five pages of 30", len(got), err, sizes, jobs)
 	}
 }

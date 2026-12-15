@@ -61,7 +61,7 @@ concurrency:
   # A drill runs in a group of its own, as formal-models-deep does: on a train's branch it would
   # otherwise cancel the train's run before the scope step refuses it.
   group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.flake-drill && inputs.flake-drill != 'none' && format('flake-drill-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && (!inputs.flake-drill || inputs.flake-drill == 'none') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && inputs.flake-drill != 'run' && inputs.flake-drill != 'break' }}
 
 permissions:
   contents: read
