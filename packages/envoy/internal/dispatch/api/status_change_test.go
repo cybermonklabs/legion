@@ -39,7 +39,7 @@ import (
 
 // statusChangeRule is the rule as each comment of an option states it.
 const statusChangeRule = "Dispatch keeps a parent's status in line with its children's: a parent is done only when each " +
-	"child is done, and while a child is in work its parent is in work too."
+	"child is done."
 
 // statusChangeRig is ruleRig with the server Register mounted, whose step hook a test sets
 // (statusChangeAfterStep), and the fake clock its document service runs on (documentClock), which
@@ -1020,10 +1020,9 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 
 // TestIncludeParentMovesTheAncestorsIntoWork: include_parent moves each ancestor of the issue that
 // is not in work to in_progress, highest first, and keeps an ancestor in work as it is. A done
-// ancestor is reopened into in_progress, which the reopen of its done child under it needs:
-// with no option the rule refuses that reopen. Each moved ancestor has one comment that names the
-// call, and the issue the call names has one after them, which names the call and lists each
-// move; it has none when every ancestor is in work already.
+// ancestor is reopened into in_progress. Each moved ancestor has one comment that names the call,
+// and the issue the call names has one after them, which names the call and lists each move; it
+// has none when every ancestor is in work already.
 func TestIncludeParentMovesTheAncestorsIntoWork(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -1060,10 +1059,6 @@ func TestIncludeParentMovesTheAncestorsIntoWork(t *testing.T) {
 		parent := rig.file(t, "Ancestor closed", "in_progress", "")
 		named := rig.file(t, "Issue reopened under it", "done", parent)
 		setIssueStatus(t, rig.handler, parent, "done")
-		reopen := statusChangeOf(named, map[string]any{"status": "backlog"})
-		requireStatusChange(t, reopen.String(), rig.send(t, reopen), http.StatusConflict, wantConflict([]ruleHolder{
-			{parent, "Ancestor closed", "done", "parent", parent + " (done) is the parent of " + named + " and is done"},
-		}))
 		seq := map[string]int{parent: issueLastSeq(t, rig.database, parent), named: issueLastSeq(t, rig.database, named)}
 		write := statusChangeOf(named, map[string]any{"status": "backlog", "include_parent": true})
 		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(

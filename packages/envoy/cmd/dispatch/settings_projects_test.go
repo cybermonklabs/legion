@@ -106,4 +106,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "yes"}, `DISPATCH_PARENT_STATUS_RULE="yes"`)
 	},
+	"DISPATCH_PARENT_STATUS_RULE_PROJECTS": func(t *testing.T) {
+		// The projects the parent status rule holds in, their keys separated by commas. A value
+		// that is not a list of project keys refuses startup, naming the setting.
+		for _, value := range []string{"acme", "ACME,,BETA", "ACME BETA"} {
+			refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": value}, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
+		}
+		// The setting it replaced, DISPATCH_PARENT_STATUS_RULE, is read no more: a deployment that
+		// still sets it is refused at startup, naming this one.
+		refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
+	},
 })

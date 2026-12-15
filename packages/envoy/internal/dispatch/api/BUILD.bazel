@@ -1473,7 +1473,7 @@ go_test(
         "own_dismiss_wait_test.go",
         "owner_lock_fleet_test.go",
         "parallel_rule_test.go",
-        "parent_status_fix_test.go",
+        "parent_status_repair_test.go",
         "parent_status_rule_test.go",
         "pending_scope_read_test.go",
         "person_identity_test.go",
