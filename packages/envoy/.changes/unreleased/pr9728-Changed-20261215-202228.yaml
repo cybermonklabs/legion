@@ -1,13 +1,15 @@
 kind: Changed
 body: |-
   The merge bot's cause path now has its evidence on real CI runs: each test leg
-  of ci.yaml that fails on a merge group, the train or the bot's dispatch uploads
-  its failed targets and the files each reads as bazel-failed-<check run id>. So
-  the member whose own test failed leaves, a failure no member's change reaches
-  lands, and a leg that failed in a setup step runs again; before, every red
-  group's cause was unknown and the group split. A failed leg with no readable
-  file still splits. Identical-input retries stay off, since no workflow
-  publishes main's flaky-test record yet: a flaky test counts as a failed one.
+  of ci.yaml that fails on a merge group, the train or a merge-bot staging run
+  uploads its failed targets and the files each reads as
+  bazel-failed-<check run id>. So the member whose own test failed leaves, a
+  failure no member's change reaches lands, and a leg that failed in a setup step
+  runs again; before, every red group's cause was unknown and the group split. A
+  Starlark (.bzl) file reaches only the failed tests whose packages load it, or
+  every test where MODULE.bazel loads it. A failed leg with no readable file still
+  splits. Identical-input retries stay off, since no workflow publishes main's
+  flaky-test record yet: a flaky test counts as a failed one.
 time: 2026-12-15T20:22:28Z
 custom:
   Issue: pr9728
