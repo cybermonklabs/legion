@@ -248,10 +248,15 @@ filegroup(
 )
 
 # The files of this package that no browser leg reads: the package's own guides beside this file
-# (AGENTS.md, README.md). No spec, harness module, suite script or step of the browser workflow
-# (dispatch-browser.yaml) opens one, and the web build's Tailwind scans the build's root alone
-# (web/, web/vite.config.ts), so a change to one of them alone starts no leg.
-_E2E_UNREAD = ["*.md"]
+# (AGENTS.md, README.md) and its Bazel files (this BUILD file, e2e/browser-imports.bzl). No spec,
+# harness module, suite script or step of the browser workflow (dispatch-browser.yaml) opens one,
+# and the web build's Tailwind scans the build's root alone (web/, web/vite.config.ts), so a change
+# to one of them alone starts no leg.
+_E2E_UNREAD = [
+    "*.md",
+    "**/*.bzl",
+    "BUILD.bazel",
+]
 
 # Browser spec groups share the harness and fixtures, but not one another's
 # spec files. The web build is an input separately.
