@@ -132,7 +132,8 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceItsCursor(t *testing.T) {
 // too, so a sweep whose answers say less than a fifth of that budget is left stops listing and
 // leaves the rest to the next sweep, which takes it up at the page this one stopped before. Here
 // the budget is 50 calls, so the sweep stops once 9 are left: 40 listing requests and the
-// redelivery request for the failure on the first page.
+// redelivery request for the failure on the first page. Until GitHub's reset no sweep sends a
+// request at all, since each would spend that fifth too.
 func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -157,6 +158,13 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 		t.Fatalf("the sweep that stopped at the budget's floor requested %v, want %v", got, want)
 	}
 
+	h.clock.Advance(redeliver.Interval)
+	listings := h.webhook.Listings()
+	if report := h.sweep(redeliver.Options{}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != listings {
+		t.Fatalf("a sweep before the budget's reset sent %d listing requests: %+v", h.webhook.Listings()-listings, report)
+	}
+
+	githubapptest.PassLimits(t, h.database) // the limits are judged by the database's clock
 	h.webhook.SetRateBudget(5000)
 	h.clock.Advance(redeliver.Interval)
 	report := h.sweep(redeliver.Options{})
@@ -168,6 +176,20 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	}
 	if got, want := h.requests(), []int64{newest.ID, oldest.ID}; !slices.Equal(got, want) {
 		t.Fatalf("redelivery requests %v, want %v: each failure once", got, want)
+	}
+}
+
+// An answer that names no App budget leaves the floor nothing to judge, so the sweep says so once,
+// and goes on as one whose budget is unknown.
+func TestASweepSaysWhenGitHubNamesNoBudget(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-failed", http.StatusServiceUnavailable, time.Minute)
+	if got := outcome(h.sweep(redeliver.Options{}), "guid-failed"); got != redeliver.Redelivered {
+		t.Fatalf("outcome %q, want %q", got, redeliver.Redelivered)
+	}
+	if got := h.logs.count("webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does"); got != 1 {
+		t.Fatalf("the sweep whose two answers named no budget said so %d times, want once:\n%s", got, h.logs)
 	}
 }
 

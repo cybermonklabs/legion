@@ -99,6 +99,8 @@ type sweepRun struct {
 	// when none is owed; headLast is the link of the head's last page, "" for its first.
 	backlog  *segment
 	headLast string
+	// budgetUnknown is an answer this sweep got that named no App budget (observe).
+	budgetUnknown bool
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -115,11 +117,18 @@ func (s *Sweeper) newRun(ctx context.Context, opts Options) *sweepRun {
 }
 
 // observe counts one request the sweep sent GitHub and keeps the App's budget its answer named.
-// The client calls it on the goroutine that sent the request, the sweep's own.
+// An answer that names none leaves the budget unknown, and the floor nothing to judge, which the
+// sweep says once. The client calls it on the goroutine that sent the request, the sweep's own.
 func (r *sweepRun) observe(answer githubapp.RequestAnswer) {
 	r.report.AppCalls++
 	if answer.Rate.HasRemaining && answer.Rate.HasLimit {
 		r.report.AppRate = answer.Rate
+		return
+	}
+	if answer.Answer != 0 && !r.budgetUnknown {
+		r.budgetUnknown = true
+		r.s.Logger.Warn("webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does",
+			append(r.s.hookAttrs(), "status", answer.Answer, "path", answer.PathTemplate)...)
 	}
 }
 
@@ -139,7 +148,8 @@ func (r *sweepRun) maxDecisions() int {
 
 // halted is the sweep at its cap of redelivery requests, or at the floor of the App's budget its
 // last answer named (appBudgetReserve): it sends GitHub nothing more. The first time the floor
-// halts it, it says so.
+// halts it, it says so, and holds every sweep of its own until GitHub resets the budget
+// (holdForBudget), since each would spend a listing request of the part it leaves.
 func (r *sweepRun) halted() bool {
 	if r.requests >= r.maxRequests() {
 		return true
@@ -150,10 +160,36 @@ func (r *sweepRun) halted() bool {
 	}
 	if !r.report.BudgetStop {
 		r.report.BudgetStop = true
+		until := r.now.Add(Interval)
+		if rate.HasReset {
+			until = time.Unix(rate.Reset, 0)
+		}
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
-			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining, "floor", rate.Limit/appBudgetReserve)...)
+			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
+				"floor", rate.Limit/appBudgetReserve, "until", until.UTC().Format(time.RFC3339))...)
+		if !r.dryRun {
+			r.s.holdForBudget(r.ctx, until)
+		}
 	}
 	return true
+}
+
+// holdForBudget records a hold on the sweep's own backoff until GitHub resets the App's budget,
+// GitHub's X-RateLimit-Reset or an interval on when the answer named none, so no sweep sends a
+// request while the budget stays under the floor. It is a limit like any other the sweep reads
+// (limitHeld): the next sweep sends nothing before it.
+func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
+	if s.Limits == nil {
+		return
+	}
+	wait := until.Sub(s.now())
+	if wait <= 0 {
+		return
+	}
+	if err := s.Limits.Record(ctx, s.backoffScope(), wait); err != nil {
+		s.Logger.Warn("webhook redelivery hold for the App's budget not recorded; the next sweep may spend a request before the budget resets",
+			append(s.hookAttrs(), "until", until.UTC().Format(time.RFC3339), "error", err)...)
+	}
 }
 
 // atDecisionCap is a running sweep that has decided as many deliveries as it keeps.
