@@ -836,7 +836,7 @@ func (r *Runtime) cacheStreams(ctx context.Context, pod *corev1.Pod, repo ghrepo
 	address := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
 	health, err := cacheHealthOf(ctx, r.cacheHealthClient(), address, repo)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement", "pod", pod.Name, "repo", repo.String(), "error", err)
+		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement or its deletion", "pod", pod.Name, "repo", repo.String(), "error", err)
 		return 0
 	}
 	if health.Streams == nil {
@@ -934,16 +934,23 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // none of whose marks parses is marked with now in that patch, with a warning naming each value,
 // and kept one retention. Then every member's cache is ensured (EnsureRepositoryCache): one
 // missing is made — at boot, whose reconciliation runs this, and after a launch's own ensure
-// failed — and a drifted or dead cache pod is replaced, all on the sweep's schedule. Each runs
+// failed — and a drifted or dead cache pod is replaced, all on the sweep's schedule. While the
+// project is paused (Options.Paused) the pass keeps no cache: it reads no cache set, ensures none,
+// and retires every stored cache it can judge at once, its marks and its retention aside
+// (retirePausedCache), so the first pass after the resume makes the set's caches again. Each runs
 // under the cache's launch turn, fenced to the Sandbox as the store held it. Every failure is
 // logged, as a warning naming the cache, and tried at the next sweep; none is ReconcileOrphans'
 // error, which holds the claims' launches back at boot (reconcileBootOrphans): each launch
 // ensures its own repository's cache and fails, naming why, when it cannot be made, so one
 // repository's cache never stops another's launches.
 func (r *Runtime) sweepCaches(ctx context.Context) {
-	cached := r.cacheRepositories()
+	pause, paused := r.projectPaused()
+	var cached []ghrepo.Repository
+	if !paused {
+		cached = r.cacheRepositories()
+	}
 	for _, u := range r.storedCaches() {
-		if err := r.sweepCache(ctx, u, cached); err != nil && ctx.Err() == nil {
+		if err := r.sweepCache(ctx, u, cached, pause, paused); err != nil && ctx.Err() == nil {
 			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", u.GetName(), "err", err)
 		}
 	}
@@ -954,13 +961,23 @@ func (r *Runtime) sweepCaches(ctx context.Context) {
 	}
 }
 
-// sweepCache is sweepCaches' judgement of one stored cache Sandbox, u, against cached, the cache
-// set, with one of four outcomes. In the set, a cache that carries annotationCacheUnusedAt loses
-// it. Outside the set, a cache with no mark is marked with now; one whose mark is not a time is
-// logged and kept; and one whose mark is a time is retired once now minus that mark reaches the
-// retention, and kept until then. A cache an earlier release marked under
-// annotationCacheOldUnusedAt is judged by sweepOldMarkedCache instead, under the same lock.
-func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, cached []ghrepo.Repository) error {
+// projectPaused is the project's pause flag (Options.Paused): the open pause and true while the
+// project is paused, and 0 and false for a runtime handed no flag.
+func (r *Runtime) projectPaused() (int64, bool) {
+	if r.paused == nil {
+		return 0, false
+	}
+	return r.paused()
+}
+
+// sweepCache is sweepCaches' judgement of one stored cache Sandbox, u. While the project stands
+// paused under pause, every cache is retirePausedCache's. While it runs, the cache is judged
+// against cached, the cache set, with one of four outcomes. In the set, a cache that carries
+// annotationCacheUnusedAt loses it. Outside the set, a cache with no mark is marked with now; one
+// whose mark is not a time is logged and kept; and one whose mark is a time is retired once now
+// minus that mark reaches the retention, and kept until then. A cache an earlier release marked
+// under annotationCacheOldUnusedAt is judged by sweepOldMarkedCache instead, under the same lock.
+func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, cached []ghrepo.Repository, pause int64, paused bool) error {
 	repo, err := cacheRepository(u.GetAnnotations())
 	if err != nil {
 		return fmt.Errorf("%w; kept", err)
@@ -976,6 +993,9 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return err
+	}
+	if paused {
+		return r.retirePausedCache(ctx, s, repo, pause)
 	}
 	held := slices.ContainsFunc(cached, func(m ghrepo.Repository) bool { return sameRepository(m, repo) })
 	if old, markedBefore := s.Annotations[annotationCacheOldUnusedAt]; markedBefore {
@@ -1011,6 +1031,24 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 	}
 	return r.deleteFenced(ctx, s, "sandbox runtime: retired a repository cache no longer in the cache set",
 		"repo", repo.String(), "kept", kept.Truncate(time.Second).String())
+}
+
+// retirePausedCache is sweepCache's judgement of s, repo's cache, while the project stands paused
+// under pause: it is deleted whatever marks it carries and however much of its retention is left
+// (deleteFenced, in the foreground, so its volume and Secret go with it), logged with the
+// repository and the pause. A pod of it still sending or queueing a tar, to an issue pod whose
+// fill began before the pause, keeps it to a later sweep, as reconcileCachePod keeps a pod it
+// would replace: deleting it would end the tar and fail that fill.
+func (r *Runtime) retirePausedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, pause int64) error {
+	if pod := r.storedPod(s.Name); ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil && !terminal(pod) {
+		if streams := r.cacheStreams(ctx, pod, repo); streams > 0 {
+			r.log.Info("sandbox runtime: repository cache of a paused project is retired once it serves no stream",
+				"sandbox", s.Name, "repo", repo.String(), "pause", pause, "streams", streams)
+			return nil
+		}
+	}
+	return r.deleteFenced(ctx, s, "sandbox runtime: retired a repository cache while the project is paused",
+		"repo", repo.String(), "pause", pause)
 }
 
 // sweepOldMarkedCache is sweepCache's judgement of s, a cache an earlier release marked under
