@@ -286,7 +286,7 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 			nodes = append(nodes, [2]string{link.Node.Kind, link.Node.ID})
 		}
 	}
-	seenNode, err := seenNodes(ctx, q, viewer, nodes)
+	seenNode, err := seenNodes(ctx, q, viewer, nodes, false)
 	if err != nil {
 		return refs.References{}, err
 	}
@@ -321,14 +321,19 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// seenNodes is which of nodes, each the (kind, id) address a read of the graph answers a node by,
-// ctx's viewer sees by that node's own kind's rule (refs.SeenNode: a document and its blocks by
+// seenNodes is which of nodes, each the (kind, id) address its read answers a node by, ctx's
+// viewer sees by that node's own kind's rule (refs.SeenNode: a document and its blocks by
 // access.DocumentClause, an item by its owner, a message by its parties, a person, a session, a
 // role and a page by theirs), in one statement whatever their number and kinds. It is the rule of
 // a row that belongs to no project, which the project rule has nothing to judge by: a conversation
-// file and what stands on it, a direct message, and a node only the store holds. An artifact is
-// keyed by its ref_key, as every read here addresses one.
-func seenNodes(ctx context.Context, q store.Queryer, viewer model.Viewer, nodes [][2]string) (map[[2]string]bool, error) {
+// file and what stands on it, a direct message, and a node only the store holds.
+//
+// byRefKey is how a document among them is addressed, which the read decides and refs.SeenNode
+// reads the artifacts row by: a graph node carries its uuid, whatever the read keyed it by
+// (refs/graph.go's artifact node is built with ID: id), and a graph edge carries the end's
+// ref_key, as graph_edges stores a document's address. A pair addressed the other way matches no
+// row, so every reader would be refused the node, the control among them.
+func seenNodes(ctx context.Context, q store.Queryer, viewer model.Viewer, nodes [][2]string, byRefKey bool) (map[[2]string]bool, error) {
 	seen := map[[2]string]bool{}
 	if len(nodes) == 0 {
 		return seen, nil
@@ -338,7 +343,7 @@ func seenNodes(ctx context.Context, q store.Queryer, viewer model.Viewer, nodes 
 		kinds, ids = append(kinds, node[0]), append(ids, node[1])
 	}
 	rows, err := q.Query(ctx, `select distinct asked.kind, asked.id from unnest($1::text[], $2::text[]) as asked (kind, id) where `+
-		refs.SeenNode("asked.kind", "asked.id", true, "$3"), kinds, ids, access.VisibilityArgument(viewer))
+		refs.SeenNode("asked.kind", "asked.id", byRefKey, "$3"), kinds, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
 	}
@@ -359,7 +364,9 @@ func seenNodes(ctx context.Context, q store.Queryer, viewer model.Viewer, nodes 
 // seenOutgoing and seenReferencedBy are a document's references without those of a project ctx's
 // viewer does not see — a cited document of such a project, and an item of one — and without
 // those of no project whose own kind's rule refuses it (seenNodes), the conversation files, the
-// items on them and the direct messages among them.
+// items on them and the direct messages among them. An outgoing edge names its end as the graph
+// stores it, a document by its ref_key; a backlink names its source as a graph node, a document by
+// its uuid (refs/graph.go).
 func seenOutgoing(ctx context.Context, q store.Queryer, outgoing []model.OutgoingReference) ([]model.OutgoingReference, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
@@ -371,7 +378,7 @@ func seenOutgoing(ctx context.Context, q store.Queryer, outgoing []model.Outgoin
 			nodes = append(nodes, [2]string{edge.Kind, edge.ToID})
 		}
 	}
-	seenNode, err := seenNodes(ctx, q, viewer, nodes)
+	seenNode, err := seenNodes(ctx, q, viewer, nodes, true)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +402,7 @@ func seenReferencedBy(ctx context.Context, q store.Queryer, referencedBy []model
 			nodes = append(nodes, [2]string{edge.Kind, edge.ID})
 		}
 	}
-	seenNode, err := seenNodes(ctx, q, viewer, nodes)
+	seenNode, err := seenNodes(ctx, q, viewer, nodes, false)
 	if err != nil {
 		return nil, err
 	}
