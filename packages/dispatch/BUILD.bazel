@@ -6,6 +6,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-imports.bzl", "e2e_modules")
+load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
@@ -680,6 +681,17 @@ _STUB_BROWSER_TOOLS = tool_attributes([
                 ] if "e2e/broker-approval.e2e.ts" in group["specs"] else []
             ) + (
                 ["e2e/run-signin-issuer.sh"] if "e2e/served-addresses.e2e.ts" in group["specs"] else []
+            ) + (
+                # e2e/task-drawing/paint-probes.ts reads these sources' text to find a function's
+                # declaration line; the group's import closure may hold one of them already.
+                [
+                    source
+                    for source in [
+                        "web/src/features/refs/MarkdownBody.tsx",
+                        "web/src/features/refs/markdown-engine.ts",
+                    ]
+                    if source not in _BROWSER_GROUP_MODULES[group["id"]]
+                ] if "e2e/task-drawing/paint-probes.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
             ),
             (_REAL_BROWSER_TOOLS if group["mode"] == "real" else _STUB_BROWSER_TOOLS).data,
         ) + select({
@@ -810,6 +822,7 @@ step_test(
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
+        "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_data",
     ],
     directory = "packages/dispatch",
@@ -1087,3 +1100,7 @@ exports_files(
     ],
     visibility = ["//scripts/dispatch:__pkg__"],
 )
+
+# After every target: loading fails when a target that takes :e2e_data does not declare a spec it
+# runs (e2e-data-consumers.bzl).
+check_e2e_data_consumers()
