@@ -648,15 +648,16 @@ func completionWho(grant credential.Grant) string {
 // of role among the issue's running steps at the phase its task stands in (record.Issue.RunningAt):
 // a step a join runs beside the step its task stands at, whose own place's phase is another, as
 // the reviewer of tester+reviewer runs while its task stands in testing (answerCompletion's
-// recordBacked). A claim reaches its step through the run it runs (record.Store.RunOfClaim), not
-// through an agent's name; a claim whose run has ended runs no step.
+// recordBacked). A claim reaches its step through the run it runs (record.Store.RunOfClaim), at
+// the step's own place (record.RunOfStep), not through an agent's name; a claim whose run has ended
+// runs no step.
 func runsJoinedAt(position completionPosition, role claim.Role) bool {
 	if !position.ran || position.run.Mark != record.RunOpen || position.run.Role != role {
 		return false
 	}
-	place := position.run.Ref.Place()
+	runs := []record.Run{position.run}
 	for _, step := range position.issue.RunningAt(position.phase) {
-		if step.Role == role && step.Place.StepPlace(step.Task) == place {
+		if _, own := record.RunOfStep(runs, position.issue.Key, step); own && step.Role == role {
 			return true
 		}
 	}
