@@ -890,10 +890,10 @@ func identifierEventHorizonRefusal(before, after identifierEffectSnapshot) []str
 	return identifierEventHorizonRefusalViolations(old, next)
 }
 
-// identifierRowKeyColumns is the column whose text keys the rows of each table a guard image holds
+// identifierImageKeyColumn is the column whose text keys the rows of each table a guard image holds
 // by row (identifierImageSQL over identifierJudgedTables), where a whole-schema snapshot keys the
 // same rows by its primary key's JSON (identifierSnapshotRowKey).
-var identifierRowKeyColumns = map[string]string{"duty_holds": "name", "duty_passes": "lease", "server_processes": "instance", "event_horizon": "id"}
+var identifierImageKeyColumn = map[string]string{"duty_holds": "name", "duty_passes": "lease", "server_processes": "instance", "event_horizon": "id"}
 
 // identifierRowsByColumn is rows keyed as a guard image keys them: by the text of column.
 func identifierRowsByColumn(rows map[string]map[string]any, column string) map[string]map[string]any {
@@ -911,7 +911,7 @@ func identifierRowsByColumn(rows map[string]map[string]any, column string) map[s
 // its Floor and Held follow the same database's earlier snapshots.
 func identifierWindowHorizonImage(databaseURL string, snap identifierEffectSnapshot) (*identifierTableImage, error) {
 	image := identifierTableImage{
-		Rows:          identifierRowsByColumn(identifierSnapshotRowsOf(snap, "event_horizon"), identifierRowKeyColumns["event_horizon"]),
+		Rows:          identifierRowsByColumn(identifierSnapshotRowsOf(snap, "event_horizon"), identifierImageKeyColumn["event_horizon"]),
 		SafeCreatedAt: map[string]any{},
 	}
 	created := map[string]any{}
@@ -954,7 +954,7 @@ func identifierWindowHorizonImage(databaseURL string, snap identifierEffectSnaps
 func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeHorizon *identifierTableImage, presented []identifierPresentation, closed time.Time) (violations, drop []string) {
 	window := identifierTimeWindow{Start: before.At, End: closed}
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
-		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierRowKeyColumns[table])
+		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
 	}
 	own := identifierOwnRowsOf(keyed(before, "server_processes"), keyed(after, "server_processes"), keyed(before, "duty_holds"), before.At)
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRowTables)) {
