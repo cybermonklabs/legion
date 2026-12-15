@@ -13,10 +13,34 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.ok_moot_owe_frame", "Workflow.ok_moot_mergeBase", "Workflow.ok_moot_takeMerge",
 	"Workflow.merge_take_cause_coverage", "Workflow.merge_base_cause_coverage",
 	"Workflow.merged_with_owed_refutes_old_moot_contract", "Workflow.workflow_moot_kind", "Workflow.workflow_moot_reason",
-	"Workflow.Ok.enterReady", "Workflow.Ok.mootAgentTask", "Workflow.ok_moot_waitAgent", "Workflow.good_agentAvailable",
+	"Workflow.Ok.enterReady", "Workflow.Pending.mootAgentTask", "Workflow.ok_moot_waitAgent", "Workflow.good_agentAvailable",
 	"Workflow.good_agentWaitsWithdrawn", "Workflow.start_open_coverage", "Workflow.start_close_coverage",
 	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract",
-	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found")
+	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found", "Workflow.Pending.okIn", "Workflow.taskMoot_ok",
+	"Workflow.Ok.mootAgentWait", "Workflow.invalidAgentWait_stale")
+
+var startMootUnwithdrawn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartMootUnwithdrawn",
+	"Workflow.Faults.StartMootUnwithdrawn.refutes", "Workflow.Faults.StartMootUnwithdrawn.refutes_episode",
+	"Workflow.Faults.StartMootUnwithdrawn.refutes_close", "Workflow.Faults.StartMootUnwithdrawn.unchanged")
+
+func TestLean_Pending_okIn(t *testing.T)     { c5Helpers.Check(t, "Workflow.Pending.okIn") }
+func TestLean_taskMoot_ok(t *testing.T)      { c5Helpers.Check(t, "Workflow.taskMoot_ok") }
+func TestLean_Ok_mootAgentWait(t *testing.T) { c5Helpers.Check(t, "Workflow.Ok.mootAgentWait") }
+func TestLean_invalidAgentWait_stale(t *testing.T) {
+	c5Helpers.Check(t, "Workflow.invalidAgentWait_stale")
+}
+func TestLean_Faults_StartMootUnwithdrawn_refutes(t *testing.T) {
+	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.refutes")
+}
+func TestLean_Faults_StartMootUnwithdrawn_refutes_episode(t *testing.T) {
+	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.refutes_episode")
+}
+func TestLean_Faults_StartMootUnwithdrawn_refutes_close(t *testing.T) {
+	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.refutes_close")
+}
+func TestLean_Faults_StartMootUnwithdrawn_unchanged(t *testing.T) {
+	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.unchanged")
+}
 
 var returnSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReturnSettle",
 	"Workflow.Witnesses.ReturnSettle.return_ends_wait")
@@ -74,9 +98,11 @@ func TestLean_merged_with_owed_refutes_old_moot_contract(t *testing.T) {
 func TestLean_workflow_moot_kind(t *testing.T)   { c5Helpers.Check(t, "Workflow.workflow_moot_kind") }
 func TestLean_workflow_moot_reason(t *testing.T) { c5Helpers.Check(t, "Workflow.workflow_moot_reason") }
 func TestLean_Ok_enterReady(t *testing.T)        { c5Helpers.Check(t, "Workflow.Ok.enterReady") }
-func TestLean_Ok_mootAgentTask(t *testing.T)     { c5Helpers.Check(t, "Workflow.Ok.mootAgentTask") }
-func TestLean_ok_moot_waitAgent(t *testing.T)    { c5Helpers.Check(t, "Workflow.ok_moot_waitAgent") }
-func TestLean_good_agentAvailable(t *testing.T)  { c5Helpers.Check(t, "Workflow.good_agentAvailable") }
+func TestLean_Pending_mootAgentTask(t *testing.T) {
+	c5Helpers.Check(t, "Workflow.Pending.mootAgentTask")
+}
+func TestLean_ok_moot_waitAgent(t *testing.T)   { c5Helpers.Check(t, "Workflow.ok_moot_waitAgent") }
+func TestLean_good_agentAvailable(t *testing.T) { c5Helpers.Check(t, "Workflow.good_agentAvailable") }
 func TestLean_good_agentWaitsWithdrawn(t *testing.T) {
 	c5Helpers.Check(t, "Workflow.good_agentWaitsWithdrawn")
 }

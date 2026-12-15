@@ -66,9 +66,9 @@
       "test": "TestLean_Ok_enterReady"
     },
     {
-      "name": "Workflow.Ok.mootAgentTask",
+      "name": "Workflow.Pending.mootAgentTask",
       "module": "Cores.Workflow.C5",
-      "test": "TestLean_Ok_mootAgentTask"
+      "test": "TestLean_Pending_mootAgentTask"
     },
     {
       "name": "Workflow.ok_moot_waitAgent",
@@ -124,6 +124,46 @@
       "name": "Workflow.invalidAgentWait_found",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_invalidAgentWait_found"
+    },
+    {
+      "name": "Workflow.Pending.okIn",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Pending_okIn"
+    },
+    {
+      "name": "Workflow.taskMoot_ok",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_taskMoot_ok"
+    },
+    {
+      "name": "Workflow.Ok.mootAgentWait",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_mootAgentWait"
+    },
+    {
+      "name": "Workflow.invalidAgentWait_stale",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_invalidAgentWait_stale"
+    },
+    {
+      "name": "Workflow.Faults.StartMootUnwithdrawn.refutes",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_refutes"
+    },
+    {
+      "name": "Workflow.Faults.StartMootUnwithdrawn.refutes_episode",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_refutes_episode"
+    },
+    {
+      "name": "Workflow.Faults.StartMootUnwithdrawn.refutes_close",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_refutes_close"
+    },
+    {
+      "name": "Workflow.Faults.StartMootUnwithdrawn.unchanged",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
     },
     {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
@@ -852,6 +892,36 @@
       "module": "Cores.Workflow.Faults.WorkPointCloses",
       "refutes": "Workflow.work_point_closes_nothing",
       "witness": "Workflow.Faults.WorkPointCloses.refutes"
+    },
+    {
+      "id": "c5-start-moot-unwithdrawn",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.StartMootUnwithdrawn.refutes",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_refutes",
+      "valid": "Workflow.Faults.StartMootUnwithdrawn.unchanged",
+      "valid_test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
+    },
+    {
+      "id": "c5-start-moot-wrong-episode",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.StartMootUnwithdrawn.refutes_episode",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_refutes_episode",
+      "valid": "Workflow.Faults.StartMootUnwithdrawn.unchanged",
+      "valid_test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
+    },
+    {
+      "id": "c5-start-close-unopened",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
+      "refutes": "Workflow.close_only_at_outcome",
+      "witness": "Workflow.Faults.StartMootUnwithdrawn.refutes_close",
+      "test": "TestLean_Faults_StartMootUnwithdrawn_refutes_close",
+      "valid": "Workflow.Faults.StartMootUnwithdrawn.unchanged",
+      "valid_test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
     },
     {
       "id": "c5-start-point-closes-other",
