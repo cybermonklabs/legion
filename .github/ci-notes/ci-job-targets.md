@@ -100,6 +100,19 @@ On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph check
 A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five envoy-go legs, race-docs leg 3 and `ci-ok`.
 `.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (43 on a pull request, 46 on a merge group's first attempt), so a change that starts more jobs is seen.
 
+## The legs' Postgres data directory
+
+The `test-arm64` and `test-x86_64` legs share one Postgres service (the `&postgres` anchor), and its data directory is a 4 GiB tmpfs (`--tmpfs /var/lib/postgresql:rw,size=4g`).
+The read-back step holds the service to it: with `DATA_TMPFS` set, `.github/scripts/postgres-service-settings.sh` fails unless docker reports that tmpfs.
+A test's database is a file copy of a template, dropped when the test ends, and Postgres does that work in the kernel, one file at a time: the daemon's migrated template is 11.8 MiB in 783 files, and Dispatch's is about 1,560 files.
+With fsync off, as the service runs, the forced checkpoints that each copy and drop request cost little; the file copies and unlinks are the cost.
+On a 4-vCPU runner, eight workers each copying the daemon's template, writing about a megabyte and dropping it cost Postgres 60.9 ms of CPU per test on the image's volume and 40.7 ms on the tmpfs, and the run took 2,279 ms against 1,692 ms (runs 49513530044 and 49514011391).
+`strategy wal_log` cost 91.5 ms a test on the volume and 70.1 ms on the tmpfs, as it writes each copied page to the write-ahead log, and a reset of a used database in place (truncating its 79 tables) cost 67.5 ms, more than a copy and a drop.
+
+The Dispatch API's race tests clone a database for almost every test, and the tmpfs took their three shares from 685, 629 and 632 s of tests to 482.6, 623.8 and 466.4 s (runs 49323695925 and 49342694476, one run each, the second also merging main).
+`daemon_test`, alone in its x86_64 leg, showed no gain: 682.2 s on the volume and 772.6 s on the tmpfs (runs 49516050449 and 49516059162, one run each), and its Postgres spent 805 and 876 s of CPU, of which the copies and drops are a few percent.
+In that leg the data directory held at most 392 MiB, and the runner kept at least 7.57 GiB of its 15.61 GiB available, with no swap used.
+
 ## Slow tests and placements
 
 The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.
