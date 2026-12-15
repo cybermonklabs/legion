@@ -2811,6 +2811,38 @@ check "  checks merge_group through the call's gate" "$(contains "$out" 'against
 check "  and not pull_request" "$(contains "$out" 'ci.yaml on.pull_request: not checked, since jobs.worker-image.if admits no pull_request run')"
 check "  nor push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
 
+staging_arm() {
+  local root=$1 event=$2 input=$3
+  python3 - "$root/.github/workflows/ci.yaml" "$event" "$input" <<'PY'
+import sys
+path, event, name = sys.argv[1:]
+text = open(path).read()
+old = "github.event_name == 'schedule') && needs.changes.outputs.worker_image"
+new = ("github.event_name == 'schedule' || (github.event_name == '" + event +
+       "' && inputs." + name + " == 'true')) && needs.changes.outputs.worker_image")
+if text.count(old) != 1:
+    raise SystemExit("worker-image condition not found exactly once")
+open(path, "w").write(text.replace(old, new, 1))
+PY
+}
+echo "case: staging dispatch adds no path-triggered image event"
+root=$(fixture router-staging-dispatch)
+ci_router "$root"
+staging_arm "$root" workflow_dispatch merge-bot-staging
+run_check "$root"
+check "the staging arm passes" "$(is "$status" 0)"
+check "merge group coverage is still checked" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image)')"
+root=$(fixture router-unknown-dispatch-input)
+ci_router "$root"
+staging_arm "$root" workflow_dispatch unknown
+run_check "$root"
+check "another input is refused" "$(is "$status" 1)"
+root=$(fixture router-staging-pull-request)
+ci_router "$root"
+staging_arm "$root" pull_request merge-bot-staging
+run_check "$root"
+check "the same input cannot narrow a pull-request trigger" "$(is "$status" 1)"
+
 echo "case: a gate on the changes job's pull_request output admits pull_request alone, as the event term does"
 # The planner's caller exposes the native pull-request event expression, not a selector's
 # event-fields handoff. These cases keep event coverage distinct from graph admission.

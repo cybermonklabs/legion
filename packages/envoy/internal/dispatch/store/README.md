@@ -176,9 +176,13 @@ A pass logs `dispatch: display tree fill began` with its version, its bound, its
 Only once this build's fill has finished does the same pass delete trees: those below this build's version and the most recently started other build recorded in `text_tree_builds`, so never this build's version or a newer one (`retainBoundQuery`).
 Every process records its stamped build commit, display version and latest start at boot, including when its fill is off; an unstamped build records the empty commit.
 While the build before this one is not known, retention keeps the two newest versions the table holds as well: when no other build is recorded, or when the most recently started other build has no recorded version.
-A build that does not record itself, a release before `text_tree_builds`, gets a row with a null version when a boot or a retention pass finds it in either of two records. One is `server_build_announcements`, where every server process of every release since the registry writes the commit the whole fleet serves once it serves it alone (internal/dispatch/startup's announcer); its rows are never deleted, and the build's `last_started` is its latest `announced_at`. The other is `server_processes`, for a build in the fleet that no announcement names yet: a row whose heartbeat is within `store.OwnerLockLegacyWindow` of the database's `now()`, the window in which the owner lock counts a process of an earlier build, and the build's `last_started` is when its newest process there started. So after a rollback to such a release the next deploy keeps the version it reads until a later deploy follows a recorded build, whether or not a process of the rolled-back build runs beside the next one: a one-pod stack's `Recreate` roll and a deploy through the stop path at zero replicas start the next build after every process of the one before has stopped.
+A build that does not record itself, a release before `text_tree_builds`, gets a row with a null version when a boot or a retention pass finds it in either of two records.
+One is `server_build_announcements`, where every server process of every release since the registry writes the commit the whole fleet serves once it serves it alone (internal/dispatch/startup's announcer); its rows are never deleted, and the build's `last_started` is its latest `announced_at`.
+The other is `server_processes`, for a build in the fleet that no announcement names yet: a row whose heartbeat is within `store.OwnerLockLegacyWindow` of the database's `now()`, the window in which the owner lock counts a process of an earlier build, and the build's `last_started` is when its newest process there started.
+So after a rollback to such a release the next deploy keeps the version it reads until a later deploy follows a recorded build, whether or not a process of the rolled-back build runs beside the next one: a one-pod stack's `Recreate` roll and a deploy through the stop path at zero replicas start the next build after every process of the one before has stopped.
 Retention keeps the two newest versions too while a process of a build with no recorded version is in the fleet, even one that started before the most recently started other build.
-Retention also keeps the two newest versions while the newest `server_build_announcements` row of another build names a build with no recorded version. A rollback to that build writes no new announcement if the latest already names it, even when a newer build booted but never served fleet-wide; this build's own announcement does not end the fallback, but a later build's retention can end it once this build is announced.
+Retention also keeps the two newest versions while the newest `server_build_announcements` row of another build names a build with no recorded version.
+A rollback to that build writes no new announcement if the latest already names it, even when a newer build booted but never served fleet-wide; this build's own announcement does not end the fallback, but a later build's retention can end it once this build is announced.
 It deletes at most 1,000 rows a statement (`retainBatch`), lowest version first by the version index, each batch but the last followed by the same rest, and then the cursors of the versions it dropped.
 It logs `dispatch: display tree retention progress` at most every 30 s, and at its end `dispatch: display tree retention dropped older versions` with the trees and cursors it deleted, its batches and its longest batch.
 A pass stopped before its fill finished drops no version, so the deletes never run beside the fill's inserts; every tick after the fill finished runs the retention, which finds nothing to delete until a deploy leaves a version behind.
@@ -301,9 +305,9 @@ The list's order is the order a search of the present gets the indexes back in, 
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
-A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
+A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
 A stop before the statement is sent, in the settings or the drop of a leftover, ends the call as any failed build does, and nothing runs on.
-An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the search index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the search index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
+An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
 pgx sends a `CancelRequest` whenever a statement's read breaks, at a context's end or a closed connection alike (pgconn's `asyncClose`), and that would stop the build and leave its index `INVALID`, so nothing of the process breaks that read: the process's exit closes the socket.
 Postgres learns of that close only when it reads from the client or writes to it, and a backend that finds its client gone ends `FATAL` before the build commits and leaves the index `INVALID`.
 So the build's session sets `client_connection_check_interval` to 0 whatever a default says, which stops Postgres polling the socket, and `client_min_messages` to `error`, which stops every NOTICE and WARNING the build would send (the messages pg_textsearch and pgvector send, and what each can do, are listed beside `indexBuildSettings` in `internal/pgmigrate/lock.go`): the build's first write to its client is its answer, once the index is valid.
@@ -325,3 +329,201 @@ A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write
 For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the table as past the limit and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute, both only under `DISPATCH_TEST_HOOKS=1`; the configuration reference describes both settings.
 Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
 The local database script refuses a server with `pg_textsearch.compress_segments` on.
+
+**BM25 word counts.**
+`search_items_bm25_counts` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): one vector and one length per chunk of the text, cut as pg_textsearch 1.5.1 cuts it (`search_items_bm25_chunks`), and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).
+The counts live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read that scores from text.
+A check (`search_items_bm25_counts_elements`) refuses a NULL vector or length and a row with fewer lengths than vectors or more.
+Two AFTER triggers on `search_items` write the table: an insert of a long text writes its counts, and an update that changes the text replaces them, or deletes them where the new text is at or below the threshold.
+An upsert that leaves the row as it was fires neither, so a text is tokenized once when it is written and once each time it changes, and never by an unchanged write.
+Any other writer of `search_items`, an older binary's worker included, fires them the same way.
+The fill (`FillBM25CountsWhen`) writes the counts of each long text that has none or whose stamp is not the current fingerprint, every long text when its record says `force`, and deletes those of each text at or below the threshold.
+It walks `search_items` in key order from the cursor in `search_items_bm25_fill`, under the worker's lock, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, rests as long as it took, and waits while answers reads are slow.
+It reads each item it writes `FOR SHARE`, so a writer that holds no search items lock and changes the text meanwhile either commits first, and its text is the one the fill tokenizes, or waits for the fill's commit, and its trigger then replaces the fill's counts.
+A fill already finished costs one read of its record, takes no lease and writes no line.
+The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
+At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale.
+Search still scores candidates from their original text.
+The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+
+## Meaning vectors
+
+`meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and
+document blocks. Each row carries its project, owner, author kind, model, a `halfvec(1536)`
+vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024
+dimensions, which the graph indexes. The table is list-partitioned by project. A background pass
+creates missing project partitions and moves their rows from the default partition before
+attaching them; project creation does not run partition DDL. `dispatch-seed` runs this pass after
+creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
+On an older schema without `meaning_vectors`, it skips the pass.
+A project move leaves its vectors in the previous partition until repair, so the new project misses
+them in the meantime. Moves are rare; repair normally runs on the next minute's maintenance pass
+after older transactions end, but a backlog or busy source can delay it. No search reads this table
+yet.
+
+A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index
+pass removes it; deleting or replacing the table row does not. The delete trigger's removal of a
+deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the
+trigger takes their copies from the partition the rows' `project_key` names), an owner repair's
+move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
+INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an
+entry then stays until the next rebuild of its graph. PostgreSQL returns no dead row from the
+index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate
+places. A moved row also stays live in its old partition until repair. The final review's probe
+showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows,
+then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
+
+Before the search arm (#9339) counts, ranks or re-ranks a graph hit, it must check the hit against
+its live table row: the row's owner's current `project_key` (`meaning_vectors_owner`) must be the
+walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and
+the arm's existing access and delete rules must admit it. These checks bound only what the arm
+returns: no row the reader may not read comes back. They do not stop a stale entry, such as a
+soft-deleted row's, a row moved to a project the reader cannot read, or a re-embedded row's older
+vector, from taking a candidate place in the walk and so changing which rows a reader sees and in
+what order. INFRA-6722's spec (v4, R5) requires that a hidden row change no count and no rank a
+reader sees. So #9339 must also keep walking past the entries its checks drop, so that a dropped
+entry takes no candidate place (pgvector's iterative index scan, `hnsw.iterative_scan`, with the
+checks inside the scan, is one way), and prove it with a test in which stale or hidden entries are
+nearest the query and the reader's results equal those without them; or bring the case to Sami
+for a ruling. Whether the walk's path through those entries alone changes which readable rows it
+finds is for that test to show; this pull request does not.
+
+The default partition can hold multiple projects and has no HNSW index; a search routed there must
+use an exact project-filtered scan. The searchable document, comment, message and ask block kinds
+are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s
+`CheckVisibilityAdmitted` does not admit author-only visibility for them.
+
+The background fill walks existing embeddings in key order and records its cursor in
+`meaning_vectors_fill`. It locks no source row: a row lock marks the tuple and clears its page's
+all-frozen bit, which the next vacuum of `embeddings` would then read again. Each batch instead
+tries an exclusive transaction-level advisory lock on each source owner's key (the issue, or the
+document, comment, message or ask whose window it is;
+`hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`). The source
+triggers' sync, and the statement-level delete and clear triggers, take the same key in shared
+mode before they read. A writer that deletes, clears or re-embeds a source while the fill's copy is
+uncommitted waits for the fill, then removes or replaces the copy. A batch that meets a key a
+writer holds yields without waiting and leaves its
+cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer;
+retrying` and retries after a jittered 60–66 seconds
+(`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
+Writers do not wait on one another through this
+key: shared locks avoid a deadlock between a document rewrite and an embedding commit that already
+holds a window's row lock (`TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock`). One key per
+owner keeps the server's shared lock table small: a transaction that rewrites a document of 200
+windows holds one advisory lock, where a key per window would hold 400
+(`TestMeaningVectorDocumentRewriteHoldsOneKey`). The fill sleeps between batches under
+`DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and
+`DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes). WAL is measured for the
+whole cluster, including other writers. A fresh database without existing vectors starts done. A
+database with existing vectors starts paused.
+
+A fill batch planned against the old partition map can meet an attach of its destination
+partition and fail with SQLSTATE `23514`, naming the default partition's constraint. The batch
+rolls back without advancing its cursor; the fill logs `dispatch: meaning vector fill failed`
+and retries after a jittered 60–66 seconds. A recurring `23514` can have another cause and needs
+investigation.
+
+Project and effective parent-link moves, and owner deletions whose source rows remain, enqueue
+repair entries in the same transaction. A partition attach also queues one repair for each
+distinct owner whose vectors it moves from the default partition. Normal owner inserts and text or
+author edits do not enqueue. An embedded source without a visible owner, or an owner arriving
+after such a source, is an exceptional enqueue. Enqueue triggers take no owner-row locks and write
+no vectors.
+The maintenance pass records when it first sees each committed entry. It repairs that owner only
+after earlier transactions of the Dispatch login in this database end and no prepared transactions
+remain. Repair takes source embedding locks without waiting and leaves a busy owner queued. It
+takes no owner-row locks and warns rather than repairing if transaction activity is hidden. When
+an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an
+older transaction blocking the drain when no entry is eligible. A busy source lock alone does not
+produce this warning.
+This relies on the convention that the Dispatch login writes vectors; an operator's manual vector
+write under another login is not waited for.
+
+The source triggers fire only on writes that can change a copy. Per row: an insert of a row of one
+of the five kinds whose `embedding` is non-null, a write that sets or changes a vector (`embedding`
+and `model` both non-null afterwards), and a change of its key or `project_key` value. Per
+statement, over the statement's transition tables: a delete, and an update that leaves rows
+without a vector (embedded before, `embedding` or `model` null after), such as the coverage pass's
+removal of another model's vectors. PostgreSQL allows no column list on a trigger with transition
+tables, so the clear trigger runs after every update of `embeddings` and returns at once when the
+statement cleared no vector. The enqueue functions list `project_key` on every text change and keep
+the vector, so a text edit runs no sync. The per-row sync's deletes read only the partitions they
+name: the owner's current project and the project the source's `project_key` named before the
+write, and every partition only when neither is known. A statement-level trigger takes one
+advisory lock, in shared mode, for each distinct owner of the rows it removes, then makes one owner
+lookup to list the partitions to visit and one delete, with its own owner lookup, per partition.
+It visits each owner's current project and each project a removed row's `project_key` names, where
+an older copy sits when the owner is hidden or has moved: a post soft-deleted and stripped of its
+windows in one transaction (`api/post_history.go`) loses their copies when that transaction commits.
+A bulk delete or clear of N windows of one document costs one lock and two owner lookups rather
+than N per-row syncs. A copy in any other partition belongs to an owner whose project changed
+after its row's `project_key` was written, and the owner repair that change queued removes it; a
+source with no visible owner and no `project_key` leaves its copy to that repair too. A source
+delete or vector clear planned before an attach can miss a copy moved by that attach; the
+attach's queued owner repair removes it after the older writer ends. The sync and the
+statement-level triggers plan their statements with their values (`plan_cache_mode =
+force_custom_plan`), so PostgreSQL prunes the other partitions at plan time and locks none of
+them; a generic plan would lock every partition.
+
+Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation. At
+`REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the
+statement-level triggers refuse every statement that deletes or clears an embedded row of the five
+kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited
+for its owner key. A statement that removes no vector, such as a delete of rows without one or a
+text edit, passes at any isolation level.
+
+To run the first fill:
+
+1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+2. Take a backup after the deployment, and note its identifier and time.
+   Before resuming the production fill, confirm the server log shows the shared index-maintenance
+   pass line with a gauge reading.
+3. Record the backup and start the fill in one statement:
+   `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
+   The table refuses an unpause when it requires a backup and no backup is recorded.
+4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
+   To pause the paced fill and each partition's first index build, run
+   `update meaning_vectors_fill set paused = true;`. A batch stops at its next boundary; a sent
+   concurrent index build runs to completion. Set `paused = false` to resume. The partition and
+   owner-repair passes still run while paused.
+
+Once the fill is done, a background task builds one unqualified HNSW index per named partition,
+smallest partition first. It indexes `embedding_prefix` with cosine distance, `m = 48` and
+`ef_construction = 400`; a reader orders by `embedding_prefix <=> <the query's first 1,024
+dimensions>::halfvec(1024)` to use it. The index is on a plain column with no predicate, so
+PostgreSQL marks its concurrent build safe, and no other concurrent index build in the database
+waits for it; an index on an expression would make every other one, such as a release's index
+migration or the search index build, wait for the whole graph build
+(`TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish`). The stored prefix takes 2,052
+bytes a row beside the full vector's 3,076. A hash-only source update leaves
+the vector row and its graph entry untouched. A re-embed replaces the stored vector. Builds run
+concurrently, retry failed or invalid indexes, and keep checking for new project partitions. Each
+minute's pass first reads, on a pooled connection, whether the fill is done and unpaused and
+whether a partition awaits its graph, and takes its build session only then. The log
+`dispatch: meaning vector partitions awaiting indexes` names unready partitions before a build.
+Each build goes through the migration runner's concurrent build with the statement written from
+its parts (`pgmigrate.IndexBuild`), not read with libpg_query: the parser's first call compiles
+its WebAssembly module, about 60 MiB of heap the serving process would then hold for good.
+
+Once a partition's graph exists, every vector copied into it is also a graph insert inside the
+statement that writes its source, which holds the source rows' locks until it commits. The
+embedding queue therefore commits at most three rows per statement (`embedqueue.commitChunkRows`).
+On the CI Postgres image, with a partition of 149,057 random vectors and its graph (400 MB) built
+as above, on a loaded host, a statement of 96 rows took 26.5 s (median, 276 ms a vector) and one
+of three rows took 0.85 s (median; p90 0.91 s; one of 160 took 2.02 s). Nothing in the code
+bounds a statement's time. The production-count prototype measured 59 ms a
+vector on the INFRA graph, about 0.18 s for three. Before any graph exists, the 32 statements of
+a batch of 96 took 1.02 s in all against 0.84 s for one statement.
+
+This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning. The
+meaning arm must not read the graphs before a rebuilder exists. The builder logs partitions
+awaiting their first indexes and warns when the default partition contains rows. Neither the fill
+nor initial index builds block server startup.
+
+Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup
+prewarming are in place. Its pull request must demonstrate that the cold path meets the search
+bound, or keep the meaning half answering by keyword when that path would exceed it. In the
+one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a
+preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+

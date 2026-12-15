@@ -94,6 +94,12 @@ export interface TextSource {
    *  issue's collaborators record the role (`role-holders.ts`), so every record names it, and
    *  none leaves it out by accident. */
   readonly issue: string | undefined;
+  /** The document the record's text belongs to, where the page already holds it: an ask
+   *  block's ask names the document its block stands on (`block_artifact`), which is the first
+   *  document the server's scope reads for an ask (`refs.ScopeOf`), so a `#id` in its text reads
+   *  that document's map with no read of the ask's own (`useQuestionMap`). Undefined where the
+   *  page does not hold it, and for a document's own text, which is its own source. */
+  readonly document?: string;
 }
 
 /** The reference-source kind a string names, or none where it names no source. The route table
@@ -123,6 +129,22 @@ export function textSourceOf(
   return kind === undefined || id === null || id === undefined || id === ""
     ? undefined
     : { id, issue: issue ?? undefined, kind };
+}
+
+/** The source of an ask's own text - its question, its options, its answers: the ask, on its
+ *  issue, with the document its block is on where it is a decision block's, which is the scope's
+ *  first answer (`refs.ScopeOf`), so a `#id` in it reads that document's map with no read of the
+ *  ask's own (`TextSource.document`). */
+export function askTextSource(ask: {
+  readonly block_artifact?: { readonly id: string } | null;
+  readonly id: string;
+  readonly issue_key: string | null;
+}): TextSource | undefined {
+  const source = textSourceOf("ask", ask.id, ask.issue_key);
+  const document = ask.block_artifact?.id;
+  return source === undefined || document === undefined || document === ""
+    ? source
+    : { ...source, document };
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a
