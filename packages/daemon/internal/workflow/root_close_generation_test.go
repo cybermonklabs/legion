@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A root's close episode is fenced on the root's own generation, which its next change raises,
@@ -77,8 +78,9 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		stored.Generation, stored.Phase, stored.Status, stored.LingerUntil = 5, phase.Admitted, "in_progress", nil
-		return record.NewStore().PutIssue(ctx, tx, *stored)
+		stored.Generation, stored.Status, stored.LingerUntil = 5, "in_progress", nil
+		_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *stored, phase.Admitted)
+		return err
 	})
 	if generation, treeGeneration, lingers := generations(); generation != 5 || treeGeneration != 4 || lingers {
 		t.Fatalf("after the next change, %s stands at generation %d, tree generation %d, lingering %t; want 5, 4, not lingering", root, generation, treeGeneration, lingers)

@@ -355,8 +355,13 @@ Declare both members and their actual lengths/hashes in `sources`.
 `data` must equal that `log` reference for `test-log` conversion.
 Use the actual result id and output URI; the example target is not a target selector.
 The shared `bep.ReadFile` parser must find a complete invocation, a `TargetConfigured` event of the result's label of kind `go_test rule` or `sh_test rule`, its completed target and the full result id.
+An `sh_test rule` result is a Go test only as a wrapped `go_test`'s public test (`bazel/go/defs.bzl`), which runs its inner test `<label>_inner` under the public label.
+The BEP names no inner, and a shell harness is an `sh_test` too, so an `sh_test` result is read only with `format: "test-log"`, and its converted log must hold at least one test's result of the declared package; a log that is no Go test output is refused, naming the report and the label.
 For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
 Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
+The converted report must have exactly one package terminal result.
+`test2json -p` labels its events with that declared package; the log text alone does not prove which package's binary wrote it.
+The target-label and source bindings establish the package association, and an `sh_test` must also show an individual test result: a shell log that merely prints `PASS` is not accepted.
 Aborted, missing, locally cached and remotely cached results are refused, as are BEP statuses other than `PASSED`, `FLAKY` and `FAILED`.
 A BEP result has status `FAILED` exactly when its report's package terminal is `fail`; either direction of disagreement is refused.
 The log's archive path must match the producer's `testlogs/<suffix after /testlogs/ in original URI>` layout, relative to the BEP member's directory.
@@ -371,16 +376,11 @@ For original `go-json` events, `bep.executed` must additionally reference the pr
 Events, mapping, BEP and log must belong to the same source run, attempt and job.
 A repeated result cannot supply independent evidence twice.
 
-A result of kind `sh_test rule` is read as a wrapper that execs a Go test binary, such as a `with_tools_test` (`bazel/tools/defs.bzl`), whose binary writes the wrapper's own `test.log`.
-It is accepted only when its report uses `format: "test-log"` and that log, converted as above, yields Go test events of the report's package with exactly one package terminal; every other check in this section still applies.
-A log whose conversion has no package terminal, such as a shell program's output with no `PASS` or `FAIL` line, is refused.
-A `go-json` report of an `sh_test rule` result is refused: the producer keeps `go-json` events for `go_test rule` results alone.
-`test2json -p` labels every event with the declared package, which must be the wrapper label's package; the log text names no package, so this binding does not prove which package's test binary wrote the log.
-
 ### API race model
 
 Use `profile: "race-api-976"`, no `base_sha`, `options: {}`, and head-only individual passing executed API reports (`PASSED` or `FLAKY` BEP status, package terminal `pass` and zero failed tests).
-Each report must have its own BEP binding and an exact `envoy-go-race-api` job-family name: the standalone job or a numbered `share` or `leg`, optionally inside a called-workflow prefix.
+Each report must have its own BEP binding, read from the artifact of a leg of `ci.yaml`'s `test-arm64` job, whose legs run the API's race tests: the job named `test-arm64 (<leg>)` and its artifact `bazel-bep-test-arm64-<leg>`, the one that leg uploads (`ordinary/bep.json`, and `fresh/bep.json` where the leg ran the daily pair, each with its logs under `testlogs/` beside it).
+A report from any other job, or from another leg's artifact, is refused.
 An API result of kind `sh_test rule`, such as the `with_tools_test` wrapper `api_test`, binds under its own label through its own converted `test.log` with `format: "test-log"`, as the BEP binding section says; a `go_test rule` result binds with either format.
 All API results in the supplied BEP streams need individual report bindings.
 Include this top-level `race` field in the manifest, with each referenced artifact member declared and hash-bound:
@@ -481,7 +481,8 @@ A fast suite's head report comes from the pull request's own `pull_request` run.
 A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
 No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs the fast suites the build graph selects, such as `lint` and `text-checks`.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
-The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either: `ci.yaml` on `main` declares neither a `job` input nor, since #8936, `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
+The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either.
+Since #8936, `ci.yaml` no longer declares `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
 The provider adds no new route for a slow-suite proof; each consumer's Verification document names the route that replaces it.
 
 Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.

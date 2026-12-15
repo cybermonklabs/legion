@@ -206,9 +206,8 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the browser CI checks that run it must pass at the head to prove
-the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
-`lane:dispatch_browser` label and in the merge queue.
+For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
+of CI that run its Bazel target must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -1265,16 +1264,16 @@ A `MANIFEST` line holds one distinct transform-cache state a process started in,
 The `RECORD` and `OBSERVATION` lines name their context, and a process start names its manifest; the `END` footer holds the SHA-256 of the header and every payload, each followed by LF, and the count of each kind.
 A frame is a line that begins with `DISPATCH_E2E_MODULE_TIMING_` as it was written, or after one GitHub Actions envelope and its one space (`<timestamp> `, or `gh run view --log`'s `<job>\t<step>\t<timestamp> `), with ANSI codes, a trailing CR, and one U+FEFF at the line's start or just before its `<timestamp>` removed.
 The marker anywhere else, as in quoted JSON metadata or after an indentation, is ordinary output; an unknown kind at the start of a message is malformed framing.
-CI browser runs through `.github/actions/bazel-test` retain each target's complete output, whether it passes or fails.
-In `.github/workflows/dispatch-browser.yaml`, calls that pass `ci-ok-changes` use this action for the Bazel browser targets.
-Download the job's `bazel-bep-<job>-<unit>-<leg>` artifact.
-Each complete log is at `testlogs/<package>/<target>/test.log`, for example `testlogs/packages/dispatch/e2e_multiprocess/test.log`.
+CI's graph legs retain each target's complete output, whether it passes or fails, through `.github/scripts/leg-evidence.sh`.
+Find the target label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
+The matching artifact holds `ordinary/testlogs/<package>/<target>/test.log`, `test.xml` and `test.outputs/`.
+Use the test result's `test.log` URI to locate its directory if the configuration changes its path; packing can move a target between legs.
 With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
 A failed target's complete log appears there.
 
-For the full-lane `e2e_multiprocess` target, download `bazel-bep-dispatch-browser-multiprocess-1`.
-The two cross-build targets run through the `bazel-test` action in `.github/workflows/ci-job-dispatch-two-builds.yaml`.
-Their complete logs are in `bazel-bep-dispatch-two-builds-browser-1`.
+For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
+The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`, on merge-group and daily routes rather than pull requests.
+Their complete logs are retained in the same layout.
 
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.

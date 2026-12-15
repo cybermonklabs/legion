@@ -15,4 +15,5 @@ go_test(
     name = "apicode_test",
     srcs = ["codes_test.go"],
     embed = [":apicode"],
+    tags = ["native-envoy-go"],
 )

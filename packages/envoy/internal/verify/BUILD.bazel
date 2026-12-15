@@ -17,4 +17,5 @@ go_test(
         "slack_test.go",
     ],
     embed = [":verify"],
+    tags = ["native-envoy-go"],
 )
