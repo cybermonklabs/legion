@@ -208,8 +208,9 @@ func projectPathOf(pattern string) projectPath {
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
 	case pattern == "/agents/{session_id}/artifacts":
-		// The upload alone: a session's other routes are held until a project is private
-		// (sightUntilPrivate), and E2b and E4 class them.
+		// The conversation's own files, its upload and its list: each is held to the rule that
+		// reads those files (sightStatements). A session's other routes read no file of it, and
+		// are held until a project is private (sightUntilPrivate) for E2b and E4 to class.
 		return projectPathSession
 	}
 	return projectPathNone
