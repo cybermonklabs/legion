@@ -1,0 +1,286 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// blockAskServer is blockAskHandler with the server it registered, whose document service a test
+// wraps once its asks are seeded.
+func blockAskServer(t *testing.T) (http.Handler, *store.Store, *server) {
+	t.Helper()
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
+		documentService := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		return documentService
+	})
+	return handler, database, served
+}
+
+// askBlockReads is a document service that counts its reads of the blocks of asks (AskRenderings)
+// and fails each once failing is set, as a document whose store or room cannot answer does.
+type askBlockReads struct {
+	docs.API
+	reads   atomic.Int64
+	failing atomic.Bool
+}
+
+func (d *askBlockReads) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]docs.AskBlockRendering, error) {
+	d.reads.Add(1)
+	if d.failing.Load() {
+		return nil, fmt.Errorf("read the blocks of asks: %w", docs.ErrServiceUnavailable)
+	}
+	return d.API.AskRenderings(ctx, artifactID, blockIDs)
+}
+
+// copiedAsk is a block ask whose question `Ship $x^2$ now?` holds a formula and whose option
+// `Pick \$n\$` holds escaped dollars, answered with that option and the words `Use $x$`, so its
+// answer part is answeredPartWhole; question is the row's question on the build that seeded it.
+type copiedAsk struct {
+	handler  http.Handler
+	database *store.Store
+	reads    *askBlockReads
+	issue    string
+	ask      string
+	question string
+	answer   string
+}
+
+// newCopiedAsk seeds a copiedAsk on the build the test runs on, the server's document service
+// wrapped in an askBlockReads after the seed.
+func newCopiedAsk(t *testing.T, creating bool) copiedAsk {
+	t.Helper()
+	fixture := copiedAsk{question: "Ship $x^2$ now?"}
+	if creating {
+		fixture.question = "Ship x^2 now?"
+	}
+	var served *server
+	fixture.handler, fixture.database, served = blockAskServer(t)
+	issue, ask := seedBlockAsk(t, fixture.handler, "Copied sources", "ship",
+		":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Pick \\$n\\$\n- No\n:::\n", fixture.question)
+	fixture.issue, fixture.ask = issue.Key, ask
+	answerSearchAsk(t, fixture.handler, ask, map[string]any{"selected": []string{"Pick $n$"}, "text": "Use $x$"})
+	answers := askPartIDs(t, fixture.database, ask)[refs.AskAnswerPart]
+	if len(answers) != 1 {
+		t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
+	}
+	fixture.answer = answers[0]
+	fixture.reads = &askBlockReads{API: served.deps.Docs}
+	served.deps.Docs = fixture.reads
+	return fixture
+}
+
+// reply writes a reply to block of the ask, read with `Dispatch-Trees: 1`, and answers it with the
+// tree its write drew of the block's excerpt.
+func (f copiedAsk) reply(t *testing.T, block string) (model.Comment, json.RawMessage) {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
+		"body": "On the ask.", "ask_id": f.ask, "reply_to_block": block,
+	}, "alice")
+	request.Header.Set(displayTreesHeader, "1")
+	written := httptest.NewRecorder()
+	f.handler.ServeHTTP(written, request)
+	if written.Code != http.StatusCreated {
+		t.Fatalf("reply to block %s of the block ask: status=%d body=%s", block, written.Code, written.Body.String())
+	}
+	tree, _ := valueAt(t, written, "reply_block.text_tree")
+	return decodeBody[model.Comment](t, written), tree
+}
+
+// edges writes, on an issue of its own, a comment that cites the ask and each of blocks, and
+// answers that issue's key and the reference graph's read of the comment's edges.
+func (f copiedAsk) edges(t *testing.T, blocks ...string) (string, string) {
+	t.Helper()
+	askRef := "dispatch://" + f.issue + "/ask/" + f.ask
+	cited := []string{askRef}
+	for _, block := range blocks {
+		cited = append(cited, refs.BlockRef(askRef, block))
+	}
+	citing := createReferenceAPIIssue(t, f.handler, "TEST").Key
+	comment := createReferenceAPIComment(t, f.handler, citing, "See "+strings.Join(cited, " and ")+".").ID
+	return citing, "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
+}
+
+// edgeAt picks the edge at the node id of kind.
+func edgeAt(kind, id string) func(model.GraphNode) bool {
+	return func(node model.GraphNode) bool { return node.Kind == kind && node.ID == id }
+}
+
+// A copy of a block ask's text that a read shows beside other texts - an edge's excerpt at the ask,
+// its question part or its answer part, and a reply's excerpt of a part, as the write answers the
+// reply, as a read of the reply does and in the issue's comment list - draws as the flat text it
+// is a copy of where a read of its sources fails, the ask's document or its answer's stored label
+// renderings, and the failure is logged: the read answers, and every other text keeps its tree.
+// On the ordinary build the document is never read for a copy (its stamp reads no math), so only
+// the answer's failure is logged.
+func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy, and
+	// captureDebugLog swaps the default logger.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		ctx := context.Background()
+		fixture := newCopiedAsk(t, creating)
+		_, edges := fixture.edges(t, "b1", fixture.answer)
+		fixture.reads.failing.Store(true)
+		if _, err := fixture.database.Pool.Exec(ctx, `alter table ask_chosen_label_sources rename to unavailable_chosen_sources`); err != nil {
+			t.Fatalf("make the stored label renderings unreadable: %v", err)
+		}
+		logged := captureDebugLog(t)
+
+		requireFlatTree(t, "the edge's excerpt at the ask", referenceEdgeExcerptTree(t, fixture.handler, edges, edgeAt("ask", fixture.ask)), fixture.question)
+		requireFlatTree(t, "the edge's excerpt at the question part", referenceEdgeExcerptTree(t, fixture.handler, edges,
+			edgeAt("block", "ask/"+fixture.ask+"#b1")), fixture.question)
+		requireFlatTree(t, "the edge's excerpt at the answer part", referenceEdgeExcerptTree(t, fixture.handler, edges,
+			edgeAt("block", "ask/"+fixture.ask+"#"+fixture.answer)), answeredPartWhole)
+
+		wholes := map[string]string{"b1": fixture.question, fixture.answer: answeredPartWhole}
+		replies := map[string]string{}
+		for block, whole := range wholes {
+			reply, written := fixture.reply(t, block)
+			replies[reply.ID] = whole
+			requireFlatTree(t, "the write's reply_block.text_tree of block "+block, written, whole)
+			requireFlatTree(t, "GET the reply's reply_block.text_tree of block "+block,
+				treeAt(t, fixture.handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree"), whole)
+		}
+
+		list := treesRequest(t, fixture.handler, "/api/v1/issues/"+fixture.issue+"/comments", true)
+		if list.Code != http.StatusOK {
+			t.Fatalf("GET the issue's comments: status=%d body=%s", list.Code, list.Body.String())
+		}
+		var comments []struct {
+			ID         string          `json:"id"`
+			BodyTree   json.RawMessage `json:"body_tree"`
+			ReplyBlock *struct {
+				TextTree json.RawMessage `json:"text_tree"`
+			} `json:"reply_block"`
+		}
+		if err := json.Unmarshal(list.Body.Bytes(), &comments); err != nil {
+			t.Fatalf("decode the issue's comments: %v", err)
+		}
+		listed := 0
+		for _, comment := range comments {
+			if comment.BodyTree == nil {
+				t.Errorf("the comment list drew no body_tree of comment %s", comment.ID)
+			}
+			whole, replied := replies[comment.ID]
+			if !replied {
+				continue
+			}
+			listed++
+			if comment.ReplyBlock == nil {
+				t.Fatalf("the comment list shows reply %s with no reply_block", comment.ID)
+			}
+			requireFlatTree(t, "the comment list's reply_block.text_tree of reply "+comment.ID, comment.ReplyBlock.TextTree, whole)
+		}
+		if listed != len(replies) {
+			t.Fatalf("the comment list shows %d of the %d replies: %s", listed, len(replies), list.Body.String())
+		}
+
+		warned := func(message string) bool {
+			return slices.ContainsFunc(strings.Split(logged.String(), "\n"), func(line string) bool {
+				return strings.Contains(line, "level=WARN") && strings.Contains(line, message)
+			})
+		}
+		if !warned("read the answers of the block asks whose answer part a read copies failed") {
+			t.Errorf("no warning says the answers' sources failed: %s", logged.String())
+		}
+		if documents := warned("read the documents of the block asks a read copies failed"); documents != creating {
+			t.Errorf("a warning says the documents failed: %t, want %t: %s", documents, creating, logged.String())
+		}
+	})
+}
+
+// A copy of a block ask's question reads the ask's document only where the document's newest
+// version reads math by its stamp, the only version settlement writes beside the row that can give
+// the question a formula. So on the ordinary build no read of a copy - an edge's excerpt at the
+// ask or at its question part, the name an issue's references give the ask, and a reply's excerpt
+// of the question part as its write answers it, as a read of the reply does and in the issue's
+// comment list - reads the document; on a build that creates math, where the question's formula
+// draws from it, they do.
+func TestACopyOfABlockAsksQuestionReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newCopiedAsk(t, creating)
+		citing, edges := fixture.edges(t, "b1")
+		fixture.reads.reads.Store(0)
+
+		referenceEdgeExcerptTree(t, fixture.handler, edges, edgeAt("ask", fixture.ask))
+		referenceEdgeExcerptTree(t, fixture.handler, edges, edgeAt("block", "ask/"+fixture.ask+"#b1"))
+		for _, target := range []string{
+			"/api/v1/issues/" + citing + "/references",
+			"/api/v2/issues/" + citing + "/references?relation=links",
+		} {
+			referenceNameTree(t, fixture.handler, target, "ask", fixture.ask)
+		}
+		reply, _ := fixture.reply(t, "b1")
+		treeAt(t, fixture.handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree")
+		if list := treesRequest(t, fixture.handler, "/api/v1/issues/"+fixture.issue+"/comments", true); list.Code != http.StatusOK {
+			t.Fatalf("GET the issue's comments: status=%d body=%s", list.Code, list.Body.String())
+		}
+		if reads := fixture.reads.reads.Load(); (reads > 0) != creating {
+			t.Fatalf("the copies of the question read the ask's document %d time(s), want reads: %t", reads, creating)
+		}
+	})
+}
+
+// An edge's excerpt at a block ask's answer part leaves out a task-form comment the answerer's
+// words hold, as a cut of a request's text does (graph_excerpt_comments.go), while each piece
+// draws as its own reading does: on a build that creates math the chosen label's `$n$` as the
+// characters it holds and the words' `$x$` as a formula, with the task's box and no html node; on
+// the ordinary build the one reading of the whole part with the comment left out, as main draws
+// it.
+func TestAnAnswerPartsExcerptLeavesOutTheTaskFormCommentsOfItsWords(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		const words = "Use $x$\n\n- [x] <!-- -->\n  # KEEP\n\nDone."
+		const whole = "Pick $n$ - " + words
+		handler, database := blockAskHandler(t)
+		issue, ask := seedBlockAsk(t, handler, "Answer tasks", "which", ":::ask{#which urgency=\"med\"}\nWhich one?\n\n- Pick \\$n\\$\n- No\n:::\n", "Which one?")
+		answerSearchAsk(t, handler, ask, map[string]any{"selected": []string{"Pick $n$"}, "text": words})
+		answers := askPartIDs(t, database, ask)[refs.AskAnswerPart]
+		if len(answers) != 1 {
+			t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
+		}
+		part := refs.BlockRef("dispatch://"+issue.Key+"/ask/"+ask, answers[0])
+		citing := createReferenceAPIIssue(t, handler, "TEST").Key
+		comment := createReferenceAPIComment(t, handler, citing, "See "+part+".").ID
+		edges := "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
+		tree := referenceEdgeExcerptTree(t, handler, edges, edgeAt("block", "ask/"+ask+"#"+answers[0]))
+
+		var drawn drawnNode
+		if err := json.Unmarshal(tree, &drawn); err != nil {
+			t.Fatalf("decode the excerpt's tree: %v", err)
+		}
+		if task, html := drawnTask(drawn); task == nil || html {
+			t.Fatalf("the excerpt's tree %s draws a task: %t and an html node: %t, want the task and no html node", tree, task != nil, html)
+		}
+		if !creating {
+			hidden := []int{strings.Index(whole, pmdoc.TaskFormComment)}
+			if want := pmdoc.DisplayFlatTextGrammar().Cut().DisplayJSONWithout(whole, pmdoc.DisplayLatest, hidden); !jsonEqual(t, tree, string(want)) {
+				t.Fatalf("the excerpt drew %s, want the one reading of %q with its comment left out: %s", tree, whole, want)
+			}
+			return
+		}
+		sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
+		if text := treeText(t, tree); !slices.Equal(sources, []string{"x"}) || !strings.HasPrefix(text, "Pick $n$ - Use x") {
+			t.Fatalf("the excerpt drew the formulas %q and the text %q, want the label's $n$ as text and the formula x: %s", sources, text, tree)
+		}
+	})
+}

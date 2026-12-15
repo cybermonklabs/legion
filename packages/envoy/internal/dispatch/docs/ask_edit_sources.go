@@ -16,8 +16,9 @@ import (
 // parses with every dollar as text, so it holds no formula. A version that does not load, parse or
 // render gives no source, and only the store's failure to read the versions is an error, so no
 // state of a version fails the settlement. before is the document's latest version as the
-// settlement read it, parsed at most once; the versions before it are read once, on the first edit
-// the latest does not answer (olderVersions).
+// settlement read it; the versions before it are read once, on the first edit the latest does not
+// answer (olderVersions); and each version is parsed at most once for the settlement, whatever
+// number of edits it reconciles.
 type editedSources struct {
 	tx         pgx.Tx
 	artifactID string
@@ -31,11 +32,13 @@ type editedSources struct {
 	parses int
 }
 
-// olderVersion is a version before the latest: its renderer stamp, and its markdown where that
-// stamp reads math, nil otherwise or where the version stores none.
+// olderVersion is a version before the latest: its renderer stamp, its markdown where that stamp
+// reads math, nil otherwise or where the version stores none, and its tree once parsed (tree).
 type olderVersion struct {
 	markdown *string
 	stamp    *int
+	parsed   *pmdoc.Node
+	read     bool
 }
 
 // of is the sources of previous, the wording the edit of the ask of blockID replaced, from the
@@ -60,14 +63,15 @@ func (e *editedSources) of(ctx context.Context, blockID string, previous model.A
 	if err != nil {
 		return nil, err
 	}
-	for _, version := range older {
+	for index := range older {
+		version := &older[index]
 		if !pmdoc.StampReadsMath(version.stamp) {
 			break
 		}
 		if version.markdown == nil {
 			continue
 		}
-		rendering, found := askBlockRenderings(e.parse(*version.markdown, version.stamp), []string{blockID})[blockID]
+		rendering, found := askBlockRenderings(e.tree(version), []string{blockID})[blockID]
 		if !found || !rendering.holds(previous) {
 			continue
 		}
@@ -91,6 +95,16 @@ func (e *editedSources) latestTree() *pmdoc.Node {
 		e.latest = e.parse(e.before.markdown, e.before.rendererVersion)
 	}
 	return e.latest
+}
+
+// tree is version's tree, parsed once for the settlement, so the edits it reconciles share it;
+// nil where it does not parse.
+func (e *editedSources) tree(version *olderVersion) *pmdoc.Node {
+	if !version.read {
+		version.read = true
+		version.parsed = e.parse(*version.markdown, version.stamp)
+	}
+	return version.parsed
 }
 
 // parse is the tree of a stored version's markdown, nil where it does not parse.

@@ -373,9 +373,15 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 
 // resolve fills every registered field and starts the store of the texts the table held no tree
 // for, which runs on a goroutine of its own, beside the rest of the request (storeOf).
-// Immutable label-source reads, block asks' answers and blocks run first; a failed read or
-// invalid snapshot fails the response rather than changing its rendering. Only the derivable
-// display-tree cache may fall back. A tree composed of other texts' trees is made last.
+// The reads of the sources a block ask's texts draw from run first: the answers' stored label
+// renderings, which asks are block asks, and their documents. A failed read of one of them fails
+// the response rather than changing its rendering, but where every text that read serves is a copy
+// of a block ask's question or answer part, each of which then draws as the flat text it is and
+// the failure is logged (resolveAnswerParts, resolveAskQuestions, resolveNativeAsks). A stored
+// label rendering that does not match its answer draws each label from its row (storedLabels), and
+// a document that gives no block draws its asks' texts from their rows (readAskRenderings). Only
+// the derivable display-tree cache may fall back otherwise. A tree composed of other texts' trees
+// is made last.
 //
 // It is three steps over the texts registered, each of them once over the whole request:
 //
@@ -412,9 +418,7 @@ func (r *displayTreeReader) resolve() error {
 	if r == nil {
 		return nil
 	}
-	if err := r.resolveAnswerParts(); err != nil {
-		return err
-	}
+	r.resolveAnswerParts()
 	if err := r.resolveLabelSources(); err != nil {
 		return err
 	}

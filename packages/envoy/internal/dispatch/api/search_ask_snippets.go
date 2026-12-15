@@ -51,17 +51,17 @@ func (snippets *blockAskSnippets) keep(results []displaymodel.SearchResult, pend
 // blockAskPiecesStatement reads, of the asks whose ids $1 holds (uuid[]) that are block asks, the
 // row, the answer its node holds, the pieces of its search text with the field each is
 // (askSearchPieceFieldsOf), whether the newest version of its block's document reads math by its
-// stamp, and whether a stored rendering of a label one of its answers chose reads math
-// (drawBlockAskSnippets). At a cut the asks are the asks shadow at the cut, as the statement that
-// cut their snippets read them, and the newest version is the newest at the cut.
+// stamp (blockDocumentReadsMathSQL), and whether a stored rendering of a label one of its answers
+// chose reads math (drawBlockAskSnippets). At a cut the asks are the asks shadow at the cut, as
+// the statement that cut their snippets read them, and the newest version is the newest at the
+// cut.
 var blockAskPiecesStatement = fmt.Sprintf(`select %s, %s,
 	p.pieces, p.sections, p.ordinals, p.parts,
-	coalesce((select v.renderer_version >= %d from artifact_versions v
-	           where v.artifact_id = a.block_artifact_id order by v.number desc limit 1), false),
+	%s,
 	exists (select 1 from ask_chosen_label_sources s where s.ask_id = a.id and s.sources @> '[{"math": true}]')
 	from asks a cross join %s p
 	where a.id = any($1::uuid[]) and a.block_id is not null`,
-	docs.AskColumns, asks.NodeAnswerColumn("a"), pmdoc.MathRendererVersion, askSearchPieceFieldsOf("a"))
+	docs.AskColumns, asks.NodeAnswerColumn("a"), blockDocumentReadsMathSQL("a"), askSearchPieceFieldsOf("a"))
 
 // blockAskPieces is a block ask hit's ask, the pieces of its search text, each with its field, and
 // whether its document's newest version and its stored chosen-label renderings read math.

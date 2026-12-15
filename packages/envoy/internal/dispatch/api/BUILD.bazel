@@ -1042,6 +1042,7 @@ go_test(
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "base_attribute_cause_test.go",
+        "block_ask_copy_sources_test.go",
         "block_ask_graph_test.go",
         "block_ask_lists_test.go",
         "block_ask_texts_test.go",

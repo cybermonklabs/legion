@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -12,12 +13,32 @@ import (
 )
 
 // askAnswerPartRead is a copy of the text of the answer part of the block ask askID that a read
-// shows in mode, and into, which takes its tree (askAnswerPart).
+// shows in mode, and into, which takes its tree (askAnswerPart); hidden is the Start in text of
+// each task-form comment its tree leaves out (askAnswerPartWithout).
 type askAnswerPartRead struct {
-	askID string
-	mode  pmdoc.DisplayMode
-	text  string
-	into  func(json.RawMessage)
+	askID  string
+	mode   pmdoc.DisplayMode
+	text   string
+	hidden []int
+	into   func(json.RawMessage)
+}
+
+// hiddenIn is the Starts of read's hidden comments that markdown holds, counted from its own
+// start, where markdown is read as the text they were found in was - in this build's input
+// grammar, which rendering gives it - and is the tail of read's text: the answerer's words, or the
+// whole part. Any other stretch holds none.
+func (read askAnswerPartRead) hiddenIn(markdown string, rendering pmdoc.RenderingRead) []int {
+	if len(read.hidden) == 0 || rendering.Grammar() != pmdoc.DisplayGrammarNow() || !strings.HasSuffix(read.text, markdown) {
+		return nil
+	}
+	offset := len(read.text) - len(markdown)
+	var hidden []int
+	for _, start := range read.hidden {
+		if start >= offset {
+			hidden = append(hidden, start-offset)
+		}
+	}
+	return hidden
 }
 
 // askAnswerPart registers text, a copy of the text of the answer part of the block ask askID or a
@@ -26,12 +47,21 @@ type askAnswerPartRead struct {
 // mode. The part joins the labels the answer chose, copies of its options' flat text, and the
 // answerer's own words, a request's text (refs.AskAnswerPieces), and each piece draws as its own
 // reading does: a label as the answer's chosen label draws (labelRead), the answerer's words in
-// this build's input grammar. Where every piece reads alike the part is one text read whole in
-// that reading (answerPartRuns). Which answer the ask holds, and the label renderings it stored,
-// are read at resolve, in one query each for the whole read (resolveAnswerParts).
+// this build's input grammar. Pieces that read alike are read as one text, so a part whose pieces
+// all read alike is read whole (answerPartRuns). Which answer the ask holds, and the label
+// renderings it stored, are read at resolve, in one query each for the whole read
+// (resolveAnswerParts).
 func (r *displayTreeReader) askAnswerPart(mode pmdoc.DisplayMode, askID, text string, into func(json.RawMessage)) {
+	r.askAnswerPartWithout(mode, askID, text, nil, into)
+}
+
+// askAnswerPartWithout is askAnswerPart for an edge's excerpt whose tree leaves out the task-form
+// comments at the Starts hidden names, which graphExcerptsHidden found in the excerpt read whole
+// in this build's input grammar: they are left out of the stretch of it read so (hiddenIn,
+// excerptTreeWithout).
+func (r *displayTreeReader) askAnswerPartWithout(mode pmdoc.DisplayMode, askID, text string, hidden []int, into func(json.RawMessage)) {
 	if r != nil && text != "" {
-		r.answerParts = append(r.answerParts, askAnswerPartRead{askID: askID, mode: mode, text: text, into: into})
+		r.answerParts = append(r.answerParts, askAnswerPartRead{askID: askID, mode: mode, text: text, hidden: hidden, into: into})
 	}
 }
 
@@ -41,14 +71,35 @@ func (r *displayTreeReader) askAnswerPart(mode pmdoc.DisplayMode, askID, text st
 // runs' trees lay out (answerPartTree), made once resolve has them. A text that answer cannot
 // split - a pin to a revision an earlier answer made, the part of an answer since replaced, any
 // text a reader with no sources cannot read the answer of - draws whole as the flat text it is a
-// copy of, as the cut it may be.
-func (r *displayTreeReader) resolveAnswerParts() error {
+// copy of, as the cut it may be; and so does every part where the read of the answers or of their
+// stored renderings fails, which is logged.
+func (r *displayTreeReader) resolveAnswerParts() {
 	if len(r.answerParts) == 0 {
-		return nil
+		return
 	}
+	answers, sources, err := r.readAnswerPartSources()
+	if err != nil {
+		slog.Warn("dispatch: read the answers of the block asks whose answer part a read copies failed; drawing each copy from its row",
+			"parts", len(r.answerParts), "error", err)
+	}
+	for _, read := range r.answerParts {
+		answer, answered := answers[read.askID]
+		pieces, split := refs.AskAnswerPieces(read.text, answer)
+		if !answered || !split {
+			r.answerText(read, read.text, pmdoc.FlatTextRead(), true, read.into)
+			continue
+		}
+		r.answerRuns(read, answerPartRuns(pieces, sources[chosenKey(read.askID, answer)]))
+	}
+}
+
+// readAnswerPartSources is the answer each ask askAnswerPart took holds now and the renderings of
+// the labels those answers chose (readCurrentAnswers, readChosenSourcesOf), both nil where either
+// read fails.
+func (r *displayTreeReader) readAnswerPartSources() (map[string]model.AskAnswer, map[chosenAnswerKey][]chosenLabelSource, error) {
 	answers, err := r.readCurrentAnswers()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	var labeled []chosenLabelRead
 	for _, read := range r.answerParts {
@@ -58,18 +109,24 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 	}
 	sources, err := r.readChosenSourcesOf(labeled)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	for _, read := range r.answerParts {
-		answer, answered := answers[read.askID]
-		pieces, split := refs.AskAnswerPieces(read.text, answer)
-		if !answered || !split {
-			r.intoGrammar(read.mode, read.into, read.text, pmdoc.DisplayFlatTextGrammar().Cut())
-			continue
-		}
-		r.answerRuns(read, answerPartRuns(pieces, sources[chosenKey(read.askID, answer)]))
+	return answers, sources, nil
+}
+
+// answerText registers into the tree of markdown, read's whole text or a stretch of it, read back
+// as rendering says and as a cut where cut says so, with the task-form comments of read it holds
+// left out (hiddenIn, excerptTreeWithout).
+func (r *displayTreeReader) answerText(read askAnswerPartRead, markdown string, rendering pmdoc.RenderingRead, cut bool, into func(json.RawMessage)) {
+	if hidden := read.hiddenIn(markdown, rendering); len(hidden) > 0 {
+		into(json.RawMessage(excerptTreeWithout(read.mode, markdown, blockTreeSource{}, hidden)))
+		return
 	}
-	return nil
+	grammar := rendering.Grammar()
+	if cut {
+		grammar = grammar.Cut()
+	}
+	r.intoGrammar(read.mode, into, markdown, grammar)
 }
 
 // answerRuns registers runs, read's text split into the stretches that read alike: one run as
@@ -77,13 +134,13 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 // resolve has them.
 func (r *displayTreeReader) answerRuns(read askAnswerPartRead, runs []answerPartRun) {
 	if len(runs) == 1 {
-		r.intoGrammar(read.mode, read.into, runs[0].markdown, runs[0].grammar())
+		r.answerText(read, runs[0].markdown, runs[0].read, runs[0].cut, read.into)
 		return
 	}
 	trees := make([]json.RawMessage, len(runs))
 	for index, run := range runs {
 		if run.join == "" {
-			r.intoGrammar(read.mode, func(tree json.RawMessage) { trees[index] = tree }, run.markdown, run.grammar())
+			r.answerText(read, run.markdown, run.read, run.cut, func(tree json.RawMessage) { trees[index] = tree })
 		}
 	}
 	r.composed = append(r.composed, func() {
@@ -95,22 +152,13 @@ func (r *displayTreeReader) answerRuns(read askAnswerPartRead, runs []answerPart
 
 // answerPartRun is a stretch of an answer part's pieces that reads as one text: markdown, the
 // pieces' readings one after another with the joins between them, read back as read says and as
-// a cut where cut says the part's text stops inside it; or join, a join between two stretches
-// that read apart, which is drawn as the text it is.
+// a cut where cut says the part's text stops inside it or in a join after it; or join, a join
+// between two stretches that read apart, which is drawn as the text it is.
 type answerPartRun struct {
 	markdown string
 	read     pmdoc.RenderingRead
 	cut      bool
 	join     string
-}
-
-// grammar is the grammar run draws in: its reading's, as the cut it is where it is one.
-func (run answerPartRun) grammar() pmdoc.DisplayGrammar {
-	grammar := run.read.Grammar()
-	if run.cut {
-		grammar = grammar.Cut()
-	}
-	return grammar
 }
 
 // parse is run parsed as its reading reads it back: as Parse reads a request's text where it
@@ -129,7 +177,9 @@ func (run answerPartRun) parse() (*pmdoc.Node, error) {
 // since no source renders a head of it; the answerer's words in this build's input grammar; and
 // a join as the pieces on either side of it read. Each piece after the first that reads in its
 // neighbour's grammar is read with it, joins and all, so the part whose pieces all read alike is
-// one run, its own text; a join between two pieces that read apart stands as the text it is.
+// one run, its own text; a join between two pieces that read apart stands as the text it is. A
+// whole part ends in a piece, never a join, so a text that ends in one is a head cut in or after
+// it, read with the piece before it as the cut it is.
 func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []answerPartRun {
 	var runs []answerPartRun
 	var markdown strings.Builder
@@ -162,9 +212,10 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 		markdown.WriteString(text)
 		runs[len(runs)-1].cut = piece.Cut
 	}
-	runs[len(runs)-1].markdown = markdown.String()
+	last := len(runs) - 1
+	runs[last].markdown = markdown.String() + joins
 	if joins != "" {
-		runs = append(runs, answerPartRun{join: joins})
+		runs[last].cut = true
 	}
 	return runs
 }

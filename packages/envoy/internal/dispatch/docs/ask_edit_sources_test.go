@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // versionRow is a version row a test writes: its markdown, nil for a row that stores none, and its
@@ -41,27 +42,40 @@ func writeVersions(t *testing.T, database *store.Store, artifactID string, versi
 	}
 }
 
-// settledEditSources is what a settlement keeps of previous, the wording of ask block q an edit
-// replaced, over the document's stored versions, and the editedSources that read it. The test
-// fails where the read is an error, which would abandon the settlement.
-func settledEditSources(t *testing.T, database *store.Store, artifactID string, previous model.AskEditPrevious) (*model.AskEditSources, *editedSources) {
+// settlementSources is the editedSources one settlement over the document's stored versions reads
+// the sources of its reconciled edits through, in a transaction rolled back when the test ends.
+func settlementSources(t *testing.T, database *store.Store, artifactID string) *editedSources {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	before, err := latestVersion(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read the latest version: %v", err)
 	}
-	read := &editedSources{tx: tx, artifactID: artifactID, before: before}
-	sources, err := read.of(ctx, "q", previous)
+	return &editedSources{tx: tx, artifactID: artifactID, before: before}
+}
+
+// keptSources is what read keeps of previous, the wording of ask block blockID an edit replaced.
+// The test fails where the read is an error, which would abandon the settlement.
+func keptSources(t *testing.T, read *editedSources, blockID string, previous model.AskEditPrevious) *model.AskEditSources {
+	t.Helper()
+	sources, err := read.of(context.Background(), blockID, previous)
 	if err != nil {
 		t.Fatalf("the settlement's read of the replaced wording's sources failed: %v", err)
 	}
-	return sources, read
+	return sources
+}
+
+// settledEditSources is what a settlement keeps of previous, the wording of ask block q an edit
+// replaced, over the document's stored versions, and the editedSources that read it.
+func settledEditSources(t *testing.T, database *store.Store, artifactID string, previous model.AskEditPrevious) (*model.AskEditSources, *editedSources) {
+	t.Helper()
+	read := settlementSources(t, database, artifactID)
+	return keptSources(t, read, "q", previous), read
 }
 
 var yesNo = []model.AskOption{{Label: "Yes"}, {Label: "No"}}
@@ -163,14 +177,57 @@ func TestASettledEditKeepsNoSourceFromBeforeAVersionThatShowedTheWordingWithoutA
 			writeVersions(t, database, artifactID, c.versions...)
 
 			sources, read := settledEditSources(t, database, artifactID, model.AskEditPrevious{Question: "What is x?", Options: yesNo})
-			kept := ""
-			if question := sources.QuestionSource(); question != nil {
-				kept = question.Markdown
-			}
+			kept := questionMarkdown(sources)
 			if kept != c.source || read.parses != c.parses {
 				t.Fatalf("the settlement kept the question source %q (%+v) and parsed %d versions, want %q and %d",
 					kept, sources, read.parses, c.source, c.parses)
 			}
 		})
+	}
+}
+
+// twoAskVersion is the markdown of a version holding ask block q asking first and ask block r
+// asking second, each with the options Yes and No.
+func twoAskVersion(first, second string) *string {
+	markdown := ":::ask{#q urgency=\"med\"}\n" + first + "\n\n- Yes\n- No\n:::\n\n" +
+		":::ask{#r urgency=\"med\"}\n" + second + "\n\n- Yes\n- No\n:::\n"
+	return &markdown
+}
+
+// questionMarkdown is the question source sources keeps, "" for none.
+func questionMarkdown(sources *model.AskEditSources) string {
+	if question := sources.QuestionSource(); question != nil {
+		return question.Markdown
+	}
+	return ""
+}
+
+// Two edits one settlement reconciles share each version's parse: the second edit walks past the
+// version the first one took its source from, to the first version, and the settlement still
+// parses each of the three versions once. Alone in a settlement of its own, the second edit parses
+// all three, so a settlement that parsed again for it would count more.
+func TestTwoEditsOneSettlementReconcilesParseEachVersionOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	math := pmdoc.MathRendererVersion
+	artifactID := createDocument(t, database, "before")
+	writeVersions(t, database, artifactID,
+		versionRow{markdown: twoAskVersion("What is $x$?", "Where is $y$?"), stamp: &math},
+		versionRow{markdown: twoAskVersion("What is $x$?", "Where now is $y$?"), stamp: &math},
+		versionRow{markdown: twoAskVersion("So what is $x$?", "So where is $y$?"), stamp: &math})
+	first := model.AskEditPrevious{Question: "What is x?", Options: yesNo}
+	second := model.AskEditPrevious{Question: "Where is y?", Options: yesNo}
+
+	settlement := settlementSources(t, database, artifactID)
+	if kept := questionMarkdown(keptSources(t, settlement, "q", first)); kept != "What is $x$?" || settlement.parses != 2 {
+		t.Fatalf("the first edit kept %q and parsed %d versions, want What is $x$? and 2 (the latest and the second)", kept, settlement.parses)
+	}
+	if kept := questionMarkdown(keptSources(t, settlement, "r", second)); kept != "Where is $y$?" || settlement.parses != 3 {
+		t.Fatalf("with the second edit the settlement kept %q and parsed %d versions, want Where is $y$? and 3, one for each version", kept, settlement.parses)
+	}
+
+	alone := settlementSources(t, database, artifactID)
+	if kept := questionMarkdown(keptSources(t, alone, "r", second)); kept != "Where is $y$?" || alone.parses != 3 {
+		t.Fatalf("the second edit alone kept %q and parsed %d versions, want Where is $y$? and 3", kept, alone.parses)
 	}
 }

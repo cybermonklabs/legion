@@ -155,9 +155,10 @@ func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 
 // sourcedDisplayTrees is builtDisplayTrees for a row whose texts may hold a copy of a block ask's
 // question or answer part, which draws from the ask's row, its document and the label renderings
-// its answer stored (askQuestion, askAnswerPart): a reader of those sources that reads no table
-// and stores none, whose resolve fails where a read of those sources fails, and nil where trees
-// is false.
+// its answer stored (askQuestionHead, askAnswerPart): a reader of those sources that reads no
+// table and stores none, nil where trees is false. A failed read of those sources is logged and
+// draws each copy as the flat text it is (resolveAnswerParts, resolveAskQuestions,
+// resolveNativeAsks).
 func (s *server) sourcedDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	if !trees {
 		return nil
@@ -400,14 +401,15 @@ func (c *shapedComment) shape(reader *displayTreeReader) {
 // newShapedComment is one comment shaped for a response of its own, its texts read where they
 // stand (sourcedDisplayTrees): the body in the body mode, the tree the write beside it stored, and
 // the excerpt of the block it answers, which a part of a block ask draws from the ask's sources
-// (newReplyBlockRead). Its route answers once its write has committed, so a failed read of those
-// sources is logged and the comment shaped again with none, each copy of a block ask's text
-// drawn as the flat text it is: the answer still says the write was made, which a client that
-// read a failure would make again.
+// (newReplyBlockRead). Its route answers once its write has committed, so the shaping answers no
+// failure: a failed read of those sources draws the excerpt as the flat text it is
+// (sourcedDisplayTrees), and any other failure of the reader is logged and the comment shaped
+// again with no sources. The answer still says the write was made, which a client that read a
+// failure would make again.
 func (s *server) newShapedComment(ctx context.Context, comment model.Comment, trees bool) shapedComment {
 	read := shapedComment{Comment: comment}
 	if err := s.shapeSourced(ctx, trees, read.shape); err != nil {
-		slog.Warn("dispatch: read the sources of a written comment's reply block failed; drawing it from its row",
+		slog.Warn("dispatch: read the texts of a written comment failed; drawing its reply block from its row",
 			"comment", comment.ID, "error", err)
 		read = shapedComment{Comment: comment}
 		shapeBuilt(trees, read.shape)
@@ -759,7 +761,11 @@ type graphEdgeRead struct {
 // names leaves out of its tree the task-form comments at the Starts it lists
 // (graph_excerpt_comments.go): its tree is read where it stands, from the source
 // registerGraphExcerpt reads it with (graphExcerptSource), with those nodes taken out
-// (excerptTreeWithout), and its text keeps every byte.
+// (excerptTreeWithout), and its text keeps every byte; an excerpt of a block ask's question reads
+// so as the flat text it is (graphTextSource), as every copy of it reads but where its document
+// gives it a formula, and an excerpt of a block ask's answer part is read as every copy of that
+// part is, the comments left out where it reads as one text in the grammar they were found in
+// (askAnswerPartWithout).
 func graphEdgeReads(edges []refs.Edge, reader *displayTreeReader, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
@@ -776,6 +782,11 @@ func graphEdgeReads(edges []refs.Edge, reader *displayTreeReader, excerpts map[i
 		}
 		read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
 		if left := hidden[index]; reader != nil && len(left) > 0 {
+			if edge.Node.AnswerOf != "" {
+				reader.askAnswerPartWithout(graphTextMode(edge.Node), edge.Node.AnswerOf, edge.Excerpt.Text, left,
+					fieldText(&read.Excerpt.TextTree, edge.Excerpt.Text).assign)
+				continue
+			}
 			read.Excerpt.TextTree = excerptTreeWithout(graphTextMode(edge.Node), edge.Excerpt.Text,
 				graphExcerptSource(edge.Node, *edge.Excerpt, excerpts[index]), left)
 			continue

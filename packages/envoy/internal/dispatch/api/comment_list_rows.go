@@ -345,7 +345,9 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	rows, err := newCommentListRows(comments, reads)
 	if err != nil {
 		return nil, err
@@ -433,7 +435,9 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	for index := range asked {
 		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	freshRows, err := newCommentListRows(fresh, reads)
 	if err != nil {
 		return nil, err
