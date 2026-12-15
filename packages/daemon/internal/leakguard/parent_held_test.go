@@ -347,6 +347,7 @@ func (h *forkHarness) publishParentMain(t *testing.T) string {
 // TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld checks an annotated tag, a missing
 // main tip, and the union of destination and parent history. A line in the push itself still refuses it.
 func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
+	t.Parallel()
 	const host = leakguardtest.RulesHost
 	t.Run("a tag of the parent that the clone has", func(t *testing.T) {
 		h := newForkHarness(t)
@@ -410,6 +411,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 // TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks that the fetch requests commits only
 // and uses neither an alternate nor negotiation tips. The scratch stores commits, not trees or blobs.
 func TestTheParentsMissingTipsAreFetchedAsCommitsOnly(t *testing.T) {
+	t.Parallel()
 	h := newForkHarness(t)
 	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
 	tip := h.publishParentMain(t)

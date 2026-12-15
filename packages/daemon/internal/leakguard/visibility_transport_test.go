@@ -163,6 +163,7 @@ func (r *transportRig) kept(t *testing.T) bool {
 // answer for the repository, and a curl that heard GitHub's status line and then lost its
 // connection among them.
 func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		graphql func(record string) string
@@ -293,6 +294,7 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 // failed DNS lookup, and a transport failure's words beside a status line, beside another line,
 // for another repository's URL or at exit 0.
 func TestOnlyATransportFailureOfGhIsReadThroughCurl(t *testing.T) {
+	t.Parallel()
 	included := func(status string, body string, headers ...string) string {
 		return printsResponse(status, append([]string{"Content-Type: application/json; charset=utf-8"}, headers...), body)
 	}
@@ -385,6 +387,7 @@ func TestOnlyATransportFailureOfGhIsReadThroughCurl(t *testing.T) {
 // way, the TLS words beside GitHub's status line, which refuse the call, and a read that answers.
 // A guard with no callback reads curl's answer too.
 func TestTheGuardTellsAGhTLSHandshakeTimeoutsHost(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, rest string
 		told       []string
@@ -431,6 +434,7 @@ func TestTheGuardTellsAGhTLSHandshakeTimeoutsHost(t *testing.T) {
 // only once the stand-in gh has started, so it is a running gh the end stops on a loaded machine
 // too.
 func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t *testing.T) {
+	t.Parallel()
 	callersMinute := func(t *testing.T, _ string) context.Context { return bound(t) }
 	for _, tc := range []struct {
 		name string
@@ -466,6 +470,7 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 		{name: "the caller's cancel", rest: "exec sleep 30\n", caller: cancelsOnceWritten, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			started := filepath.Join(t.TempDir(), "started")
 			rig := newTransportRig(t, ": > "+shQuote(started)+"\n"+tc.rest, noGraphQL, curlAnswers("private"), answersTheRefs)
 			var told []string
@@ -498,6 +503,7 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 // log do: a proxy the caller names with a CA curl trusted would read the token's header, where
 // with the system's own CAs it sees only a TLS tunnel.
 func TestCurlCarriesTheTokenOnItsStandardInput(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		extra []string
@@ -565,6 +571,7 @@ func TestCurlCarriesTheTokenOnItsStandardInput(t *testing.T) {
 // TestCurlCarriesTheTokenOnItsStandardInput is the case with no airlock, where each keeps the
 // caller's HTTPS_PROXY and ALL_PROXY.
 func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing.T) {
+	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
 	env := []string{"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
 		"NO_PROXY=localhost,.internal", "no_proxy=localhost,.svc", "SSL_CERT_FILE=/dev/null"}
@@ -620,6 +627,7 @@ func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing
 // sends the directory's placeholder in its place, with the airlock's proxy and bundle.
 // Each keeps NO_PROXY and no_proxy as they are.
 func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *testing.T) {
+	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
 	const (
 		other       = "http://127.0.0.1:3"
@@ -717,6 +725,7 @@ func curlOnThePodsPath(then string) string {
 // proxy and no trust store, and that read fails here. Where the pod's path fails too the read is
 // refused, and so is the push: the guard falls back to no caller's placeholder.
 func TestUnderTheAirlockTheVisibilityReadSendsThePodsTokenInPlaceOfACallersPlaceholder(t *testing.T) {
+	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@127.0.0.1:13381"
 	const (
 		bundle      = "/invented/airlock-bundle.pem"
@@ -814,6 +823,7 @@ func TestUnderTheAirlockTheVisibilityReadSendsThePodsTokenInPlaceOfACallersPlace
 // git-credential get` is not asked. GitHub answers that the destination is no fork, so there is no
 // parent to read.
 func TestUnderTheAirlockTheForkLookupStillSendsTheCallersPlaceholder(t *testing.T) {
+	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@127.0.0.1:13381"
 	const (
 		bundle      = "/invented/airlock-bundle.pem"
@@ -853,6 +863,7 @@ func TestUnderTheAirlockTheForkLookupStillSendsTheCallersPlaceholder(t *testing.
 // a read with no token. GitHub asks ls-remote for a credential here, so the call is refused, naming
 // the line break and never the token.
 func TestTransportTokenWithALineBreakIsNeverSent(t *testing.T) {
+	t.Parallel()
 	const injected = "X-Injected: not-a-secret"
 	for _, tc := range []struct {
 		name  string
@@ -893,6 +904,7 @@ func TestTransportTokenWithALineBreakIsNeverSent(t *testing.T) {
 // With no curl at the guard's curlProgram, the read after gh's transport failure goes on to
 // ls-remote, whose refs read public.
 func TestTransportFailureWithNoCurlIsReadWithLsRemote(t *testing.T) {
+	t.Parallel()
 	bin, git := t.TempDir(), filepath.Join(t.TempDir(), "git")
 	writeProgram(t, bin, "gh", ghTLSTimeout)
 	writeProgram(t, bin, "git", "echo ran >> "+shQuote(git)+"\n"+answersTheRefs)
@@ -919,6 +931,7 @@ func TestTransportFailureWithNoCurlIsReadWithLsRemote(t *testing.T) {
 // caller put there and which would be handed the token on its standard input: a curl first on
 // PATH, ahead of the stand-in's own directory, never runs, and the guard's curl answers.
 func TestCurlReadNeverRunsTheCurlFirstOnPath(t *testing.T) {
+	t.Parallel()
 	rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs)
 	hostile, record := t.TempDir(), filepath.Join(t.TempDir(), "hostile")
 	writeProgram(t, hostile, "curl", "cat > "+shQuote(record)+"\n"+curlAnswers("private"))
@@ -964,6 +977,7 @@ func deadlineOnceWritten(t *testing.T, started string, d time.Duration) context.
 // of the guard's own, comes first. Each caller's context ends only once the stand-in gh has
 // started, so it is a running gh the end stops on a loaded machine too.
 func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// caller is the caller's context, given the file the stand-in gh writes before it hangs.
@@ -1014,14 +1028,6 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 	}
 }
 
-// shorten sets *bound to d for the test, and back after it.
-func shorten(t *testing.T, bound *time.Duration, d time.Duration) {
-	t.Helper()
-	saved := *bound
-	*bound = d
-	t.Cleanup(func() { *bound = saved })
-}
-
 // A gh REST read that hangs, as gh did for about 42 s in the busy one-CPU pod, is stopped by the
 // guard's own bound, which leaves the rest of the caller's bound to curl: curl answers private
 // within the caller's bound, and gets what is left of it as its --max-time. The guard's bound is
@@ -1041,6 +1047,7 @@ func shorten(t *testing.T, bound *time.Duration, d time.Duration) {
 // case is about: the --max-time check below reads the stop, and a guard that answered late would
 // still fail the deadline.
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// caller is the caller's bound; ghBound and reserve are ghReadBound and curlReserve for the
@@ -1051,9 +1058,9 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second, stoppedAt: 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shorten(t, &ghReadBound, tc.ghBound)
-			shorten(t, &curlReserve, tc.reserve)
+			t.Parallel()
 			rig := newTransportRig(t, "sleep 30\n", noGraphQL, curlAnswers("private"), answersTheRefs)
+			rig.guard.opts.ghReadBound, rig.guard.opts.curlReserve = tc.ghBound, tc.reserve
 			ctx, cancel := context.WithTimeout(context.Background(), tc.caller)
 			t.Cleanup(cancel)
 			began := time.Now()
@@ -1092,8 +1099,9 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 // guard's own bound stops it: GitHub answered, so the call is refused as gh's stop, and neither
 // curl nor git runs. The guard's bound is shortened to 1 s inside the caller's minute.
 func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
-	shorten(t, &ghReadBound, time.Second)
+	t.Parallel()
 	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
+	rig.guard.opts.ghReadBound = time.Second
 	ctx := bound(t)
 	var visibility Visibility
 	var err error
@@ -1101,8 +1109,8 @@ func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	if err == nil {
 		t.Fatalf("read %q, want the call refused", visibility)
 	}
-	if got := stopBound(t, err); got > ghReadBound {
-		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(ghReadBound))
+	if got := stopBound(t, err); got > rig.guard.opts.ghReadBound {
+		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(rig.guard.opts.ghReadBound))
 	}
 	if _, graphql, curl, git := rig.runs(t); curl != 0 || graphql != 0 || git != 0 {
 		t.Errorf("curl ran %d times, GraphQL %d and git %d, want none", curl, graphql, git)
@@ -1124,6 +1132,7 @@ const ghUpdateNotice = "A new release of gh is available: 2.98.0 → 2.99.0"
 // (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of 9 s
 // stops gh, 3 s in, and curl and git each run once.
 func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
+	t.Parallel()
 	answers := "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n"
 	for _, tc := range []struct {
 		name string
@@ -1134,10 +1143,10 @@ func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
 		{name: "gh printed a line of its own before GitHub's status line", rest: printsToStderr(ghUpdateNotice) + answers},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shorten(t, &ghReadBound, time.Minute)
-			shorten(t, &curlReserve, 9*time.Second)
+			t.Parallel()
 			caller := 12 * time.Second
 			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, cannotConnect)
+			rig.guard.opts.ghReadBound, rig.guard.opts.curlReserve = time.Minute, 9*time.Second
 			ctx, cancel := context.WithTimeout(context.Background(), caller)
 			t.Cleanup(cancel)
 			began := time.Now()
@@ -1177,6 +1186,7 @@ func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
 // token read, nor curl, nor git runs. The caller's deadline is 1 s away, and its context does not
 // end before the guard answers, so the refusal is the guard's own and not a stop.
 func TestTransportFailureWithNoTimeLeftForCurlRefuses(t *testing.T) {
+	t.Parallel()
 	rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs)
 	deadline, cancel := context.WithTimeout(context.Background(), time.Second)
 	t.Cleanup(cancel)
@@ -1200,6 +1210,7 @@ func TestTransportFailureWithNoTimeLeftForCurlRefuses(t *testing.T) {
 // ghTransportFailure names the failure in gh's own line on standard error, with the repository as
 // it was written.
 func TestTransportFailureSaysGhsLine(t *testing.T) {
+	t.Parallel()
 	line := `Get "https://api.github.com/repos/` + theRepo + `": net/http: TLS handshake timeout`
 	unreached := ghTransportFailure(1, "", line+"\n", theRepo)
 	if unreached == nil {

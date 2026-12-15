@@ -14,11 +14,11 @@ import (
 // (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of 9 s stops
 // gh, 3 s in.
 func TestAShortenedBoundsStopOfAGhThatHeardGitHubGoesOnToCurl(t *testing.T) {
-	shorten(t, &ghReadBound, time.Minute)
-	shorten(t, &curlReserve, 9*time.Second)
+	t.Parallel()
 	caller := 12 * time.Second
 	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n",
 		noGraphQL, curlAnswers("private"), answersTheRefs)
+	rig.guard.opts.ghReadBound, rig.guard.opts.curlReserve = time.Minute, 9*time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), caller)
 	t.Cleanup(cancel)
 	began := time.Now()

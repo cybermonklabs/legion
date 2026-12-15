@@ -50,6 +50,7 @@ func credentialRules(t *testing.T) *RuleSet {
 // The control row runs the same token through a rule set without gitleaks' default rules, the
 // private-name fixture's: it passes there, so the refusal is the default set's own.
 func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// rules is the set the row scans with, and nil is gitleaks' default rule set.
@@ -107,6 +108,7 @@ func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
 // for each finding, and nothing of the token or of the line it stands on. A text that holds none is
 // cleared, and a context that ended before the scan is a setup failure rather than a clear.
 func TestCheckCredentialsReportsTheRuleAndTheLineAlone(t *testing.T) {
+	t.Parallel()
 	const what = "the rebuilt case"
 	text := "a first line of no interest\nthe token is " + plantedGitHubToken + " for now\n"
 	err := CheckCredentials(bound(t), what, text)
@@ -138,6 +140,7 @@ var plantedAgentToken = func() string {
 // dispatch-agent-token at the line it stands on: in a sentence, and at the start of the line after
 // another token's.
 func TestTheCredentialRulesRefuseABareDispatchAgentToken(t *testing.T) {
+	t.Parallel()
 	text := "a first line of no interest\nthe agent token " + plantedAgentToken + "\n" + plantedAgentToken + " again\n"
 	found, err := credentialRules(t).Credentials(bound(t), text)
 	if err != nil {
@@ -152,6 +155,7 @@ func TestTheCredentialRulesRefuseABareDispatchAgentToken(t *testing.T) {
 // The rule dispatch-agent-token matches the token's one shape: 42 or 44 of its characters, or the
 // characters after another prefix, are not refused by it.
 func TestTheDispatchAgentTokenRuleMatchesNoOtherShape(t *testing.T) {
+	t.Parallel()
 	rules := credentialRules(t)
 	for _, tc := range []struct{ name, value string }{
 		{"42 characters", plantedAgentToken[:len(plantedAgentToken)-1]},
@@ -175,6 +179,7 @@ func TestTheDispatchAgentTokenRuleMatchesNoOtherShape(t *testing.T) {
 // shows: 41 lines of a GitHub token fill the report's 40 lines and a count, and the agent token
 // past them is named on the rules line all the same, while no line holds the text of either.
 func TestCheckCredentialsNamesEveryRuleThatMatched(t *testing.T) {
+	t.Parallel()
 	var text strings.Builder
 	for line := range 41 {
 		fmt.Fprintf(&text, "line %d holds %s\n", line, plantedGitHubToken)
@@ -221,6 +226,7 @@ func pemKey(lines int) string {
 // first line in the whole text: the next fragment starts in the overlap, before the key's first
 // line, and the first fragment holds no whole key.
 func TestCredentialsFindAKeyAcrossTwoFragmentsOnce(t *testing.T) {
+	t.Parallel()
 	head := prose(credentialFragmentBytes - 1024)
 	key := pemKey(40)
 	text := head + key + prose(4096)
@@ -260,6 +266,7 @@ func plantedText(n int) string {
 // line in the whole text and each once: a text of a mebibyte and more with credentials of each kind
 // all through it, the agent token's line among them.
 func TestCredentialsInFragmentsFindWhatTheWholeTextHolds(t *testing.T) {
+	t.Parallel()
 	text := plantedText(1 << 20)
 	if fragments := credentialFragments(newRecordText(text), credentialFragmentBytes, credentialOverlapBytes); len(fragments) < 4 {
 		t.Fatalf("the text is %d fragments, want 4 or more", len(fragments))
@@ -285,6 +292,7 @@ func TestCredentialsInFragmentsFindWhatTheWholeTextHolds(t *testing.T) {
 // armour line are that long line is still found once, at its first line, as the text scanned
 // whole finds it. The bounds are a few kilobytes, so the text is too.
 func TestCredentialFragmentsScanTheLinesBeforeALongLineTwiceAtMost(t *testing.T) {
+	t.Parallel()
 	const fragmentBytes, overlapBytes = 4 << 10, 1 << 10
 	head := prose(3000)
 	var body strings.Builder
@@ -415,6 +423,7 @@ func defaultRulesAlone(t *testing.T) *RuleSet {
 // and the allowlist is shaped by that (credentialAllowlists). The same line written as JSON is
 // matched by no rule.
 func TestTheCredentialRulesAllowADispatchDocumentToken(t *testing.T) {
+	t.Parallel()
 	line := "the spec's token sha256:" + plantedDocumentDigits + " as the owner read it\n"
 	matched := defaultRulesAlone(t).detector.DetectContext(bound(t), detect.Fragment{Raw: line})
 	if len(matched) != 1 {
@@ -445,6 +454,7 @@ func TestTheCredentialRulesAllowADispatchDocumentToken(t *testing.T) {
 // A credential on the same line as an allowed document token is refused all the same: the
 // allowlist reads each finding's own match, never the line the token stands on.
 func TestTheCredentialRulesRefuseACredentialBesideADocumentToken(t *testing.T) {
+	t.Parallel()
 	text := "token sha256:" + plantedDocumentDigits + " beside " + plantedGitHubToken + " for now\n"
 	found, err := credentialRules(t).Credentials(bound(t), text)
 	if err != nil {
@@ -460,6 +470,7 @@ func TestTheCredentialRulesRefuseACredentialBesideADocumentToken(t *testing.T) {
 // period into the secret it found, so the allowlist lets the match end with one period
 // (credentialAllowlists).
 func TestTheCredentialRulesAllowADocumentTokenThatEndsASentence(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line string }{
 		{"at the line's end", "The token of v4 is sha256:" + plantedDocumentDigits + ".\n"},
@@ -490,6 +501,7 @@ func TestTheCredentialRulesAllowADocumentTokenThatEndsASentence(t *testing.T) {
 // sentence, uppercase digits, another hash's prefix, the digits with no prefix after the colon, and
 // the digits followed by two periods.
 func TestTheDocumentTokenAllowlistAllowsNoOtherShape(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, value string }{
 		{"63 digits", " sha256:" + plantedDocumentDigits[:63]},
@@ -556,6 +568,7 @@ var allowedShapes = []struct{ name, line string }{
 // Each shape the credentials form allows beside the document token is one gitleaks' default rules
 // refuse on their own, by generic-api-key, and the form clears it.
 func TestTheCredentialRulesAllowATokenIdAndAKeyFingerprint(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range allowedShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -580,6 +593,7 @@ func TestTheCredentialRulesAllowATokenIdAndAKeyFingerprint(t *testing.T) {
 // A credential on the same line as an allowed shape is refused all the same: each allowlist reads
 // a finding's own match, never the line it stands on.
 func TestTheCredentialRulesRefuseACredentialBesideAnAllowedShape(t *testing.T) {
+	t.Parallel()
 	rules := credentialRules(t)
 	for _, tc := range allowedShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -599,6 +613,7 @@ func TestTheCredentialRulesRefuseACredentialBesideAnAllowedShape(t *testing.T) {
 // findings: the UUID as the value of another name, a share link's query among them, or in upper
 // case, and the fingerprint after another word, of 42 characters, or followed by two periods.
 func TestTheTokenIdAndFingerprintAllowlistsAllowNoOtherShape(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line string }{
 		{"a share link's token", "https://example.test/share?token=" + plantedTokenID},
@@ -644,6 +659,7 @@ var plantedSecret = func() string {
 // another name, an upper-case UUID, a secret in place of the UUID, and the UUID followed by more
 // text.
 func TestTheCredentialRulesAllowATokenIdInTheScansSplitLines(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct {
 		name  string

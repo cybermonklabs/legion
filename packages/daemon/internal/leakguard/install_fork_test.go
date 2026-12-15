@@ -16,6 +16,8 @@ import (
 // that start its roles, so a refused run refuses the install. Each run installs the check into a
 // directory of its own and removes it.
 func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
+	// Not parallel: its 300 installs share one bound (bound(t), a minute), and the load of the tests
+	// beside it ran that bound out at run 218 and 234 of 300 in two whole-package runs.
 	body := served(t, wholeCheck(t, answersItsHelp))
 	parent, build := t.TempDir(), t.TempDir()
 	ctx := bound(t)
@@ -36,6 +38,7 @@ func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
 // role's guard copies the check and runs the copy, beside the goroutines of the shim or the tree
 // command that start other commands. Each run makes a copy, runs it and removes it.
 func TestAPrivateCopyMadeWhileTheProcessForksRuns(t *testing.T) {
+	t.Parallel()
 	held := aHeldCheck()
 	held.files[checkName] = []byte("#!/bin/sh\nexit 0\n")
 	base := t.TempDir()
