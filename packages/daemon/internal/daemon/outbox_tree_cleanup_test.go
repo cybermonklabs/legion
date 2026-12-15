@@ -837,8 +837,8 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 // A root re-admitted while its tree's cleanup is reserved waits in the line for that cleanup: the
 // re-admission's pass finds the reservation (treelifecycle.ErrCleanupReserved) and passes the root
 // over (record.PassedTreeCleanup). The tree close that confirms the cleanup runs outside any fact,
-// so no fact's pass rule owes the pass that admits the root: the confirmation owes it itself
-// (admit's TreeCleanupConfirmed, which the daemon's attach hands the outbox), and that owed pass
+// so no fact's pass rule owes the pass that admits the root: the close tells the handlers it
+// applies facts with (intake.TellCleanupConfirmed), and admission owes that pass, which
 // opens the tree's next epoch. Without the owe the root waited for the next pass anything else
 // ran: the controller's first tick or the entry sweep, a minute after the daemon's boot.
 func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.T) {
@@ -856,7 +856,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	logs := &syncBuffer{}
 	admission := admit.New(records, engine, 2, "legion", slog.New(slog.NewJSONHandler(logs, nil)))
 	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
-	// The outbox is the daemon's own, as attach builds and wires it over the runtime's handlers.
+	// The outbox is the daemon's own, as attach builds it over the runtime's handlers.
 	w := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatch: client, log: quietLogger()}
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})

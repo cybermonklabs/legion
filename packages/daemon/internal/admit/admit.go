@@ -3935,13 +3935,13 @@ func (a *Admission) ReleaseCatchUp(key string) {
 	}
 }
 
-// TreeCleanupConfirmed owes the pass that admits a root waiting for its tree's cleanup
-// (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a released root: the
-// cleanup confirms outside any fact (the outbox's tree close, store.CleanupReservedTree), so no
-// fact's pass rule owes a pass for it, and without this owe the root would wait for whatever pass
-// came next, a controller tick or an entry sweep up to a minute later. The confirmation writes the
-// tree's lifecycle, a record admission reads, so the pass that pays the owe judges the block as the
-// pass of a fact that wrote one does (owe).
+// TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
+// its tree's cleanup (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a
+// released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
+// tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
+// the root would wait for whatever pass came next, a controller tick or an entry sweep up to a
+// minute later. The confirmation writes the tree's lifecycle, a record admission reads, so the
+// pass that pays the owe judges the block as the pass of a fact that wrote one does (owe).
 func (a *Admission) TreeCleanupConfirmed() {
 	a.owe(true)
 }

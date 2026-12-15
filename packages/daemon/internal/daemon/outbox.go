@@ -138,11 +138,6 @@ type outbox struct {
 	// alerts receives every controller notice of an alert kind, including when no topic is set.
 	// A missing topic fails delivery instead of sending an alert to the controller.
 	alerts *alertline.Route
-	// cleanupConfirmed is told each time a tree close this runner ran confirmed its tree's cleanup
-	// (reservedTreeClose): admission's owe of the pass that admits a root waiting for that cleanup
-	// (admit's TreeCleanupConfirmed), which attach sets. A runner a test builds by hand leaves it
-	// nil, and a confirmation then tells nothing.
-	cleanupConfirmed func()
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -5302,10 +5297,8 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return true, err
 	}
 	// The confirmation commits outside any fact, so no fact owes the admission pass a root waiting
-	// for this cleanup needs (record.PassedTreeCleanup): the hook owes it.
-	if r.cleanupConfirmed != nil {
-		r.cleanupConfirmed()
-	}
+	// for this cleanup needs (record.PassedTreeCleanup): the handlers are told, and admission owes it.
+	intake.TellCleanupConfirmed(r.handlers...)
 	r.endTreePods(ctx, row.Issue, payload.Tree)
 	return true, nil
 }
