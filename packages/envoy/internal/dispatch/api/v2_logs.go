@@ -396,7 +396,7 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
 // (listIssueEvents), keyed apart from that feed's, each payload with the names of the rows its
-// caller does not see left out as there.
+// caller does not see left out as there, on each request (writeHeldFeedAnswer).
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -423,6 +423,20 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees, eventFeedSight(r, holds))
+	if holds {
+		s.writeHeldFeedAnswer(w, r, viewer, listAnswerKeyFor(r, eventFeedV2Route, key, etag), trees, true,
+			func() (any, []model.Event, error) {
+				events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+				if err != nil {
+					return nil, nil, err
+				}
+				reader := s.readDisplayTrees(r.Context(), trees)
+				attachEventTrees(events.Items, reader)
+				reader.resolve()
+				return events, events.Items, nil
+			}, decodeKeptEventPage)
+		return
+	}
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -434,12 +448,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if holds {
-		if err := s.leaveOutHiddenNames(r.Context(), viewer, events.Items); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)

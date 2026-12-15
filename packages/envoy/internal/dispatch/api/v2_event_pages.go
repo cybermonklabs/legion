@@ -148,9 +148,11 @@ var (
 
 // The requesting reader affects only payload hydration (attachAskEventFields) in
 // readOwnerEventsV2, not event membership or these four fields. This projection therefore
-// performs no reader-dependent payload or graph reads. What the caller sees decides only which
-// requested issues it reads (issueEventPagesSeenQuery), where holds says it does not see every row.
-// The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
+// performs no reader-dependent payload or graph reads. What the caller sees decides which
+// requested issues it reads (issueEventPagesSeenQuery), where holds says it does not see every row,
+// and which sessions and people its actors name (leaveOutHiddenActors), as the issue's own feed
+// names them. The lateral range reads at most EventsLimit events per existing issue, on one
+// snapshot.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64, viewer model.Viewer, holds bool) ([]issueEventPageV2, error) {
 	statement, arguments := issueEventPagesQuery, []any{query.Issue, before, query.EventsLimit}
 	if holds {
@@ -202,6 +204,17 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 				return nil, fmt.Errorf("decode event actor: %w", err)
 			}
 			actorIndex++
+		}
+	}
+	if holds {
+		named := make([]*model.Actor, 0, len(actors))
+		for page := range pages {
+			for event := range pages[page].Events {
+				named = append(named, &pages[page].Events[event].Actor)
+			}
+		}
+		if err := s.leaveOutHiddenActors(ctx, viewer, named); err != nil {
+			return nil, err
 		}
 	}
 	return pages, nil
