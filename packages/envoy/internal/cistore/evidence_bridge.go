@@ -203,7 +203,7 @@ func comparePullNumbers(a, b string) int {
 // first once the head's read request is renewed where the head owes a read (bridgeRead). The
 // reads are the stream leaders', within RecordWait.
 func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	entry, err := s.kv().GetFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyNotFound) {
@@ -224,7 +224,7 @@ func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
 // before a claim: where bridgeRead writes it again, or finds it moved, this answers true, so the
 // caller reads it again before it publishes, within RecordWait.
 func (s *Store) bridgeBeforePublish(st State) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	return s.bridgeRead(ctx, st)
 }
