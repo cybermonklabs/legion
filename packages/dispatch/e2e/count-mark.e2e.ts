@@ -8,11 +8,12 @@
 
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createAsk, createComment, createIssue, createProject, getArtifact } from "./api";
+import { allEnded } from "./at-once";
 import { gotoIssue, viewportAt } from "./issue-page";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import type { Box } from "./layout";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const WIDTHS = [1920, 1440, 1280, 1024, 390] as const;
@@ -54,6 +55,13 @@ const SURFACES: readonly {
   },
 ];
 
+/** The two pointers each surface is read with: a mouse, and a finger, whose coarse pointer gives
+ *  each mark its touch target. */
+const POINTERS = [
+  { hasTouch: false, name: "mouse" },
+  { hasTouch: true, name: "touch" },
+] as const;
+
 async function seedCountMarks(): Promise<SeededCountMarks> {
   const project = await createProject({ key: "LAMP", name: "Lantern game" });
   const issue = await createIssue({
@@ -78,7 +86,10 @@ async function seedCountMarks(): Promise<SeededCountMarks> {
         blockId
       );
     }
-    // Each anchor changes the same document room, so let each write finish before the next.
+    // Each anchor changes the same document room, under the issue's lock, so the server takes
+    // these writes one at a time however they are sent: six at a time they took 7 s to 12 s where
+    // one after another took 4 s to 5 s, four workers on four CPUs (INFRA-6469). So let each
+    // write finish before the next.
     for (let written = withAsk ? 2 : 1; written < count; written++) {
       await createComment(issue.key, {
         anchor,
@@ -228,42 +239,67 @@ function markFaults(read: MarkReading, hasTouch: boolean, width: number): string
   return faults;
 }
 
+/** Opens `surface` with `pointer` in a page of its own of `context`, and reads its marks at
+ *  every width. Each reading names the surface, the pointer and the width, and so does a page
+ *  that never opened: the four pages are read at once, so a failure is found by its name. */
+async function readSurface(
+  context: BrowserContext,
+  pointer: (typeof POINTERS)[number],
+  surface: (typeof SURFACES)[number],
+  seeded: SeededCountMarks
+): Promise<void> {
+  const page = await context.newPage();
+  await page.setViewportSize(viewportAt(WIDTHS[0]));
+  let scope: Locator;
+  try {
+    scope = await surface.open(page, seeded);
+  } catch (cause) {
+    const said = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`${surface.name}, ${pointer.name}: the page did not open: ${said}`, { cause });
+  }
+  const marks = scope
+    .getByRole("complementary", { exact: true, name: "Block references" })
+    .locator("button[data-block-references]");
+  for (const width of WIDTHS) {
+    await page.setViewportSize(viewportAt(width));
+    const at = `${surface.name}, ${pointer.name}, ${width} px`;
+    await expect
+      .soft(marks.filter({ visible: true }), `${at}: visible count marks`)
+      .toHaveCount(BLOCKS.length);
+    const read = await settledValue(`${at}: count marks`, () => readMarks(marks));
+    expect
+      .soft(
+        read.marks.map(({ blockId, text }) => ({ blockId, text })),
+        `${at}: seeded marks`
+      )
+      .toEqual(expect.arrayContaining(seeded.marks));
+    expect.soft(read.marks, `${at}: total count marks`).toHaveLength(BLOCKS.length);
+    expect.soft(markFaults(read, pointer.hasTouch, width), at).toEqual([]);
+  }
+}
+
 // On the new page the mark's pane fill matches the row card behind it, so only its ring draws
 // the circle.
-// SLOW(>=2s): Stores the anchored comments and ask, then opens both pages with a mouse and by touch.
+// SLOW(>=2s): stores 119 anchored comments and an ask one after another, then reads both pages
+// with a mouse and by touch at five widths each, the four pages at once.
 test("c-mark: block reference counts draw whole and centred inside their circles", async ({
   browser,
 }) => {
   const seeded = await seedCountMarks();
-  for (const hasTouch of [false, true]) {
-    const context = await asUser(browser, "alice", { hasTouch });
-    try {
-      const page = await context.newPage();
-      for (const surface of SURFACES) {
-        await page.setViewportSize(viewportAt(WIDTHS[0]));
-        const scope = await surface.open(page, seeded);
-        const marks = scope
-          .getByRole("complementary", { exact: true, name: "Block references" })
-          .locator("button[data-block-references]");
-        for (const width of WIDTHS) {
-          await page.setViewportSize(viewportAt(width));
-          const at = `${surface.name}, ${hasTouch ? "touch" : "mouse"}, ${width} px`;
-          await expect
-            .soft(marks.filter({ visible: true }), `${at}: visible count marks`)
-            .toHaveCount(BLOCKS.length);
-          const read = await settledValue(`${at}: count marks`, () => readMarks(marks));
-          expect
-            .soft(
-              read.marks.map(({ blockId, text }) => ({ blockId, text })),
-              `${at}: seeded marks`
-            )
-            .toEqual(expect.arrayContaining(seeded.marks));
-          expect.soft(read.marks, `${at}: total count marks`).toHaveLength(BLOCKS.length);
-          expect.soft(markFaults(read, hasTouch, width), at).toEqual([]);
-        }
-      }
-    } finally {
-      await context.close();
-    }
+  const contexts: BrowserContext[] = [];
+  try {
+    for (const { hasTouch } of POINTERS)
+      contexts.push(await asUser(browser, "alice", { hasTouch }));
+    // Each surface with each pointer is a page of its own, which reads the marks the seed stored
+    // and writes nothing, so the four are read at once.
+    await allEnded(
+      POINTERS.flatMap((pointer, at) =>
+        SURFACES.map((surface) =>
+          readSurface(contexts[at] as BrowserContext, pointer, surface, seeded)
+        )
+      )
+    );
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
   }
 });

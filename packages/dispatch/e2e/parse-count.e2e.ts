@@ -33,6 +33,7 @@ import {
   setGatedSteps,
   syncArchitectureSource,
 } from "./api";
+import { eachAtOnce } from "./at-once";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { modKey } from "./keyboard-palette";
 import {
@@ -541,10 +542,20 @@ async function parsesOf(context: BrowserContext, surface: Surface): Promise<Surf
   }
 }
 
+/** How many of the fifteen pages a walk has open at once. Each page counts its own parses from
+ *  its own load, so the pages owe nothing to each other's order, and a page waits on the server's
+ *  reads and on its scripts coming back through the counter, time a page beside it can use. Five:
+ *  four workers on eight CPUs walked the fifteen in 7.2 s to 8.6 s five at once, where one at a
+ *  time took 9.0 s to 10.5 s, and three at once was slower than five in both rounds of a Job that
+ *  ran them in turn (INFRA-6469). */
+const SURFACES_AT_ONCE = 5;
+
 test.beforeEach(async () => {
   await resetDatabase();
 });
 
+// SLOW(>=2s): seeds the stored texts, then loads fifteen pages, five at a time, each a cold load
+// of the dashboard whose scripts the counter rewrites as they are served.
 test("no page that draws stored text parses markdown in either browser engine", async ({
   browser,
 }, testInfo) => {
@@ -561,8 +572,9 @@ test("no page that draws stored text parses markdown in either browser engine", 
     // its page, or a surface dropped from `surfaces`, leaves the comparison below green over
     // what remains, so the count the claim rests on is pinned here and moves only deliberately.
     expect(pages).toHaveLength(15);
-    const counted = [];
-    for (const surface of pages) counted.push(await parsesOf(alice, surface));
+    const counted = await eachAtOnce(pages, SURFACES_AT_ONCE, (surface) =>
+      parsesOf(alice, surface)
+    );
     // One comparison over all fifteen, so a page that parses is named beside the fourteen that
     // do not rather than stopping the walk at the first.
     expect(counted).toEqual(
@@ -576,6 +588,8 @@ test("no page that draws stored text parses markdown in either browser engine", 
   }
 });
 
+// SLOW(>=2s): the walk of the row above, five pages at a time, over answers whose display trees
+// are taken out on their way to the page.
 test("the counter sees the parse a text served with no reading costs", async ({
   browser,
 }, testInfo) => {
@@ -595,11 +609,12 @@ test("the counter sees the parse a text served with no reading costs", async ({
     // those pages falls back to the markdown, so a surface missing from one list is missing
     // from both.
     expect(pages).toHaveLength(15);
-    const counted = [];
     // The same walk the row above makes, so a view that refuses an answer carrying no tree, or
     // draws nothing from one, fails under its own surface's name here too: the fallback is a
     // rule of the whole list rather than of the views someone has fixed so far.
-    for (const surface of pages) counted.push(await parsesOf(alice, surface));
+    const counted = await eachAtOnce(pages, SURFACES_AT_ONCE, (surface) =>
+      parsesOf(alice, surface)
+    );
     // And the counter sees the parse a page with no reading has to make: the issue page holds
     // the spec's markdown alone and reads it itself, which is what says the zeros the row above
     // counts are pages that could have parsed and did not.
