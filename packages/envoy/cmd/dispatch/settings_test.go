@@ -918,6 +918,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		MaxDocConnections:       16,
 		TestHooksEnabled:        true,
 		TaskProgressMaintenance: 17 * time.Second,
+		TestBootID:              "boot-7",
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -932,6 +933,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
 		{"TaskProgressMaintenance", got.TaskProgressMaintenance, boot.TaskProgressMaintenance},
+		{"TestBootID", got.TestBootID, boot.TestBootID},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)

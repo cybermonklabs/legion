@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -296,28 +297,53 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 	})
 }
 
-// replyBlockSlice is the most replies, or blocks, one statement reads for hydrateCommentReplyBlocks
-// (refs.ReplyBlocksWithin). Among 400,000 other comments and blocks, analyzed, and with every
-// buffer of the database emptied first, a statement of 250 replies' own rows touched at most 731
-// pages and one of 250 blocks 2,072 - about 8 a block, however many replies name it - 1.4 s at the
-// 0.687 ms per page read Cloud SQL took in production, under the 2.5 s a transaction may stay open
-// after a failover, where one statement that read 1,500 replies each with the block it names
-// touched 6,068, 4.2 s.
+// replyBlockSlice is the most replies, or the most named blocks of whole items, one statement
+// reads for hydrateCommentReplyBlocks (refs.ReplyBlocksWithin). Among 400,000 other comments and
+// blocks, analyzed, and with every buffer of the database emptied first, a statement of 250
+// replies' own rows touched at most 731 pages and one of 250 blocks 2,072 - about 8 a block,
+// however many replies name it - 1.4 s at the 0.687 ms per page read Cloud SQL took in production,
+// under the 2.5 s a transaction may stay open after a failover, where one statement that read
+// 1,500 replies each with the block it names touched 6,068, 4.2 s.
 const replyBlockSlice = 250
+
+// replyBlockItemLimit is the most blocks an item may hold for its named blocks to be read in one
+// statement by its key (refs.ReplyBlockBounds.ItemBlocks), which stops one block past the limit;
+// an item that holds more is read in slices between reads of its version. It is the largest count
+// measured to read in at most 1.5 s at 0.687 ms a page, whole or stopped: among 400,000 other
+// comments and blocks, analyzed, with every buffer emptied first, and excerpts each 480 four-byte
+// characters, which TOAST stores apart, that statement read 640 blocks in 2,068 pages on a generic
+// plan (1.42 s) and 1,951 on a custom one, and stopped at 641 of an item of 8,192 in 2,074 and
+// 2,047 (Job linux2878-cl8-shipped-7b7gr); with no row bound, 704 blocks touched 2,274 (1.56 s;
+// Job linux2878-cl7-limit-xrpv2).
+const replyBlockItemLimit = 640
+
+// replyBlockKeyRange is the most blocks an item read in slices may hold for each block its replies
+// name for its slices to be read by its key, in ranges of replyBlockItemLimit blocks
+// (refs.ReplyBlockBounds.KeyRange), rather than replyBlockSlice named blocks a statement by their
+// node ids. A range reads every block the item holds and a slice by node only the named ones, at a
+// higher cost each, so the factor is where the two costs meet. Among 400,000 other comments and
+// blocks, analyzed, with every buffer emptied first and excerpts of 480 four-byte characters, an
+// item of 8,192 blocks took 26,509 pages in key ranges, 3.24 a block, and 2,048 or 4,096 of its
+// blocks named took 19,713 and 39,224 by node, 9.6 a block, the same on custom and generic plans:
+// the two meet at 2,768 named blocks, 2.96 held for each (Job linux2878-cl10-m-head2-nln5r).
+const replyBlockKeyRange = 2.96
 
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers
 // (null when it names none, or names one who may not see), in one query per kind of item the
-// named blocks belong to while they number replyBlockSlice or fewer, and otherwise in statements
-// of replyBlockSlice replies or blocks that read each block once (hydrateCommentReplyBlocksWithin):
-// a reply under an ask names a part of that ask, every other reply a block of the comment it
-// answers (replyBlockOwner). A comment that already carries its block is left alone: its writer
-// read that block before its row was written, and its insert may still be queued, where this read
-// would find nothing (namedBlock.replyBlock).
+// named blocks belong to while they number replyBlockSlice or fewer, and otherwise in the
+// statements refs.ReplyBlocksWithin cuts along items (hydrateCommentReplyBlocksWithin): a reply
+// under an ask names a part of that ask, every other reply a block of the comment it answers
+// (replyBlockOwner). A comment that already carries its block is left alone: its writer read that
+// block before its row was written, and its insert may still be queued, where this read would find
+// nothing (namedBlock.replyBlock).
 func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, comments ...*model.Comment) error {
-	return hydrateCommentReplyBlocksWithin(ctx, q, who, replyBlockSlice, comments...)
+	return hydrateCommentReplyBlocksWithin(ctx, q, who, replyBlockSlice, replyBlockItemLimit, comments...)
 }
 
-func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.Actor, slice int, comments ...*model.Comment) error {
+// hydrateCommentReplyBlocksWithin is hydrateCommentReplyBlocks in statements of slice and items of
+// itemBlocks at most (refs.ReplyBlockBounds). Where an item moved during every read of it, the
+// answer shows parts of different writes, and it sets ctx's unsettled mark (withUnsettledMark).
+func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.Actor, slice, itemBlocks int, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
@@ -327,9 +353,13 @@ func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.A
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned, slice)
+		found, stable, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned,
+			refs.ReplyBlockBounds{Slice: slice, ItemBlocks: itemBlocks, Attempts: commentListUpdateAttempts, KeyRange: replyBlockKeyRange})
 		if err != nil {
 			return err
+		}
+		if mark, marked := ctx.Value(unsettledKey{}).(*atomic.Bool); marked && !stable {
+			mark.Store(true)
 		}
 		maps.Copy(blocks, found)
 	}
@@ -339,6 +369,20 @@ func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.A
 		}
 	}
 	return nil
+}
+
+type unsettledKey struct{}
+
+// withUnsettledMark is ctx carrying the mark a read of reply blocks sets where an item moved during
+// every read of it (hydrateCommentReplyBlocksWithin), and the mark: ctx's own where it carries one.
+// Such an answer is no state any stamp of its list names, so a list read under the mark keeps
+// neither the list nor its bytes, and answers under no validator; the next read builds again.
+func withUnsettledMark(ctx context.Context) (context.Context, *atomic.Bool) {
+	if mark, marked := ctx.Value(unsettledKey{}).(*atomic.Bool); marked {
+		return ctx, mark
+	}
+	mark := &atomic.Bool{}
+	return context.WithValue(ctx, unsettledKey{}, mark), mark
 }
 
 // hydrateMessageReplyBlocks sets each message's ReplyBlock, the block of the message it answers

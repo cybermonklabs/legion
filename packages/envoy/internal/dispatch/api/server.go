@@ -217,6 +217,9 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestBootID is the <boot> of the test hooks' application names (store.TestHookName); empty
+	// means the process's pid. cmd/dispatch sets it from DISPATCH_TEST_BOOT_ID.
+	TestBootID string
 	// TestRegistryConnection takes the existing registry connection for the transaction fixture.
 	// It is populated and read only with TestHooksEnabled.
 	TestRegistryConnection TestRegistryConnection
@@ -505,6 +508,8 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestBootID is the test hooks' boot id; see Deps.
+	TestBootID string
 	// TestRegistryConnection is the transaction fixture's registry connection; see Deps.
 	TestRegistryConnection TestRegistryConnection
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
@@ -650,6 +655,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		TestBootID:               input.TestBootID,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,

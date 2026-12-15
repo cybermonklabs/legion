@@ -449,7 +449,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
 // asked for is called once for each kind it answers, and each call is held to the registry on
 // its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
-// replies are the two replies seedReplyBlock wrote. No read writes, so the families share the
+// replies are the three replies seedReplyBlock wrote. No read writes, so the families share the
 // database.
 func graphReads(ctx context.Context, database *store.Store, linked string, replies []string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -680,14 +680,23 @@ func graphReads(ctx context.Context, database *store.Store, linked string, repli
 		}
 	})
 	family("ReplyBlocksWithin", func(recorder *recordingQueryer, record recordCall) {
-		record("ReplyBlocksWithin", "ReplyBlocksWithin of two replies within its slice", func() error {
-			_, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, replies, len(replies))
-			return err
-		})
-		record("ReplyBlocksWithin", "ReplyBlocksWithin of two replies past its slice", func() error {
-			_, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, replies, 1)
-			return err
-		})
+		oneBlock, twoBlocks := replies[:2], []string{replies[0], replies[2]}
+		for _, call := range []struct {
+			name    string
+			replies []string
+			bounds  ReplyBlockBounds
+		}{
+			{"of two replies within its slice", oneBlock, ReplyBlockBounds{Slice: 2, ItemBlocks: 2, Attempts: 3}},
+			{"of two replies of one block past its slice", oneBlock, ReplyBlockBounds{Slice: 1, ItemBlocks: 2, Attempts: 3}},
+			{"of two blocks of one item past its slice", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 2, Attempts: 3}},
+			{"of two blocks of one item past its slice and its limit", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 1, Attempts: 3}},
+			{"of two blocks of one item past its slice and its limit, in key ranges", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 1, Attempts: 3, KeyRange: 2}},
+		} {
+			record("ReplyBlocksWithin", "ReplyBlocksWithin "+call.name, func() error {
+				_, _, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, call.replies, call.bounds)
+				return err
+			})
+		}
 	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
@@ -755,10 +764,12 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
-// seedReplyBlock writes a comment with one block and two replies that name it, and answers the
-// replies' ids. Past its slice ReplyBlocksWithin reads the replies' own rows in a statement that
-// binds no predicate, and the blocks they name in one that binds the block predicate: with no
-// reply that names a block it never sends the second, and the census would read only the first.
+// seedReplyBlock writes a comment with two blocks and its state as the index leaves it, and three
+// replies: two to its first block and one to its second, and answers the replies' ids. Past its
+// slice ReplyBlocksWithin reads the replies' own rows in a statement that binds no predicate, and
+// the blocks they name in statements that bind the block predicate: with no reply that names a
+// block it never sends those, and with no item of more named blocks than the slice it never reads
+// one by the item's key or in slices between reads of its version.
 func seedReplyBlock(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -769,22 +780,29 @@ func seedReplyBlock(t *testing.T, ctx context.Context, database *store.Store) []
 	createReferenceProject(t, tx, "REPLY")
 	createReferenceIssue(t, tx, "REPLY-1", "REPLY")
 	parent := createReferenceComment(t, tx, "REPLY-1")
-	node := "comment/" + parent + "#b1"
 	if _, err := tx.Exec(ctx, `
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
 		                            made_at, changed_revision, changed_at)
-		values ($1::uuid, 'b1', $2, 0, 'paragraph', 'sha', 'The block both replies name.', now(), 1, now())
-	`, parent, node); err != nil {
-		t.Fatalf("index the parent's block: %v", err)
+		select $1::uuid, 'b' || n, 'comment/' || $1::text || '#b' || n, n - 1, 'paragraph', 'sha', 'A block replies name.',
+		       now(), 1, now()
+		from generate_series(1, 2) n
+	`, parent); err != nil {
+		t.Fatalf("index the parent's blocks: %v", err)
 	}
-	replies := make([]string, 2)
-	for index := range replies {
+	if _, err := tx.Exec(ctx, `
+		insert into comment_block_state (comment_id, revision, next_block) values ($1::uuid, 1, 3)
+		on conflict (comment_id) do update set revision = 1, next_block = 3
+	`, parent); err != nil {
+		t.Fatalf("record the parent's blocks indexed: %v", err)
+	}
+	replies := make([]string, 3)
+	for index, block := range []string{"b1", "b1", "b2"} {
 		if err := tx.QueryRow(ctx, `
 			insert into comments (issue_key, author, body, reply_to, replies_to_block)
-			values ('REPLY-1', '{"kind":"user","id":"alice"}', 'A reply.', $1::uuid, $2)
+			values ('REPLY-1', '{"kind":"user","id":"alice"}', 'A reply.', $1::uuid, 'comment/' || $1::text || '#' || $2)
 			returning id::text
-		`, parent, node).Scan(&replies[index]); err != nil {
-			t.Fatalf("write a reply to the block: %v", err)
+		`, parent, block).Scan(&replies[index]); err != nil {
+			t.Fatalf("write a reply to block %s: %v", block, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

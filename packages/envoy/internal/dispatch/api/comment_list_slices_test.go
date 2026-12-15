@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,9 +19,10 @@ import (
 
 // listStatements records, on a traced pool, each statement sent on a context that carries
 // countedRead: its SQL, and for a read of what replies name (refs.ReplyBlocksWithin) how many
-// replies it names, for a read of the blocks themselves how many blocks, and for a read of marked
-// comments by id (readOwnerCommentsAmong) how many ids. afterRead, where a test sets it, runs once
-// each such statement has been read to its end, before the next is sent.
+// replies it names, for a read of the blocks themselves how many blocks by node, or the item whose
+// blocks it reads by key, and for a read of marked comments by id (readOwnerCommentsAmong) how many
+// ids. afterRead, where a test sets it, runs once each such statement has been read to its end,
+// before the next is sent.
 type listStatements struct {
 	mu        sync.Mutex
 	sent      []listStatement
@@ -31,6 +33,7 @@ type listStatement struct {
 	sql                    string
 	replies, blocks, among int
 	nodes                  []string
+	item                   string
 }
 
 type listStatementKey struct{}
@@ -47,6 +50,9 @@ func (l *listStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 	case strings.Contains(data.SQL, "b.node_id = any($1::text[])") && len(data.Args) > 0:
 		statement.nodes, _ = data.Args[0].([]string)
 		statement.blocks = len(statement.nodes)
+	case strings.Contains(data.SQL, "where post.id = $2::uuid") && len(data.Args) > 1:
+		statement.item, _ = data.Args[1].(string)
+		statement.blocks = 1
 	case strings.Contains(data.SQL, "id = any($3::uuid[])") && len(data.Args) > 2:
 		ids, _ := data.Args[2].([]string)
 		statement.among = len(ids)
@@ -123,12 +129,12 @@ func listStatementLines(sent []listStatement) string {
 // A kept list's update whose reads pass its bounds reads in one repeatable-read transaction the
 // stamp, the marks and the rows of at most commentListUpdateBounds.fresh marked comments. The rest
 // it reads after that transaction commits: the other marked rows a slice a statement, what the
-// replies name at most .replies replies a statement, and the blocks named at most .replies blocks a
-// statement, each block in one statement only; then it reads the list's stamp again, and its answer
-// is still the whole build's, built from the kept list. Here the bounds are 2 and 1, and the update
-// reads what six replies name - four kept rows and the two marked ones that answer a block, one of
-// them a kept reply a mention was written on - the three blocks of the parent they answer, and
-// three marked comments.
+// replies name at most .replies replies a statement, and the blocks named with every block of one
+// item in one statement, each block in one statement only; then it reads the list's stamp again,
+// and its answer is still the whole build's, built from the kept list. Here the bounds are 2 and 1,
+// and the update reads what six replies name - four kept rows and the two marked ones that answer a
+// block, one of them a kept reply a mention was written on - the three blocks of the parent they
+// answer, in one statement of their own though they pass the bound, and three marked comments.
 func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *testing.T) {
 	t.Parallel()
 	statements := &listStatements{}
@@ -176,11 +182,11 @@ func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *t
 	for _, statement := range inside {
 		among += statement.among
 	}
-	nodes := map[string]int{}
+	nodes, keyed := map[string]int{}, map[string]int{}
 	for _, statement := range after {
-		if statement.replies > 2 || statement.blocks > 2 || statement.among > 1 {
-			t.Fatalf("a statement after the snapshot read what %d replies name, %d blocks and %d marked comments, want at most 2, 2 and 1:\n%s",
-				statement.replies, statement.blocks, statement.among, listStatementLines(sent))
+		if statement.replies > 2 || statement.among > 1 {
+			t.Fatalf("a statement after the snapshot read what %d replies name and %d marked comments, want at most 2 and 1:\n%s",
+				statement.replies, statement.among, listStatementLines(sent))
 		}
 		replyReads += statement.replies
 		blockReads += min(statement.blocks, 1)
@@ -188,10 +194,13 @@ func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *t
 		for _, node := range statement.nodes {
 			nodes[node]++
 		}
+		if statement.item != "" {
+			keyed[statement.item]++
+		}
 	}
-	if replyReads != 6 || among != 3 || len(nodes) != 3 || blockReads != 2 {
-		t.Fatalf("the update read what %d replies name, %d blocks in %d statements and %d marked comments, want 6, 3 in 2 and 3:\n%s",
-			replyReads, len(nodes), blockReads, among, listStatementLines(sent))
+	if replyReads != 6 || among != 3 || blockReads != 1 || (len(nodes) != 3 && keyed[parent] != 1) {
+		t.Fatalf("the update read what %d replies name, %d blocks by node and the parent's by its key %d times in %d statements, and %d marked comments, want 6, the parent's 3 in 1 and 3:\n%s",
+			replyReads, len(nodes), keyed[parent], blockReads, among, listStatementLines(sent))
 	}
 	for node, reads := range nodes {
 		if reads != 1 {
@@ -356,5 +365,66 @@ func TestAKeptCommentListsUpdateWithinItsBoundsReadsInOneSnapshot(t *testing.T) 
 		if statement.replies > 0 || statement.among > 0 || strings.Contains(statement.sql, "comment_watermarks") {
 			t.Fatalf("the update read after its snapshot's commit:\n%s", listStatementLines(after))
 		}
+	}
+}
+
+// A list whose update read an item that moved during every read of it in slices answers what it
+// read, but keeps neither the list nor its bytes and sends no validator: the item's blocks may show
+// parts of different writes, which no stamp of the list names, so no later read may be served from
+// them. Here the update reads the blocks three replies name, of a parent of five blocks, in slices
+// with two replies a statement and a limit of three blocks for a read by key - by key in ranges of
+// three, since the parent holds fewer than replyBlockKeyRange blocks for each named one - while
+// each statement of its slices is followed by a write of the parent's blocks that moves no counter
+// of the list; once the writes stop, the next read with no change of the list's counters reads the
+// parent's blocks again.
+func TestAnUnsettledCommentListIsNeitherKeptNorValidated(t *testing.T) {
+	t.Parallel()
+	statements := &listStatements{}
+	world := newTracedListWorld(t, "UNSETTLED", statements)
+	world.served.commentListBounds = commentListUpdateBounds{replies: 2, items: 3}
+	parent := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta.\n\nGamma.\n\nDelta.\n\nEpsilon."})
+	for _, block := range []string{"b1", "b2", "b3"} {
+		world.comment(t, map[string]any{"body": "On " + block + ".", "reply_to": parent, "reply_to_block": block})
+	}
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "at the first read", false)
+	world.comment(t, map[string]any{"body": "A comment written after the list was kept."})
+	world.settle(t)
+	statements.take()
+
+	var writing atomic.Bool
+	writing.Store(true)
+	statements.afterRead = func(statement listStatement) {
+		if statement.blocks == 0 || !writing.Load() {
+			return
+		}
+		if _, err := world.served.deps.Store.Pool.Exec(context.Background(), `
+			with written as (
+				update comment_blocks set excerpt = excerpt || '.' where comment_id = $1::uuid and block_id = 'b1'
+			)
+			update comment_block_state set revision = revision + 1 where comment_id = $1::uuid
+		`, parent); err != nil {
+			t.Errorf("write the parent's blocks: %v", err)
+		}
+	}
+	target := commentListOf(world.issue)
+	unsettled := listRead(t, world.handler, target, listReadOptions{trees: true, gzip: true, counted: true})
+	commentListBody(t, unsettled, "GET "+target+" while the parent is written")
+	if etag := unsettled.Header().Get("ETag"); etag != "" {
+		t.Fatalf("GET %s answered an unsettled read under the validator %s", target, etag)
+	}
+	writing.Store(false)
+	statements.take()
+	again := listRead(t, world.handler, target, listReadOptions{trees: true, gzip: true, counted: true})
+	commentListBody(t, again, "GET "+target+" once the writes stopped")
+	read := 0
+	for _, statement := range statements.take() {
+		read += statement.blocks
+	}
+	if read == 0 {
+		t.Fatalf("GET %s after an unsettled read read no block: it was served what the unsettled read kept", target)
+	}
+	if again.Header().Get("ETag") == "" {
+		t.Fatalf("GET %s once the writes stopped answered under no validator", target)
 	}
 }

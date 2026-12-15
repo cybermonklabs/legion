@@ -119,7 +119,29 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, err
 	}
 	boot.PoolBudget = budget
+	if boot.TestBootID, err = testHookBootID(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// testHookBootID reads DISPATCH_TEST_BOOT_ID, the <boot> of every test-hook application name
+// (store.TestHookName); empty when it is unset, which names the process's pid. Like every
+// test-only setting it is refused without DISPATCH_TEST_HOOKS=1, and so is a value that is not 1 to
+// store.TestHookBootMax of a-z, 0-9 and -, which keeps every such name within Postgres's 63 bytes.
+func testHookBootID(env settingValues, testHooksEnabled bool) (string, error) {
+	const name = "DISPATCH_TEST_BOOT_ID"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return "", nil
+	}
+	if !testHooksEnabled {
+		return "", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	if store.CheckTestHookBoot(raw) != nil {
+		return "", fmt.Errorf("%s=%q (expected 1 to %d of a-z, 0-9 and -)", name, raw, store.TestHookBootMax)
+	}
+	return raw, nil
 }
 
 // oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first

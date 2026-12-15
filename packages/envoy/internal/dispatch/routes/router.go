@@ -227,6 +227,8 @@ type AppContextOptions struct {
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestBootID is the test hooks' boot id (api.Deps.TestBootID).
+	TestBootID string
 	// TestRegistryConnection takes the registry connection for a transaction fixture.
 	// Only a process with test hooks enabled supplies it.
 	TestRegistryConnection api.TestRegistryConnection
@@ -366,6 +368,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,
+		TestBootID:               opts.TestBootID,
 		TestRegistryConnection:   opts.TestRegistryConnection,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,

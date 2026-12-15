@@ -366,6 +366,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BOOT_ID": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.TestBootID != "" {
+			t.Errorf("DISPATCH_TEST_BOOT_ID unset: TestBootID = %q, want empty (the process's pid)", boot.TestBootID)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BOOT_ID": " boot-7 "})
+		if boot.TestBootID != "boot-7" {
+			t.Errorf("DISPATCH_TEST_BOOT_ID=boot-7: TestBootID = %q", boot.TestBootID)
+		}
+		for _, invalid := range []string{"Boot-7", "boot_7", "boot:7", "abcdefghijklm"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BOOT_ID": invalid},
+				fmt.Sprintf("DISPATCH_TEST_BOOT_ID=%q (expected 1 to 12 of a-z, 0-9 and -)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BOOT_ID": "boot-7"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BOOT_ID")
+		// Its reader: the API's deps carry it into every writer's name (api.Deps.TestBootID); the
+		// document service's are TestDocumentDepsCarryEveryBootSetting's.
+		if got := appContextOptions(boot, routes.AppContextOptions{}).TestBootID; got != "boot-7" {
+			t.Errorf("DISPATCH_TEST_BOOT_ID=boot-7: the API's TestBootID = %q", got)
+		}
+	},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.ArchitectureImportAtStart {
 			t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START unset: ArchitectureImportAtStart true")

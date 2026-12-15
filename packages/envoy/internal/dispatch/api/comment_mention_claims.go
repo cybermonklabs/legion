@@ -311,7 +311,7 @@ func (s *server) refreshMentionClaims(ctx context.Context, queued []mentionClaim
 	if err != nil {
 		return nil, err
 	}
-	return writeHoldingCommentOwners(ctx, s, owners, mentionClaimKeys(queued), func(tx pgx.Tx) ([]mentionClaim, bool, error) {
+	return writeHoldingCommentOwners(ctx, s, CommentClaimRefreshApplicationName, owners, mentionClaimKeys(queued), func(tx pgx.Tx) ([]mentionClaim, bool, error) {
 		rows, err := tx.Query(ctx, `
 			update comment_deliveries d set claimed_at = now()
 			from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
@@ -376,7 +376,7 @@ func (s *server) releaseMentionClaims(ctx context.Context, held []mentionClaim) 
 	if err != nil {
 		return err
 	}
-	_, err = writeHoldingCommentOwners(ctx, s, owners, mentionClaimKeys(held), func(tx pgx.Tx) (struct{}, bool, error) {
+	_, err = writeHoldingCommentOwners(ctx, s, CommentClaimReleaseApplicationName, owners, mentionClaimKeys(held), func(tx pgx.Tx) (struct{}, bool, error) {
 		_, err := tx.Exec(ctx, `
 			update comment_deliveries d set claimed_at = null
 			from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
@@ -399,7 +399,7 @@ func (s *server) claimQueuedMention(ctx context.Context, comment model.Comment, 
 		at   time.Time
 		mine bool
 	}
-	queued, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), []mentionKey{key}, func(tx pgx.Tx) (queuedClaim, bool, error) {
+	queued, err := writeHoldingCommentOwners(ctx, s, CommentClaimQueuedApplicationName, commentListOwners(comment), []mentionKey{key}, func(tx pgx.Tx) (queuedClaim, bool, error) {
 		var at time.Time
 		err := tx.QueryRow(ctx, `
 			update comment_deliveries set claimed_at = now()

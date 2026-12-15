@@ -317,6 +317,7 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees}
 	var answer *commentList
 	var err error
+	ctx, unsettled := withUnsettledMark(ctx)
 	// An issue's key comes back once the issue that held it is gone (commentListETag), and the
 	// new issue's comments are none of the old list's. A database the basis reads in other storage
 	// or under another start can lack comment_list_marks altogether, which the update reads, so it
@@ -330,7 +331,7 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 	if err != nil {
 		return nil, err
 	}
-	if basis.keeps() && !answer.unstored {
+	if basis.keeps() && !answer.unstored && !unsettled.Load() {
 		s.commentLists.put(key, answer)
 	}
 	return answer, nil
@@ -355,13 +356,13 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 }
 
 // commentListUpdateBounds is what one transaction or statement of a kept list's update reads at
-// most (updateCommentList): replies or the blocks they name, the rows of comments marked past the
-// kept watermark with their mentions and attempts, and the marks themselves. A server holds zero
-// bounds, which mean replyBlockSlice, commentListFreshSlice and commentListMarksBound; only a
-// test sets others (server.commentListBounds), so a list of a few comments reads in several
-// slices.
+// most (updateCommentList): replies or the blocks they name, the blocks of one item read by its key
+// (replyBlockItemLimit), the rows of comments marked past the kept watermark with their mentions
+// and attempts, and the marks themselves. A server holds zero bounds, which mean replyBlockSlice,
+// replyBlockItemLimit, commentListFreshSlice and commentListMarksBound; only a test sets others
+// (server.commentListBounds), so a list of a few comments reads in several slices.
 type commentListUpdateBounds struct {
-	replies, fresh, marks int
+	replies, items, fresh, marks int
 }
 
 // commentListFreshSlice is the most comments marked past a kept list's watermark whose rows,
@@ -389,6 +390,7 @@ const commentListUpdateAttempts = 3
 func (s *server) updateBounds() commentListUpdateBounds {
 	return commentListUpdateBounds{
 		replies: cmp.Or(s.commentListBounds.replies, replyBlockSlice),
+		items:   cmp.Or(s.commentListBounds.items, replyBlockItemLimit),
 		fresh:   cmp.Or(s.commentListBounds.fresh, commentListFreshSlice),
 		marks:   cmp.Or(s.commentListBounds.marks, commentListMarksBound),
 	}
@@ -407,15 +409,15 @@ func (s *server) updateBounds() commentListUpdateBounds {
 // stamp, the marks, the marked rows and the blocks their replies name. A larger read keeps that
 // transaction to the stamp, the marks and one slice of marked rows, and reads the rest after it
 // commits, each statement its own transaction: the other marked rows a slice a statement, and the
-// blocks every reply names (hydrateCommentReplyBlocksWithin), each block in one statement, then
-// the stamp again. The same stamp says no write of the list landed between the snapshot and that
-// read - every write of a row the list reads raises the watermark in its own transaction, and the
-// watermark only rises - so every later statement read the rows the snapshot read, and the answer
-// is the snapshot's. What else a block shows - its own text, an ask's part, its removal - no stamp
-// covers; every build reads it again whenever it reads, so the answer holds each block as one
-// read found it. Another stamp means a write overtook the read, which then starts again from kept
-// (readCommentListUpdate), commentListUpdateAttempts times at most before the list is built whole
-// at the last stamp read, whose rows are no older than it.
+// blocks every reply names (hydrateCommentReplyBlocksWithin), each item's as one read
+// (refs.ReplyBlocksWithin), then the stamp again. The same stamp says no write of the list landed
+// between the snapshot and that read - every write of a row the list reads raises the watermark in
+// its own transaction, and the watermark only rises - so every later statement read the rows the
+// snapshot read, and the answer is the snapshot's. What else a block shows - its own text, an
+// ask's part, its removal - no stamp covers; every build reads it again whenever it reads, so the
+// answer holds each item's blocks as one read found them. Another stamp means a write overtook the
+// read, which then starts again from kept (readCommentListUpdate), commentListUpdateAttempts times
+// at most before the list is built whole at the last stamp read, whose rows are no older than it.
 func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
@@ -492,7 +494,7 @@ func (s *server) readCommentListUpdate(
 	replies := blockReplies(fresh, asked)
 	sliced := len(snapshotIDs) < len(ids) || len(replies) > bounds.replies
 	if !sliced {
-		if err := hydrateCommentReplyBlocksWithin(ctx, tx, everyReader, bounds.replies, replies...); err != nil {
+		if err := hydrateCommentReplyBlocksWithin(ctx, tx, everyReader, bounds.replies, bounds.items, replies...); err != nil {
 			return nil, commentListStamp{}, err
 		}
 	}
@@ -514,7 +516,7 @@ func (s *server) readCommentListUpdate(
 			}
 			later = append(later, read...)
 		}
-		if err := hydrateCommentReplyBlocksWithin(ctx, pool, everyReader, bounds.replies, slices.Concat(replies, blockReplies(later, nil))...); err != nil {
+		if err := hydrateCommentReplyBlocksWithin(ctx, pool, everyReader, bounds.replies, bounds.items, slices.Concat(replies, blockReplies(later, nil))...); err != nil {
 			return nil, commentListStamp{}, err
 		}
 		var final commentListStamp

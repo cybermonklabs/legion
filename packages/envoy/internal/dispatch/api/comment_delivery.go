@@ -998,6 +998,21 @@ const (
 		for update nowait`
 )
 
+// The prefix of the application_name each writer of writeHoldingCommentOwners shows under the test
+// hooks, on every wait of its hold (store.WithHoldApplicationName) and on its transaction, so a
+// reader of pg_stat_activity tells that writer's wait from another caller's wait on the same owner
+// hold on a pooled connection. Each invocation shows <prefix>:<boot>:<seq> (store.TestHookName),
+// so the prefixes keep within store.TestHookPrefixMax. The connection's own name returns when each
+// wait and the transaction end.
+const (
+	CommentResolutionApplicationName   = "dispatch-comment-resolution"   // recordCommentDeliveryResolution
+	CommentClaimHoldApplicationName    = "dispatch-comment-claim-hold"   // holdCommentDeliveryClaim
+	CommentRoleWaitApplicationName     = "dispatch-comment-role-wait"    // awaitMentionRoleHolder
+	CommentClaimRefreshApplicationName = "dispatch-comment-refresh"      // refreshMentionClaims
+	CommentClaimReleaseApplicationName = "dispatch-comment-release"      // releaseMentionClaims
+	CommentClaimQueuedApplicationName  = "dispatch-comment-claim-queued" // claimQueuedMention
+)
+
 // writeHoldingCommentOwners runs write in a transaction of its own over the attempts named, which
 // commits where write answers commit. Each write of an attempt raises its list's watermark at
 // commit, in a deferred trigger, on the list's one comment_watermarks row (migrations
@@ -1011,8 +1026,10 @@ const (
 // before owner locks, an owner call that finds an owner's row held rolls the transaction back and
 // answers a busy (store.HoldRowsBusy), and the write waits for that row holding nothing and runs
 // again (store.RetryHeld). ctx bounds every wait, and must be one the pool tracks for the busy to
-// be told from a wait (store.WithTransactionTracking).
-func writeHoldingCommentOwners[T any](ctx context.Context, s *server, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
+// be told from a wait (store.WithTransactionTracking). Under the test hooks the call is one
+// invocation of the writer prefix names: every wait, retry and transaction of it shows the one
+// name store.TestHookName gives it; production sends no statement for it.
+func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
 	var zero T
 	pool, err := s.readyPool()
 	if err != nil {
@@ -1040,9 +1057,19 @@ func writeHoldingCommentOwners[T any](ctx context.Context, s *server, owners []s
 		AwaitingEachRow(commentAttemptWait, attemptRows, commentAttemptRows, comments, targets, numbers).
 		AwaitingEachRow(commentWatermarkMade, lists, "").
 		AwaitingEachRow(commentWatermarkWait, lists, commentWatermarkRows, issues, artifacts)
-	return store.RetryHeld(ctx, pool, func() (T, error) {
+	holdCtx, name := ctx, ""
+	if s.deps.TestHooksEnabled {
+		name = store.TestHookName(prefix, s.deps.TestBootID)
+		holdCtx = store.WithHoldApplicationName(ctx, name)
+	}
+	return store.RetryHeld(holdCtx, pool, func() (T, error) {
 		var answer T
-		err := pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+		err := pool.RunHolding(holdCtx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+			if name != "" {
+				if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
+					return fmt.Errorf("name the transaction %s: %w", name, err)
+				}
+			}
 			if err := store.LockOwners(ctx, tx, owners...); err != nil {
 				return err
 			}
@@ -1100,7 +1127,7 @@ func (s *server) recordCommentDeliveryResolution(
 		held  bool
 	}
 	attempts := []mentionKey{{comment: comment.ID, target: target.Target, attempt: claim.attempt}}
-	recorded, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), attempts, func(tx pgx.Tx) (recordedResolution, bool, error) {
+	recorded, err := writeHoldingCommentOwners(ctx, s, CommentResolutionApplicationName, commentListOwners(comment), attempts, func(tx pgx.Tx) (recordedResolution, bool, error) {
 		renewed := claim
 		row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries
@@ -1143,7 +1170,7 @@ func (s *server) holdCommentDeliveryClaim(
 		held  bool
 	}
 	attempts := []mentionKey{{comment: comment.ID, target: target, attempt: claim.attempt}}
-	renewed, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), attempts, func(tx pgx.Tx) (renewedClaim, bool, error) {
+	renewed, err := writeHoldingCommentOwners(ctx, s, CommentClaimHoldApplicationName, commentListOwners(comment), attempts, func(tx pgx.Tx) (renewedClaim, bool, error) {
 		renewed := claim
 		err := tx.QueryRow(ctx, `
 			update comment_deliveries set claimed_at = now()
@@ -1407,7 +1434,7 @@ func (s *server) awaitMentionRoleHolder(
 		released bool
 	}
 	attempts := []mentionKey{{comment: attempt.CommentID, target: attempt.Target, attempt: claim.attempt}}
-	waiting, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), attempts, func(tx pgx.Tx) (releasedClaim, bool, error) {
+	waiting, err := writeHoldingCommentOwners(ctx, s, CommentRoleWaitApplicationName, commentListOwners(comment), attempts, func(tx pgx.Tx) (releasedClaim, bool, error) {
 		row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries set claimed_at = null
 			where comment_id = $1 and target = $2 and attempt = $3

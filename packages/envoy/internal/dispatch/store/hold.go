@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -120,9 +123,9 @@ func (s HoldStep) AwaitingRows(wait, take string, args ...any) HoldStep {
 // AwaitingEachRow is AwaitingRows with one wait statement a row: wait runs once for each element of
 // rows, with that element as its arguments, each in tries of its own. A statement that locks
 // several rows keeps those it has locked while it waits for the next, so a writer that locks the
-// same rows in another order can deadlock with it; a wait for one row holds nothing while it
-// waits. take locks them all NOWAIT, with takeArgs, in the transaction's first round trip, and
-// is skipped where it is empty.
+// same rows in another order can deadlock with it; a wait for one row holds no other row while it
+// waits. take locks them all NOWAIT, with takeArgs, in the transaction's first round trip, and is
+// skipped where it is empty.
 func (s HoldStep) AwaitingEachRow(wait string, rows [][]any, take string, takeArgs ...any) HoldStep {
 	waits := make([]rowWait, 0, len(s.rows)+len(rows)+1)
 	waits = append(waits, s.rows...)
@@ -158,14 +161,53 @@ func (s HoldStep) Within(budget time.Duration) HoldStep {
 
 type holdNameKey struct{}
 
-// WithHoldApplicationName is ctx under which a hold's waits (Pool.BeginHolding) show name as the
-// application_name of their backend in pg_stat_activity, so a test tells one writer's wait from
-// another's on the same statement. Each try sets the name for its own implicit transaction alone
-// (sessionLockTryName): the connection's own name is back the moment a try ends, whether the hold
-// then begins its transaction, ends without one or fails, so no pooled connection keeps it. The
-// transaction names itself, where its caller wants that, as it does without a hold.
+// WithHoldApplicationName is ctx under which a hold's waits show name as the application_name of
+// their backend in pg_stat_activity, so a test tells one writer's wait from another's on the same
+// statement: Pool.BeginHolding's owner holds, Pool.RunHolding's owner holds, row waits and insert
+// probes, and Pool.WaitForOwnerRows' owner row waits. Each try sets the name for its own
+// transaction alone (sessionLockTryName): the connection's own name is back the moment a try ends,
+// whether the hold then begins its transaction, ends without one or fails, so no pooled connection
+// keeps it. The transaction names itself, where its caller wants that, as it does without a hold.
 func WithHoldApplicationName(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, holdNameKey{}, name)
+}
+
+// HoldApplicationName is the name ctx gives a hold's waits (WithHoldApplicationName), "" for none,
+// so a writer names its transaction as its waits were named.
+func HoldApplicationName(ctx context.Context) string {
+	name, _ := ctx.Value(holdNameKey{}).(string)
+	return name
+}
+
+// A test-hook writer names each invocation <prefix>:<boot>:<seq> (TestHookName): prefix names the
+// writer, boot the process (DISPATCH_TEST_BOOT_ID, else its pid), and seq the invocation, one value
+// of a counter of the process, taken once and kept across the invocation's waits, retries and
+// transaction. So a reader of pg_stat_activity tells two invocations of one writer on one pooled
+// connection apart, and the boot a backend serves, whatever name it saw before. Postgres keeps 63
+// bytes of an application_name; a boot of at most TestHookBootMax bytes and a seq of at most 20
+// digits leave TestHookPrefixMax for the prefix.
+const (
+	TestHookBootMax   = 12
+	TestHookPrefixMax = 63 - len(":") - TestHookBootMax - len(":") - len("18446744073709551615")
+)
+
+var (
+	testHookSeq         atomic.Uint64
+	testHookBootPattern = regexp.MustCompile(`^[a-z0-9-]{1,12}$`)
+)
+
+func CheckTestHookBoot(boot string) error {
+	if !testHookBootPattern.MatchString(boot) {
+		return fmt.Errorf("a test boot id is 1 to %d of a-z, 0-9 and -, not %q", TestHookBootMax, boot)
+	}
+	return nil
+}
+
+func TestHookName(prefix, boot string) string {
+	if boot == "" {
+		boot = strconv.Itoa(os.Getpid())
+	}
+	return prefix + ":" + boot + ":" + strconv.FormatUint(testHookSeq.Add(1), 10)
 }
 
 // The owner lock's three spellings for one owner, by its lock key (Owner.LockKey) as owner_lock
@@ -750,7 +792,7 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 		}
 		for _, step := range steps {
 			for _, rows := range step.rows {
-				if err := waitForHeldRows(ctx, conn, rows); err != nil {
+				if err := waitForHeldRows(ctx, conn, name, rows); err != nil {
 					return err
 				}
 			}
@@ -766,14 +808,17 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 		}
 		var busy *busyInsert
 		if errors.As(err, &busy) {
-			if err := probeHeldInsert(ctx, conn, busy); err != nil {
+			if err := probeHeldInsert(ctx, conn, name, busy); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) error {
+// waitForHeldRows sends rows' wait statement in tries until one ends neither at its bound nor in a
+// deadlock. A name that is not empty is the application_name each try shows while it waits
+// (sessionLockTryName), local to the try's implicit transaction.
+func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, name string, rows rowWait) error {
 	if rows.wait == "" {
 		return nil
 	}
@@ -791,6 +836,9 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) erro
 		}
 		batch := &pgx.Batch{}
 		batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if name != "" {
+			batch.Queue(sessionLockTryName, name)
+		}
 		batch.Queue(rows.wait, rows.args...)
 		err := conn.SendBatch(ctx, batch).Close()
 		if ctx.Err() != nil {
@@ -803,8 +851,11 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) erro
 }
 
 // deadlockDetected reports whether err is a deadlock Postgres broke (SQLSTATE 40P01). A row wait's
-// try and an insert's probe hold only what their one statement locks, and the deadlock that ends
-// one gives that back with the rest, so each goes on as after a try that ended at its bound.
+// try and an insert's probe are each a transaction of its own that locks only what its one
+// statement locks, so the deadlock that ends one ends that transaction's part of the cycle and
+// gives those locks back, and the wait goes on as after a try that ended at its bound. It ends no
+// other part: the session-level keys RunHolding keeps across its tries stay held, and nothing here
+// rules out a cycle through them.
 func deadlockDetected(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
@@ -885,7 +936,10 @@ func TryWrite(ctx context.Context, tx pgx.Tx, statement string, args ...any) (pg
 	return tag, err
 }
 
-func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, busy *busyInsert) error {
+// probeHeldInsert waits for busy's insert in tries, each a transaction of its own that it rolls
+// back, until one ends neither at its bound nor in a deadlock. A name that is not empty is the
+// application_name each try shows while it waits (sessionLockTryName).
+func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy *busyInsert) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -910,6 +964,9 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, busy *busyInsert) 
 			}()
 			batch := &pgx.Batch{}
 			batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+			if name != "" {
+				batch.Queue(sessionLockTryName, name)
+			}
 			batch.Queue(busy.statement, busy.args...)
 			return tx.SendBatch(ctx, batch).Close()
 		}()

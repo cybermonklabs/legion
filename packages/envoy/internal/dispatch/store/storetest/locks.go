@@ -225,8 +225,9 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 	}).Queued
 }
 
-// SessionsBehind returns the sessions of database with exactly application as their
-// application_name and statement as their current statement that queue behind holder's lock,
+// SessionsBehind returns the sessions of database named application - exactly, or as an invocation
+// of the test-hook writer application names, <application>:<boot>:<seq> (store.TestHookName) - with
+// statement as their current statement, that queue behind holder's lock,
 // directly or behind an earlier waiter (QueuedBehind). It reads pg_stat_activity through the pool
 // for a fresh view, and the queue through holder's connection. The result has no promised order.
 func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) ([]uint32, error) {
@@ -237,7 +238,7 @@ func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
 	rows, err := database.Pool.Query(ctx, `
 		select pid from pg_stat_activity
-		where datname = current_database() and application_name = $1 and query = $2
+		where datname = current_database() and (application_name = $1 or starts_with(application_name, $1 || ':')) and query = $2
 	`, application, statement)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
@@ -258,7 +259,7 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 	return candidates, queued, nil
 }
 
-// WaitForSessionBehind waits for a session with exactly application as its application_name and
+// WaitForSessionBehind waits for a session named application, as SessionsBehind reads a name, with
 // statement as its current statement to queue behind holder's lock, excluding every PID in except.
 // It returns a matching PID without relying on row order. Its shared-wait give-up records both the
 // candidate and queued PIDs, including excluded ones, so a wait that finds only those explains why.
