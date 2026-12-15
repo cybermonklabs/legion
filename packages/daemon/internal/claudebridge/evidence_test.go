@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // otherUUID is an input of Claude Code's that no delivery of a test names: a result that lists it
@@ -1210,6 +1212,112 @@ func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T
 			clock.advance(2 * unreadBound)
 			r.quiet()
 		})
+	}
+}
+
+// Claude Code 2.1.310 and 2.1.311 skip a user line whose UUID they already read in the process and
+// answer it with its echo alone: no command_lifecycle row, no turn and no transcript row (runs
+// 20261215T102821Z-c953b4228f0f-02df and 20261215T104505Z-43881897b912-03b8). Each echo of a line
+// they ran came after its started row. So where Claude Code writes lifecycle rows, an echo with no
+// started row since the frame's hand-over takes nothing: the frame stays untaken and is undecided
+// at its hand-over bound (expireFrame). An echo after its started row takes the frame, and an echo
+// alone still takes it below the first release that writes lifecycle rows. A head that takes every
+// echo answers the first row's frame taken.
+func TestAnEchoTakesAFrameOnlyAfterItsStartedRowWhereClaudeCodeWritesLifecycleRows(t *testing.T) {
+	for _, row := range []struct {
+		name, script        string
+		preLifecycle, taken bool
+	}{
+		{name: "an echo with no started row, as Claude Code answers a UUID it already read", script: "echo:lost,line:echoed"},
+		{name: "an echo after its started row", script: "queued,started,init,echo,line:echoed,assistant,result:self:1,completed", taken: true},
+		{name: "an echo alone below the first release that writes lifecycle rows", script: "echo,line:echoed", preLifecycle: true, taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			var r *rig
+			if row.preLifecycle {
+				r = startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) },
+					"-p", "--session-id", sessionID)
+			} else {
+				r = lifecycleShownWith(t, clock, nil)
+			}
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, "script "+row.script))
+			r.logged(notJSONLogged("echoed"))
+			if row.taken {
+				r.takenOnceSynced(inbox, "send")
+				if record := r.journalHolds(JournalTake, dispatchUUID); record == nil || record.Evidence != JournalEvidenceEcho {
+					t.Fatalf("take record %+v, want the echo's", record)
+				}
+				return
+			}
+			inbox.noAnswer()
+			clock.raise(unreadBound)
+			inbox.undecidedAnswer("send")
+			if record := r.journalHolds(JournalTake, dispatchUUID); record != nil {
+				t.Fatalf("the journal holds the take %+v of a frame Claude Code skipped", record)
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+// A Send's line written a second time under the UUID of a write Claude Code ran is skipped and
+// answered with its echo alone (run 20261215T102821Z-c953b4228f0f-02df, its control row: F ran to
+// its result, and its second write got the echo and nothing else). The first write's echo after its
+// started row is the frame's one take; the second write's echo records no take, and its delivery
+// stays untaken, held by the evidence rule. A head that takes every echo records a second take.
+func TestASecondWriteOfARunFrameIsNotTakenByItsEcho(t *testing.T) {
+	b := &bridge{cfg: nativeFixture(t, ""), log: log.New(io.Discard, "", 0), offered: map[string]struct{}{},
+		claimed: map[string]struct{}{}, claudeVersion: fakeClaudeVersion}
+	b.cfg.Clock = &stopClock{}
+	b.toClaude, b.toShim = &output{writing: true}, &output{writing: true}
+	b.frames = shimwire.NewWriter(&b.encoded)
+	journal := withTestJournal(t, b)
+	settle := func() {
+		for b.journalFlight != nil {
+			settleJournal(t, b)
+		}
+	}
+	first, second := make(chan InboxAnswer, 1), make(chan InboxAnswer, 1)
+	send := delivery{id: "send", uuid: dispatchUUID, content: "words", answer: first}
+	deliverReconciled(t, b, send)
+	settle()
+	identityStart(b, dispatchUUID)
+	identityEcho(b, dispatchUUID)
+	settle()
+	identityAnswer(t, first, true)
+	identityOwnResult(b, dispatchUUID)
+	identityRow(b, dispatchUUID, "completed")
+	settle()
+	send.answer = second
+	b.queue = append(b.queue, send)
+	b.startQueued()
+	settle()
+	writes := 0
+	for _, line := range b.toClaude.pending {
+		if bytes.Contains(line.data, []byte(`"uuid":"`+dispatchUUID+`"`)) {
+			writes++
+		}
+	}
+	if writes != 2 {
+		t.Fatalf("the bridge wrote the Send's line %d times, want twice", writes)
+	}
+	identityEcho(b, dispatchUUID)
+	identityPending(t, second)
+	if b.journalFlight != nil || len(b.journalOps) > 0 || !slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == dispatchUUID }) {
+		t.Fatalf("the second write's echo decided its delivery: taking %+v, journal ops %d", b.taking, len(b.journalOps))
+	}
+	takes := 0
+	for _, record := range journal.Records() {
+		if record.Kind == JournalTake && record.UUID == dispatchUUID {
+			takes++
+		}
+	}
+	if takes != 1 {
+		t.Fatalf("the journal holds %d takes of the Send, want the first write's alone", takes)
 	}
 }
 

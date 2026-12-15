@@ -1390,9 +1390,15 @@ func (b *bridge) fromClaude(line []byte) {
 	case "user":
 		// A user message Claude Code took from stdin comes back marked isReplay; the others are
 		// its own, which the bridge does not read: tool results.
-		if head.IsReplay {
-			b.echoed(decoded[string](head.UUID))
+		if !head.IsReplay {
+			break
 		}
+		uuid := decoded[string](head.UUID)
+		if !b.echoTakes(uuid) {
+			b.log.Printf("Claude Code echoed %s with no started state since the bridge wrote it, as it answers a line whose UUID it already read: the echo takes nothing", uuid)
+			break
+		}
+		b.echoed(uuid)
 	case "system":
 		if head.Subtype == "init" {
 			b.systemInit(head.Model, decoded[[]string](head.UserMessageUUIDs))

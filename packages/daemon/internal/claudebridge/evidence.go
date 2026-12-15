@@ -48,6 +48,9 @@ const (
 type handedFrame struct {
 	state string
 	final bool
+	// started is a started state of it since its hand-over, which a Claude Code that writes
+	// lifecycle rows reports before the echo of each line it runs (echoTakes).
+	started bool
 	// stepEnded is its step having ended (result) without evidence of it; waiting is that it was
 	// then still in Claude Code's queue, unstarted, so Claude Code would run it after later input.
 	stepEnded, waiting bool
@@ -133,6 +136,7 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 		h.bound = nil
 	}
 	h.state = state
+	h.started = h.started || state == "started"
 	if state == "queued" || state == "started" || h.final {
 		b.paceQueued()
 		return
@@ -147,6 +151,23 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 		b.armFrame(uuid, h)
 	}
 	b.startQueued()
+}
+
+// echoTakes is whether Claude Code's echo of uuid takes the frame the bridge wrote under it.
+// Claude Code 2.1.310 and 2.1.311 skip a user line whose UUID they already read in the process and
+// answer it with its echo alone, writing no lifecycle row and running no turn of it, while each line
+// they run is started before its echo (runs 20261215T102821Z-c953b4228f0f-02df and
+// 20261215T104505Z-43881897b912-03b8). So where Claude Code writes lifecycle rows
+// (writesLifecycle), an echo of a frame with no started state since its hand-over takes nothing:
+// the frame is left to the rest of its evidence, and its bound leaves it undecided where none comes
+// (expireFrame). A Claude Code of an earlier or unknown version takes a frame by its echo alone.
+func (b *bridge) echoTakes(uuid string) bool {
+	h := b.handed[uuid]
+	if h == nil || h.started {
+		return true
+	}
+	writes, _ := writesLifecycle(b.claudeVersion)
+	return !writes
 }
 
 // resultEvidence reads what a result says of each frame the bridge holds undecided.
