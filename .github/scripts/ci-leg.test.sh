@@ -125,7 +125,7 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
-# which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
+# which would truncate its BEP file (bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs recovers the input).
 lost_flags="--experimental_remote_cache_eviction_retries=0"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test

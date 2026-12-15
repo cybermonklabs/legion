@@ -72,7 +72,7 @@ RUN_ACTIONS = frozenset({"run", "cont"})
 
 # The byte test binaries run with -test.v=test2json put before each framing line ("=== RUN   TestA",
 # "--- PASS: TestA (0.00s)"), so that a line of a test's own output is never read as one. rules_go's
-# wrapper (bzltestutil.Wrap, under GO_TEST_WRAP_TESTV=1 in .bazelrc's ci config) writes these
+# wrapper (bzltestutil.Wrap, under GO_TEST_WRAP_TESTV=1 in bazel/rc/ci.bazelrc's ci config) writes these
 # lines to stdout as text; it makes JSON of them only for its own test.xml.
 FRAMING = "\x16"
 

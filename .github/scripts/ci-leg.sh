@@ -146,7 +146,7 @@
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
-#             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
+#             (bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges

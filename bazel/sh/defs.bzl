@@ -68,7 +68,7 @@ def deadline_timeout(deadline, timeout = None, size = None):
 
     The category the test gives (its timeout, or else the one its size implies) when its seconds
     cover the deadline, and otherwise the shortest category whose seconds do. A deadline above
-    3,600 s takes eternal, whose seconds .bazelrc's --test_timeout raises to cover it.
+    3,600 s takes eternal, whose seconds bazel/rc/ci.bazelrc's --test_timeout raises to cover it.
 
     Args:
       deadline: the deadline, in whole seconds above 0.

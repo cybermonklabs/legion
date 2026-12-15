@@ -47,7 +47,7 @@ which Bazel's own extraction reads (type `deb`), so the files come out of `data.
 program of the host.
 
 The extension declares every repository on every host, so its entry in MODULE.bazel.lock is
-`general`, as `--lockfile_mode=error` in .bazelrc needs, and each alias of //bazel/postgres picks
+`general`, as `--lockfile_mode=error` in bazel/rc/ci.bazelrc needs, and each alias of //bazel/postgres picks
 the host's by `@platforms//cpu`.
 """
 

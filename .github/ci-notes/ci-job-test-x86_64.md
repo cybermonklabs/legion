@@ -22,7 +22,7 @@ The [release workflow notes](release-envoy-listener.md#why-release_publish-dispa
 
 ## Why the legs restore go-envoy-test after go-daemon
 
-Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
+Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `bazel/rc/ci-test-env.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
 The pi-legion suite builds the Dispatch server of each of controller-start-omp.test.ts's four open-records cases with `go build ./cmd/dispatch`, as packages/envoy-client/test/dispatch-stack.ts runs it.
 Its controller-p0-run.test.ts rig batches (rows T36 and T37) build rig.sh's listener, run `go run ./internal/dispatch/store/cmd/connections`, build the Dispatch server of packages/dispatch/e2e/run-server.sh and the loopback host of packages/envoy/scripts/lib/nats-host.sh.
 Its skill scenarios build Dispatch's parser under `-trimpath` ([the go-envoy-test fill](ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath)).

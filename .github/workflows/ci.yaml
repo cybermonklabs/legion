@@ -760,7 +760,7 @@ jobs:
       # pi-legion suite's Dispatch server, listener, connections program and loopback host, its
       # skill scenarios' parser build under -trimpath, and the two-build wrappers' Dispatch builds.
       # Restored before setup-bazel and any module download; setup-bazel's export-go-env hands
-      # their GOCACHE and GOMODCACHE to the tests (.bazelrc's test:ci --test_env=GOCACHE).
+      # their GOCACHE and GOMODCACHE to the tests (bazel/rc/ci-test-env.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
