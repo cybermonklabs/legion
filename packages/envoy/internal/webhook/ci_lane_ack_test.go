@@ -16,7 +16,7 @@ import (
 )
 
 // The route answers a workflow_job 2xx only for a positive sequence on the expected stream,
-// ENVOY_CI_EVENTS (dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", item 2:
+// ENVOY_CI_EVENTS (the plan's "GitHub events and recovery", item 2:
 // "Require the expected stream and positive sequence before HTTP success. ... No silent 200.").
 // With no CI stream on the hub, a core NATS responder on the CI subject that answers with an
 // acknowledgement naming another stream at a positive sequence is no copy ENVOY_CI_EVENTS holds:

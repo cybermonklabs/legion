@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The CI lane's one writer is the webhook listener (dispatch://INFRA-3663/artifact/plan-md, "GitHub
+// The CI lane's one writer is the webhook listener (the plan's "GitHub
 // events and recovery", item 2), and no session on a host and not Dispatch writes it ("Recovery
 // checks"). Other NATS users can still have bytes stored on ENVOY_CI_EVENTS, so every reader takes
 // a message only when contracts.VerifyCIMessage accepts it. On a real server under the grants
