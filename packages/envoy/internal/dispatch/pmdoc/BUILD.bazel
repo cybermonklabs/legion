@@ -460,16 +460,16 @@ filegroup(
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
-# The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, the math fixtures that
-# two-builds.multiprocess.e2e.ts seeds, the renderer stamp math-rebuild.e2e.ts reads, the display
-# corpus e2e/stored-text-reading.e2e.ts reads and the span escape table e2e/span-escape.e2e.ts
-# reads when the harness lane's Playwright listing loads it.
+# The Dispatch harness reads the schema, fixture tables and corpus files by relative path.
+# `e2e/artifacts.e2e.ts` reads the corpus; `two-builds.multiprocess.e2e.ts` seeds the math
+# fixtures, `math-rebuild.e2e.ts` reads the renderer stamp, and the stored-text and span-escape
+# tests read the rest.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "schema/**",
+        "testdata/corpus/**",
         "testdata/corpus-display/**",
     ]) + [
         "testdata/fixtures.json",
