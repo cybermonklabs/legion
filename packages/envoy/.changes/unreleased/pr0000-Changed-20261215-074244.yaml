@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A Dispatch server starts serving sooner: the `/api/v2` OpenAPI document it renders before it listens no longer reflects again each Go type an earlier route already declared. The emitter refers to the declared schema, as the reflector already did for a type it reached twice in one route, so the document's bytes and both ETags are unchanged. The render was 58% of a scratch server's CPU from start to listening in the daemon's race tests.
+time: 2026-12-15T07:42:44Z
+custom:
+    Issue: pr0000
