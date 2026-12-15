@@ -91,7 +91,7 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_5b", "Workflow.valid_report_advances_coverage_6",
 	"Workflow.valid_report_advances_coverage_6b", "Workflow.valid_report_advances_coverage_7",
 	"Workflow.valid_report_advances_coverage_7_holds", "Workflow.valid_report_advances_coverage_8",
-	"Workflow.n3_failed_report_stops_and_opens_notice", "Workflow.n3_applied_retry_changes_nothing",
+	"Workflow.n3_failed_report_runs_its_step_again", "Workflow.n3_applied_retry_changes_nothing",
 	"Workflow.valid_report_advances_coverage_9", "Workflow.valid_report_advances_coverage_9b",
 	"Workflow.valid_report_advances_coverage_10", "Workflow.attesting_pass_waits",
 	"Workflow.valid_report_advances_coverage_11", "Workflow.valid_report_advances_coverage_12",
@@ -201,8 +201,8 @@ func TestLean_valid_report_advances_coverage_7_holds(t *testing.T) {
 func TestLean_valid_report_advances_coverage_8(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_8")
 }
-func TestLean_n3_failed_report_stops_and_opens_notice(t *testing.T) {
-	proofs.Check(t, "Workflow.n3_failed_report_stops_and_opens_notice")
+func TestLean_n3_failed_report_runs_its_step_again(t *testing.T) {
+	proofs.Check(t, "Workflow.n3_failed_report_runs_its_step_again")
 }
 func TestLean_n3_applied_retry_changes_nothing(t *testing.T) {
 	proofs.Check(t, "Workflow.n3_applied_retry_changes_nothing")
