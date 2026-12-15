@@ -378,9 +378,10 @@ all-frozen bit, which the next vacuum of `embeddings` would then read again. Eac
 tries an exclusive transaction-level advisory lock on each source owner's key (the issue, or the
 document, comment, message or ask whose window it is;
 `hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`). The source
-triggers' sync takes the same key in shared mode before it reads. A writer that deletes or
-re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or
-replaces the copy. A batch that meets a key a writer holds yields without waiting and leaves its
+triggers' sync, and the statement-level delete and clear triggers, take the same key in shared
+mode before they read. A writer that deletes, clears or re-embeds a source while the fill's copy is
+uncommitted waits for the fill, then removes or replaces the copy. A batch that meets a key a
+writer holds yields without waiting and leaves its
 cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer;
 retrying` and retries after a jittered 60–66 seconds
 (`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
@@ -417,26 +418,34 @@ produce this warning.
 This relies on the convention that the Dispatch login writes vectors; an operator's manual vector
 write under another login is not waited for.
 
-The source triggers fire only on writes that can change a copy: an insert of a row of one of the
-five kinds whose `embedding` is non-null (per row), a write of its `embedding` or `model` (per
-row), a change of its key or `project_key` value (per row), and a delete (per statement, using
-`REFERENCING OLD TABLE`). The enqueue functions list `project_key` on every text change, so a text
-edit fires nothing. The per-row sync's deletes read only the partitions they name: the owner's
-current project and the project the source's `project_key` named before the write, and every
-partition only when neither is known. The statement-level delete trigger takes each distinct
-owner's advisory key in shared mode once per statement, then removes copies set-based by joining
-the transition table, so a bulk delete of N windows costs one lock and one join, not N per-row
-sync calls. A copy in any other partition belongs to an owner whose project changed, and the owner
-repair removes it. A source delete or vector clear planned before an attach can miss a copy moved
-by that attach; the attach's queued owner repair removes it after the older writer ends. The
-per-row sync plans its statements with their values (`plan_cache_mode = force_custom_plan`), so
-PostgreSQL prunes the other partitions at plan time and locks none of them; a generic plan would
-lock every partition.
+The source triggers fire only on writes that can change a copy. Per row: an insert of a row of one
+of the five kinds whose `embedding` is non-null, a write that sets or changes a vector (`embedding`
+and `model` both non-null afterwards), and a change of its key or `project_key` value. Per
+statement, over the statement's transition tables: a delete, and an update that leaves rows
+without a vector (embedded before, `embedding` or `model` null after), such as the coverage pass's
+removal of another model's vectors. PostgreSQL allows no column list on a trigger with transition
+tables, so the clear trigger runs after every update of `embeddings` and returns at once when the
+statement cleared no vector. The enqueue functions list `project_key` on every text change and keep
+the vector, so a text edit runs no sync. The per-row sync's deletes read only the partitions they
+name: the owner's current project and the project the source's `project_key` named before the
+write, and every partition only when neither is known. A statement-level trigger takes one
+advisory lock, in shared mode, for each distinct owner of the rows it removes, then makes one owner
+lookup to list their projects and one delete, with its own owner lookup, per project; a bulk
+delete or clear of N windows of one document costs one lock and two owner lookups rather than N
+per-row syncs. It removes copies from each owner's current partition only: a copy in any other
+partition belongs to an owner whose project changed, earlier in the same transaction or before,
+and the owner repair that change queued removes it. A source delete or vector clear planned before
+an attach can miss a copy moved by that attach; the attach's queued owner repair removes it after
+the older writer ends. The sync and the statement-level triggers plan their statements with their
+values (`plan_cache_mode = force_custom_plan`), so PostgreSQL prunes the other partitions at plan
+time and locks none of them; a generic plan would lock every partition.
 
-Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation. The sync
-refuses writes that fire it at `REPEATABLE READ` or
-`SERIALIZABLE` even when the source vector is null or the source is being deleted: a fixed
-snapshot could miss a copy committed by the fill while the writer waited for its owner key.
+Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation. At
+`REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the
+statement-level triggers refuse every statement that deletes or clears an embedded row of the five
+kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited
+for its owner key. A statement that removes no vector, such as a delete of rows without one or a
+text edit, passes at any isolation level.
 
 To run the first fill:
 

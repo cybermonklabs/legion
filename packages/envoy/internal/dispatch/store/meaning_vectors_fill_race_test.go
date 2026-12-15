@@ -17,7 +17,7 @@ import (
 const syncKeyLock = `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));`
 
 // dropSyncKeyLock removes the writer's lock from the per-row sync and the statement-level
-// delete trigger, so the control can race the fill's copy without blocking on its key.
+// delete and clear triggers, so the control can race the fill's copy without blocking on its key.
 func dropSyncKeyLock(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -31,35 +31,41 @@ func dropSyncKeyLock(t *testing.T, db *Store) {
 	if _, err := db.Pool.Exec(ctx, strings.Replace(definition, syncKeyLock, "", 1)); err != nil {
 		t.Fatal(err)
 	}
-	// Also replace the statement-level delete trigger with one that skips the advisory lock.
-	var stmtDef string
-	if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_embedding_delete_stmt()'::regprocedure)`).Scan(&stmtDef); err != nil {
-		t.Fatal(err)
-	}
-	const stmtKeyLoop = "for v_owner in"
-	if !strings.Contains(stmtDef, stmtKeyLoop) {
-		t.Fatal("statement trigger does not contain the key loop")
-	}
-	const stmtKeyEnd = "end loop;"
-	loopStart := strings.Index(stmtDef, stmtKeyLoop)
-	loopEnd := strings.Index(stmtDef[loopStart:], stmtKeyEnd)
-	if loopEnd < 0 {
-		t.Fatal("statement trigger key loop has no end")
-	}
-	noKeyDef := stmtDef[:loopStart] + stmtDef[loopStart+loopEnd+len(stmtKeyEnd):]
-	if _, err := db.Pool.Exec(ctx, noKeyDef); err != nil {
-		t.Fatal(err)
+	// The statement-level triggers take the key in their first loop; drop that loop.
+	for _, function := range []string{"meaning_vectors_embedding_delete_stmt()", "meaning_vectors_embedding_clear_stmt()"} {
+		var stmtDef string
+		if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef($1::regprocedure)`, "public."+function).Scan(&stmtDef); err != nil {
+			t.Fatal(err)
+		}
+		const stmtKeyLoop = "for v_owner in"
+		const stmtKeyEnd = "end loop;"
+		loopStart := strings.Index(stmtDef, stmtKeyLoop)
+		if loopStart < 0 || !strings.Contains(stmtDef[loopStart:], "pg_advisory_xact_lock_shared") {
+			t.Fatalf("%s does not take the key in a v_owner loop", function)
+		}
+		loopEnd := strings.Index(stmtDef[loopStart:], stmtKeyEnd)
+		if loopEnd < 0 {
+			t.Fatalf("%s key loop has no end", function)
+		}
+		noKeyDef := stmtDef[:loopStart] + stmtDef[loopStart+loopEnd+len(stmtKeyEnd):]
+		if _, err := db.Pool.Exec(ctx, noKeyDef); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
 // The fill copies a source without locking its row. It tries the owner's key exclusively;
-// a writer takes the same key shared. A concurrent delete or re-embed therefore either makes
-// the fill retry or waits for the copy and then corrects it. The control removes the writer's
-// key lock and leaves a stale copy.
+// a writer takes the same key shared. A concurrent delete, vector clear or re-embed therefore
+// either makes the fill retry or waits for the copy and then corrects it. The control removes
+// the writer's key lock and leaves a stale copy.
 func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 	t.Parallel()
 	const second = `('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector`
-	for _, race := range []string{"delete during the fill", "re-embed before the fill"} {
+	removals := map[string]string{
+		"delete during the fill": `delete from embeddings where kind = 'issue' and id = 'LABL-1'`,
+		"clear during the fill":  `update embeddings set embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
+	}
+	for _, race := range []string{"delete during the fill", "clear during the fill", "re-embed before the fill"} {
 		for _, control := range []bool{false, true} {
 			name := race
 			if control {
@@ -99,7 +105,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if race == "delete during the fill" {
+				if removal, ok := removals[race]; ok {
 					fill, err := db.Pool.Begin(ctx)
 					if err != nil {
 						t.Fatal(err)
@@ -111,15 +117,15 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					}
 					deleted := make(chan error, 1)
 					go func() {
-						_, err := writer.Exec(context.Background(), `delete from embeddings where kind = 'issue' and id = 'LABL-1'`)
+						_, err := writer.Exec(context.Background(), removal)
 						deleted <- err
 					}()
 					if control {
-						if err := testwait.Receive(t, "the delete beside the uncommitted copy", deleted); err != nil {
+						if err := testwait.Receive(t, "the removal beside the uncommitted copy", deleted); err != nil {
 							t.Fatal(err)
 						}
 					} else {
-						testwait.Eventually(t, "the delete's sync to wait for the fill's hold of LABL-1", func() bool {
+						testwait.Eventually(t, "the removal's trigger to wait for the fill's hold of LABL-1", func() bool {
 							var waiting bool
 							if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, writerPID).Scan(&waiting); err != nil {
 								t.Fatal(err)
@@ -131,13 +137,13 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 						t.Fatal(err)
 					}
 					if !control {
-						if err := testwait.Receive(t, "the delete once the fill committed", deleted); err != nil {
+						if err := testwait.Receive(t, "the removal once the fill committed", deleted); err != nil {
 							t.Fatal(err)
 						}
 					}
 					rows, _ := copies()
 					if want := map[bool]int{false: 0, true: 1}[control]; rows != want {
-						t.Fatalf("control=%t: the deleted source keeps %d copies, want %d", control, rows, want)
+						t.Fatalf("control=%t: the %s leaves %d copies, want %d", control, race, rows, want)
 					}
 					return
 				}
@@ -227,10 +233,8 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, sql := range []string{`create extension if not exists pg_visibility`, `vacuum (freeze) embeddings`} {
-		if _, err := db.Pool.Exec(ctx, sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
+	if _, err := db.Pool.Exec(ctx, `create extension if not exists pg_visibility`); err != nil {
+		t.Fatal(err)
 	}
 	// frozen reads the pages of embeddings that hold the fill's source rows, how many of them the
 	// visibility map marks all-frozen, and how many tuples carry a lock.
@@ -245,10 +249,19 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 		}
 		return pages, frozenPages, marked
 	}
-	pages, beforeFrozen, beforeMarked := frozen()
-	if pages == 0 || beforeFrozen != pages || beforeMarked != 0 {
-		t.Fatalf("after the freezing vacuum %d of the %d pages holding the source rows are all-frozen and %d tuples are marked, want all and none", beforeFrozen, pages, beforeMarked)
-	}
+	// A freezing vacuum leaves a page unmarked while a tuple on it is not yet visible to every
+	// snapshot or its commit's hint bit cannot yet be set, so the vacuum runs again until it marks
+	// every source page.
+	var pages int64
+	testwait.Eventually(t, "a freezing vacuum to leave every source page all-frozen and no tuple marked", func() bool {
+		if _, err := db.Pool.Exec(ctx, `vacuum (freeze) embeddings`); err != nil {
+			t.Fatal(err)
+		}
+		var beforeFrozen, beforeMarked int64
+		pages, beforeFrozen, beforeMarked = frozen()
+		t.Logf("after a freezing vacuum %d of the %d pages holding the source rows are all-frozen and %d tuples are marked", beforeFrozen, pages, beforeMarked)
+		return pages != 0 && beforeFrozen == pages && beforeMarked == 0
+	})
 	var written int64
 	for {
 		batch, err := db.FillMeaningVectorsBatch(ctx)

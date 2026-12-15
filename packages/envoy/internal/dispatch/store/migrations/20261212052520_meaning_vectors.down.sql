@@ -4,7 +4,7 @@ drop function if exists public.meaning_vectors_queue_owner_if_source(text, text)
 drop function if exists public.meaning_vectors_sync_owner(text, text);
 drop function if exists public.meaning_vectors_embedding_insert();
 drop function if exists public.meaning_vectors_embedding_update();
-drop function if exists public.meaning_vectors_embedding_delete();
+drop function if exists public.meaning_vectors_embedding_clear_stmt();
 drop function if exists public.meaning_vectors_embedding_truncate();
 drop function if exists public.meaning_vectors_sync(text, text, text);
 drop function if exists public.meaning_vectors_embedding_delete_stmt();

@@ -37,13 +37,14 @@ func readVectorLocks(t *testing.T, tx pgx.Tx) vectorLocks {
 	return locks
 }
 
-// A text edit takes no lock on meaning_vectors, and a vector write or a source delete locks only
-// the partition of the source's own project, with 31 named partitions and the default in the
-// table. Each write runs eight times on one connection, past the fifth run after which PostgreSQL
-// prices a generic plan for a statement. The controls show the reading sees the locks it is meant
-// to: the trigger without its WHEN clause, whose text edit locks the table again; the delete the
-// sync ran before, which reads every partition; and the sync under the default plan cache mode,
-// whose generic plan locks every partition once.
+// A text edit takes no lock on meaning_vectors, and a vector write, a source delete or a vector
+// clear locks only the partition of the source's own project, with 31 named partitions and the
+// default in the table. Each write runs eight times on one connection, past the fifth run after
+// which PostgreSQL prices a generic plan for a statement. The controls show the reading sees the
+// locks it is meant to: the trigger without its WHEN clause, whose text edit locks the table
+// again; the delete the sync ran before, which reads every partition; and the sync and the
+// statement-level triggers under the default plan cache mode, whose generic plans lock every
+// partition once.
 func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -123,16 +124,26 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 			t.Errorf("a vector write held %d locks on meaning_vectors, %d of them on other partitions; want some, none on another partition", reading.Vectors, reading.OtherPartitions)
 		}
 	}
-	for _, reading := range measure("a source delete", func(tx pgx.Tx, _ int) {
+	sourceDelete := func(tx pgx.Tx, _ int) {
 		txExec(tx, `delete from embeddings where kind = 'issue' and id = 'LABL-1'`)
 		// The read names the project, so it takes no lock on another partition itself.
 		var left int
 		if err := tx.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = 'issue' and id = 'LABL-1'`).Scan(&left); err != nil || left != 0 {
 			t.Fatalf("the source delete left %d copies (%v), want none", left, err)
 		}
-	}) {
-		if reading.OtherPartitions != 0 {
-			t.Errorf("a source delete held %d locks on other partitions, want none", reading.OtherPartitions)
+	}
+	vectorClear := func(tx pgx.Tx, _ int) {
+		txExec(tx, `update embeddings set embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`)
+		var left int
+		if err := tx.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = 'issue' and id = 'LABL-1'`).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("the vector clear left %d copies (%v), want none", left, err)
+		}
+	}
+	for what, write := range map[string]func(pgx.Tx, int){"a source delete": sourceDelete, "a vector clear": vectorClear} {
+		for _, reading := range measure(what, write) {
+			if reading.Vectors == 0 || reading.OtherPartitions != 0 {
+				t.Errorf("%s held %d locks on meaning_vectors, %d of them on other partitions; want some, none on another partition", what, reading.Vectors, reading.OtherPartitions)
+			}
 		}
 	}
 
@@ -162,5 +173,15 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		return reading.OtherPartitions >= 31
 	}) {
 		t.Errorf("control: no vector write under the default plan cache mode locked the other partitions")
+	}
+	// Control: the statement-level triggers' per-project deletes under the default plan cache mode.
+	exec(`alter function meaning_vectors_embedding_delete_stmt() reset plan_cache_mode`)
+	exec(`alter function meaning_vectors_embedding_clear_stmt() reset plan_cache_mode`)
+	for what, write := range map[string]func(pgx.Tx, int){"a source delete": sourceDelete, "a vector clear": vectorClear} {
+		if !slices.ContainsFunc(measure("control: "+what+" under the default plan cache mode", write), func(reading vectorLocks) bool {
+			return reading.OtherPartitions >= 31
+		}) {
+			t.Errorf("control: no run of %s under the default plan cache mode locked the other partitions", what)
+		}
 	}
 }

@@ -28,8 +28,8 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 				}
 			}
 			// Instrument meaning_vectors_sync to count per-row calls. The statement-level delete
-			// trigger (meaning_vectors_embedding_delete_stmt) does not call it, so a sync call
-			// count on a delete measures whether the per-row path ran.
+			// and clear triggers do not call it, so a sync call count on a delete or a clear
+			// measures whether the per-row path ran.
 			exec(`create table public.test_vector_sync_calls (n integer)`)
 			var definition string
 			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
@@ -41,12 +41,18 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 			}
 			exec(strings.Replace(definition, entry, "begin\n  insert into public.test_vector_sync_calls values (1);\n  if p_kind", 1))
 			if control {
-				// Restore unconditional per-row triggers: the insert fires on every kind, and the
-				// delete uses a per-row function that calls meaning_vectors_sync.
+				// Restore unconditional per-row triggers: the insert fires on every kind, the
+				// update fires on every write of a vector or model, and the delete uses a per-row
+				// function that calls meaning_vectors_sync; the statement-level clear is dropped.
 				exec(`drop trigger meaning_vectors_insert on public.embeddings;
 					create trigger meaning_vectors_insert after insert on public.embeddings for each row
 					when (new.kind in ('issue','document_block','comment_block','message_block','ask_part'))
 					execute function public.meaning_vectors_embedding_insert();
+					drop trigger meaning_vectors_clear on public.embeddings;
+					drop trigger meaning_vectors_update on public.embeddings;
+					create trigger meaning_vectors_update after update of embedding, model on public.embeddings for each row
+					when (new.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+					execute function public.meaning_vectors_embedding_update();
 					create or replace function public.meaning_vectors_embedding_delete_control() returns trigger
 					language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$;
 					drop trigger meaning_vectors_delete on public.embeddings;
@@ -94,10 +100,13 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 			if calls() != wantAfterReinsert || copies() != 1 {
 				t.Fatalf("vector reinsert: sync calls=%d copies=%d, want %d and 1", calls(), copies(), wantAfterReinsert)
 			}
-			// Clear: update with same kind/id only calls sync once (new row path, not the old-row
-			// path which fires only when kind or id changes).
+			// A clear runs the statement-level trigger, which calls no sync; the control's per-row
+			// update trigger calls it once.
 			exec(`update embeddings set embedding = null where kind='issue' and id='LABL-1'`)
-			wantAfterClear := wantAfterReinsert + 1
+			wantAfterClear := wantAfterReinsert
+			if control {
+				wantAfterClear += 1
+			}
 			if calls() != wantAfterClear || copies() != 0 {
 				t.Fatalf("vector clear: sync calls=%d copies=%d, want %d and 0", calls(), copies(), wantAfterClear)
 			}

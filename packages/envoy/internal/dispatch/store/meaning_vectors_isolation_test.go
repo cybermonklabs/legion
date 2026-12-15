@@ -91,14 +91,19 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 					if _, err := db.Pool.Exec(ctx, strings.Replace(def, newGuard, oldGuard, 1)); err != nil {
 						t.Fatal(err)
 					}
-					// Restore the per-row delete trigger for the legacy control, since the
-					// statement-level trigger does not call meaning_vectors_sync.
+					// Restore the per-row delete and clear triggers for the legacy control: the
+					// statement-level triggers do not call meaning_vectors_sync.
 					if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_embedding_delete_legacy() returns trigger
 						language plpgsql as $$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $$;
 						drop trigger meaning_vectors_delete on public.embeddings;
 						create trigger meaning_vectors_delete after delete on public.embeddings
 						for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
-						execute function public.meaning_vectors_embedding_delete_legacy()`); err != nil {
+						execute function public.meaning_vectors_embedding_delete_legacy();
+						drop trigger meaning_vectors_clear on public.embeddings;
+						drop trigger meaning_vectors_update on public.embeddings;
+						create trigger meaning_vectors_update after update of embedding, model on public.embeddings
+						for each row when (old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+						execute function public.meaning_vectors_embedding_update()`); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -136,19 +141,10 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 				}
 				done := make(chan error, 1)
 				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
-				if operation.name == "delete" && mode.iso == pgx.RepeatableRead && !mode.legacy {
-					// The statement-level delete trigger checks isolation before the advisory lock,
-					// so the writer raises 25001 without blocking on the fill. The clear path uses
-					// the per-row update trigger, which blocks on the lock before the check.
-				} else if operation.name == "delete" && mode.legacy {
-					// The legacy guard restores the per-row delete trigger, so the writer blocks
-					// on the per-row sync's advisory lock before the fill commits.
-					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
-						var blocked bool
-						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
-						return err == nil && blocked
-					})
-				} else {
+				if mode.iso != pgx.RepeatableRead || mode.legacy {
+					// The writer's sync waits on the fill's hold of the owner key. A fixed-snapshot
+					// writer under the current triggers is refused before it takes the key, so it
+					// does not wait.
 					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
 						var blocked bool
 						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
@@ -197,5 +193,64 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 				t.Logf("sources=%d embedded=%d copies=%d, writer=%v", sources, embedded, copies, writeErr)
 			})
 		}
+	}
+}
+
+// A fixed-snapshot write that removes no vector needs no copy work, so the statement-level
+// triggers let it through: a delete of zero rows, a delete of a row with no vector, a text edit of
+// an embedded row, and a clear of a row already without a vector. The control turns each
+// trigger's early return into a no-op, and every statement is then refused with 25001.
+func TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed(t *testing.T) {
+	t.Parallel()
+	const earlyReturn = "    return null;\n  end if;"
+	statements := []string{
+		`delete from embeddings where false`,
+		`delete from embeddings where kind='issue' and id='LABL-9'`,
+		`update embeddings set text_snapshot='edited' where kind='issue' and id='LABL-8'`,
+		`update embeddings set embedding=null where kind='issue' and id='LABL-9'`,
+	}
+	for _, control := range []bool{false, true} {
+		t.Run(map[bool]string{false: "early return", true: "control without the early return"}[control], func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			if _, err := db.Pool.Exec(ctx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				values ('issue','LABL-8','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now()),
+				       ('issue','LABL-9','test','v1',null,null,null,null)`); err != nil {
+				t.Fatal(err)
+			}
+			if control {
+				for _, function := range []string{"meaning_vectors_embedding_delete_stmt()", "meaning_vectors_embedding_clear_stmt()"} {
+					var def string
+					if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef($1::regprocedure)`, "public."+function).Scan(&def); err != nil {
+						t.Fatal(err)
+					}
+					if !strings.Contains(def, earlyReturn) {
+						t.Fatalf("%s has no early return to remove", function)
+					}
+					if _, err := db.Pool.Exec(ctx, strings.Replace(def, earlyReturn, "    null;\n  end if;", 1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, statement := range statements {
+				tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, writeErr := tx.Exec(ctx, statement)
+				if err := tx.Rollback(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				var pgErr *pgconn.PgError
+				refused := errors.As(writeErr, &pgErr) && pgErr.Code == "25001"
+				if control && !refused {
+					t.Fatalf("control: %q returned %v, want 25001", statement, writeErr)
+				}
+				if !control && writeErr != nil {
+					t.Fatalf("%q at repeatable read returned %v, want no error", statement, writeErr)
+				}
+			}
+		})
 	}
 }
