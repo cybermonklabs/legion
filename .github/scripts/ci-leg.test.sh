@@ -1071,6 +1071,13 @@ check "runs the writer over the leg's ordinary run, with the leg's startup optio
 check "the writer wrote the file" "$(is "$(test -f "$temp/merge-bot/failed-targets.json" && echo yes)" yes)"
 check "tells the upload step to keep it" "$(has "$(cat "$temp/output")" "written=true")"
 
+new_case "attribute on a staging push, which ci-route.sh routes as group, writes the failed targets"
+event=push ref=refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/1
+attributed group failure 3
+check "exits 0" "$(is "$status" 0)"
+check "runs the writer over the leg's ordinary run" "$(has "$calls" "$(eval echo "$writer_call")")"
+check "tells the upload step to keep the file" "$(has "$(cat "$temp/output")" "written=true")"
+
 new_case "attribute on the group route writes the failed targets of a flaky run that Bazel ended 0"
 attributed group flaky 0
 check "exits 0" "$(is "$status" 0)"
