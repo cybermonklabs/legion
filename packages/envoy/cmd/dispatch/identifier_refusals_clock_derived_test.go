@@ -1330,7 +1330,7 @@ func identifierFragmentPaths(path string, value any, found map[string]bool) {
 }
 
 // identifierHeldLimitPattern is the text of a request the client held behind a rate limit
-// (githubapp/deliveries.go:153): the limit's scope and its github_rate_limits.updated_at as the
+// (githubapp/deliveries.go:177): the limit's scope and its github_rate_limits.updated_at as the
 // client read it (ratelimit.Store.Wait), formatted RFC3339Nano in UTC.
 var identifierHeldLimitPattern = regexp.MustCompile(`GitHub rate limit on (\S+) recorded at (\S+) is in force; the request was not sent`)
 
@@ -1783,18 +1783,18 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 // wraps with fixed text, a named contribution's prepared view of a page GitHub answered. The source
 // lines below are H's; W and B write the same texts at the lines the report lists.
 //   - A workflow's page, "list <kind> workflow runs: <scope> in [<a>, <b>]: page <n> (after <k>
-//     attempts): " from fetchWorkflowRunsPage (delivery/github_runs.go:360, :363) through
-//     reconciledView (:289-294), as reconcileWorkflow (delivery/reconcile.go:949) and
+//     attempts): " from fetchWorkflowRunsPage (delivery/github_runs.go:363, :366) through
+//     reconciledView (:292-297), as reconcileWorkflow (delivery/reconcile.go:949) and
 //     backfillWindow (delivery/reconcile_backfill.go:106) wrap it.
 //   - A run's jobs page, "list jobs: list jobs of <repo> run <id> (page <n>[, after <k> attempts]): "
-//     from readRunPages (github_runs.go:495, :498) through githubapp.PreparedError
+//     from readRunPages (github_runs.go:498, :501) through githubapp.PreparedError
 //     (reconcile.go:986): as reconcileRun returns it (the reconcile run line, reconcile.go:920), as
 //     backfillWindow wraps it (reconcile_backfill.go:114), and as reconcileWorkflow joins it as the
 //     pass's one run failure (reconcile.go:921, :931, :952).
 //
-// The repository token's view (github_runs.go:346-350) is githubapp.PreparedError too, but the
-// failures RepositoryToken returns, an installation lookup's (githubapp/client.go:718) and a
-// mint's (:1236), are text that holds no answer, which PreparedError leaves as it is
+// The repository token's view (github_runs.go:349-353) is githubapp.PreparedError too, but the
+// failures RepositoryToken returns, an installation lookup's (githubapp/client.go:725) and a
+// mint's (:1243), are text that holds no answer, which PreparedError leaves as it is
 // (githubapp/diagnostic_view.go:29-37), so a line that carries one keeps B's bytes.
 var r4PreparedContributionError = regexp.MustCompile(`^(` +
 	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: page \d+ \(after \d+ attempts\): |` +
@@ -2458,7 +2458,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	const jobs = "list jobs: list jobs of acme/r4widgets run 7001 (page 1): status 422: "
 	// tokenFailure is a listing's failure to mint its repository token, whose text holds no answer
 	// for the view to prepare: an installation lookup's or a mint's (githubapp/client.go:709 and
-	// :1227 at W, :718 and :1236 at B and H).
+	// :1227 at W, :725 and :1243 at B and H).
 	tokenFailure := func(failure string) string {
 		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) +
 			"]: page 1: mint installation token: POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure

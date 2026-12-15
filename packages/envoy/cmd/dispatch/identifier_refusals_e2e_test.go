@@ -1649,7 +1649,7 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 // identifierProcessHeartbeatSource is where each build reads the setting.
 const (
 	identifierProcessHeartbeat       = 5 * time.Minute
-	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B d6f876b1 and at H, applied at startup_preflight.go:42-44 in each"
+	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B 8a83649a and at H, applied at startup_preflight.go:42-44 in each"
 )
 
 func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
@@ -2874,7 +2874,7 @@ func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierP
 // step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
 // The step this binary holds is the one B's process runs: the store package, the function
 // meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
-// same at B d6f876b1 and H b28e8aad.
+// same at B 8a83649a and H.
 func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
 	opened, err := store.Open(ctx, s.DatabaseURL)
 	if err != nil {
@@ -3265,7 +3265,7 @@ const identifierWindowSpanBound = 20 * time.Second
 // row older than the settle less the bound as the window is readied is identifierSuggestionSettle
 // old before the window ends. The sweep judges a row only once it is that old, and a pass that
 // finds none that old writes nothing (api/suggestion_outcomes.go judgeSuggestionPage, :377-378 at
-// W 6cece6d2, B d6f876b1 and H), so a younger row comes due inside no window that keeps its bound.
+// W 6cece6d2, B 8a83649a and H), so a younger row comes due inside no window that keeps its bound.
 // A bound at or past the settle owes every row.
 func identifierSuggestionOwedAge(bound time.Duration) time.Duration {
 	return max(identifierSuggestionSettle-bound, 0)
