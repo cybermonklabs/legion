@@ -20,7 +20,7 @@ The shared launcher gives out no database URL, so the runner reads its database'
 The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
-For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of building this checkout.
+For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of this checkout's Dispatch, whether that one would come from `LEGION_ENVOY_STACK_BIN` or from a build.
 
 CI runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in the test-arm64 legs: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts` against the Dispatch server of `//packages/envoy:envoy_stack_binaries`, which the leg names in `LEGION_ENVOY_STACK_BIN`.
 Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects both.

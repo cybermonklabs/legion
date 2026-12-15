@@ -102,10 +102,14 @@ test("a command LEGION_ENVOY_STACK_BIN does not hold fails the stack, naming it,
   expect(ranGo).toBe(false);
 });
 
-test("a command STACK_COMMANDS does not name fails the stack, naming it, and runs no go", () => {
-  for (const prebuilt of [{ dispatch: "prebuilt", "not-a-stack-command": "prebuilt" }, undefined]) {
+// One child per row: test:main's --timeout 45000 holds one child's 30 s bound, not two.
+for (const [label, prebuilt] of [
+  ["set", { dispatch: "prebuilt", "not-a-stack-command": "prebuilt" }],
+  ["unset", undefined],
+] as const) {
+  test(`a command STACK_COMMANDS does not name fails the stack, naming it, and runs no go (LEGION_ENVOY_STACK_BIN ${label})`, () => {
     const { output, ranGo } = run(
-      prebuilt === undefined ? "unlisted-unset" : "unlisted",
+      `unlisted-${label}`,
       prebuilt,
       checkout(["./cmd/dispatch", "./cmd/not-a-stack-command"])
     );
@@ -113,8 +117,8 @@ test("a command STACK_COMMANDS does not name fails the stack, naming it, and run
     expect(output).toStartWith("threw: STACK_COMMANDS ");
     expect(output).toContain("names no ./cmd/not-a-stack-command:");
     expect(ranGo).toBe(false);
-  }
-});
+  });
+}
 
 test("without LEGION_ENVOY_STACK_BIN a stack builds its commands with go", () => {
   const { output, ranGo } = run("unset", undefined, checkout(["./cmd/dispatch"]));

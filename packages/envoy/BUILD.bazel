@@ -1392,9 +1392,11 @@ static_binaries(
 # CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
 # LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
 # prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
-# packages/envoy-client/test/envoy-stack.ts, the only commands the stacks start from it, and
-# //packages/envoy-client:stack_commands_bundle fails when this bundle lacks one of them. Declaring
-# this bundle in those tests' data makes their keys depend on the executable bytes.
+# packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
+# from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
+# listener from it itself), and //packages/envoy-client:stack_commands_bundle fails when this
+# bundle lacks one of them or holds another. Declaring this bundle in those tests' data makes their
+# keys depend on the executable bytes.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {

@@ -113,11 +113,14 @@ const TAIL_LINES = 10;
 export const STOP_GRACE_MS = 10_000;
 
 /**
- * Every Go command a stack or a suite starts from LEGION_ENVOY_STACK_BIN, by the name it takes
- * there, and the main package of packages/envoy it is built from: the whole list a reader of that
- * directory may ask for ({@link prebuiltStackBin} and {@link checkoutBinaries} refuse any other).
- * //packages/envoy:envoy_stack_binaries holds each, and //packages/envoy-client:stack_commands_bundle
- * (test/stack-commands-bundle.ts) fails when the bundle lacks a name here.
+ * Every Go command these TypeScript stack helpers and the suites that call them start from
+ * LEGION_ENVOY_STACK_BIN, by the name it takes there, and the main package of packages/envoy it is
+ * built from: the whole list such a caller may ask for ({@link prebuiltStackBin} and
+ * {@link checkoutBinaries} refuse any other). packages/pi-envoy/scripts/smoke-role-takeover.sh
+ * reads the directory itself, for natsd, fixturebuckets and listener. The bundle
+ * //packages/envoy:envoy_stack_binaries holds each name here, and
+ * //packages/envoy-client:stack_commands_bundle (test/stack-commands-bundle.ts) fails when the
+ * bundle lacks a name here or holds one the list lacks.
  */
 export const STACK_COMMANDS: Readonly<Record<string, string>> = {
   natsd: "./internal/testnats/cmd/natsd",
