@@ -33,8 +33,9 @@ import (
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded. The start of a phase
-// worker whose process is gone reads the role that works the issue's phase from the issue itself.
+// a controller grant on the same server, with the workflow's facts recorded. The routes read which
+// role works each place of an issue's line from record.PlaceRole, as the start of a phase worker
+// whose process is gone reads it.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())

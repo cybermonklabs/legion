@@ -26,10 +26,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -102,6 +110,11 @@ function cmdlines(pid: number): string[] {
   return seen;
 }
 
+/** What the recorders run, read before any row puts a directory of its own first on PATH
+ *  (docs/testing/bun-tests.md). The rows that drive them run only where hostGate finds both. */
+const realPython = hostTool("python3");
+const realEnv = hostTool("env");
+
 /** The scratch of each drive, removed after its row whatever the row did. */
 const driveDirs = temporaryDirectories("start-settings-drive");
 
@@ -110,16 +123,23 @@ const driveDirs = temporaryDirectories("start-settings-drive");
  *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The service
  *  writes its own pid to `pid`. */
 function drive(label: string, body: string): { argv: string[]; environ: string[]; out: string } {
+  if (realPython === null || realEnv === null) {
+    throw new Error("a drive runs only where hostGate found python3 and env");
+  }
   const dir = driveDirs(label);
   const bin = join(dir, "bin");
   const record = join(dir, "record");
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(dir, "evidence", "logs"), { recursive: true });
   writeFileSync(record, "");
-  for (const name of ["python3", "env"] as const) {
-    const real = execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
-    recorder(bin, name, real, record);
-  }
+  recorder(bin, "python3", realPython, record);
+  recorder(bin, "env", realEnv, record);
+  // Under the recorder's `exec -a "$0"`, CPython takes the recorder's path for its own and looks for
+  // its libraries from there. A standalone CPython 3.10 finds none and stops; 3.11 and later warn.
+  // A pyvenv.cfg beside the recorder's directory names the interpreter's own directory as its home,
+  // where CPython then finds them, as it does for a virtual environment, and sys.executable stays
+  // the recorder's path.
+  writeFileSync(join(dir, "pyvenv.cfg"), `home = ${dirname(realpathSync(realPython))}\n`);
   const driver = join(dir, "driver.sh");
   writeFileSync(
     driver,
@@ -240,9 +260,9 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
 
   // The held shape, through the real held-port.py: the helper holds the port, writes it and execs
   // the service, and the setting is its environment, named to it alone (--pass).
-  test("a held start gives its settings through the environment alone, naming them to held-port.py", () => {
+  const heldStart = (label: string) => {
     const { argv, environ, out } = drive(
-      "held",
+      label,
       `start_held service service_port LISTEN_FD --setting PATH="$PATH" \\
   --setting DATABASE_URL="$database_url" -- "$service" "$work/pid"
 until_true 30 "the service to write its pid" test -s "$work/pid"`
@@ -261,6 +281,29 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
       given: true,
       descriptor: true,
       inherited: [],
+    });
+  };
+  test("a held start gives its settings through the environment alone, naming them to held-port.py", () =>
+    heldStart("held"));
+
+  // The same start where this process's first python3 on PATH is a version manager's shim. Under a
+  // HOME with none of its configuration, as the driver's is, such a shim looks python3 up on PATH
+  // again, where the recorder is first, and stops that recursion, as mise's does.
+  describe("with a version manager's shim first on this process's PATH", () => {
+    restoreEnvironment(["PATH"]);
+    test("a held start gives its settings the same way", () => {
+      const shim = driveDirs("held-shim");
+      writeFileSync(
+        join(shim, "python3"),
+        `#!/bin/bash
+if [ "\${SHIM_DEPTH:-0}" -ge 3 ]; then echo "shim fallback recursion detected for python3" >&2; exit 1; fi
+export SHIM_DEPTH=$(( \${SHIM_DEPTH:-0} + 1 ))
+exec python3 "$@"
+`
+      );
+      chmodSync(join(shim, "python3"), 0o755);
+      process.env.PATH = `${shim}:${process.env.PATH ?? ""}`;
+      heldStart("held-through-shim");
     });
   });
 

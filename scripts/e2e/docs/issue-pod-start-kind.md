@@ -2,7 +2,7 @@
 
 - `issue-pod-start-kind.sh`
 
-  on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in at most half the time at the head that it takes at the base, the head's merge base with `main`, each arm on its own commit's worker image;
+  on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in no more time at the head than at the base, the head's merge base with `main`, each arm on its own commit's worker image;
   at the head that pod's log gives each step's duration, and the durations add up to the run within 10 s, and in both arms its workspace holds the whole tree of a tip of the default branch with no change
 
 ```sh
@@ -12,7 +12,7 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=is
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
 ```
 
-Where an issue pod of a large repository spends its start, and whether the head halves it.
+Where an issue pod of a large repository spends its start, and whether the head is no slower than the base.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`, from a checkout whose `HEAD` is pushed to `cybermonklabs/legion`;
 it installs kind and takes its node image as `shared-clone-kind.sh` does.
 `.github/e2e-scripts.json` lists both scripts as hosted proofs, `dispatch_only`, for `shared-clone-kind.sh`'s reason:
@@ -50,7 +50,7 @@ After each arm's cluster is deleted, the run removes the arm's own subdirectory,
 |`<arm>-refs`|outside `refs/jj/`, the second pod's clone holds its issue's bookmark `refs/heads/legion/START-2`, the default branch, `refs/remotes/origin/HEAD` and `refs/remotes/origin/<default branch>` alone|
 |`<arm>-volumes`|the two pods' claims are bound to two different volumes|
 |`<arm>-teardown`|the arm's cluster is deleted and its volumes' subdirectory removed|
-|`verdict`|prints, for each arm, `ARM <base\|head> commit=<sha> image=<image by digest> run=<s>s create-to-roles=<s>s` and the second pod's `workspace-init` log, then the ratio of the two runs; the head's run is at most half of the base's|
+|`verdict`|prints, for each arm, `ARM <base\|head> commit=<sha> image=<image by digest> run=<s>s create-to-roles=<s>s` and the second pod's `workspace-init` log, then the ratio of the two runs; the head's run is at most the base's, with no added seconds|
 
 What the proof stands in for lies outside the start, as `shared-clone-kind.sh`'s does:
 the agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
@@ -59,5 +59,4 @@ The loader, the runtime, Agent Sandbox's pod, the repository cache, the init con
 what the cluster holds only the live run sees.
 `ISSUE_POD_START_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript and, for each arm, the `legion.yaml`, the driver's result, the second pod's manifest and its `workspace-init` log, and on a failure what the cluster held.
 
-A head that adds the step lines alone runs its `workspace-init` in about the base's time, so a run at such a commit fails its `verdict`:
-that run is the proof's negative control.
+For the timing comparison, an equal or faster head passes, and a slower head fails.

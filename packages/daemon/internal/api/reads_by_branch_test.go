@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// openPull is one open pull request GitHub lists on a branch: its number and its base.
-type openPull struct {
+// branchOpenPull is one open pull request GitHub lists on a branch: its number and its base.
+type branchOpenPull struct {
 	number int
 	base   string
 }
@@ -27,7 +27,7 @@ type openPull struct {
 // branchGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
 // list of the open pull requests on the branch the read asks for, each at headSHA and listed in
 // the order given, which is GitHub's own when it is newest first. It answers no other path.
-func branchGitHub(t *testing.T, branch string, listed ...openPull) *handoffGitHub {
+func branchGitHub(t *testing.T, branch string, listed ...branchOpenPull) *handoffGitHub {
 	t.Helper()
 	pulls := make([]string, len(listed))
 	for i, pull := range listed {
@@ -87,7 +87,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	type row struct {
 		name     string
 		key      string
-		listed   []openPull
+		listed   []branchOpenPull
 		recorded []record.PullRequest
 		links    []record.PullRequestLink
 		// opened is the number of the pull request whose opened the completion applies before it,
@@ -103,15 +103,15 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	mergeBase := "scratch/" + scratch + "-c-mergebase"
 	for _, tc := range []row{
 		{name: "b10 the task's own pull request among two open on its branch", key: deployment,
-			listed:   []openPull{{number: 3955, base: ciBase}, {number: 3654, base: "main"}},
+			listed:   []branchOpenPull{{number: 3955, base: ciBase}, {number: 3654, base: "main"}},
 			recorded: []record.PullRequest{open(deployment, "acme/widgets", 3955, ciBase)}, opened: 3654},
 		{name: "the task's own pull request the issue links", key: deployment,
-			listed:   []openPull{{number: 3955, base: ciBase}, {number: 3654, base: "main"}},
+			listed:   []branchOpenPull{{number: 3955, base: ciBase}, {number: 3654, base: "main"}},
 			recorded: []record.PullRequest{open(deployment, "acme/widgets", 3654, "main"), open(deployment, "acme/gadgets", 12, "main")},
 			links: []record.PullRequestLink{{Issue: deployment, Repo: "acme/widgets", Number: 3654},
 				{Issue: deployment, Repo: "acme/gadgets", Number: 12}}, opened: 3955},
 		{name: "OSSV-1034's two open pull requests onto two bases", key: scratch,
-			listed:   []openPull{{number: 4585, base: mergeBase}, {number: 4582, base: "main"}},
+			listed:   []branchOpenPull{{number: 4585, base: mergeBase}, {number: 4582, base: "main"}},
 			recorded: []record.PullRequest{open(scratch, "acme/widgets", 4582, "main"), open(scratch, "acme/widgets", 4585, mergeBase)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,7 +190,7 @@ func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testi
 	const key = "LEGION-276"
 	branch := claim.IssueBranch(key)
 	ciBase := branch + "-ci-base"
-	h := newWorkflowHandoffHarness(t, branchGitHub(t, branch, openPull{number: 3955, base: ciBase}, openPull{number: 3654, base: "main"}), io.Discard)
+	h := newWorkflowHandoffHarness(t, branchGitHub(t, branch, branchOpenPull{number: 3955, base: ciBase}, branchOpenPull{number: 3654, base: "main"}), io.Discard)
 	seedIssueAt(t, h, key, phase.Implementing)
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
