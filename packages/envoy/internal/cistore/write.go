@@ -266,9 +266,11 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 //     record is recorded: each logs one WARN line naming the head and the context, and counts as
 //     no change (batch.answer). With nothing else changed the record stays as it was, not
 //     Overflowed, and where the rest fits it is written without them.
-//   - Where the rest still passes a bound and the record holds statuses, the rest is applied once
-//     more, to the record without its statuses: where that fits it is written so, the record's
-//     statuses dropped, with one WARN line naming the head and how many it dropped.
+//   - Where the rest still passes a bound and leaves the record statuses, its own or, for a write
+//     from the head's evidence record, every status the evidence holds (settlementFrom), the rest
+//     is applied once more, to the record without its statuses, giving it none
+//     (State.statusesGiveWay): where that fits it is written so, the record's statuses dropped,
+//     with one WARN line naming the head and how many it dropped.
 //   - Otherwise the record is written as it was, marked Overflowed, as a record with no status to
 //     give way always was (one already Overflowed is not written again), and the write answers the
 //     refusal.
@@ -279,10 +281,10 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 // of the batch that gave way names the refusal of the batch applied whole.
 func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
 	bounded := boundWrite{refusedStatuses: b.statuses(), refusedFor: refused}
-	// fit applies b, without the statuses it carries, to the record as read, the record's own
-	// statuses dropped first when drop is set. It answers the record to write, nil where b then
-	// changes nothing, or the bound's refusal (bus.ErrTooLarge) where the result still passes a
-	// bound.
+	// fit applies b, without the statuses it carries, to the record as read, with no status at all
+	// when drop is set: the record's own dropped first, and a write from the head's evidence record
+	// giving it none. It answers the record to write, nil where b then changes nothing, or the
+	// bound's refusal (bus.ErrTooLarge) where the result still passes a bound.
 	fit := func(drop bool) ([]byte, error) {
 		st, err := stored()
 		if err != nil {
@@ -290,7 +292,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		hash, generation := st.Hash(), st.Generation
 		if drop {
-			st.Statuses = nil
+			st.Statuses, st.statusesGiveWay = nil, true
 		}
 		if !b.apply(&st, false) {
 			return nil, nil
@@ -308,11 +310,18 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		refused = err
 	}
-	st, err := stored()
+	// held is how many statuses the rest leaves the record: a write from the head's evidence record
+	// gives it the evidence's afresh, Ext's AllStatuses naming every context Statuses does.
+	rest, err := stored()
 	if err != nil {
 		return boundWrite{}, err
 	}
-	if held := len(st.Statuses); held > 0 {
+	b.apply(&rest, false)
+	held := len(rest.Statuses)
+	if rest.Ext != nil {
+		held = max(held, len(rest.Ext.AllStatuses))
+	}
+	if held > 0 {
 		buf, err := fit(true)
 		if err == nil {
 			if buf != nil {
@@ -325,6 +334,10 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			return boundWrite{}, err
 		}
 		refused = err
+	}
+	st, err := stored()
+	if err != nil {
+		return boundWrite{}, err
 	}
 	bounded.refused = refused
 	if st.Overflowed {
