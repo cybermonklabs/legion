@@ -51,8 +51,8 @@ import (
 // (applyMergeability, as every read of the pull request does, the base's rules read with it on a
 // conflicting answer), under an event id that names the row and the attempt: mergeability moves no
 // phase - a conflicting head is read a second time and merged forward in the phase the issue
-// stands in (workflow's mergeability, dispatch://INFRA-4374 R1, R2) - so recording it here moves
-// nothing a removal must not move (dispatch://INFRA-3274/spec R1). It applies no synchronize of
+// stands in (workflow's mergeability) - so recording it here moves nothing a removal must not
+// move. It applies no synchronize of
 // the head; the authoritative head-following reads apply that (followHead).
 //
 // Every fact is applied under an event id that names the row, so a row run again after its finish

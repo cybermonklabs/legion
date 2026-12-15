@@ -499,7 +499,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
 		// The update Dispatch appends on an issue whose resolved priority a write to an issue
-		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
+		// above it changed, which wakes no session. Its payload is
 		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
 		// was set to 0, captured from the issue's event log; the envelope around it is written in
 		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
@@ -2595,8 +2595,8 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// only one that never answers fails the row, by name, before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// campaign of dispatch://INFRA-1113 measured that trip at
-			// 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the handler's own work and
+			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
+			// handler's own work and
 			// that trip together, about 717 ms, are far below this window. The progress keeper
 			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in
 			// consume.go), and each handling of this row ends, in a nak or in an acknowledgement, in

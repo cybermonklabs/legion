@@ -65,8 +65,8 @@ const (
 const dequeueRetry = 20 * time.Millisecond
 
 // TestADequeuedPullRequestReachesItsMerger holds that a pull request GitHub takes out of the merge
-// queue reaches the issue's merger (dispatch://INFRA-3274/spec R1): the daemon reads the pull
-// request once, applies the merge when GitHub reports one, and otherwise tells the merger on its
+// queue reaches the issue's merger: the daemon reads the pull request once, applies the merge when
+// GitHub reports one, and otherwise tells the merger on its
 // own role topic, waking its pod when the idle release took it and holding the message until the
 // woken session holds the merger's role. Nothing else tells a merger of the removal: its pull
 // request would wait out of the queue with nobody to enqueue it again or send the issue back.
@@ -394,7 +394,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 
 	t.Run("a read queued before the record holds another pull request for the issue reads nothing", func(t *testing.T) {
 		rig.queuedBeforeItLeft(t, renumbered, func(t *testing.T, issue dequeueIssue) {
-			// Each pull request is a row of its own (dispatch://INFRA-5910 D1), so the record holds
+			// Each pull request is a row of its own, so the record holds
 			// another pull request for the issue once the earlier row is gone beside the new one.
 			var repo string
 			var number int
