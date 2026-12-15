@@ -55,7 +55,14 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	clock := &knownClock{at: time.Now()}
+	// The store's lines go to a buffer, not the test's log, so a day of 145 writes does not bury
+	// the run; a failure prints them, since the store says there what it could not do.
 	logs := &logtest.Buffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the store's log:\n%s", logs.String())
+		}
+	})
 	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	requireKnownBucket(t, known, logs)
@@ -194,12 +201,13 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 		"{ publish: { allow: [\">\"], deny: [%s] }, subscribe: { allow: [\">\"] } } } ]\n}\n",
 		kvchunktest.MaxPayload, public, strings.Join(quoted, ", "))
 	srv, uri := testnats.StartConfig(t, config, []string{"-DV", "-js"}, false)
-	conn, err := testnats.ConnectSeed(t, uri, seed)
-	if err != nil {
-		t.Fatalf("connect to the granted NATS: %v", err)
-	}
-	bustest.Fixture(conn)
-	t.Cleanup(conn.Close)
+	// A held bus client, not a raw connection: the serving open's second request, the jetstream
+	// handle's STREAM.INFO, is bounded by the owning client's bucket-read timeout, and on a
+	// connection no client owns that is bus.RequestTimeout's 10 s on the wall clock, which no
+	// option of the store's reaches (bus.wrapKeyValue). The client's clock is held until the test's
+	// give-up, and it closes with the test (bustest.Client). Its credential is the grant's seed
+	// alone, read from the environment the client is given, not the machine's.
+	conn := bustest.Fixture(bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection())
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
 	logs := &logtest.Buffer{}
@@ -427,12 +435,15 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 }
 
 // openKnownOn opens the known-session store on conn with the clock now and any extra options,
-// and waits for its cache. The store's two bucket lookups wait until the test's give-up, not a
-// fixed wait on the wall clock: the first (WithKnownSessionOpenWait), not knownBucketOpenWait's
-// 2 s, and the serving one that opens the handle the store reads and writes through
-// (WithKnownSessionServeWait), not knownBucketServeWait's 10 s. Either answered later would leave
-// the store with no bucket, whose retry runs on the store's timer clock, which a test may hold,
-// and whose writes then store nothing. An extra option can set other waits.
+// and waits for its cache. Each bucket lookup the store's own options bound waits until the test's
+// give-up, not a fixed wait on the wall clock: the first (WithKnownSessionOpenWait), not
+// knownBucketOpenWait's 2 s, and the serving open's legacy lookup (WithKnownSessionServeWait), not
+// knownBucketServeWait's 10 s. Either answered later would leave the store with no bucket, whose
+// retry runs on the store's timer clock, which a test may hold, and whose writes then store
+// nothing. The serving open's other request, the jetstream handle's STREAM.INFO, no option of the
+// store's reaches: it waits the bucket-read timeout of the bus client owning conn, and
+// bus.RequestTimeout's 10 s on the wall clock where no client owns it, so conn should be a held
+// client's (bustest.HeldClient). An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
@@ -450,8 +461,9 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 
 // requireKnownBucket fails the test unless known's open opened the bucket: a lookup that ran to its
 // wait leaves the store with no watcher (known.watch() is nil), whose writes would then fail a
-// later step under that step's own text. The failure quotes the error the store's open logged
-// (OpenKnownSessions' WARN, in logs, the store's logger), which names the request that failed.
+// later step under that step's own text. The failure prints the whole WARN the store's open logged
+// (OpenKnownSessions', in logs, the store's logger), which carries the error with the rest of its
+// fields.
 func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer) {
 	t.Helper()
 	if known.watch() != nil {
@@ -461,8 +473,7 @@ func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer
 	if warned == "" {
 		t.Fatal("the store's open did not open its bucket, and logged no error for it")
 	}
-	_, cause, _ := strings.Cut(warned, " error=")
-	t.Fatalf("the store's open did not open its bucket: %s", cause)
+	t.Fatalf("the store's open did not open its bucket: %s", warned)
 }
 
 // rawKnown is the known-session bucket on conn as a raw handle, which reads what is stored with no
