@@ -730,6 +730,8 @@ type heldWrites struct {
 	gate chan struct{}
 	// waiting counts the writes waiting at the gate.
 	waiting atomic.Int32
+	// dataOnly leaves control frames alone, so a ping cannot reach the gate before the data write.
+	dataOnly bool
 }
 
 // listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
@@ -737,9 +739,9 @@ func (held *heldWrites) listen(listener net.Listener) net.Listener {
 	return heldListener{Listener: listener, held: held}
 }
 
-// hold makes every write the server starts from now on wait at the gate until release, however
-// long the row takes to release it. The row's cleanup releases it, ahead of the rig's, so no
-// socket's writer is left waiting at the gate.
+// hold makes selected writes wait until release, however long the row takes. By default every
+// write waits; dataOnly holds the first fragment of a text message. Cleanup releases the gate
+// ahead of the rig's cleanup, so no writer is left waiting.
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
 	held.mu.Lock()
@@ -816,7 +818,7 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
-	if gate := c.held.current(); gate != nil {
+	if gate := c.held.current(); gate != nil && (!c.held.dataOnly || len(p) > 0 && p[0]&0x0f == websocket.TextMessage) {
 		reached := time.Now()
 		c.held.waiting.Add(1)
 		<-gate
