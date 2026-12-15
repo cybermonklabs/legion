@@ -63,8 +63,9 @@ func (r *Refusal) Error() string {
 // size, roll-ups, direct gets and the declared metadata, and removes a source, a republish, a
 // subject transform, a mirror and each metadata key the row does not declare but the server's own.
 // A row's identity key (topology.Store.Identity) is written with a new identity when Apply makes
-// the stream, and kept at the value a held stream carries, so only a delete and a create change it;
-// a held stream that carries none is given a new one (identified).
+// the stream, and kept at the value a held stream carries, so no update of Apply's changes it; a
+// held stream that carries none, as after an update outside Apply removed the key, is given a new
+// one (identified).
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
 //

@@ -64,7 +64,8 @@ func scraped(registry *metrics.Registry) string {
 // answered 2xx only when the CI events stream holds it at a positive sequence: stored, or a
 // duplicate of a copy the stream holds. A full stream is 503 with Retry-After and the full-stream
 // text; a refusal is 422; an acknowledgement with no sequence, a storage error, a timeout and no
-// stream answering are 503. Each delivery answered non-2xx logs a line naming its delivery id. The
+// stream answering are 503. Each of these deliveries answered non-2xx logs a line naming its
+// delivery id; the listener's starting gate, ahead of the route, is not tested here. The
 // GitHub lane and the CI record see nothing of any of them. Not parallel: it reads the package
 // log's output, which it redirects while it runs.
 func TestAWorkflowJobIs2xxOnlyWhenTheCIStreamHoldsItAtASequence(t *testing.T) {

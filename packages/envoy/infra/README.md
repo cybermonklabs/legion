@@ -5058,13 +5058,17 @@ a stand-in: the combined load proof (INFRA-3663's plan, "GitHub events and recov
 7) sets it at ten times the measured stored bytes per replica with 30% free, and the stream is
 not provisioned before that proof (`topology` package, `ciEventsMaxBytes`). Its row names an
 identity key, `envoy_stream_id`, which the event store keys its rows by: `topology apply` writes a
-new identity under it when it makes the stream, keeps it at every update, and gives a held stream
-that carries none a new one, which `topology check` reports first. So only a delete and a create
-change it, and the store never counts a lost stream's sequences on its replacement.
+new identity under it when it makes the stream, keeps it at every update of its own, and gives a
+held stream that carries none a new one, which `topology check` reports first. So the identity
+changes with a delete and a create, and with an update outside `topology apply` that removes the
+key (the next apply mints a new one) or writes another value under it (the next apply keeps it);
+the store never counts a lost stream's sequences on its replacement.
 It must exist before the webhook listener takes `workflow_job`: the route answers a delivery 2xx
 only once this stream holds it at a sequence. Until the stream exists, and while it is full, the
-route answers each delivery 503, counts it, and logs its delivery id. GitHub does not send a
-failed delivery again by itself, so such a delivery is lost unless someone asks GitHub for it.
+route answers each delivery 503, counts it, and logs its delivery id. A delivery the listener's
+starting gate answers 503 before the webhook route opens is logged with its path and no delivery
+id, and counted in no CI series. GitHub does not send a failed delivery again by itself, so such
+a delivery is lost unless someone asks GitHub for it.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
@@ -6077,8 +6081,9 @@ alone, answering every other caller `403` naming `source`. A Dispatch whose own 
 route. A message to a session that no store of the listener knows still goes, since Dispatch
 publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
-The deny alone does not stop a session on a shared host user from posing as Dispatch or as
-GitHub. The base entries keep the stream's create and update,
+The deny refuses a direct publish and nothing more, so it alone does not stop a session on a
+shared host user from posing as Dispatch, as GitHub or as the CI lane's publisher. The base
+entries keep the notification stream's create and update,
 `$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and `$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, so
 every set built on them but the edge listener's holds both: `ListenerPermissions`,
 `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
@@ -6086,11 +6091,17 @@ every set built on them but the edge listener's holds both: `ListenerPermissions
 `EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
 of them but `HostPermissions`, which the host's listener and every session on the host share.
 Such a session can update the stream to add a subject transform, or a `Sources` entry with
-transforms, and then publish on a subject the deny allows. The stream stores that message under
-Dispatch's lane or GitHub's, and the daemon trusts it there. No other session can:
+transforms, and then publish on a subject the deny allows: the stream stores that message under
+Dispatch's lane or GitHub's, and the daemon trusts it there. It can instead add a republish into
+`notifications.ci.`: `ENVOY_CI_EVENTS` stores the republished message, and the event store reads
+it as GitHub's, though no set here may create or update that stream. And every set that holds a
+JetStream API request, `HostPermissions` among them, can have the server store a JetStream answer
+on a reply subject of its choosing, under any of the three lanes (the comment on natsgrant's
+`operatorReleased` says which sets can choose the stored bytes). No other session can:
 `SessionPermissions`, the hub's shared session user, and `natsgrant.Session`, the grant of a
-session the auth service admits, hold no stream call. The gap stays open for a host's sessions
-until they connect through the auth service in place of the shared host user.
+session the auth service admits, hold no stream call and no JetStream API request. The gap stays
+open for a host's sessions until they connect through the auth service in place of the shared
+host user.
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -6169,14 +6180,16 @@ A host's user, holding `HostPermissions`, subscribes to `_INBOX.>` for its liste
 session on the host share: in each direction the listener's base entries, the session consumers'
 left out, then each of the session's the base lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
-per-session credentials;
+per-session credentials, but for the CI lane: its subscribe denies `notifications.ci.>`, so
+nats-server withholds each CI message from that subscription, and no session on the host reads a
+raw `workflow_job` body or answers a CI publish no stream took;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
 registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane,
 GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
-session on the host can still have a message stored under Dispatch's lane or GitHub's, by a
-stream update that adds a subject
-transform, until the host's sessions connect through the auth service (see the base entries'
-deny above). A
+session on the host can still have a message stored under each of the three lanes, by an update
+of the notification stream that adds a subject transform or a republish into `notifications.ci.`,
+or by a JetStream answer on a reply subject it chooses, until the host's sessions connect through
+the auth service (see the base entries' deny above). A
 `gcp:NatsHub` user with `machineId` holds it, and a hub's own `listener` holds
 `ListenerPermissions` for the hub's hostname. Sharing one user makes the host one
 trust domain: any process that reaches the server as it, a listener's own process or any session on

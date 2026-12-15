@@ -33,7 +33,8 @@ func fetchJobs(t *testing.T, sub *nats.Subscription, n int, wait time.Duration) 
 	return msgs
 }
 
-// sourceEventID is the stored envelope's source_event_id, the delivery GUID the writer dedupes by.
+// sourceEventID is the stored envelope's source_event_id, the delivery GUID by which the event
+// store's views keep one item of a delivery; the writer itself stores every message it reads.
 func sourceEventID(t *testing.T, msg *nats.Msg) string {
 	t.Helper()
 	var held contracts.Envelope
@@ -45,11 +46,12 @@ func sourceEventID(t *testing.T, msg *nats.Msg) string {
 
 // The CI lane beside the event store's writer, on a real server: the writer receives each stored
 // workflow_job whole and acknowledges it; a redelivery of the same delivery within the duplicate
-// window is stored once; one after the window is stored again under the same delivery id, which the
-// writer dedupes by; while the writer is stopped the stream keeps every job, each is answered 200,
-// and a push on GitHub's lane is still stored on the notification stream; a delivery the writer
-// read and never acknowledged comes to it again; and the restarted writer reads every job it
-// missed, in order.
+// window is stored once; one after the window is stored again under the same delivery id, and the
+// writer receives it as a message of its own, which the store's views, not the writer, keep once
+// by that id; while the writer is stopped the stream keeps every job, each is answered 200, and a
+// push on GitHub's lane is still stored on the notification stream; a delivery the writer read and
+// never acknowledged comes to it again; and the restarted writer reads every job it missed, in
+// order.
 func TestTheWriterReceivesEachJobAndAStoppedWriterLosesNoneAndHoldsBackNoNotification(t *testing.T) {
 	t.Parallel()
 	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(1<<20))

@@ -94,9 +94,11 @@ const ciEventsMaxAge = 72 * time.Hour
 
 // ciEventsDuplicates is CIEventsStream's duplicate window, 2 minutes: the one repeat of a delivery
 // the stream sees within it is the listener's own resend after a lost acknowledgement, seconds
-// later. GitHub sends a delivery again only when asked, and the event store deduplicates a later
-// repeat by App and delivery GUID. Each message id in the window costs each server about 147 bytes
-// of heap, so a 72-hour window at ten times would hold 75 million of them.
+// later. GitHub sends a delivery again only when asked, and the stream stores such a later repeat
+// again. The event store's writer stores every message it reads; the store's views keep one item
+// per delivery GUID, and one job fact per repository, job, attempt and action, whatever the App
+// (INFRA-979). Each message id in the window costs each server about 147 bytes of heap, so a
+// 72-hour window at ten times would hold 75 million of them.
 const ciEventsDuplicates = 2 * time.Minute
 
 // ciEventsIdentity is the metadata key under which CIEventsStream carries its identity
@@ -142,8 +144,10 @@ type Store struct {
 	Limit *ByteLimit
 	// Identity is the stream metadata key that holds the stream's identity, or "" for none. Apply
 	// writes a new identity under it when it makes the stream, and never changes the one a held
-	// stream carries; Check reports a held stream that carries none. So the identity stays across
-	// updates and changes with each delete and create.
+	// stream carries; Check reports a held stream that carries none, and Apply gives it a new one.
+	// So Apply's updates keep the identity. It changes with a delete and a create, and with an
+	// update outside Apply that removes the key, after which Apply mints a new one, or that writes
+	// another value under it, which Apply then keeps.
 	Identity string
 }
 

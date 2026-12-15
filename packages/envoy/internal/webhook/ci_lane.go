@@ -106,8 +106,12 @@ const ciLaneUnconfigured = "no CI lane: this listener stores no workflow_job"
 // failure is answered (failureOutcome); and a route with no CI lane 503. GitHub does not send a
 // failed delivery again by itself
 // (https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries), so a
-// delivery answered non-2xx is lost unless someone asks GitHub for it: each one logs a line
-// naming its delivery id, and the counter's full, refused and failed series open the alert.
+// delivery answered non-2xx is lost unless someone asks GitHub for it: each one this function
+// answers logs a line naming its delivery id, and the counter's full, refused and failed series
+// open the alert. A delivery answered before the route reaches this function is not counted here
+// and not logged by it: the listener's starting gate answers 503 before the route opens and logs
+// the path with no delivery id, and the handler's refusals of a body it cannot read, verify or
+// decode (GitHubHandler) come first.
 func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, delivery string, payload map[string]any, raw []byte) {
 	if o.ciLane == nil {
 		log.Printf("github ci lane unconfigured delivery=%q: %s", delivery, ciLaneUnconfigured)
