@@ -124,7 +124,7 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host.Machine == "x86_64" && identity != "v1:sha256:e6945b88ac5cd9f906487eb511df29e942a8a37be24101aebdd6fec5040bb555" {
+	if host.Machine == "x86_64" && identity != "v1:sha256:44f9250caf8f5192e2a0fe3e0afda178887cce734832ad161f933b059f6e2b55" {
 		t.Errorf("bare runner identity %s differs from Python's", identity)
 	}
 	var stdout, stderr bytes.Buffer

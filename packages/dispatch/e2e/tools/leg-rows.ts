@@ -4,7 +4,7 @@
  *
  * Who runs it: .github/scripts/dispatch-browser-reading-rows.sh, in the merge job's step "Reading
  * one, the rows" of .github/workflows/dispatch-browser.yaml, with that job's selected rows
- * directory and every shard leg the run owed (`shard-1` and on, read from the run's jobs). The
+ * directory and every group the run's shard legs owed (`full-shard-11` and on, read from each leg's manifest). The
  * check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
  * cannot see a row no leg ran.
  *
@@ -21,7 +21,7 @@ import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
 const usage =
   "usage: bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...\n" +
   "  <rows-dir>  the directory holding each leg's <leg>.selection.jsonl and <leg>.ran.jsonl\n" +
-  "  <leg>       a shard leg the run owed, such as shard-1";
+  "  <leg>       a group the run's shard legs owed, such as full-shard-11";
 
 if (import.meta.main) {
   const [dir, ...names] = process.argv.slice(2);

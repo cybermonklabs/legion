@@ -2,8 +2,8 @@
 # What the Dispatch browser suite's stacks get from the image they run in, read once per job
 # before the suite starts, and what the provider that makes those stacks costs.
 #
-# The alone job of .github/workflows/dispatch-browser.yaml runs this before
-# its browser step. Grouped shard targets start their own databases.
+# The alone job of .github/workflows/dispatch-browser.yaml runs this before its browser step.
+# The browser group targets start their own databases.
 #
 #   .github/scripts/dispatch-browser-postgres.sh <stack count>
 #

@@ -1,4 +1,4 @@
-"""The check that each target taking :e2e_data declares the specs it runs."""
+"""The check that each target taking :e2e_harness_data declares the specs it runs."""
 
 # The commands name a spec for Playwright by a filter on its path: the file name without
 # ".e2e.ts" ("cross-build.multiprocess") or with it ("e2e/visual.e2e.ts").
@@ -17,13 +17,13 @@ def _names_a_spec(word):
     return False
 
 def check_e2e_data_consumers():
-    """Fails loading when a target that takes :e2e_data does not declare a spec it runs.
+    """Fails loading when a target that takes :e2e_harness_data does not declare a spec it runs.
 
-    :e2e_data holds the harness and no spec file, so a target that takes it names its specs in
-    its own data, or a change to one of them would reach none of the targets that run it. For
+    :e2e_harness_data holds the harness and no spec file, so a target that takes it names its specs
+    in its own data, or a change to one of them would reach none of the targets that run it. For
     every rule of the package so far (call this after the last one), each target whose data holds
-    :e2e_data must declare at least one spec, and each spec its args name for Playwright must be
-    one it declares.
+    :e2e_harness_data must declare at least one spec, and each spec its args name for Playwright
+    must be one it declares.
     """
     package = native.package_name()
     for name, rule in native.existing_rules().items():
@@ -31,20 +31,20 @@ def check_e2e_data_consumers():
         if data == None:
             continue
         if type(data) not in _SEQUENCES:
-            if "e2e_data" in str(data):
-                fail("//%s:%s takes :e2e_data inside a select(); declare it and its specs outside the select, where this check can read them" % (package, name))
+            if "e2e_harness_data" in str(data):
+                fail("//%s:%s takes :e2e_harness_data inside a select(); declare it and its specs outside the select, where this check can read them" % (package, name))
             continue
-        if not [entry for entry in data if str(entry).endswith(":e2e_data")]:
+        if not [entry for entry in data if str(entry).endswith(":e2e_harness_data")]:
             continue
         specs = [_name(entry) for entry in data if _name(entry).endswith(".e2e.ts")]
         if not specs:
-            fail("//%s:%s takes :e2e_data, which holds no spec file, and declares no spec of its own: add the specs it runs to its data" % (package, name))
+            fail("//%s:%s takes :e2e_harness_data, which holds no spec file, and declares no spec of its own: add the specs it runs to its data" % (package, name))
         args = rule.get("args") or []
         if type(args) not in _SEQUENCES:
-            fail("//%s:%s takes :e2e_data with args inside a select(); write its args outside the select, where this check can read them" % (package, name))
+            fail("//%s:%s takes :e2e_harness_data with args inside a select(); write its args outside the select, where this check can read them" % (package, name))
         for arg in args:
             for word in arg.replace("'", " ").replace("\"", " ").split(" "):
                 if not _names_a_spec(word):
                     continue
                 if not [spec for spec in specs if word in spec]:
-                    fail("//%s:%s runs %s, which no spec in its data matches; :e2e_data holds no spec file, so add that spec to its data" % (package, name, word))
+                    fail("//%s:%s runs %s, which no spec in its data matches; :e2e_harness_data holds no spec file, so add that spec to its data" % (package, name, word))

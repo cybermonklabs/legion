@@ -1,5 +1,5 @@
-load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":defs.bzl", "postgres_server")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
 # cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
@@ -36,12 +36,16 @@ alias(
     }),
 )
 
+# The inputs of postgres_server (defs.bzl) other than the public bin_postgres: this file, pg_isready
+# and the two scripts below. //tools/testservices/porttaker, whose port_hold_test starts a server
+# of its own, sees them too.
 alias(
     name = "locale_ctype",
     actual = select({
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
     }),
+    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
 alias(
@@ -50,6 +54,7 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
     }),
+    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
 # PostgreSQL 16.16 for a test that starts its own server, with its postgres (initdb is beside it).
@@ -99,48 +104,27 @@ sh_binary(
         ":locale",
         ":postgres",
     ],
+    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
     data = [":postgres"],
+    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
-# The settings of CI's job services (pg_server.sh says which). The port is svcinit's choice, not a
-# fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not in use. SIGTERM
-# is a smart shutdown, which waits for every client, and svcinit sends it after the test process
-# ended, so none is left; 10 seconds leaves the checkpoint of a shutdown room before the SIGKILL.
-itest_service(
+# The server of a target's services (bazel/go/services.bzl), with CI's job services' settings
+# (postgres_server in defs.bzl).
+postgres_server(
     name = "server",
-    autoassign_port = True,
-    data = [
-        ":bin_pg_isready",
-        ":bin_postgres",
-        ":locale_ctype",
-    ],
-    env = {
-        "LOCALE_CTYPE": "$(rlocationpath :locale_ctype)",
-        "PORT": "$${PORT}",
-        "POSTGRES": "$(rlocationpath :bin_postgres)",
-    },
-    exe = ":pg_server",
-    health_check = ":pg_ready",
-    health_check_args = [
-        "$${PORT}",
-        "$(rlocationpath :bin_pg_isready)",
-    ],
-    health_check_timeout = "60s",
-    hygienic = False,
-    shutdown_timeout = "10s",
-    so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )
 
 # The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
 # connections, as ci-job-envoy-go.yaml's pg_stat job service starts. An explicit preload replaces
 # pg_server.sh's own, so it names both.
-itest_service(
+postgres_server(
     name = "server_pg_stat",
     args = [
         "-c",
@@ -148,27 +132,6 @@ itest_service(
         "-c",
         "max_connections=200",
     ],
-    autoassign_port = True,
-    data = [
-        ":bin_pg_isready",
-        ":bin_postgres",
-        ":locale_ctype",
-    ],
-    env = {
-        "LOCALE_CTYPE": "$(rlocationpath :locale_ctype)",
-        "PORT": "$${PORT}",
-        "POSTGRES": "$(rlocationpath :bin_postgres)",
-    },
-    exe = ":pg_server",
-    health_check = ":pg_ready",
-    health_check_args = [
-        "$${PORT}",
-        "$(rlocationpath :bin_pg_isready)",
-    ],
-    health_check_timeout = "60s",
-    hygienic = False,
-    shutdown_timeout = "10s",
-    so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )
 

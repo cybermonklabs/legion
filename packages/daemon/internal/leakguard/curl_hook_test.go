@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
+func TestTheCurlObserverSeesActualAnswersAndTransportFailures(t *testing.T) {
 	for _, row := range []struct {
 		name, output string
 		status, exit int
@@ -44,28 +44,20 @@ func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
 			if row.cancel {
 				ctx = cancelsOnceWritten(t, ready)
 			}
-			before, finished := 0, 0
-			var observed CurlResponse
-			var observedErr error
+			observed, calls := CurlResponse{}, 0
 			guard := New(Options{
 				Curl: filepath.Join(bin, "curl"), Env: fixtureenv.Isolated(t.TempDir()),
-				BeforeCurl: func(gotCtx context.Context, path string) (func(CurlResponse, error), error) {
-					before++
-					if gotCtx != ctx || path != "repos/"+theRepo {
-						t.Errorf("hook received context %v, path %q; want the request's context and path", gotCtx, path)
+				OnCurl: func(path string, response CurlResponse) {
+					calls++
+					if path != "repos/"+theRepo {
+						t.Errorf("observer received path %q; want the request's path", path)
 					}
-					if _, err := os.Stat(started); !os.IsNotExist(err) {
-						t.Errorf("curl started before its hook: %v", err)
-					}
-					return func(response CurlResponse, err error) {
-						finished++
-						observed, observedErr = response, err
-					}, nil
+					observed = response
 				},
 			})
 			response, err := guard.CurlGet(ctx, "repos/"+theRepo, theToken, DirectoryToken)
-			if before != 1 || finished != 1 || countLines(t, started) != 1 {
-				t.Fatalf("before=%d, finished=%d, child starts=%d; want one each", before, finished, countLines(t, started))
+			if calls != 1 || countLines(t, started) != 1 {
+				t.Fatalf("observer calls=%d, child starts=%d; want one each", calls, countLines(t, started))
 			}
 			status, headers := observed.Status()
 			if status != row.status {
@@ -73,11 +65,11 @@ func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
 			}
 			if row.cancel {
 				var stopped *stoppedError
-				if !errors.As(observedErr, &stopped) || err == nil || observed.Exit < 0 {
-					t.Errorf("cancelled read observed exit %d, error %v; caller error %v", observed.Exit, observedErr, err)
+				if !errors.As(err, &stopped) || observed.Exit < 0 {
+					t.Errorf("cancelled read observed exit %d; caller error %v", observed.Exit, err)
 				}
-			} else if observedErr != nil || err != nil || observed.Exit != row.exit || response != observed {
-				t.Errorf("observed %+v, %v; caller %+v, %v; want exit %d and the same response", observed, observedErr, response, err, row.exit)
+			} else if err != nil || observed.Exit != row.exit || response != observed {
+				t.Errorf("observed %+v; caller %+v, %v; want exit %d and the same response", observed, response, err, row.exit)
 			}
 			if row.name == "cancel after headers" && headers["etag"] != "fixture" {
 				t.Errorf("cancel lost the printed headers: %v", headers)
@@ -89,7 +81,7 @@ func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
 	}
 }
 
-func TestCurlRequestHookDoesNotRunBeforeLocalChecks(t *testing.T) {
+func TestTheCurlObserverIsNotCalledWhenALocalCheckRefusesTheRead(t *testing.T) {
 	for _, name := range []string{"no deadline", "too little time", "expired", "cancelled", "missing curl", "token newline", "token carriage return"} {
 		t.Run(name, func(t *testing.T) {
 			bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
@@ -120,10 +112,7 @@ func TestCurlRequestHookDoesNotRunBeforeLocalChecks(t *testing.T) {
 			called := 0
 			guard := New(Options{
 				Curl: curl, Env: fixtureenv.Isolated(t.TempDir()),
-				BeforeCurl: func(context.Context, string) (func(CurlResponse, error), error) {
-					called++
-					return func(CurlResponse, error) { called++ }, nil
-				},
+				OnCurl: func(string, CurlResponse) { called++ },
 			})
 			if _, err := guard.CurlGet(ctx, "repos/"+theRepo, token, DirectoryToken); err == nil {
 				t.Error("invalid read succeeded")
@@ -135,49 +124,25 @@ func TestCurlRequestHookDoesNotRunBeforeLocalChecks(t *testing.T) {
 	}
 }
 
-func TestCurlRequestHookCanRefuseBeforeStartingTheChild(t *testing.T) {
-	bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
-	writeProgram(t, bin, "curl", "echo ran > "+shQuote(started)+"\n")
-	refused := errors.New("request refused before curl")
-	before, finished := 0, 0
-	guard := New(Options{
-		Curl: filepath.Join(bin, "curl"), Env: fixtureenv.Isolated(t.TempDir()),
-		BeforeCurl: func(context.Context, string) (func(CurlResponse, error), error) {
-			before++
-			return func(CurlResponse, error) { finished++ }, refused
-		},
-	})
-	if _, err := guard.CurlGet(bound(t), "repos/"+theRepo, theToken, DirectoryToken); !errors.Is(err, refused) {
-		t.Errorf("refusal returned %v, want %v", err, refused)
-	}
-	if before != 1 || finished != 0 || countLines(t, started) != 0 {
-		t.Errorf("before=%d, finished=%d, child starts=%d; want 1, 0, 0", before, finished, countLines(t, started))
-	}
-}
-
-func TestCurlRequestHookFinishesAReadThatNeverStarts(t *testing.T) {
+func TestTheCurlObserverSeesAReadThatNeverStarts(t *testing.T) {
 	curl := filepath.Join(t.TempDir(), "curl")
 	if err := os.WriteFile(curl, []byte("not executable"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before, finished := 0, 0
+	finished := 0
 	guard := New(Options{
 		Curl: curl, Env: fixtureenv.Isolated(t.TempDir()),
-		BeforeCurl: func(context.Context, string) (func(CurlResponse, error), error) {
-			before++
-			return func(response CurlResponse, err error) {
-				finished++
-				status, _ := response.Status()
-				if response.Exit != -1 || status != 0 || err == nil {
-					t.Errorf("failed start observed %+v, %v; want exit -1, no answer and a process error", response, err)
-				}
-			}, nil
+		OnCurl: func(_ string, response CurlResponse) {
+			finished++
+			if status, _ := response.Status(); response.Exit != -1 || status != 0 {
+				t.Errorf("failed start observed %+v; want exit -1 and no answer", response)
+			}
 		},
 	})
 	if _, err := guard.CurlGet(bound(t), "repos/"+theRepo, theToken, DirectoryToken); err == nil {
 		t.Error("unexecutable curl succeeded")
 	}
-	if before != 1 || finished != 1 {
-		t.Errorf("before=%d, finished=%d; want one each", before, finished)
+	if finished != 1 {
+		t.Errorf("observer calls=%d; want one", finished)
 	}
 }

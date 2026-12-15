@@ -1,109 +1,80 @@
 #!/usr/bin/env bash
-# One shard leg of the Dispatch browser suite: its own file store and private runtime,
-# readiness and no-growth checks, the lane's projects with four Playwright workers,
-# and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
+# One spec group of the Dispatch browser suite, a target `e2e_<lane>_shard_<n>` of
+# packages/dispatch/BUILD.bazel: a real-stack group's own file store and private runtime, its
+# readiness and no-growth checks, the group's specs in the lane's projects with four Playwright
+# workers, and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
 #
-# Who runs it, and what it takes:
+#   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <lane> <stub|real> \
+#     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
 #
-#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs>
-#   .github/scripts/dispatch-browser-shard-suite.sh --target <id> <lane> <stub|real> \
-#     [--web-dist <rlocationpath>] -- <spec>...
-# Target mode uses Bazel's shard index/count. Stub targets resolve the web build directly.
+# <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count
+# and row lists, and the title of the sampler's readings are named `<lane>-shard-<n>`, the
+# identity ci-ok's browser row accounting (packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts)
+# owes each target. <lane> is `pull-request` or `full`: it decides which projects run and whether
+# the run is held to the `@pr` rows; an unknown lane ends the script. A stub group serves the web
+# build at --web-dist and starts no file store, database or Go server. `--split <k>/<m>` runs the
+# k-th of m parts of the group's rows (Playwright's `--shard`), for a group whose rows several
+# targets split; a whole group runs as `--shard=1/1`. The specs are the group's files, relative
+# to packages/dispatch, and nothing else runs.
 #
-#
-# <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
-# is the `--shard` numerator below, and it names the blob report this leg writes, the row count
-# file beside it and the title of the sampler's readings. <lane> is `pull-request` or `full`;
-# it decides which projects run and whether the run is held to the `@pr` rows.
-# An unknown lane ends the script. Each execution starts its own file store and uses a fresh
-# temporary directory.
-# <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
-# denominator below. The job's matrix is the one place the count is written, and this argument
-# is how it reaches Playwright
-# (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
-#
-# All three are arguments rather than keys of the step's `env:`, for the reason
+# They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives.
 #
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
-# config and reporter paths below are read from. The workflow bounds the target's execution.
+# config and reporter paths below are read from, and bounds the target's execution.
 #
-# It reads $RUNNER_TEMP as the parent of its private runtime directory and $GITHUB_WORKSPACE
-# as the checkout holding the sampler. Reports and diagnostic records leave through
-# $TEST_UNDECLARED_OUTPUTS_DIR, not through the caller's temporary directory. What Bazel built for
-# the leg, the web dist, the stacks' binaries, the connections each stack's Postgres must allow and
-# on the full lane the historical web dist, reaches it in the variables
-# .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first.
-#
-# Run from packages/dispatch, with $RUNNER_TEMP, $GITHUB_WORKSPACE, $TEST_UNDECLARED_OUTPUTS_DIR and
-# those variables set:
-#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 6
-# CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
-# (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
+# Each target owns its store and private runtime, on ports the OS picks. Bazel-built inputs reach
+# a real-stack group through dispatch-browser-built-inputs.sh, which its command runs first.
+# Reports and records are undeclared test outputs: under leg-report/ where the caller set
+# RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
 set -euo pipefail
 
 usage() {
-  echo "::error::usage: <shard> <pull-request|full> <legs>, or" \
-    "--target <id> <pull-request|full> <stub|real>" \
-    "[--web-dist <runfile>] -- <spec>...; given: $*" >&2
+  echo "::error::usage: --target <n> <pull-request|full> <stub|real>" \
+    "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
   exit 1
 }
 
-target_mode=0
-stack=real
-specs=()
-if [ "${1:-}" = --target ]; then
-  [ "$#" -ge 6 ] || usage "$@"
-  target_mode=1
-  group=$2
-  lane=$3
-  stack=$4
-  shift 4
-  [[ $group =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || usage "$@"
-  case $lane in pull-request | full) ;; *) usage "$@" ;; esac
-  case $stack in stub | real) ;; *) usage "$@" ;; esac
-  if [ "$stack" = stub ]; then
-    [ "${1:-}" = --web-dist ] && [ "$#" -ge 3 ] || usage "$@"
-    runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
-    [ -n "$runfiles" ] && [ -d "$runfiles/$2" ] || {
-      echo "::error::no web dist runfile $2 under ${runfiles:-<unset>}" >&2
-      exit 1
-    }
-    export DISPATCH_E2E_WEB_DIST="$runfiles/$2"
-    shift 2
-  fi
-  [ "${1:-}" = -- ] && [ "$#" -ge 2 ] || usage "$@"
-  shift
-  input_specs=("$@")
-  export DISPATCH_E2E_GROUP_BROKER=0
-  for spec in "$@"; do
-    [ -f "$spec" ] || { echo "::error::target spec does not exist: $spec" >&2; exit 1; }
-    [ "$spec" != e2e/broker-approval.e2e.ts ] || export DISPATCH_E2E_GROUP_BROKER=1
-    # Playwright treats positional paths as regular expressions against absolute paths.
-    # Escape metacharacters and anchor the suffix so a neighboring spec cannot match.
-    escaped=$(printf '%s' "$spec" | sed 's/[][(){}.^$*+?|\\]/\\&/g')
-    specs+=("(^|/)$escaped\$")
-  done
-  legs=${TEST_TOTAL_SHARDS:-1}
-  index=${TEST_SHARD_INDEX:-0}
-  [[ $legs =~ ^[1-9][0-9]*$ && $index =~ ^(0|[1-9][0-9]*)$ ]] &&
-    [ "$index" -lt "$legs" ] || { echo "::error::invalid Bazel shard index/count: $index/$legs" >&2; exit 1; }
-  shard=$((index + 1))
-  [ -z "${TEST_SHARD_STATUS_FILE:-}" ] || : > "$TEST_SHARD_STATUS_FILE"
-  identity="target-$group-shard-$shard"
-else
-  [ "$#" -eq 3 ] || usage "$@"
-  shard=$1
-  lane=$2
-  legs=$3
-  identity="shard-$shard"
+[ "${1:-}" = --target ] && [ "$#" -ge 6 ] || usage "$@"
+shard=$2
+lane=$3
+stack=$4
+shift 4
+[[ $shard =~ ^[1-9][0-9]*$ ]] || usage "$@"
+case $lane in pull-request | full) ;; *) usage "$@" ;; esac
+case $stack in stub | real) ;; *) usage "$@" ;; esac
+if [ "$stack" = stub ]; then
+  [ "${1:-}" = --web-dist ] && [ "$#" -ge 3 ] || usage "$@"
+  runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
+  [ -n "$runfiles" ] && [ -d "$runfiles/$2" ] || {
+    echo "::error::no web dist runfile $2 under ${runfiles:-<unset>}" >&2
+    exit 1
+  }
+  export DISPATCH_E2E_WEB_DIST="$runfiles/$2"
+  shift 2
 fi
-[[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
-  echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
-    "whole number, not '$legs'"
-  exit 1
-}
+# A whole group is one shard of one, as e2e/shard-reporter.ts places rows under --shard.
+shard_args=(--shard=1/1)
+if [ "${1:-}" = --split ]; then
+  [[ ${2:-} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+    usage "$@"
+  shard_args=("--shard=$2")
+  shift 2
+fi
+[ "${1:-}" = -- ] && [ "$#" -ge 2 ] || usage "$@"
+shift
+input_specs=("$@")
+specs=()
+export DISPATCH_E2E_GROUP_BROKER=0
+for spec in "$@"; do
+  [ -f "$spec" ] || { echo "::error::target spec does not exist: $spec" >&2; exit 1; }
+  [ "$spec" != e2e/broker-approval.e2e.ts ] || export DISPATCH_E2E_GROUP_BROKER=1
+  # Playwright treats positional paths as regular expressions against absolute paths.
+  # Escape metacharacters and anchor the suffix so a neighboring spec cannot match.
+  escaped=$(printf '%s' "$spec" | sed 's/[][(){}.^$*+?|\\]/\\&/g')
+  specs+=("(^|/)$escaped\$")
+done
 
 if [ "$stack" = real ]; then
   [ "$lane" != full ] ||
@@ -113,8 +84,19 @@ fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
 # Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
 # temporary directory is short; Bazel's TEST_TMPDIR can exceed the socket path limit.
+had_runner_temp=0
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  had_runner_temp=1
+  RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
+else
+  RUNNER_TEMP=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
+fi
 export RUNNER_TEMP
-RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
+work=$RUNNER_TEMP
+report=$RUNNER_TEMP/leg-report
+leg="$lane-shard-$shard"
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$root}"
 export TMPDIR="$RUNNER_TEMP"
 export DISPATCH_E2E_KEEP_LOGS=1
 scripts="$GITHUB_WORKSPACE/.github/scripts"
@@ -198,15 +180,12 @@ finish() {
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
     cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
   fi
-  if [ "$target_mode" -eq 1 ]; then
-    for list in selection ran; do
-      if [ -f "$RUNNER_TEMP/leg-report/rows/shard-$shard.$list.jsonl" ]; then
-        mv "$RUNNER_TEMP/leg-report/rows/shard-$shard.$list.jsonl" \
-          "$RUNNER_TEMP/leg-report/rows/$identity.$list.jsonl" || cleanup_status=$?
-      fi
-    done
+  if [ "$had_runner_temp" = 1 ]; then
+    mv "$RUNNER_TEMP/leg-report" "$outputs/" || cleanup_status=$?
+  else
+    cp -R "$RUNNER_TEMP/leg-report/." "$outputs/" || cleanup_status=$?
   fi
-  mv "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/" || cleanup_status=$?
+  mv "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/" || cleanup_status=$?
   if [ -d "$RUNNER_TEMP/test-results" ]; then
     mv "$RUNNER_TEMP/test-results" "$outputs/" || cleanup_status=$?
   fi
@@ -231,31 +210,21 @@ sampler=$!
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
-export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
-export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$identity.zip"
-# Where e2e/shard-reporter.ts writes this leg's two row lists, shard-<N>.selection.jsonl and
-# shard-<N>.ran.jsonl: the rows/ directory the upload carries beside the blob report, as it
-# carries the row count written below. The merge job's reading one holds the legs' lists
-# against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the
-# selection that no leg ran or that two ran; the row count cannot, since it counts only what the
-# legs ran.
-export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
-# The lane's projects, named rather than left to the config, and the one place each
-# lane's list is written. An unknown lane ends the step here rather than running the
-# default set under a name nobody meant, and this is the one place that refuses it now
-# that no install step reads the lane for engines.
-#
-# `stub`, `stub-phone` and `stub-layout` are in the pull-request and full lanes: a stubbed
-# row is a row of this suite like any other, and it runs here rather than in a leg of its own
-# so that neither the leg capture of the merge job's readings nor its row accounting has
-# to learn a new name.
-# They start no harness of their own either - this run starts one stack per worker
-# already, for the real-stack rows beside them - and the config starts their static
-# file server itself, for a run that names one of them (`packages/dispatch/e2e/playwright.config.ts#webServer`).
-# `stub-layout` holds the layout rows and caps them at one worker (`workers: 1` in that
-# config), so a leg runs its layout rows one at a time while its other three workers run
-# the leg's other rows: four layout rows at once on this leg's four workers read past
-# the time a layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
+export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
+export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
+# Where e2e/shard-reporter.ts writes this leg's two row lists, <leg>.selection.jsonl and
+# <leg>.ran.jsonl (DISPATCH_E2E_LEG_NAME): the rows/ directory the upload carries beside the blob
+# report, as it carries the row count written below. The merge job's reading one holds the legs'
+# lists against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of
+# the selection that no leg ran or that two ran; the row count cannot, since it counts only what
+# the legs ran.
+export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
+export DISPATCH_E2E_LEG_NAME="$leg"
+# The group's projects, named rather than left to the config: the stub projects for a stub group,
+# the lane's real-stack projects for a real-stack group. `stub-layout` holds the layout rows and
+# caps them at one worker (`workers: 1` in the config): four layout rows at once on four workers
+# read past the time a layout reading is given (`layoutRowTimeoutMs`,
+# packages/dispatch/e2e/layout-check.ts).
 #
 # `--grep '@pr'` on the pull-request lane alone is what holds that lane to the rows a
 # pull request is answered by: every stubbed row carries the tag, and so do the
@@ -273,7 +242,7 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # the lane to its budget by listing the config with this same grep.
 case "$lane" in
   pull-request)
-    projects="--project=chromium --project=iphone --project=stub --project=stub-phone --project=stub-layout"
+    projects="--project=chromium --project=iphone"
     # Anchored as `tagged("pr")` is (e2e/configurations.ts), which is what
     # e2e/__tests__/pull-request-lane.test.ts lists this lane with: a bare `@pr`
     # would also take a row titled `@prototype`, and the two readings of this lane
@@ -283,8 +252,7 @@ case "$lane" in
   full)
     projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
     --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
-    --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
-    --project=stub-layout"
+    --project=chromium-plain-http-sign-out"
     lane_grep=""
     ;;
   *)
@@ -292,40 +260,27 @@ case "$lane" in
     exit 1
     ;;
 esac
-if [ "$target_mode" -eq 1 ]; then
-  if [ "$stack" = stub ]; then
-    projects="--project=stub --project=stub-phone --project=stub-layout"
-  elif [ "$lane" = pull-request ]; then
-    projects="--project=chromium --project=iphone"
-  elif [ "$lane" = full ]; then
-    projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
-    --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
-    --project=chromium-plain-http-sign-out"
-  fi
-fi
-store_ports=(-s3.port=18333)
-if [ "$target_mode" -eq 1 ]; then
-  ports=$(python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py")
-  read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
-  for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
-    [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
-  done
-  [ -z "${extra:-}" ] || { echo "::error::port allocator returned extra values: $ports" >&2; exit 1; }
-  export SEAWEED_MASTER_PORT=$master SEAWEED_MASTER_GRPC_PORT=$master_grpc
-  export SEAWEED_FILER_PORT=$filer SEAWEED_FILER_GRPC_PORT=$filer_grpc
-  export DISPATCH_E2E_STUB_PORT=$stub
-  store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
-    -filer.port="$filer" -filer.port.grpc="$filer_grpc"
-    -volume.port="$volume" -volume.port.grpc="$volume_grpc"
-    -s3.port="$s3" -s3.port.grpc="$s3_grpc")
-fi
+[ "$stack" != stub ] || projects="--project=stub --project=stub-phone --project=stub-layout"
+ports=$(python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py")
+read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
+for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
+  [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
+done
+[ -z "${extra:-}" ] || { echo "::error::port allocator returned extra values: $ports" >&2; exit 1; }
+export SEAWEED_MASTER_PORT=$master SEAWEED_MASTER_GRPC_PORT=$master_grpc
+export SEAWEED_FILER_PORT=$filer SEAWEED_FILER_GRPC_PORT=$filer_grpc
+export DISPATCH_E2E_STUB_PORT=$stub
+store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
+  -filer.port="$filer" -filer.port.grpc="$filer_grpc"
+  -volume.port="$volume" -volume.port.grpc="$volume_grpc"
+  -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
 
 if [ "$stack" = real ]; then
 
 # The file store belongs to this target, never to an earlier workflow step or another lane.
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.
-export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:${s3:-18333}"
+export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
@@ -359,20 +314,13 @@ if [ "$ready_status" -ne 0 ]; then
   exit "$ready_status"
 fi
 fi
-# Why the projects are named at all: a shard splits the rows of every project the run
-# selects, so a project this leg does not name is a project it would spread over the
-# job's machines. `visual` and `visual-phone` are in the default selection, and their
-# image comparisons belong to the `visual` job, which runs them one row at a time, so
-# naming the projects above is what keeps them off these machines. The three `-alone`
-# projects stay out because this list does not name them, and for no other reason:
-# `filterProjects` reads `default` only where the command line named no project
-# (`projects.filter((project) => includeNonDefault || project.default)` at
-# Playwright 1.64.1's runner, lib/runner/index.js in its package, under its
-# `if (!projectNames)`), and every lane above names its own: five in
-# the pull-request lane and eleven in the full one. The
-# `default: false` each `-alone` project carries (the three entries of
-# `packages/dispatch/e2e/playwright.config.ts#aloneProjects`) is what keeps them out of a run
-# that names no project, which this is not. The alone job names them, one machine each.
+# Why the projects are named at all: `visual` and `visual-phone` are in the default selection, and
+# their image comparisons belong to the `visual` target, which runs them one row at a time; the
+# three `-alone` projects carry `default: false` (`packages/dispatch/e2e/playwright.config.ts#aloneProjects`),
+# which keeps them out only of a run that names no project (`filterProjects` reads `default` only
+# where the command line named none: `projects.filter((project) => includeNonDefault ||
+# project.default)` at Playwright 1.64.1's runner, lib/runner/index.js in its package, under its
+# `if (!projectNames)`). Naming the group's projects keeps all of them off this target.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge
@@ -387,16 +335,13 @@ fi
 # reporter module relative to the working directory below, which is this package's
 # root (lib/cli/testActions.js:204-211).
 #
-# `./e2e/shard-reporter.ts` beside them, named here for the same reason: it is what makes
-# `--shard=$shard/$legs` this leg's share of the lane's row TIME rather than Playwright's share
-# of its row count. Each leg places every row of every project the lane selects by the row times
-# that main's full-lane runs, and each run that `--run <id>` named, measured
-# (e2e/shard-weights.json) - a row on its own, or with the rows Playwright must run in order beside
-# it - and keeps its own; e2e/shard-split.ts says why the count split left one leg a fifth heavier
-# than the others, why a split by file came to do the same, and how every leg computes one
-# placement. Without it here the legs would split by count again, every row still run once, and
-# nothing red. It prints one line to the log before the first row: this leg's rows, the row time
-# it expects of this leg and of the run, and how many of its rows it placed by an estimate.
+# `./e2e/shard-reporter.ts` beside them, named here for the same reason: it writes the group's two
+# row lists (DISPATCH_E2E_LEG_ROWS_DIR and DISPATCH_E2E_LEG_NAME above), and under `--shard` it
+# places the rows by the row times main's full-lane runs measured (e2e/shard-weights.json;
+# e2e/shard-split.ts says how every part computes one placement) rather than by count, so the
+# parts of a split group share its rows by time. It prints one line to the log before the first
+# row: this part's rows, the row time it expects of this part and of the group, and how many of
+# its rows it placed by an estimate.
 #
 # Keep the browser in its own session so a signal to this wrapper can stop its whole
 # process tree. The FIFO keeps tee's status separate without losing the suite's status.
@@ -408,11 +353,11 @@ read -r -a project_args <<< "${projects//$'\n'/ }"
 grep_args=()
 [ -z "$lane_grep" ] || grep_args=("$lane_grep")
 empty_args=()
-if [ "$target_mode" -eq 1 ] && [ "$lane" = pull-request ]; then
+if [ "$lane" = pull-request ]; then
   empty_args=(--pass-with-no-tests)
 fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" --shard=$shard/$legs --workers 4 \
+  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
   --output "$RUNNER_TEMP/test-results" \
   --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
@@ -427,39 +372,39 @@ report_status=0
 wait "$reporter" || report_status=$?
 reporter=
 [ "$status" -ne 0 ] || status=$report_status
-# Playwright suppresses its no-tests error whenever --shard is set, even on full runs.
-if [ "$target_mode" -eq 1 ] && [ "$lane" != pull-request ] &&
+# A full-lane group must select rows: Playwright passes an empty selection under --shard.
+if [ "$lane" != pull-request ] &&
    [ "$status" -eq 0 ] &&
-   [ ! -s "$RUNNER_TEMP/leg-report/rows/shard-$shard.selection.jsonl" ]; then
-  echo "::error::$identity selected no rows in the $lane lane" >&2
+   [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
+  echo "::error::$leg selected no rows in the $lane lane" >&2
   status=1
 fi
-if [ "$target_mode" -eq 1 ] && [ "$lane" = full ] && [ "$status" -eq 0 ]; then
+if [ "$lane" = full ] && [ "$status" -eq 0 ]; then
   for spec in "${input_specs[@]}"; do
     file=${spec#e2e/}
     if ! jq -e --arg file "$file" 'select(.[1] == $file)' \
-      "$RUNNER_TEMP/leg-report/rows/shard-$shard.selection.jsonl" > /dev/null; then
-      echo "::error::$identity: $spec selected no full-lane rows" >&2
+      "$report/rows/$leg.selection.jsonl" > /dev/null; then
+      echo "::error::$leg: $spec selected no full-lane rows" >&2
       status=1
     fi
   done
 fi
 # The row count this leg printed, for the merge job's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
-sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
-  tail -n 1 > "$RUNNER_TEMP/leg-report/rows/$identity.txt"
-if [ "$target_mode" -eq 1 ] && [ "$lane" = pull-request ] &&
-   [ "$status" -eq 0 ] && [ ! -s "$RUNNER_TEMP/leg-report/rows/$identity.txt" ] &&
-   [ -f "$RUNNER_TEMP/leg-report/rows/shard-$shard.selection.jsonl" ] &&
-   [ ! -s "$RUNNER_TEMP/leg-report/rows/shard-$shard.selection.jsonl" ] &&
-   [ -f "$RUNNER_TEMP/leg-report/rows/shard-$shard.ran.jsonl" ] &&
-   [ ! -s "$RUNNER_TEMP/leg-report/rows/shard-$shard.ran.jsonl" ]; then
-  printf '0\n' > "$RUNNER_TEMP/leg-report/rows/$identity.txt"
+sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
+  tail -n 1 > "$report/rows/$leg.txt"
+# A pull-request group whose specs hold no @pr row ran nothing, and says so: Playwright prints no
+# "Running" line then, and the reporter wrote both lists empty.
+if [ "$lane" = pull-request ] &&
+   [ "$status" -eq 0 ] && [ ! -s "$report/rows/$leg.txt" ] &&
+   [ -f "$report/rows/$leg.selection.jsonl" ] && [ ! -s "$report/rows/$leg.selection.jsonl" ] &&
+   [ -f "$report/rows/$leg.ran.jsonl" ] && [ ! -s "$report/rows/$leg.ran.jsonl" ]; then
+  printf '0\n' > "$report/rows/$leg.txt"
 fi
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.
-title="$identity"
+title="$leg"
 "$scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title" ||
   { report_status=$?; [ "$status" -ne 0 ] || status=$report_status; }
 exit "$status"
