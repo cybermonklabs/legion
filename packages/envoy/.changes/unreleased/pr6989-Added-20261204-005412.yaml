@@ -10,10 +10,9 @@ body: |-
   answer of `304 Not Modified` cost nothing and count nowhere. Each `github_rate_reading` line
   also carries `app_jwt_own`, the calls the App's own credential signed since the server started,
   by caller kind, and `graphql_points_own`, the GraphQL points the server's own calls cost since
-  the counter's last reset, by caller kind. Four caller kinds now count apart: `results` (the
-  results read) and `proxy` (the GitHub proxy), which counted as `api`; `merge_window` (the merge
-  window's reconcile and its evaluator), which counted as `other`; and `ci_verify` (the CI verify
-  loop's answers), which counted as `other` or `ci_reconcile`. The import a push of a branch
+  the counter's last reset, by caller kind. Three caller kinds now count apart: `results` (the
+  results read) and `proxy` (the GitHub proxy), which counted as `api`; and `ci_verify` (the CI
+  verify loop's answers), which counted as `other` or `ci_reconcile`. The import a push of a branch
   starts counts as `architecture_import`, and no call of the server counts as `other`.
   `GET /api/v2/covered-repositories`, and `GET /api/v1/covered-repositories`, list the
   repositories of the stored pull request heads and the projects' default repositories. Two
