@@ -321,7 +321,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     While a node selection of a hidden comment or a text selection over it covers it whole, the plugin gives its element the second class too, read from the selection alone; that rule's outline, inside an editable view alone (`.ProseMirror[contenteditable="true"]`), draws a mark as wide as a caret in `Highlight`, changes no layout and shows no glyph of the comment, so a person sees what the next key replaces.
     The plugin writes no transaction and handles no input; the document, its Yjs fragment and Markdown keep the comment, and the editor's ordinary input paths handle typing, composition, Enter and Backspace.
 
-87. The structural carry.
+87. `src/lib.ts` installs `copySelectionPlugin` from `./copy-selection`, the plugin that reads the browser selection before a read-only copy, right after `codeHighlightingPlugin`.
+
+88. The structural carry.
     `src/lib.ts` installs `installStructuralCarry` from `./structural-carry-plugin`, legion's own, right after `collabService.bindDoc`, with a comment naming the module, and hands it the new `deliberateDeleteReporter` option of `CreateProofEditorOptions`, whose doc comment says what it reports.
     The reporter names compensating deletes and replaced elements the alignment's size bound sends to the fallback; the option's comment names the two lengths a fallback reports.
     It calls that carry's `adopted` in the build's `adopt`, once the collab service has connected, and its `destroy` in `destroy`, right after the popover hook is unregistered.

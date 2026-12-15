@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -758,45 +759,48 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 
 // rpc_chunk sequences between whole frames reassemble through shimwire and dispatch exactly as
 // a plain line would: a chunked agent_end ends the turn, a chunked response answers its request.
+// It runs in a testing/synctest bubble over an in-memory connection (paneBubble): the daemon reads
+// and joins megabytes here, for as long as the machine takes.
 func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	conn := h.conn()
+	paneBubble(t, func(t *testing.T, h *harness) {
+		p := h.connect(testToken)
+		conn := h.conn()
 
-	p.send(shimwire.AgentStart{})
-	p.sendChunked("agent-end-1", agentEndFrame(t, 3<<20+17))
-	var state runtime.ConnState
-	result := async(func() error {
-		var err error
-		state, err = conn.GetState(context.Background())
-		return err
+		p.send(shimwire.AgentStart{})
+		p.sendChunked("agent-end-1", agentEndFrame(t, 3<<20+17))
+		var state runtime.ConnState
+		result := async(func() error {
+			var err error
+			state, err = conn.GetState(context.Background())
+			return err
+		})
+		p.negotiate()
+		request := p.expect(shimwire.TypeGetState).(shimwire.GetState)
+		p.send(shimwire.AgentStart{})
+		// A get_state answer too large for one line: padded data, chunked like any other frame.
+		big := `{"id":"` + request.ID + `","type":"response","command":"get_state","success":true,"data":{"isStreaming":true,"pad":"` +
+			strings.Repeat("y", shimwire.MaxFrameBytes) + `"}}`
+		p.sendChunked("state-1", []byte(big))
+		p.sendChunked("agent-end-2", agentEndFrame(t, shimwire.MaxFrameBytes+5))
+
+		if err := awaitResult(t, result); err != nil {
+			t.Fatalf("GetState answered by a chunked response: %v", err)
+		}
+		if !state.IsStreaming {
+			t.Fatal("GetState lost the chunked answer's isStreaming")
+		}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		var got []Event
+		for range want {
+			got = append(got, h.next())
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("events = %#v, want %#v", got, want)
+		}
+		if lines := h.logs.Lines(); len(lines) != 0 {
+			t.Fatalf("logs = %q, want none", lines)
+		}
 	})
-	p.negotiate()
-	request := p.expect(shimwire.TypeGetState).(shimwire.GetState)
-	p.send(shimwire.AgentStart{})
-	// A get_state answer too large for one line: padded data, chunked like any other frame.
-	big := `{"id":"` + request.ID + `","type":"response","command":"get_state","success":true,"data":{"isStreaming":true,"pad":"` +
-		strings.Repeat("y", shimwire.MaxFrameBytes) + `"}}`
-	p.sendChunked("state-1", []byte(big))
-	p.sendChunked("agent-end-2", agentEndFrame(t, shimwire.MaxFrameBytes+5))
-
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("GetState answered by a chunked response: %v", err)
-	}
-	if !state.IsStreaming {
-		t.Fatal("GetState lost the chunked answer's isStreaming")
-	}
-	want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
-	var got []Event
-	for range want {
-		got = append(got, h.next())
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("events = %#v, want %#v", got, want)
-	}
-	if lines := h.logs.Lines(); len(lines) != 0 {
-		t.Fatalf("logs = %q, want none", lines)
-	}
 }
 
 // A whole frame arriving mid-sequence means the sender abandoned it: the sequence is dropped
@@ -981,30 +985,34 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 // (workspace.StaleGitLockNote), which says what to do about the lock: the refusal carries that
 // answer as the shim cut it, the note's last sentence and the shim's count of the bytes it cut
 // among it.
+//
+// Each row runs in a testing/synctest bubble over an in-memory connection (paneBubble), so no wait
+// of the daemon's or of the test's runs out while the daemon reads the pane's megabyte.
 func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"
 
 	t.Run("a refusal of an adoption the pane wrote whole", func(t *testing.T) {
 		t.Parallel()
-		h := startListener(t, harnessOptions{})
-		p := h.connect(testToken)
-		conn := h.conn()
-		wrote := mark + strings.Repeat("Q", 1<<20)
+		paneBubble(t, func(t *testing.T, h *harness) {
+			p := h.connect(testToken)
+			conn := h.conn()
+			wrote := mark + strings.Repeat("Q", 1<<20)
 
-		result := async(func() error {
-			return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+			result := async(func() error {
+				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+			})
+			request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+			p.sendChunked("adopt-refused-1", mustJSON(t, shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: wrote}))
+			err := awaitResult(t, result)
+
+			var refused *RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's words", err)
+			}
+			paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
+			paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
 		})
-		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
-		p.sendChunked("adopt-refused-1", mustJSON(t, shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: wrote}))
-		err := awaitResult(t, result)
-
-		var refused *RefusedError
-		if !errors.As(err, &refused) {
-			t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's words", err)
-		}
-		paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
-		paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
 	})
 
 	t.Run("a refusal of a workspace read the shim cut to its two ends", func(t *testing.T) {
@@ -1021,28 +1029,44 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 			t.Fatalf("test setup: the shim's answer is %d bytes ending %q, want one the shim cut, ending in the note's last sentence %q",
 				len(reason), reason[max(0, len(reason)-120):], lastSentence)
 		}
-		h := startListener(t, harnessOptions{})
-		p := h.connect(testToken)
-		conn := h.conn()
+		paneBubble(t, func(t *testing.T, h *harness) {
+			p := h.connect(testToken)
+			conn := h.conn()
 
-		result := async(func() error {
-			_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
-			return err
-		})
-		request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-		p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: reason})
-		err := awaitResult(t, result)
+			result := async(func() error {
+				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
+				return err
+			})
+			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+			p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: reason})
+			err := awaitResult(t, result)
 
-		var refused *RefusedError
-		if !errors.As(err, &refused) || refused.Command != shimwire.TypeWorkspaceWork {
-			t.Fatalf("WorkspaceWork = %v, want a RefusedError of %s carrying the shim's words", err, shimwire.TypeWorkspaceWork)
-		}
-		for _, said := range []string{refused.Reason, err.Error()} {
-			if !strings.Contains(said, reason) || !strings.Contains(said, mark) || !strings.HasSuffix(said, lastSentence) || strings.Count(said, "Q") > paneuser.LineKept {
-				t.Errorf("the refusal says %d bytes whose middle reads %q, want the shim's answer as it cut it, %d bytes whose middle reads %q, at most %d of them of what the pane wrote, ending in the note's last sentence %q",
-					len(said), middleOf(said), len(reason), middleOf(reason), paneuser.LineKept, lastSentence)
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.Command != shimwire.TypeWorkspaceWork {
+				t.Fatalf("WorkspaceWork = %v, want a RefusedError of %s carrying the shim's words", err, shimwire.TypeWorkspaceWork)
 			}
-		}
+			for _, said := range []string{refused.Reason, err.Error()} {
+				if !strings.Contains(said, reason) || !strings.Contains(said, mark) || !strings.HasSuffix(said, lastSentence) || strings.Count(said, "Q") > paneuser.LineKept {
+					t.Errorf("the refusal says %d bytes whose middle reads %q, want the shim's answer as it cut it, %d bytes whose middle reads %q, at most %d of them of what the pane wrote, ending in the note's last sentence %q",
+						len(said), middleOf(said), len(reason), middleOf(reason), paneuser.LineKept, lastSentence)
+				}
+			}
+		})
+	})
+}
+
+// paneBubble runs test in a testing/synctest bubble on a listener the harness serves over
+// in-memory connections (harnessOptions.pipe). A pane's shim may write a frame of a megabyte, and
+// the daemon reads and cuts it for as long as the machine takes, which under -race on a loaded
+// runner is longer than a wait of the daemon's or of the test's. In the bubble those waits run on
+// its clock, which moves only once every goroutine in it is durably blocked, so one runs out only
+// when the daemon waits on something in the bubble that never comes, never while it is reading. A
+// daemon spinning, or stuck on a mutex, holds the clock still: that test ends at go test's
+// -timeout, with every goroutine's stack, rather than at the wait.
+func paneBubble(t *testing.T, test func(t *testing.T, h *harness)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		test(t, startListener(t, harnessOptions{pipe: true}))
 	})
 }
 
@@ -1128,7 +1152,8 @@ func TestWhatTheWorkersOhMyPiWroteIsCarriedCutToTheBound(t *testing.T) {
 // message answered with, a response's command, and the models a launch's totals name. A text an
 // event or an error carries names the bytes cut itself, since the supervisor, the store and the
 // workflow read it on lines and rows of their own; a value only the stream's own line logs is cut
-// on that line, whose cut_bytes names them (paneuser.CutAttrs).
+// on that line, whose cut_bytes names them (paneuser.CutAttrs). Each row runs in a testing/synctest
+// bubble over an in-memory connection (paneBubble).
 func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"
@@ -1224,13 +1249,15 @@ func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			texts, lines := row.send(t, startListener(t, harnessOptions{}))
-			for _, said := range texts {
-				paneusertest.CutToTheBound(t, said, mark, "Q", len(wrote))
-			}
-			for _, line := range lines {
-				cutOnTheLine(t, line, mark, "Q", len(wrote))
-			}
+			paneBubble(t, func(t *testing.T, h *harness) {
+				texts, lines := row.send(t, h)
+				for _, said := range texts {
+					paneusertest.CutToTheBound(t, said, mark, "Q", len(wrote))
+				}
+				for _, line := range lines {
+					cutOnTheLine(t, line, mark, "Q", len(wrote))
+				}
+			})
 		})
 	}
 }
@@ -1238,32 +1265,34 @@ func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 // Totals that name a model twice, or count one with no call, are no totals, and the error that
 // refuses them quotes the model's name: a pane's shim chose it, so the error quotes a short part
 // of it and no more, whether it answers the read of the totals or the line that drops a launch's
-// final totals logs it.
+// final totals logs it. It runs in a testing/synctest bubble over an in-memory connection
+// (paneBubble).
 func TestTotalsRefusedForAModelTheyNameQuoteAShortPartOfItsName(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"
 	wrote := mark + strings.Repeat("Q", 1<<20)
 	refused := shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{{Model: wrote, Calls: 0}}}
-	h := startListener(t, harnessOptions{})
-	p := h.connectCounting()
+	paneBubble(t, func(t *testing.T, h *harness) {
+		p := h.connectCounting()
 
-	result, _ := readModelTotals(context.Background(), h.conn())
-	request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
-	p.sendChunked("refused-totals", mustJSON(t, shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &refused}))
-	err := awaitResult(t, result)
-	if !errors.Is(err, shimwire.ErrMalformedFrame) {
-		t.Fatalf("ModelTotals answered by totals that count a model with no call = %v, want ErrMalformedFrame", err)
-	}
-	p.sendChunked("refused-final", mustJSON(t, shimwire.ModelTotalsFinal{Totals: refused}))
-	// The stream reads frames in order, so the line is logged once the next frame's event is out.
-	p.send(shimwire.AgentStart{})
-	nextAs[TurnStart](t, h)
-
-	for _, said := range []string{err.Error(), h.logged("worker-stream: dropped a model_totals_final frame that is not valid")} {
-		if kept := strings.Count(said, "Q"); !strings.Contains(said, mark) || kept > paneuser.LineKept {
-			t.Errorf("the refusal says %d bytes, %d of them of the %d the shim wrote, want a part of the model's name of at most %d", len(said), kept, len(wrote), paneuser.LineKept)
+		result, _ := readModelTotals(context.Background(), h.conn())
+		request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+		p.sendChunked("refused-totals", mustJSON(t, shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &refused}))
+		err := awaitResult(t, result)
+		if !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("ModelTotals answered by totals that count a model with no call = %v, want ErrMalformedFrame", err)
 		}
-	}
+		p.sendChunked("refused-final", mustJSON(t, shimwire.ModelTotalsFinal{Totals: refused}))
+		// The stream reads frames in order, so the line is logged once the next frame's event is out.
+		p.send(shimwire.AgentStart{})
+		nextAs[TurnStart](t, h)
+
+		for _, said := range []string{err.Error(), h.logged("worker-stream: dropped a model_totals_final frame that is not valid")} {
+			if kept := strings.Count(said, "Q"); !strings.Contains(said, mark) || kept > paneuser.LineKept {
+				t.Errorf("the refusal says %d bytes, %d of them of the %d the shim wrote, want a part of the model's name of at most %d", len(said), kept, len(wrote), paneuser.LineKept)
+			}
+		}
+	})
 }
 
 // prompted is a peer connected to h whose prompt of delivery-1 the agent acknowledged, and the
