@@ -455,7 +455,9 @@ func init() {
 			pattern: "/api/v1/projects/{key}/controller",
 			field:   "actor.id",
 			branch:  "default",
-			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildProjectControllerPut("/api/v1") },
+			build: func(c *actorRowCase) identifierBuiltRequest {
+				return c.buildProjectControllerPut("/api/v1", credPersonalPerson)
+			},
 		},
 		{
 			id:      "r01-put-api-v2-projects-key-controller-actor-id",
@@ -463,7 +465,9 @@ func init() {
 			pattern: "/api/v2/projects/{key}/controller",
 			field:   "actor.id",
 			branch:  "default",
-			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildProjectControllerPut("/api/v2") },
+			build: func(c *actorRowCase) identifierBuiltRequest {
+				return c.buildProjectControllerPut("/api/v2", credPersonalPerson)
+			},
 		},
 		{
 			id:      "r01-put-api-v1-projects-key-default-repository-actor-id",
@@ -839,7 +843,12 @@ func (c *actorRowCase) buildProjectCreate(path string) identifierBuiltRequest {
 	})
 }
 
-func (c *actorRowCase) buildProjectControllerPut(prefix string) identifierBuiltRequest {
+// buildProjectControllerPut clears the project's controller on cred. A build with the clear guard
+// takes a clear only from the project's daemon or a credential holding the person scope, and
+// answers any other with ROLE_HOLDER_FORBIDDEN after the writer is read; a personal token still
+// names its session in body actor.id (bearerSessionActor), so a person-scope token reaches the
+// field on every build.
+func (c *actorRowCase) buildProjectControllerPut(prefix string, cred identifierCredentialKind) identifierBuiltRequest {
 	proj := c.ensureProject()
 	// An unbound bearer cannot publish a non-null controller (ROLE_HOLDER_FORBIDDEN), and clearing
 	// an already-null controller writes nothing (project_controller.go:170-173). Seed a clean
@@ -852,6 +861,7 @@ func (c *actorRowCase) buildProjectControllerPut(prefix string) identifierBuiltR
 	return c.built(actorRowReq{
 		path:    prefix + "/projects/" + proj + "/controller",
 		body:    map[string]any{"session": nil, "actor": c.actorMap()},
+		cred:    cred,
 		sources: actorRowProjectSources,
 		stored: c.storedCount(`
 			SELECT count(*) FROM project_controllers pc
