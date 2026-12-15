@@ -435,13 +435,21 @@ def defectOf (s : State) (t : Task) (returnTo : Int64) : String × Bool := Id.ru
       return ("", false)
   return (doneInputsDefectWords s.issue t.id t.«at» step.role summary failed, failed.length > 0)
 
+/-- Go's `recordDefect` (LEGION, 22:33Z): a defect is recorded once. While a defect with the same
+`{Task, Place, Why}` waits for its next change to start (`openDefects`), a second failure records
+nothing new. -/
+def recordDefect (st : Stepping) (d : Defect) : Stepping :=
+  if st.s.openDefects.contains d then st
+  else
+    let st := (emit st { (default : Effect) with kind := EffectRecordDefect, defect := d }).2
+    { st with s.openDefects := st.s.openDefects ++ [d] }
+
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
   if isDefect then
     let t := st.s.tasks.getD ti default
-    let st := (emit st { (default : Effect) with
-      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why } }).2
+    let st := recordDefect st { task := t.id, place := t.«at», why }
     return moveOn st ti carried ended { worked with result := ResultFailed }
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried round
@@ -478,24 +486,19 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- Go's `openRunOf`: the run of the step `t` stands at, where `t` runs that step with no wait and a run
-of it stands in `s`, as its failed `end_step` records it. -/
-def openRunOf (s : State) (t : Task) : Option StepRecord :=
-  if t.state != TaskRunning || t.wait != "" then none
-  else
-    let (step, ok) := stepAt t t.«at»
-    let (run, ran) := entryRun s.runs t.id t.«at» step.role
-    if !ok || !ran then none
-    else some { (default : StepRecord) with
-      task := t.id, place := t.«at», role := step.role, claim := run.claim, entry := run.entry,
-      result := ResultFailed }
-
-/-- Go's `endFailedRun`: the run read before the step wrote anything ends failed, returning to
-`returnedTo`. -/
-def endFailedRun (st : Stepping) (run : Option StepRecord) (returnedTo : Int64) : Stepping :=
-  match run with
-  | none => st
-  | some r => (emit st { (default : Effect) with kind := EffectEndStep, step := { r with returnedTo } }).2
+/-- Go's `endOpenRuns` (LEGION, 22:33Z): each open run of task `id`, of any entry and generation, ends
+failed, returning to `target` where it is at `place` and to no step elsewhere, and leaves the open runs. -/
+def endOpenRuns (st : Stepping) (id : String) (place target : Int64) : Stepping := Id.run do
+  let mut st := st
+  for r in st.s.openRuns do
+    if r.task == id then
+      st := (emit st { (default : Effect) with
+        kind := EffectEndStep
+        step := { (default : StepRecord) with
+          task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+          result := ResultFailed, returnedTo := if r.place == place then target else 0,
+          generation := r.generation } }).2
+  return { st with s.openRuns := st.s.openRuns.filter (·.task != id) }
 
 /-- Go's `headFailed` (design row 1 of INFRA-3570): a check of CI or the merge failed at the head of
 task `hf.task`. It changes nothing where that task is none of the state's, the tree lingers, the head
@@ -503,10 +506,11 @@ is not the task's own pull request's head (stale), or the task does not run or w
 at a step of its line. A task that implements goes back as a failed step that names no step does
 (`returnPlace`, its first implementation step), counted, its passed head cleared; where that is its own
 place, the step runs again, which counts toward `rerunFreshAfter` (design row 4; LEGION, 21:28Z). A task that
-implements nothing, where every task it reads is on main, records a defect and is cancelled with the
-defect as the reason (R16's disposition, which the runner carries out): not merged and with no pass.
-Otherwise it waits, passed, with its join cleared, so the settle joins it again once its inputs passed
-and reruns it from its first attesting step, and each input that may go back returns, counted. -/
+implements nothing, where every task it reads is on main, records a defect (once: `recordDefect`) and is
+cancelled with the defect as the reason (R16's disposition, which the runner carries out): not merged and
+with no pass. Otherwise it waits, passed, with its join cleared, so the settle joins it again once its inputs
+passed and reruns it from its first attesting step, and each input that may go back returns, counted. In
+every case each open run of the task, of any entry, ends (`endOpenRuns`; LEGION, 22:33Z). -/
 def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks hf.task
   let t := s.tasks.getD ti default
@@ -514,7 +518,6 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
       !(t.state == TaskRunning || t.state == TaskPassed) || !(stepAt t t.«at»).2 then
     return (s, [])
   let why := headFailedWords s.issue t.id hf.head hf.kind
-  let ran := openRunOf s t
   let mut st : Stepping := { s, effects := [], «at» }
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   st := forgetRunningAgent st t.id
@@ -536,23 +539,22 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
       if held then st := setChildrenWaitFresh st t.id
     for e in tells ++ rerunTold do
       st := (emit st e).2
-    st := endFailedRun st ran target
+    st := endOpenRuns st t.id t.«at» target
     return (st.s, st.effects)
   let inputs := implementationInputs s.tasks t
   if inputs.all (fun id => onMain (taskOf s.tasks id).1) then
     let defectWhy := headFailedDefectWords s.issue t.id hf.head hf.kind
-    st := (emit st { (default : Effect) with
-      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
+    st := recordDefect st { task := t.id, place := t.«at», why := defectWhy }
     let cancelled := { t with state := TaskCancelled, wait := "", passedHead := "", joinedHead := "", joinedInputs := [] }
     st := { st with s.tasks := putTask st.s.tasks ti cancelled }
     st := (emit st { (default : Effect) with
       kind := EffectCancelTask, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
-    st := endFailedRun st ran 0
+    st := endOpenRuns st t.id t.«at» 0
     return (st.s, st.effects)
   let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
   st := { st with s.tasks := putTask st.s.tasks ti waiting }
   st := returnInputs st inputs { (default : FailedInput) with task := t.id, place := t.«at» } true default why
-  st := endFailedRun st ran 0
+  st := endOpenRuns st t.id t.«at» 0
   return (st.s, st.effects)
 
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)

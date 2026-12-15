@@ -357,6 +357,14 @@ structure AgentWaitIdentity where
   claimAgent : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
+text. -/
+structure Defect where
+  task : String
+  place : Int64
+  why : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.OpenRun` (`settle.go`). -/
 structure OpenRun where
   generation : Int64
@@ -414,6 +422,9 @@ structure State where
   /-- The deployment's `rerun_fresh_after` (design row 4): a step that runs again this many times in a row
   starts a fresh agent; twice this many tells the controller. 0 never. -/
   rerunFreshAfter : Int64 := 0
+  /-- The defects recorded whose next change has not started (LEGION, 22:33Z): a failure that would record
+  one of them again records nothing new. -/
+  openDefects : List Defect := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -700,14 +711,6 @@ structure Message where
   to : String
   role : String
   body : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
-text. -/
-structure Defect where
-  task : String
-  place : Int64
-  why : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Effect where

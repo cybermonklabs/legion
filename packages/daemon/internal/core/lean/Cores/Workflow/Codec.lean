@@ -450,6 +450,15 @@ instance : Wire OpenRun where
     pure (⟨generation, task, place, role, claim, entry, retroOpen⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire Defect where
+  put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.why rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (place, bs) ← Wire.get (α := Int64) bs
+    let (why, bs) ← Wire.get (α := String) bs
+    pure (⟨task, place, why⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire State where
   put x rest := Wire.put x.issue <| Wire.put x.tree <| Wire.put x.generation <| Wire.put x.owner <|
     Wire.put x.lingers <| Wire.put x.mergerOwed <| Wire.put x.receipts <| Wire.put x.attests <|
@@ -460,7 +469,8 @@ instance : Wire State where
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.roundCap <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
     Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
-    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.rerunFreshAfter rest
+    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.rerunFreshAfter <|
+    Wire.put x.openDefects rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
     let (tree, bs) ← Wire.get (α := String) bs
@@ -500,11 +510,12 @@ instance : Wire State where
     let (treeWaits, bs) ← Wire.get (α := Bool) bs
     let (mergeCannotLand, bs) ← Wire.get (α := Bool) bs
     let (rerunFreshAfter, bs) ← Wire.get (α := Int64) bs
+    let (openDefects, bs) ← Wire.get (α := List Defect) bs
     pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       roundCap, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, rerunFreshAfter⟩, bs)
+      mergeCannotLand, rerunFreshAfter, openDefects⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -681,15 +692,6 @@ instance : Wire Message where
     let (role, bs) ← Wire.get (α := String) bs
     let (body, bs) ← Wire.get (α := String) bs
     pure (⟨to, role, body⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
-
-instance : Wire Defect where
-  put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.why rest
-  get bs := do
-    let (task, bs) ← Wire.get (α := String) bs
-    let (place, bs) ← Wire.get (α := Int64) bs
-    let (why, bs) ← Wire.get (α := String) bs
-    pure (⟨task, place, why⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 
@@ -1002,6 +1004,9 @@ instance : Mark AgentWaitIdentity where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.since,
     Mark.mark (p + 3) x.agent, Mark.mark (p + 4) x.claimAgent⟩
 
+instance : Mark Defect where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.why⟩
+
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.issue, Mark.mark (p + 2) x.tree, Mark.mark (p + 3) x.generation,
     Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.lingers, Mark.mark (p + 6) x.mergerOwed,
@@ -1017,7 +1022,7 @@ instance : Mark State where
     Mark.mark (p + 31) x.entries, Mark.mark (p + 32) x.agentWaiters,
     Mark.mark (p + 33) x.runningAgentsKnown, Mark.mark (p + 34) x.runningAgents,
     Mark.mark (p + 35) x.openRuns, Mark.mark (p + 36) x.treeWaits, Mark.mark (p + 37) x.mergeCannotLand,
-    Mark.mark (p + 38) x.rerunFreshAfter⟩
+    Mark.mark (p + 38) x.rerunFreshAfter, Mark.mark (p + 39) x.openDefects⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,
@@ -1076,9 +1081,6 @@ instance : Mark Join where
 
 instance : Mark Message where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.body⟩
-
-instance : Mark Defect where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.why⟩
 
 instance : Mark Notice where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.task,
