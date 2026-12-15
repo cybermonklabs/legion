@@ -256,6 +256,9 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
+  The merge of the pull request of the task that merges closes each other task's open pull
+  request, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
+  tells the architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -2103,13 +2106,15 @@ Closing the terminal leaves the project without one, and the daemon logs
   A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
 
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
-  If the daemon cannot use the decision, that line gives the reason instead.
+  While a fresh read is due, the line adds `; unread:` and the reason, such as a rank input that changed since the read or the restart of the daemon.
   The `waiting line` block lists `admission.waiting`.
   Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
-  The daemon starts no issue from the line without a current decision.
+  The daemon starts the issues of the line in the order of the last decision it read, current or not, and reads Dispatch again where a fresh read is due.
+  An issue that the last decision does not rank waits behind the issues it ranks until the next decision, and its reason says so: an issue new to the line, or one that moved from one part to the other.
+  The daemon starts no issue from a line that no decision ranks, such as before its first read of Dispatch.
   The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
   There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
   Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
@@ -2495,8 +2500,9 @@ decide again, and run the command with the new `last_seq`. An issue of another D
 refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
-its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
-generation that starts from its architect.
+its issues held go to the next issues in line. `todo` admits a labelled root again: as one next
+change of it where its work merged, and as a new generation that starts from its architect where its
+work never merged ([The close](/legion/legion/concepts/#the-close)).
 
 ## Confirm the release of a pod no reader can read
 
