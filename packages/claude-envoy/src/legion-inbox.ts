@@ -175,6 +175,12 @@ export interface InboxReceiptsHost {
   save(holds: readonly InboxHold[]): Promise<void>
   /** Saves the take the bridge's `settled` line of any hold gives. */
   saveTake(hold: InboxHold): Promise<void>
+  /** Saves that Claude Code took the line of a person's Send `hold` names under the row id `row`,
+   *  not the line's own: Claude Code dropped the line at a Stop's cancel, and skips a line whose
+   *  id it has read, so the bridge handed it over again under an id of its own, which it names
+   *  (`row_uuid`) on the line's taken answer or its `settled` line. It resolves before that take
+   *  is taken (`saveTake`, or the answer `taken`), so the take finds the row as the line's. */
+  saveRow(hold: InboxHold, row: string): Promise<void>
   /** Takes the bridge's `settled` line of a hold no frame of this process holds, so no
    *  `ChannelHold.decided` reports it: one `saved` listed, or a watch of a person's Send answered
    *  `transcript_unread`. It is the bridge's durable take of that line, which `saveTake` saved. */
@@ -243,7 +249,12 @@ const REFUSALS_REMEMBERED = 3_000
 const RECEIPTS_READS = ["transcript_unread"] as const
 
 const ReceiptLineSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("settled"), id: z.string().min(1), uuid: z.string().min(1) }),
+  z.object({
+    kind: z.literal("settled"),
+    id: z.string().min(1),
+    uuid: z.string().min(1),
+    row_uuid: z.string().min(1).optional(),
+  }),
   z.object({
     kind: z.literal("refused"),
     id: z.string().min(1),
@@ -268,6 +279,12 @@ function holdCode(code: unknown, person: boolean): InboxHoldCode | undefined {
   if (code === "undecided" || code === "take_unrecorded") return code
   if (code === "frame_unrecorded" && !person) return code
   return undefined
+}
+
+/** The row id `row_uuid` names beside a line's own `uuid`, where Claude Code took the line under
+ *  another (`InboxReceiptsHost.saveRow`); undefined where the line was taken under its own. */
+function rehandedRow(row: unknown, uuid: string): string | undefined {
+  return typeof row === "string" && row !== "" && row !== uuid ? row : undefined
 }
 
 /** The error a refused line rejects with; `markedSend` is a line of a person's Send marked
@@ -344,7 +361,12 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * watched: a hold with no `ChannelHold`, saved as any hold is, whose later `settled` or `refused`
  * line, sent once the bridge's later evidence decides its attempt, goes to the host's `settled` or
  * `refused`. A bridge that sends no such line leaves the watch, and its receipts connection, open.
- * A line `receipts.rowSeen` writes is answered as a person's Send's line is.
+ * A line `receipts.rowSeen` writes is answered as a person's Send's line is. A line that hands a
+ * person's Send over is also marked `rehand_uuid` there: the bridge may hand it over again under a
+ * row id of its own, which it names as `row_uuid` on the taken answer of the Send's line, a
+ * `row_seen` line's among them, or on its `settled` line, and the host saves that row
+ * (`InboxReceiptsHost.saveRow`) before the take. A line without the mark is never handed over
+ * again under another id.
  */
 export function createInboxNotifier(
   socketPath: string,
@@ -522,11 +544,13 @@ export function createInboxNotifier(
       })
   }
 
-  /** Saves what the bridge's `settled` line of `hold` changes: the take, then the hold's end. A
+  /** Saves what the bridge's `settled` line of `hold` changes: the row the line was taken under
+   *  where it names another than the line's own (`row`), the take, then the hold's end. A
    *  `transcript_unread` line of the hold read before is saved first. */
-  const settle = async (hold: Hold): Promise<void> => {
+  const settle = async (hold: Hold, row: string | undefined): Promise<void> => {
     await hold.unread
     const id: InboxHold = [hold.id, hold.uuid]
+    if (row !== undefined) await host?.saveRow(id, row)
     await host?.saveTake(id)
     if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
     await end(hold)
@@ -572,7 +596,7 @@ export function createInboxNotifier(
     const hold = holds.get(key)
     if (line.kind === "settled") {
       if (hold === undefined) acknowledge(socket, line)
-      else acknowledgeAfter(socket, line, settle(hold))
+      else acknowledgeAfter(socket, line, settle(hold, rehandedRow(line.row_uuid, line.uuid)))
       return
     }
     if (line.kind === "transcript_unread") {
@@ -679,7 +703,8 @@ export function createInboxNotifier(
   }
 
   /** Writes `text`, the line of delivery `id` under the row id `uuid`, and answers the bridge's
-   *  answer to it; `person` is whether it is a person's Send. */
+   *  answer to it; `person` is whether it is a person's Send. A person's Send answered taken under
+   *  another row id (`row_uuid`) is answered taken once the host saved that row. */
   const deliver = (
     id: string,
     uuid: string,
@@ -692,7 +717,9 @@ export function createInboxNotifier(
       id,
       answered: (answer, line) => {
         if (answer["ok"] === true) {
-          settle.resolve("taken")
+          const row = person ? rehandedRow(answer["row_uuid"], uuid) : undefined
+          if (row === undefined || host === undefined) settle.resolve("taken")
+          else host.saveRow([id, uuid], row).then(() => settle.resolve("taken"), settle.reject)
           return
         }
         if (answer["ok"] === false && answer["code"] === "withdrawn") {
@@ -764,8 +791,9 @@ export function createInboxNotifier(
         return Promise.reject(error)
       }
       const { uuid, legacy } = row
+      const person = notification.messageId !== undefined
       // The text stays on every line. Older bridges ignore the optional blocks, message id,
-      // legacy tag and receipts mark.
+      // legacy tag, receipts mark and re-handover mark.
       const text = `${JSON.stringify({
         id,
         uuid,
@@ -774,8 +802,9 @@ export function createInboxNotifier(
         blocks: notification.blocks,
         message: notification.messageId,
         ...(takesReceipts ? { take_receipts: true } : {}),
+        ...(takesReceipts && person ? { rehand_uuid: true } : {}),
       })}\n`
-      return deliver(id, uuid, text, notification.messageId !== undefined)
+      return deliver(id, uuid, text, person)
     },
   }
 }

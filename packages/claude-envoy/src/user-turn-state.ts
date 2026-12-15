@@ -72,6 +72,9 @@
 //     `transcript_unread` receipts line, which the router watches for the Send's own row and the
 //     bridge's later `settled` line (`LateWrite`), with whether each has come, so a restarted
 //     server posts the write receipt once both have, in either order and across the restart.
+//   - the row id the Legion bridge handed an attempt's line over again under (`row_uuids`,
+//     `saveRowUuid`), after Claude Code dropped the line at a Stop's cancel: Claude Code's row of
+//     that Send carries this id and not the line's own, so a restarted server finds the row by it.
 //   - the reservations whose transcript row a failed fsync may have dropped (`sync_failed`,
 //     `NativeRowSync`): their write stays unknown and their receipt unposted, also across a
 //     restart, since a later fsync can succeed though the row's pages were dropped.
@@ -164,6 +167,9 @@ interface Withdrawal {
  * release's among them, holds no such wait, and a reader of an earlier release writes none.
  * `late_writes` names the watched Sends answered `transcript_unread`; a reader of an earlier
  * release ignores it and writes none, so after a rollback those Sends keep their cannot-tell reply.
+ * `row_uuids` names the row id the bridge handed an attempt's line over again under; a reader of an
+ * earlier release ignores it and writes none, so after a rollback a restart no longer finds such a
+ * row, and only a row recorded in `rows` keeps its tag.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -188,6 +194,9 @@ export const UserTurnStateSchema = z.object({
   late_writes: z
     .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
     .optional(),
+  /** The row id the Legion bridge handed each attempt's line over again under
+   *  (`UserTurnState.saveRowUuid`), as `[attempt key, row id]`. */
+  row_uuids: z.array(z.tuple([z.string(), z.string()])).optional(),
   /** Reserved attempts whose transcript row a failed fsync may have dropped (`NativeRowSync`). */
   sync_failed: z.array(z.string()).optional(),
   /** Transcript files whose fsync failed (`RowSyncFailure`). */
@@ -411,12 +420,13 @@ export interface UserTurnState {
    *  attempt is left as it is. */
   nativeRow(uuid: string): void
   /** Reads Claude Code's transcript again where the restore's read failed: each restored
-   *  reservation whose own row it holds counts as written (`newWrittenEvidence`), and loses a
-   *  Stop's mark of it, one with only a row under its message's tag becomes unknown
-   *  (`legacyUnknown`), and every other one is known unwritten unless a Stop left it unknown
-   *  (`stopLeftUnknown`); each watched Send whose row it holds is one `lateRowRead` names. Reads
-   *  that overlap share one. A failed read rejects and changes nothing. Undefined where neither a
-   *  restored reservation nor a watched Send waits on a read. */
+   *  reservation whose own row, or row the bridge handed its line over again under (`rowUuid`),
+   *  it holds counts as written (`newWrittenEvidence`), and loses a Stop's mark of it, one with
+   *  only a row under its message's tag becomes unknown (`legacyUnknown`), and every other one is
+   *  known unwritten unless a Stop left it unknown (`stopLeftUnknown`); each watched Send whose row
+   *  it holds is one `lateRowRead` names. Reads that overlap share one. A failed read rejects and
+   *  changes nothing. Undefined where neither a restored reservation nor a watched Send waits on a
+   *  read. */
   readNativeWrites(): Promise<void> | undefined
   /** The reservations counted written since the last call, each named once, that were still
    *  reserved when counted and that no Stop withdrew, and whose take no answer of the bridge is
@@ -453,11 +463,12 @@ export interface UserTurnState {
     recorded?: Promise<void>,
   ): Promise<void>
   unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
-  /** The Dispatch message a delivered row is: one recorded as delivered (`delivered`), or a row of
-   *  the bridge for a restored reservation, read at the restore or appended live with no handoff
-   *  of this process waiting for it: its attempt's own row (`inboxAttemptUUID`), or a row under its
-   *  message's tag (`inboxUserUUID`), which names the message alone and no attempt. Undefined for
-   *  a row of the session's own. It says which message a row shows, and proves no write. */
+  /** The Dispatch message a delivered row is: one recorded as delivered (`delivered`), a row the
+   *  bridge handed an attempt's line over again under (`saveRowUuid`), or a row of the bridge for
+   *  a restored reservation, read at the restore or appended live with no handoff of this process
+   *  waiting for it: its attempt's own row (`inboxAttemptUUID`), or a row under its message's tag
+   *  (`inboxUserUUID`), which names the message alone and no attempt. Undefined for a row of the
+   *  session's own. It says which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
   idle(): Promise<void>
@@ -522,10 +533,24 @@ export interface UserTurnState {
   /** The watched Sends answered `transcript_unread`, as last saved (`late_writes`). */
   lateWrites(): readonly LateWrite[]
   /** Whether a read of Claude Code's transcript, the restore's or a later one (`readNativeWrites`),
-   *  found the row `uuid` of a watched Send whose row had not come when it was saved. */
+   *  found the row `uuid`, or the row the bridge handed that line over again under (`rowUuid`), of
+   *  a watched Send whose row had not come when it was saved. */
   lateRowRead(uuid: string): boolean
   /** Saves `watches` as those, behind the state's other writes. */
   saveLateWrites(watches: readonly LateWrite[]): Promise<void>
+  /** The row id the Legion bridge handed the line of the attempt `key` names over again under
+   *  (`saveRowUuid`), or undefined. */
+  rowUuid(key: string): string | undefined
+  /** The attempt whose line the Legion bridge handed over again under the row id `row`
+   *  (`saveRowUuid`), or undefined. */
+  rowUuidAttempt(row: string): string | undefined
+  /** Records that the Legion bridge handed the line of the attempt `key` names over again under
+   *  the row id `row`, not the line's own (`InboxReceiptsHost.saveRow`): Claude Code's row of the
+   *  Send is under it. A read of the transcript then counts a restored reservation written by that
+   *  row as by its own (`readNativeWrites`), a sync of the Send's row reads for it
+   *  (`NativeRowSync`), and `messageOf` names the attempt's message for it. In memory at once,
+   *  then on disk (`row_uuids`); a write that fails rejects, and the next write saves it. */
+  saveRowUuid(key: string, row: string): Promise<void>
 }
 
 /** Restored plain reservations whose native write still needs evidence. Commands have their
@@ -642,12 +667,24 @@ export function userTurnState(
    *  message's tag (`inboxUserUUID`), which a row under it matches (`nativeRow`), or undefined
    *  for a key that names no attempt. */
   const legacyConflicts = new Map<string, string | undefined>()
+  /** The row id the bridge handed each attempt's line over again under (`saveRowUuid`), and the
+   *  attempt of each such row. A saved attempt with no row id of its own (`ATTEMPT_MAX`) is one no
+   *  bridge wrote a line of, and is dropped. */
+  const rowUuids = new Map<string, string>()
+  const rowUuidAttempts = new Map<string, string>()
+  for (const [key, row] of restored.row_uuids ?? []) {
+    const parsed = parseAttemptKey(key)
+    if (parsed === undefined || parsed.attempt > ATTEMPT_MAX) continue
+    rowUuids.set(key, row)
+    rowUuidAttempts.set(row, key)
+  }
   /** Takes the rows `found`, a read of the transcript, holds of the restored reservations `keys`. */
   const takeRows = (found: ReadonlySet<string>, keys: Iterable<string>): void => {
     for (const key of keys) {
       const rows = restoredRows.get(key)
       if (rows === undefined) continue
-      if (found.has(rows.own)) {
+      const rehanded = rowUuids.get(key)
+      if (found.has(rows.own) || (rehanded !== undefined && found.has(rehanded))) {
         countWritten(key)
         legacyUnknown.delete(key)
         stopUnknown.delete(key)
@@ -660,8 +697,11 @@ export function userTurnState(
   /** The rows of watched Sends a read of the transcript found (`lateRowRead`). */
   const lateRowsRead = new Set<string>()
   const takeLateRows = (found: ReadonlySet<string>): void => {
-    for (const { uuid, row } of restored.late_writes ?? []) {
-      if (!row && found.has(uuid)) lateRowsRead.add(uuid)
+    for (const { key, uuid, row } of restored.late_writes ?? []) {
+      const rehanded = rowUuids.get(key)
+      if (!row && (found.has(uuid) || (rehanded !== undefined && found.has(rehanded)))) {
+        lateRowsRead.add(uuid)
+      }
     }
   }
   /** The restored plain reservations whose native write is unknown while the restore's failed
@@ -827,6 +867,7 @@ export function userTurnState(
         : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
+      ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
       ...(syncFailedKeys.length === 0 ? {} : { sync_failed: syncFailedKeys }),
       ...(rowSyncFailures.size === 0 ? {} : { row_sync_failures: [...rowSyncFailures.values()] }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
@@ -943,12 +984,15 @@ export function userTurnState(
     },
   }
   /** The row ids the write of attempt `key` may be under: its own (`inboxAttemptUUID`), its
-   *  message's tag (`inboxUserUUID`), and each row this session recorded as its message's. */
+   *  message's tag (`inboxUserUUID`), the row the bridge handed its line over again under
+   *  (`saveRowUuid`), and each row this session recorded as its message's. */
   const syncRows = (key: string): ReadonlySet<string> => {
     const attempt = parseAttemptKey(key)
     if (attempt === undefined) return new Set()
     const candidates = new Set([inboxUserUUID(attempt.messageId)])
     if (attempt.attempt <= ATTEMPT_MAX) candidates.add(inboxAttemptUUID(attempt))
+    const rehanded = rowUuids.get(key)
+    if (rehanded !== undefined) candidates.add(rehanded)
     for (const [row, messageId] of rows) {
       if (messageId === attempt.messageId) candidates.add(row)
     }
@@ -1321,7 +1365,8 @@ export function userTurnState(
     messageOf: (row) => {
       const recorded = rows.get(row)
       if (recorded !== undefined) return recorded
-      const key = restoredByRow.get(row) ?? restoredByLegacyRow.get(row)?.[0]
+      const key =
+        rowUuidAttempts.get(row) ?? restoredByRow.get(row) ?? restoredByLegacyRow.get(row)?.[0]
       return key === undefined ? undefined : parseAttemptKey(key)?.messageId
     },
     unansweredCommands: () =>
@@ -1345,6 +1390,23 @@ export function userTurnState(
     lateWrites: () => lateWrites,
     saveLateWrites(watches) {
       lateWrites = watches
+      return write()
+    },
+    rowUuid: (key) => rowUuids.get(key),
+    rowUuidAttempt: (row) => rowUuidAttempts.get(row),
+    saveRowUuid(key, row) {
+      const previous = rowUuids.get(key)
+      if (previous !== undefined) rowUuidAttempts.delete(previous)
+      rowUuids.set(key, row)
+      rowUuidAttempts.set(row, key)
+      // A restart still needs the row of a reservation that waits for its receipt.
+      for (const [held, heldRow] of rowUuids) {
+        if (rowUuids.size <= DELIVERED_ROWS_MAX) break
+        const receipt = receipts.get(held)
+        if (receipt === "reserved" || receipt === "written") continue
+        rowUuids.delete(held)
+        rowUuidAttempts.delete(heldRow)
+      }
       return write()
     },
     idle: () => settled,
