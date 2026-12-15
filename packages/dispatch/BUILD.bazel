@@ -182,33 +182,134 @@ test_suite(
     ],
 )
 
-# Job test-arm64: the dashboard's typecheck (`bun run typecheck`: contracts' gen-api.ts, then `tsc
-# -b` over tsconfig.json, the solution whose references are the package's four programs:
-# web/tsconfig.app.json, web/tsconfig.test.json, web/tsconfig.scripts.json and e2e/tsconfig.json).
-# The test and e2e programs take the test files of web/src and e2e too, so the copy holds them and
-# the contracts fixtures they import (reads_dispatch_web: the live frames, the decision blocks, the
-# stop stream); the scripts program lists the root's scripts/third-party-notices.ts (in _LANE_DATA).
+# The dashboard's typecheck: one target for each of the package's four programs (tsconfig.json's
+# references: web/tsconfig.app.json, web/tsconfig.scripts.json, web/tsconfig.test.json and
+# e2e/tsconfig.json), so the four run at once. A program that references another reads that
+# program's declarations under .tsbuild/, not its sources: the scripts program the app's, the test
+# program the app's and the scripts', the e2e program all three. :typecheck_declarations writes
+# those three programs' declarations without checking them (`bun run typecheck:declarations`:
+# contracts' gen-api.ts, then `tsc -b --clean` and `tsc -b --noCheck` over web/tsconfig.test.json,
+# keeping the declarations alone; TypeScript 5.6 added --noCheck so a build can write outputs apart
+# from the type check), and each target checks its own program alone (`tsc -p <program>
+# --noEmit`), as `tsc -b` checks a program once it has built the programs it references. A
+# declaration tsc cannot write (an exported type it cannot name) fails :typecheck_declarations, and
+# so every target that reads it. The unchecked declarations can list a union's members, or an
+# inferred object type's properties, in another order than checked ones, an order TypeScript does
+# not define: the types are the same, and only a type that depends on that order reads them
+# differently.
+#
+# A target holds every file of the package, test-named files among them, with the contracts files
+# gen-api.ts reads and the contracts fixtures the tests import (reads_dispatch_web: the live
+# frames, the decision blocks, the stop stream); the scripts program lists the root's
+# scripts/third-party-notices.ts (in _LANE_DATA). It holds no narrower list: one written by hand
+# from a program's include and exclude patterns could leave out a file the program lists, and tsc
+# would pass without reading it. No program but the e2e one lists a file of e2e/, so the
+# declarations and the other three targets hold no file of e2e/ but its package.json (an input of
+# the install every Bun target holds), and a change to e2e/'s sources runs the e2e target alone;
+# a web program that imports a file of e2e/ fails (TS2307) rather than passing unread. Each tsc
+# runs on the pinned Bun (`bun x --bun`), as the declarations do, not on a Node of the machine's.
 # The census below holds these programs and the proof editor's to the ones the typecheck targets
 # compile.
+_TYPECHECK_DATA = _LANE_DATA + glob([
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]) + [
+    "//packages/contracts:api_documents",
+    "//packages/contracts:reads_dispatch_web",
+]
+
+_TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
+
+bun_build(
+    name = "typecheck_declarations",
+    srcs = _TYPECHECK_WEB_DATA,
+    out_dir = ".tsbuild",
+    script = "typecheck:declarations",
+)
+
+# The `before` of a target whose program references others: gen-api.ts, then the declarations put
+# where the program's references name them, in a writable copy. The declarations hold no
+# .tsbuildinfo (the script deletes it), so each target works out its own program's declaration
+# diagnostics: with the --noCheck build's record there, tsc would reuse that build's diagnostics
+# for every file the record says is unchanged.
+_WITH_DECLARATIONS = GEN_API + """
+cd packages/dispatch
+mv typecheck_declarations .tsbuild
+chmod -R u+w .tsbuild
+"""
+
+# Job test-arm64: the app program, which references none.
 bun_script_test(
-    name = "typecheck",
-    data = _LANE_DATA + glob([
-        "e2e/**/*.test.ts",
-        "web/**/*.test.ts",
-        "web/**/*.test.tsx",
-    ]) + [
-        "//packages/contracts:api_documents",
-        "//packages/contracts:reads_dispatch_web",
+    name = "typecheck_app",
+    before = GEN_API + "\n",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
     ],
+    data = _TYPECHECK_WEB_DATA,
+)
+
+# Job test-arm64: the scripts program.
+bun_script_test(
+    name = "typecheck_scripts",
+    before = _WITH_DECLARATIONS,
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.scripts.json",
+        "--noEmit",
+    ],
+    data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
+)
+
+# Job test-arm64: the unit tests' program.
+bun_script_test(
+    name = "typecheck_test",
+    before = _WITH_DECLARATIONS,
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.test.json",
+        "--noEmit",
+    ],
+    data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
+)
+
+# Job test-arm64: the browser tests' program.
+bun_script_test(
+    name = "typecheck_e2e",
+    before = _WITH_DECLARATIONS,
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "e2e/tsconfig.json",
+        "--noEmit",
+    ],
+    data = _TYPECHECK_DATA + [":typecheck_declarations"],
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
 # scripts/check-programs.ts): every tracked TypeScript file of this package and of
 # packages/proof-editor is a root file of exactly one of the four programs or the proof editor's, no
 # two tracked files differ only in their extension, and the programs the typecheck targets of the
-# two BUILD files compile (this file's :typecheck and //packages/proof-editor:typecheck) are exactly
-# those programs. It asks git which files the two packages track, so the copy is a repository whose
-# index holds what the checkout's does.
+# two BUILD files compile (this file's four typecheck_* targets and
+# //packages/proof-editor:typecheck) are exactly those programs, each compiled by one target. It
+# asks git which files the two packages track, so the copy is a repository whose index holds what
+# the checkout's does.
 bun_script_test(
     name = "check_programs",
     data = _LANE_DATA + glob([
