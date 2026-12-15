@@ -99,8 +99,8 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	// A session write and a raw bucket write are setup for the property, not tests of the JetStream
 	// request timeout or the nats.go KV's default 5 s. Give both the shared wait even under
 	// -timeout 0, when testwait.Context has no deadline. The raw bucket is opened through a
-	// JetStream context whose default wait is the same give-up, so its Put, Delete and Remove
-	// (which take no context in the legacy KV API) also wait to it.
+	// JetStream context whose default wait is the same give-up, so the walk's Put on it also
+	// waits to it (the walk uses only Put on that handle).
 	giveUp := untilGiveUp(t)
 	writeCtx, cancelWrite := context.WithTimeout(testwait.Context(t), giveUp)
 	defer cancelWrite()
