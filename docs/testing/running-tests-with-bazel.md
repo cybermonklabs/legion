@@ -45,10 +45,10 @@ Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
 
 The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
-`.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
+`bazel/rc/common.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
 This requires a sandbox implementation that isolates the network, such as CI's linux-sandbox; processwrapper-sandbox does not enforce it.
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
-`.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
+`bazel/rc/common.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
 An action tagged `block-network`, which every target that names `services` is, still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
 Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
@@ -108,7 +108,7 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.
-`.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+`bazel/rc/ci-test-env.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
 `setup-bazel` writes `LEGION_RUNNER_TOOLS` and empty service identities; the test leg's service step writes actual job-service identities into a frozen runtime rc file after the services start.
 Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.

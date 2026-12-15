@@ -116,8 +116,9 @@
 #             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
-#             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
-#             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
+#             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands the
+#             test:ci --test_env=NAME lines of bazel/rc/ci-test-env.bazelrc after every plain test
+#             line): LEGION_SERVICE_IMAGES and
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
 #             (toJSON(job.services)) and the optional CI_LEG_SERVICE_IMAGES_JSON and
 #             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-browser

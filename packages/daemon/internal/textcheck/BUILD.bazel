@@ -55,7 +55,7 @@ go_test(
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
 # packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
-# lacks, which .bazelrc's ci config passes
+# lacks, which bazel/rc/ci-test-env.bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
 # entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
 # that go list reads, so a change to it reaches the target: the daemon and envoy trees and the

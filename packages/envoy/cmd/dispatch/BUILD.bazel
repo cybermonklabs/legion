@@ -404,8 +404,8 @@ go_test(
         "write_cost_test.go",
         "writing_settings_test.go",
     ],
-    # Every unit that runs this target under a tag's configuration (.bazelrc) passes its tests as
-    # --test_filter; the skip takes only the alone rows, which are untagged.
+    # Every unit that runs this target under a tag's configuration (bazel/rc/go.bazelrc) passes its
+    # tests as --test_filter; the skip takes only the alone rows, which are untagged.
     args = [
         "-test.skip",
         anchored(ALONE),
