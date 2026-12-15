@@ -29,7 +29,7 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 		case "/app":
 			_, _ = fmt.Fprintf(w, `{"id":42,"slug":%q}`, slug)
 		case "/repos/acme/widgets/installation":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","workflows":"write","metadata":"read"}}`)
 		case "/repos/acme/widgets":
 			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
 		case "/app/installations/7/access_tokens":
@@ -50,6 +50,8 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 				switch {
 				case len(body.Permissions) == 2 && body.Permissions["contents"] == "write" && body.Permissions["pull_requests"] == "write":
 					token = "queue-write-token"
+				case len(body.Permissions) == 3 && body.Permissions["contents"] == "write" && body.Permissions["pull_requests"] == "write" && body.Permissions["workflows"] == "write":
+					token = "queue-workflows-token"
 				case len(body.Permissions) == 1 && body.Permissions["checks"] == "write":
 					token = "checks-write-token"
 				default:

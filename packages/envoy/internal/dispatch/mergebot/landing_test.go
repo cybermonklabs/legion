@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,6 +26,15 @@ type landingGitHub struct {
 	removals       map[int]mergebot.RemovalEvent
 	since          []time.Time
 	mergeOnRemoval map[int]bool
+	// workflow holds the members whose change touches .github/workflows/ci.yaml.
+	workflow map[int]bool
+}
+
+func (g *landingGitHub) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
+	if g.workflow[number] {
+		return mergebot.MemberChange{Number: number, Files: []string{".github/workflows/ci.yaml"}}, nil
+	}
+	return g.stagingReads.Changes(ctx, repo, number, head)
 }
 
 // record appends event to a pull request's timeline at GitHub's whole-second resolution. The
@@ -86,9 +96,11 @@ type landingWrites struct {
 	github                                                                     *landingGitHub
 	refuse, loseAnswer, wrongPosition, refuseDequeue, loseDequeue, dropDequeue int
 	sends, dequeues                                                            map[int]int
+	// workflows is the last workflows flag each member's enqueue carried.
+	workflows map[int]bool
 }
 
-func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
+func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string, workflows bool) (int, error) {
 	id, err := strconv.ParseInt(intent, 10, 64)
 	if err != nil {
 		return 0, err
@@ -102,6 +114,7 @@ func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent st
 		return 0, err
 	}
 	w.sends[number]++
+	w.workflows[number] = workflows
 	if w.refuse == number {
 		return 0, &mergebot.QueueRefusal{Reason: "GitHub refused entry"}
 	}
@@ -174,7 +187,7 @@ func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGi
 		r.g.pull[member.Number] = mergebot.PullRequestState{Head: member.Head}
 		gh.heads[member.Number] = member.Head
 	}
-	writes := &landingWrites{treeWrites: &treeWrites{gh: gh}, pool: r.p, github: read, sends: map[int]int{}, dequeues: map[int]int{}}
+	writes := &landingWrites{treeWrites: &treeWrites{gh: gh}, pool: r.p, github: read, sends: map[int]int{}, dequeues: map[int]int{}, workflows: map[int]bool{}}
 	r.b.StagingGitHub, r.b.TreeGitHub, r.b.TreeChecks, r.b.Writes = read, gh, r.s, writes
 	r.b.QueueLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
 		var callErr error
@@ -202,6 +215,22 @@ func TestMergeBotLandingQueuesThePassedGroupAtTestedHeads(t *testing.T) {
 		if entry.Number != want.Number || entry.Head != want.Head || entry.Position != i+1 {
 			t.Fatalf("queue[%d] = %+v, want %+v", i, entry, want)
 		}
+	}
+}
+
+// GitHub refuses an App's queue entry of a pull request that changes a workflow file unless its
+// token holds Workflows write. So a member whose file list touches .github/workflows/ is enqueued
+// asking for it, and every other member is not.
+func TestMergeBotLandingEnqueuesAWorkflowChangeWithWorkflowsWrite(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	read.workflow = map[int]bool{3: true}
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) {
+		t.Fatalf("queue = %+v, want all tested members", read.queue)
+	}
+	want := map[int]bool{1: false, 2: false, 3: true, 4: false}
+	if !maps.Equal(writes.workflows, want) {
+		t.Fatalf("enqueue workflows flags = %v, want %v", writes.workflows, want)
 	}
 }
 

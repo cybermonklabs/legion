@@ -16,17 +16,18 @@ const dequeueQueueMutation = `mutation($id:ID!,$intent:String!){dequeuePullReque
 
 // Enqueue supplies GitHub's expectedHeadOid; GitHub refuses a changed head.
 // https://docs.github.com/en/graphql/reference/pulls#enqueuepullrequestinput
-// The caller records the intent before sending.
-func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
-	return w.queueMutation(ctx, repo, node, head, intent, true)
+// The caller records the intent before sending. workflows asks for a token that holds Workflows
+// write too, for a pull request that may change a file under .github/workflows/.
+func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string, workflows bool) (int, error) {
+	return w.queueMutation(ctx, repo, node, head, intent, true, workflows)
 }
 
 // Dequeue removes a previously entered member; the caller records the intent first.
 func (w LandWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
-	return w.queueMutation(ctx, repo, node, head, intent, false)
+	return w.queueMutation(ctx, repo, node, head, intent, false, false)
 }
 
-func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent string, enqueue bool) (int, error) {
+func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent string, enqueue, workflows bool) (int, error) {
 	if node == "" || head == "" || intent == "" {
 		return 0, &mergebot.QueueRefusal{Reason: "queue mutation lacks a node, tested head or intent"}
 	}
@@ -34,7 +35,11 @@ func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent 
 	if err != nil {
 		return 0, err
 	}
-	token, _, err := w.writer.RepositoryQueueToken(ctx, owner, name)
+	mint := w.writer.RepositoryQueueToken
+	if enqueue && workflows {
+		mint = w.writer.RepositoryQueueWorkflowsToken
+	}
+	token, _, err := mint(ctx, owner, name)
 	if err != nil {
 		return 0, err
 	}

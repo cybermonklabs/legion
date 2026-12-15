@@ -27,6 +27,8 @@ import (
 const (
 	botAppRepo = "acme/widgets"
 	botAppHead = "1111111111111111111111111111111111111111"
+	// botAppWorkflowNode is #8, a pull request whose change touches a workflow file.
+	botAppWorkflowNode = "PR_8"
 )
 
 // botAppIdentity is one GitHub App of botAppGitHub: its name in the fake's record, the client ID
@@ -199,7 +201,7 @@ func (g *botAppGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		encode(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
 	case route == "POST /graphql":
-		g.graphQL(w, body)
+		g.graphQL(w, body, request.token)
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
@@ -234,7 +236,9 @@ func (g *botAppGitHub) mint(w http.ResponseWriter, app *botAppIdentity, body []b
 
 // graphQL answers a queue entry or removal as GitHub answers one it applied, and a timeline read
 // with the merge bot App's one queue entry, whose actor GraphQL names by the App's bare login.
-func (g *botAppGitHub) graphQL(w http.ResponseWriter, body []byte) {
+// botAppWorkflowNode changes a workflow file: as GitHub does, its entry is refused
+// (UNPROCESSABLE) unless token holds Workflows write.
+func (g *botAppGitHub) graphQL(w http.ResponseWriter, body []byte, token botAppToken) {
 	var request struct {
 		Query     string         `json:"query"`
 		Variables map[string]any `json:"variables"`
@@ -244,9 +248,14 @@ func (g *botAppGitHub) graphQL(w http.ResponseWriter, body []byte) {
 	}
 	for _, operation := range []string{"enqueuePullRequest", "dequeuePullRequest"} {
 		if strings.Contains(request.Query, operation) {
+			if operation == "enqueuePullRequest" && request.Variables["id"] == botAppWorkflowNode && token.permissions["workflows"] != "write" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{operation: nil}, "errors": []any{map[string]any{
+					"type": "UNPROCESSABLE", "message": "Pull request refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yaml` without `workflows` permission"}}})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{operation: map[string]any{
 				"clientMutationId": request.Variables["intent"],
-				"mergeQueueEntry":  map[string]any{"position": 1, "pullRequest": map[string]any{"id": "PR_7", "headRefOid": botAppHead}},
+				"mergeQueueEntry":  map[string]any{"position": 1, "pullRequest": map[string]any{"id": request.Variables["id"], "headRefOid": botAppHead}},
 			}}})
 			return
 		}
@@ -282,7 +291,8 @@ func (w botWrite) madeBy(r botAppRequest) bool {
 var botWrites = []botWrite{
 	{"the merge-bot check run's post", "POST /repos/acme/widgets/check-runs", "", map[string]string{"checks": "write"}, nil},
 	{"the merge-bot check run's completion", "PATCH /repos/acme/widgets/check-runs/501", "", map[string]string{"checks": "write"}, nil},
-	{"the queue entry and removal", "POST /graphql", "mutation(", map[string]string{"contents": "write", "pull_requests": "write"}, nil},
+	{"the queue entry and removal", "POST /graphql", `"id":"PR_7"`, map[string]string{"contents": "write", "pull_requests": "write"}, nil},
+	{"the queue entry of a workflow change", "POST /graphql", `"id":"` + botAppWorkflowNode + `"`, map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write"}, nil},
 	{"the staging push", "", "", map[string]string{"contents": "write"}, func(d botDrive) string { return d.pushToken }},
 	{"the staging push of a workflow change", "", "", map[string]string{"contents": "write", "workflows": "write"}, func(d botDrive) string { return d.workflowsToken }},
 }
@@ -317,8 +327,10 @@ func driveMergeBot(t *testing.T, bot *mergebot.Bot) botDrive {
 	if !ok {
 		t.Fatal("the bot's writes make no queue writes")
 	}
-	_, err = queue.Enqueue(ctx, botAppRepo, "PR_7", botAppHead, "intent")
+	_, err = queue.Enqueue(ctx, botAppRepo, "PR_7", botAppHead, "intent", false)
 	must("enter the queue", err)
+	_, err = queue.Enqueue(ctx, botAppRepo, botAppWorkflowNode, botAppHead, "intent", true)
+	must("enter the queue with a workflow change", err)
 	_, err = queue.Dequeue(ctx, botAppRepo, "PR_7", botAppHead, "intent")
 	must("leave the queue", err)
 	var drive botDrive
@@ -436,7 +448,7 @@ func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 			plant: func(bot *mergebot.Bot, dispatch, _ *githubapp.Client) {
 				bot.Writes = mergebotgithub.NewLandWrites(dispatch, dispatch, database.Pool)
 			},
-			faults: []string{"the merge-bot check run's completion", "the merge-bot check run's post", "the queue entry and removal"}},
+			faults: []string{"the merge-bot check run's completion", "the merge-bot check run's post", "the queue entry and removal", "the queue entry of a workflow change"}},
 		{name: "planted: the staging push token left on Dispatch's App",
 			plant: func(bot *mergebot.Bot, dispatch, _ *githubapp.Client) {
 				bot.Tokens = mergeBotTokens{writer: dispatch, reader: dispatch}

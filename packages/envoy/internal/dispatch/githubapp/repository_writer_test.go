@@ -50,6 +50,7 @@ func TestARepositoryWriterMintsEachTokenForOneRepositoryByName(t *testing.T) {
 			{"contents", `{"permissions":{"contents":"write"},"repositories":["web"]}`, c.RepositoryContentsWriteToken},
 			{"queue", `{"permissions":{"contents":"write","pull_requests":"write"},"repositories":["web"]}`, c.RepositoryQueueToken},
 			{"workflows", `{"permissions":{"contents":"write","workflows":"write"},"repositories":["web"]}`, c.RepositoryWorkflowsWriteToken},
+			{"queue of a workflow change", `{"permissions":{"contents":"write","pull_requests":"write","workflows":"write"},"repositories":["web"]}`, c.RepositoryQueueWorkflowsToken},
 		}
 	}
 	app := func(t *testing.T) *auth.AppConfig {

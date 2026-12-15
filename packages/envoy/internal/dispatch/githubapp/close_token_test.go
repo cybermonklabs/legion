@@ -242,6 +242,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryWorkflowsWriteToken(ctx, "acme", "web")
 			return err
 		}},
+		{"RepositoryQueueWorkflowsToken", "", "", map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write"}, func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryQueueWorkflowsToken(ctx, "acme", "web")
+			return err
+		}},
 		{"CheckSource", "", "", nil, func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
 			return err

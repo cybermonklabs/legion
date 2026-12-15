@@ -10,12 +10,13 @@ body: |-
   the App mints no installation-wide token. The bot's reads, the merge window and
   every other part of Dispatch stay on the `DISPATCH_APP_*` App; the bot's reads
   take its own check runs and queue events to be its App's. In stage and land
-  mode the bot's App needs Workflows write beside Contents write: a staging push
-  asks for it when a member adds, changes or removes a file under
-  `.github/workflows/`, and when GitHub cut a member's file list short, could
-  not tie it to the staged head or did not answer, since GitHub refuses an App's
-  push of a workflow change without it. An App without Workflows write starts no
-  staging and logs the permission it lacks, rather than stall those stagings.
+  mode the bot's App needs Workflows write beside Contents write: a staging push,
+  and the landing's queue entry of a member, ask for it when a member adds,
+  changes or removes a file under `.github/workflows/`, and when GitHub cut a
+  member's file list short, could not tie it to the staged head or did not
+  answer, since GitHub refuses an App's push or queue entry of a workflow change
+  without it. An App without Workflows write starts no staging and logs the
+  permission it lacks, rather than stall those stagings.
   Deleting a staging ref needs no Workflows write. Unset, the bot writes
   as the `DISPATCH_APP_*` App, as before. The `dispatch: merge window on` line
   names the App the bot writes as in `merge_bot_app_id` (0 where the bot writes

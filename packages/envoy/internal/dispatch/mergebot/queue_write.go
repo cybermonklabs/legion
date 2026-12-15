@@ -53,6 +53,8 @@ type QueueReads interface {
 }
 
 type QueueWrites interface {
-	Enqueue(context.Context, string, string, string, string) (int, error)
+	// Enqueue's last argument says the pull request may change a file under .github/workflows/:
+	// GitHub refuses an App's entry of such a pull request without Workflows write.
+	Enqueue(context.Context, string, string, string, string, bool) (int, error)
 	Dequeue(context.Context, string, string, string, string) (int, error)
 }

@@ -268,32 +268,34 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging, push bool, cache *c
 }
 
 // stagingChangesWorkflows is whether a member of s may add, change or remove a file under
+// workflowsPath (memberChangesWorkflows).
+func (b *Bot) stagingChangesWorkflows(ctx context.Context, s Staging, cache *causeCache) bool {
+	return slices.ContainsFunc(s.Members, func(m Member) bool { return b.memberChangesWorkflows(ctx, s, m, cache) })
+}
+
+// memberChangesWorkflows is whether m, a member of s, may add, change or remove a file under
 // workflowsPath, as its pull request's file list says (StagingReads.Changes), read once a step per
 // head through cache. A list cut short (MemberChange.Truncated) cannot show that it holds no such
 // file, and neither can a list GitHub did not answer, which is logged and read again by the next
-// request, so each counts as one: the push goes on with Workflows write rather than wait on a read.
-func (b *Bot) stagingChangesWorkflows(ctx context.Context, s Staging, cache *causeCache) bool {
+// request, so each counts as one: the push or the queue entry goes on with Workflows write rather
+// than wait on a read.
+func (b *Bot) memberChangesWorkflows(ctx context.Context, s Staging, m Member, cache *causeCache) bool {
 	if cache.changes == nil {
 		cache.changes = map[headKey]MemberChange{}
 	}
-	isWorkflow := func(path string) bool { return strings.HasPrefix(path, workflowsPath) }
-	for _, m := range s.Members {
-		head := headKey{m.Number, m.Head}
-		change, held := cache.changes[head]
-		if !held {
-			var err error
-			if change, err = b.StagingGitHub.Changes(ctx, s.Repo, m.Number, m.Head); err != nil {
-				b.log().WarnContext(ctx, "dispatch: merge bot: staging push could not read a member's changes; it asks for Workflows write",
-					"repo", s.Repo, "staging", s.ID, "number", m.Number, "error", err)
-				return true
-			}
-			cache.changes[head] = change
-		}
-		if change.Truncated || slices.ContainsFunc(change.Files, isWorkflow) || slices.ContainsFunc(change.Removed, isWorkflow) {
+	head := headKey{m.Number, m.Head}
+	change, held := cache.changes[head]
+	if !held {
+		var err error
+		if change, err = b.StagingGitHub.Changes(ctx, s.Repo, m.Number, m.Head); err != nil {
+			b.log().WarnContext(ctx, "dispatch: merge bot: could not read a member's changes; its push or queue entry asks for Workflows write",
+				"repo", s.Repo, "staging", s.ID, "number", m.Number, "error", err)
 			return true
 		}
+		cache.changes[head] = change
 	}
-	return false
+	isWorkflow := func(path string) bool { return strings.HasPrefix(path, workflowsPath) }
+	return change.Truncated || slices.ContainsFunc(change.Files, isWorkflow) || slices.ContainsFunc(change.Removed, isWorkflow)
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)

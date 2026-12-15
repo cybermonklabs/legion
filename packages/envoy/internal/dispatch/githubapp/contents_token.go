@@ -44,20 +44,7 @@ func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo s
 // removes a file under .github/workflows/, which GitHub refuses an App's token without Workflows
 // write: Contents write and Workflows write on one repository.
 func (c *Client) RepositoryWorkflowsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	id, err := c.RepositoryInstallation(ctx, owner, repo)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{"contents": "write", "workflows": "write"}, func(permission string) error {
-		if permission == "contents" {
-			return ErrNoContentsWrite
-		}
-		return ErrNoWorkflowsWrite
-	})
-	if err != nil {
-		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
-	}
-	return token, expires, nil
+	return c.repositoryWritesToken(ctx, owner, repo, "contents", "workflows")
 }
 
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
@@ -73,15 +60,38 @@ func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) 
 
 // RepositoryQueueToken mints the repository-scoped token used for queue writes.
 func (c *Client) RepositoryQueueToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return c.repositoryWritesToken(ctx, owner, repo, "contents", "pull_requests")
+}
+
+// RepositoryQueueWorkflowsToken is the queue writer's token for a pull request that may change a
+// file under .github/workflows/, whose entry GitHub refuses an App's token without Workflows write:
+// Contents, Pull requests and Workflows write on one repository.
+func (c *Client) RepositoryQueueWorkflowsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return c.repositoryWritesToken(ctx, owner, repo, "contents", "pull_requests", "workflows")
+}
+
+// repositoryWritesToken mints a token with write on each of writes for owner/repo alone, on the
+// installation that covers it. A grant without one of them answers that write's error
+// (ErrNoContentsWrite, *PullRequestsGrantError or ErrNoWorkflowsWrite) and mints nothing; each
+// failure after the installation is known is a *ScopedMintError naming it.
+func (c *Client) repositoryWritesToken(ctx context.Context, owner, repo string, writes ...string) (string, time.Time, error) {
 	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{"contents": "write", "pull_requests": "write"}, func(permission string) error {
-		if permission == "contents" {
+	permissions := make(map[string]string, len(writes))
+	for _, write := range writes {
+		permissions[write] = "write"
+	}
+	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, permissions, func(permission string) error {
+		switch permission {
+		case "contents":
 			return ErrNoContentsWrite
+		case "workflows":
+			return ErrNoWorkflowsWrite
+		default:
+			return &PullRequestsGrantError{InstallationID: id}
 		}
-		return &PullRequestsGrantError{InstallationID: id}
 	})
 	if err != nil {
 		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
