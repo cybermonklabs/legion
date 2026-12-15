@@ -6,8 +6,7 @@ import type { AskOptionWithTrees, AskWithTrees, DisplayTree } from "../../api/ty
 import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCompletionCard } from "./AskCompletionCard";
-import { AskOptionList } from "./AskOptionList";
-import { ASKER, heldReads, openAsk } from "./ask-body-fixture";
+import { ASKER, Body, bodyOf, heldReads, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
 
@@ -31,22 +30,37 @@ function plainTree(text: string): DisplayTree {
   return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
 }
 
-/** What each row of an option list draws, apart from whether it is ticked. */
-function rowDrawings(list: HTMLElement) {
-  return within(list)
-    .getAllByRole("listitem")
-    .map((row) => ({
-      links: [...row.querySelectorAll("a")].map((link) => link.getAttribute("href")),
-      math: [...row.querySelectorAll("[data-math-source]")].map((math) => math.textContent),
-      text: row.textContent?.replace(/^✓/, ""),
-    }));
+/** What each row of an ask's options draws, apart from whether it is ticked or can be. */
+function rowDrawings(rows: readonly Element[]) {
+  return rows.map((row) => ({
+    links: [...row.querySelectorAll("a")].map((link) => link.getAttribute("href")),
+    math: [...row.querySelectorAll("[data-math-source]")].map((math) => math.textContent),
+    text: row.textContent?.replace(/^✓/, ""),
+  }));
 }
 
-test("an answered ask's rows are the option list's rows for its current options, each ticked wherever the answer names its label", async () => {
+/** The rows of an open ask's options (`AskChoiceRow`), its Other row left out: only an option's
+ *  own input carries `data-ask-option`. */
+function openRows(container: HTMLElement): Element[] {
+  return [...bodyOf(container).querySelectorAll("input[data-ask-option]")].map((input) => {
+    const row = input.closest("label");
+    if (row === null) throw new Error("an open option's input stands in no row");
+    return row;
+  });
+}
+
+/** The rows of an answered ask's options (`AskRecordRow`). */
+function answeredRows(container: HTMLElement): Element[] {
+  return within(within(container).getByRole("list", { name: "Options" })).getAllByRole("listitem");
+}
+
+test("an answered ask's rows draw as the open ask's rows for its current options, each ticked wherever the answer names its label", async () => {
+  // The label no option carries comes first, so a card that ticked only the first label the
+  // answer names would tick no row.
   const answer = {
     at: "2026-10-08T01:00:00Z",
-    selected: ["Same x", "Removed"],
-    selected_trees: [formulaTree("https://release.test/answered", "x"), plainTree("Removed")],
+    selected: ["Removed", "Same x"],
+    selected_trees: [plainTree("Removed"), formulaTree("https://release.test/answered", "x")],
     text: null,
     user: "alice",
   };
@@ -72,37 +86,33 @@ test("an answered ask's rows are the option list's rows for its current options,
     ],
   ];
   for (const options of cases) {
-    const ask: AskWithTrees = {
-      ...openAsk({ author: ASKER, multiple: true }),
-      answer,
-      options,
-      state: "answered",
-    };
-    const { view: open } = renderCard(
-      <AskOptionList options={options} selected={[]} />,
-      heldReads(signedInClient())
-    );
+    const open: AskWithTrees = { ...openAsk({ author: ASKER, multiple: true }), options };
+    const answered: AskWithTrees = { ...open, answer, state: "answered" };
+    const { view: openView } = renderCard(<Body ask={open} />, heldReads(signedInClient()));
     const { view } = renderCard(
-      <AskCompletionCard artifactSlug={undefined} ask={ask} edits={[]} />,
+      <AskCompletionCard artifactSlug={undefined} ask={answered} edits={[]} />,
       heldReads(signedInClient())
     );
     try {
       await waitFor(() => {
-        expect(open.container.querySelectorAll('[data-math-state="ready"]')).toHaveLength(1);
-        expect(view.container.querySelector('[data-math-state="ready"]')).not.toBeNull();
+        expect(
+          bodyOf(openView.container).querySelectorAll('fieldset [data-math-state="ready"]')
+        ).toHaveLength(1);
+        expect(
+          within(view.container)
+            .getByRole("list", { name: "Options" })
+            .querySelectorAll('[data-math-state="ready"]')
+        ).toHaveLength(1);
       });
-      const answered = within(view.container).getByRole("list", { name: "Options" });
-      expect(rowDrawings(answered)).toEqual(
-        rowDrawings(within(open.container).getByRole("list", { name: "Options" }))
+      const drawn = rowDrawings(openRows(openView.container));
+      expect(drawn).toHaveLength(options.length);
+      expect(rowDrawings(answeredRows(view.container))).toEqual(drawn);
+      expect(answeredRows(view.container).map((row) => row.getAttribute("data-selected"))).toEqual(
+        options.map((option) => String(option.label === "Same x"))
       );
-      expect(
-        within(answered)
-          .getAllByRole("listitem")
-          .map((row) => row.getAttribute("data-selected"))
-      ).toEqual(options.map((option) => String(option.label === "Same x")));
     } finally {
       view.unmount();
-      open.unmount();
+      openView.unmount();
     }
   }
 });

@@ -587,8 +587,10 @@ var issueProposedQuery = `
 // excerpts cut from documents' blocks are read (proposedFootnotes) before each excerpt's tree is
 // registered; a caller given no trees reads no document. An excerpt cut from a document's block
 // is read in the grammar of the version it was cut from, which refs.ExcerptedNodes reads from
-// that version's renderer stamp beside the excerpt (model.GraphExcerpt.TextMath); every other
-// excerpt, the head of an authored text or a name, is read in this build's input grammar.
+// that version's renderer stamp beside the excerpt (model.GraphExcerpt.TextMath); an excerpt of a
+// block ask or of a part of one is read in the flat-text grammar (model.GraphNode.FlatText); every
+// other excerpt, the head of a request's text or a name, is read in this build's input grammar
+// (registerGraphExcerpt).
 func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	reader, ok := s.actingReader(w, r)
 	if !ok {

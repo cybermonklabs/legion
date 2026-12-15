@@ -435,9 +435,18 @@ func AskBlockWording(markdown, blockID string, stamp *int) (question string, que
 }
 
 // questionMarkdownOf is the markdown the question paragraphs of an ask block render to, trimmed
-// as a question is (normalizeAskQuestion), and the grammar that render wrote. The option lists
-// and closing readings (pmdoc.TypedContent), which are no part of its question, are left out.
+// as a question is (normalizeAskQuestion), and the grammar that render wrote.
 func questionMarkdownOf(block *pmdoc.Node) (markdown string, math bool, err error) {
+	markdown, math, err = renderTreeWritingMath(questionDocument(block))
+	if err != nil {
+		return "", false, err
+	}
+	return normalizeAskQuestion(markdown), math, nil
+}
+
+// questionDocument is the question of an ask block as a document of its own: every child but
+// the option lists and the closing readings (pmdoc.TypedContent), which are no part of it.
+func questionDocument(block *pmdoc.Node) *pmdoc.Node {
 	content, _ := pmdoc.TypedContent(block)
 	paragraphs := []*pmdoc.Node{}
 	for _, child := range content {
@@ -445,11 +454,7 @@ func questionMarkdownOf(block *pmdoc.Node) (markdown string, math bool, err erro
 			paragraphs = append(paragraphs, child)
 		}
 	}
-	markdown, math, err = renderTreeWritingMath(&pmdoc.Node{Type: "doc", Children: paragraphs})
-	if err != nil {
-		return "", false, err
-	}
-	return normalizeAskQuestion(markdown), math, nil
+	return &pmdoc.Node{Type: "doc", Children: paragraphs}
 }
 
 // refuseDroppedInlines refuses a markdown question's write (AskBlockEdit.QuestionMarkdown) whose

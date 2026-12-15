@@ -43,9 +43,13 @@ type MyReplyRow struct {
 	// Subject is read as a piece of the root's text, a U+FEFF it starts with being its first
 	// character, rather than as the whole text it starts (refs.FirstLine): the rule the line was
 	// cut by, carried to the read of SubjectTree, which reads a piece through
-	// pmdoc.PieceMarkdown. No answer carries it.
+	// pmdoc.PieceMarkdown. SubjectFlat is whether Subject is cut from a block ask's question, which
+	// its row stores as the flat text of its document's block, escapes gone, so SubjectTree reads
+	// it in the base grammar (pmdoc.DisplayFlatTextGrammar) on every build. No answer carries
+	// either.
 	Subject      string      `json:"subject"`
 	SubjectPiece bool        `json:"-"`
+	SubjectFlat  bool        `json:"-"`
 	SubjectTree  DisplayTree `json:"subject_tree,omitempty"`
 	// EditedAt is the time the author of the thread's root post last edited it, absent on a root
 	// never edited. An ask's thread has no such root and never carries it.

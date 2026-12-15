@@ -2518,6 +2518,12 @@ type Ask struct {
 	Rewrite *TextRewrite `json:"rewrite,omitempty"`
 }
 
+// InBlock reports whether the ask is a block ask, whose question and options are the flat text of
+// its document's `:::ask` block (BlockID), escapes and all marks gone.
+func (a Ask) InBlock() bool {
+	return a.BlockID != nil
+}
+
 // AskAnchorArtifact is the document containing an ask's quoted anchor.
 type AskAnchorArtifact struct {
 	Project string `json:"project"`
@@ -2618,11 +2624,53 @@ func NewAskEditPrevious(ask Ask) AskEditPrevious {
 }
 
 // AskEdit is one recorded rewording of an ask, read back from its ask.edited
-// events: the question as it stood before the edit, who edited it, and when.
+// events: the question as it stood before the edit, who edited it, and when. Sources is the
+// event's previous_sources, which the history draws its texts from and no reader is sent.
 type AskEdit struct {
 	Previous AskEditPrevious `json:"previous"`
 	EditedBy Actor           `json:"edited_by"`
 	At       string          `json:"at"`
+	Sources  *AskEditSources `json:"-"`
+}
+
+// AskTextSource is a block ask's text as its document's block held it: the Markdown its render
+// wrote and whether that Markdown reads in the math grammar.
+type AskTextSource struct {
+	Markdown string `json:"markdown"`
+	Math     bool   `json:"math"`
+}
+
+// AskEditSources is, for an edit of a block ask, the native source of each previous text the
+// document read at the edit held with a formula, which the ask's row keeps only as flat text: the
+// question's, and each option's label and description, by the option's index in
+// AskEditPrevious.Options. A text that held no formula, or that the document did not hold as the
+// row did, has none.
+type AskEditSources struct {
+	Question *AskTextSource     `json:"question,omitempty"`
+	Options  []AskOptionSources `json:"options,omitempty"`
+}
+
+// AskOptionSources is the native source of one previous option's label and description
+// (AskEditSources).
+type AskOptionSources struct {
+	Label       *AskTextSource `json:"label,omitempty"`
+	Description *AskTextSource `json:"description,omitempty"`
+}
+
+// QuestionSource is the previous question's source, nil where there is none.
+func (s *AskEditSources) QuestionSource() *AskTextSource {
+	if s == nil {
+		return nil
+	}
+	return s.Question
+}
+
+// Option is the sources of the previous option at index, zero where there are none.
+func (s *AskEditSources) Option(index int) AskOptionSources {
+	if s == nil || index < 0 || index >= len(s.Options) {
+		return AskOptionSources{}
+	}
+	return s.Options[index]
 }
 
 // AskFollower is a session that receives an ask's answer, edits, resolution, and
@@ -2832,7 +2880,10 @@ type AskEditEventPayload struct {
 	Ask
 	ReferenceChangesPayload
 	Previous AskEditPrevious `json:"previous"`
-	EditedBy Actor           `json:"edited_by"`
+	// PreviousSources is, for an edit of a block ask this build wrote, the native source of each
+	// previous text that held a formula (AskEditSources): the ask's edit history draws it.
+	PreviousSources *AskEditSources `json:"previous_sources,omitempty"`
+	EditedBy        Actor           `json:"edited_by"`
 	// Quiet marks either of two version moves of an approval request: a move of a request
 	// that an earlier version already moved since it was opened or last handed back
 	// (requested_version below the version it named), which changes only the version the request
@@ -3833,6 +3884,13 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
+	// FlatText says the block is a part of a block ask (Ask.InBlock): its question or an option, the
+	// flat text the ask's row stores of its document's block with the escapes gone, or its answer,
+	// whose chosen labels are copies of that text. A reader draws such a text in the flat-text
+	// grammar (pmdoc.DisplayFlatTextGrammar) rather than the input grammar. It is read with the
+	// block (refs.ReplyBlocks, and the write that names the block); no wire shape carries it, so a
+	// block decoded from an event payload holds false.
+	FlatText bool `json:"-"`
 }
 
 // ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
@@ -4667,10 +4725,18 @@ type GraphNode struct {
 	// TextMath is the grammar Text is written in: true where Text is a document block's stored
 	// text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the version
 	// its bytes were cut from, read in the statement that reads the text; false for a
-	// base-grammar stamp and for every authored text (an ask's, a comment's, a message's, an item
-	// block's, a run's words), which a reader draws in the input grammar. No wire shape carries
-	// it: the reference graph's read draws Text's tree by it.
-	TextMath bool      `json:"-"`
+	// base-grammar stamp and for every other text (an ask's part, a comment's or a message's
+	// block, a run's words), which a reader draws in the input grammar, or in the flat-text
+	// grammar where FlatText says so. No wire shape carries it: the reference graph's read draws
+	// Text's tree by it.
+	TextMath bool `json:"-"`
+	// FlatText says the node is a block ask (Ask.InBlock) or a part of one, so every text a read
+	// draws of it - Text, its pin's, an edge's excerpt of it and its name - is a copy of the flat
+	// text the ask's row stores of its document's block (its question or an option, with the
+	// escapes gone; an answer part's chosen labels are copies of options), which a reader draws in
+	// the flat-text grammar (pmdoc.DisplayFlatTextGrammar). It is read in the statement that reads
+	// the node (asks.block_id). No wire shape carries it.
+	FlatText bool      `json:"-"`
 	Pin      *BlockPin `json:"pin,omitempty"`
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
@@ -4717,8 +4783,8 @@ type BlockPin struct {
 	// text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the version
 	// its bytes were cut from (the latest text row at or below the pinned version, not the pinned
 	// version itself), read in the statement that reads the text; false for a base-grammar stamp
-	// and for an item block's text, which is authored and drawn in the input grammar. No wire
-	// shape carries it.
+	// and for an item block's text, which is drawn in the input grammar, or, for a part of a block
+	// ask, in the flat-text grammar its node's FlatText names. No wire shape carries it.
 	TextMath bool `json:"-"`
 }
 
@@ -4732,8 +4798,9 @@ type GraphExcerpt struct {
 	// version its bytes were cut from (a block node's changed version, a document mention's
 	// excerpt version), read in the statement that reads the excerpt; false for a base-grammar
 	// stamp and for every other excerpt (the head of an ask's, a comment's, a message's or an item
-	// block's authored text, or a name), which a reader draws in the input grammar. No wire shape
-	// carries it.
+	// block's text, or a name), which a reader draws in the input grammar, or, where the edge's
+	// node is a block ask or a part of one, in the flat-text grammar (GraphNode.FlatText). No wire
+	// shape carries it.
 	TextMath bool `json:"-"`
 }
 

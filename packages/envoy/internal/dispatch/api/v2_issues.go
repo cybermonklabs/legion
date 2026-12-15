@@ -507,7 +507,7 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 // carrying its row (loadReferenceRowsV2): every row of members, and a row of links whose node is
 // a document. A document of links the read named and whose row is gone since is the server's
 // fault: /api/v2 answers it 500, as /api/v1 does. With trees, each row's name carries its tree,
-// read where it stands as newIssueReferencesRead reads /api/v1's.
+// read where it stands as newIssueReferencesRead reads /api/v1's (registerReferenceName).
 func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
@@ -521,7 +521,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+			registerReferenceName(reader, rows[index].ReferenceLink, &rows[index].NameTree)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)

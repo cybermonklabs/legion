@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A block ask's question, options and chosen labels draw their dollars as text on every build,
+    as on main: the ask's row holds its block's text with the Markdown escapes gone, so a build
+    that creates math no longer draws `\$n\$` as a formula in the ask's trees, its events, My
+    answers, My replies, search snippets, id candidates, decisions, reference names and targets,
+    reply quotes or Define. A block question that holds a formula draws it from its document
+    while the document's question is the row's, and an edit of a block ask keeps the formulas of
+    the question and options it replaced for the ask's edit history.
+time: 2026-12-15T05:30:00Z
+custom:
+    Issue: LINUX-2768

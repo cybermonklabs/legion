@@ -149,10 +149,11 @@ type displayTreeReader struct {
 	// texts and at are the request's registrations. A request registers its texts on one
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
-	texts         []readDisplayText
-	at            map[displayTextKey]int
-	chosen        []chosenLabelRead
-	nativeOptions []nativeOptionRead
+	texts      []readDisplayText
+	at         map[displayTextKey]int
+	chosen     []chosenLabelRead
+	nativeAsks []nativeAskRead
+	askTexts   []askTextRead
 }
 
 type displayTextKey struct {
@@ -243,8 +244,13 @@ func (r *displayTreeReader) text(field *displaymodel.DisplayTree, markdown strin
 // rendering registers renderer-written text by its own grammar, not this build's
 // input grammar. Stored bytes use the version's stamp; a re-render uses its writer's.
 func (r *displayTreeReader) rendering(field *displaymodel.DisplayTree, markdown string, math bool) {
+	r.textInOwnMode(field, markdown, pmdoc.DisplayRenderingGrammar(math))
+}
+
+// textInOwnMode registers field as markdown read in grammar and in the reader's own mode.
+func (r *displayTreeReader) textInOwnMode(field *displaymodel.DisplayTree, markdown string, grammar pmdoc.DisplayGrammar) {
 	if r != nil {
-		r.textInGrammar(r.mode, field, markdown, pmdoc.DisplayRenderingGrammar(math))
+		r.textInGrammar(r.mode, field, markdown, grammar)
 	}
 }
 
@@ -280,13 +286,19 @@ func (r *displayTreeReader) textInGrammar(mode pmdoc.DisplayMode, field *display
 // it is in that text, and otherwise it is read as the whole text it starts, whose leading U+FEFF
 // is a byte order mark.
 func (r *displayTreeReader) firstLineIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, line string, piece bool) {
+	r.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayGrammarNow())
+}
+
+// firstLineInGrammar is firstLineIn for a line cut from a text read in grammar, which it reads
+// as a cut of it (pmdoc.DisplayGrammar.Cut).
+func (r *displayTreeReader) firstLineInGrammar(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, line string, piece bool, grammar pmdoc.DisplayGrammar) {
 	if r == nil {
 		return
 	}
 	if piece {
 		line = pmdoc.PieceMarkdown(line)
 	}
-	r.textInGrammar(mode, field, line, pmdoc.DisplayGrammarNow().Cut())
+	r.textInGrammar(mode, field, line, grammar.Cut())
 }
 
 // textOf is text for a text a row may not hold at all.
@@ -356,7 +368,7 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 
 // resolve fills every registered field and starts the store of the texts the table held no tree
 // for, which runs on a goroutine of its own, beside the rest of the request (storeOf).
-// Immutable label-source reads and block asks' option lines run first; a failed read or invalid
+// Immutable label-source reads and block asks' blocks run first; a failed read or invalid
 // snapshot fails the response rather than changing its rendering. Only the derivable display-tree
 // cache may fall back.
 //
@@ -398,7 +410,10 @@ func (r *displayTreeReader) resolve() error {
 	if err := r.resolveLabelSources(); err != nil {
 		return err
 	}
-	if err := r.resolveNativeOptions(); err != nil {
+	if err := r.resolveNativeAsks(); err != nil {
+		return err
+	}
+	if err := r.resolveAskTexts(); err != nil {
 		return err
 	}
 	if len(r.texts) == 0 {
@@ -609,17 +624,37 @@ func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Even
 
 // eventDisplayTexts collects the payload texts the derivable cache can store without reading
 // authoritative sources during publication: a chosen label as its own text, the tree an answer
-// with no stored rendering reads.
+// with no stored rendering reads, and a block ask's flat texts. The cache holds readings in this
+// build's grammar for unstamped text alone (pmdoc.DisplayGrammar.CanStore), so a text read in
+// another grammar is stored only where that reading is this one: a rendering an edit kept is not.
 func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []texttrees.ModeText {
-	for _, event := range events {
-		eventPayloadTexts(event, func(_, text string, mode pmdoc.DisplayMode) {
+	add := func(mode pmdoc.DisplayMode, text string) {
+		if text != "" {
 			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
-		}, func(_ string, answer model.AskAnswer, paths []string) {
-			for index, path := range paths {
-				if path != "" && answer.Selected[index] != "" {
-					texts = append(texts, texttrees.ModeText{Mode: pmdoc.DisplayLatest, Text: answer.Selected[index]})
+		}
+	}
+	for _, event := range events {
+		eventPayloadTexts(event, eventTextSink{
+			text: func(_, text string, mode pmdoc.DisplayMode, grammar pmdoc.DisplayGrammar) {
+				if grammar == pmdoc.DisplayGrammarNow() || grammar == pmdoc.DisplayFlatTextGrammar() {
+					add(mode, text)
 				}
-			}
+			},
+			askText: func(_, _, text string) { add(pmdoc.DisplayLatest, text) },
+			blockAsk: func(_ *string, _ string, question eventText, options []eventOption) {
+				add(pmdoc.DisplayLatest, question.text)
+				for _, option := range options {
+					add(pmdoc.DisplayLatest, option.label.text)
+					add(pmdoc.DisplayLatest, option.description.text)
+				}
+			},
+			chosen: func(_ string, _ bool, answer model.AskAnswer, paths []string) {
+				for index, path := range paths {
+					if path != "" {
+						add(pmdoc.DisplayLatest, answer.Selected[index])
+					}
+				}
+			},
 		})
 	}
 	return texts

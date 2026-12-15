@@ -69,6 +69,20 @@ func DisplayRenderingGrammar(math bool) DisplayGrammar {
 	return DisplayGrammar{math: math, keepMathCode: math}
 }
 
+// DisplayFlatTextGrammar reads the flat text of a document's block (TextContent), which an ask
+// block's row stores as its question and options: the text's Markdown escapes are gone, so no
+// grammar can tell a dollar written `\$` from one that opens a formula, and it is read in the
+// base grammar on every build, a dollar drawing as itself (FlatTextRead).
+func DisplayFlatTextGrammar() DisplayGrammar {
+	return FlatTextRead().Grammar()
+}
+
+// FlatTextRead is how the flat text of a document's block reads back, for a caller that takes a
+// RenderingRead: as a rendering of the base grammar, on every build.
+func FlatTextRead() RenderingRead {
+	return RenderingRead{Rendered: true}
+}
+
 // Cut reads a head or a window without drawing part of a formula. A creating
 // dashboard also draws language-math code as formulas, whatever a rendering's stamp.
 // Its reading is keyed apart from an ordinary build's, even for math-stamped text.

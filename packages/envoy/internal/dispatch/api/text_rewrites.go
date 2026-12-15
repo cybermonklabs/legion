@@ -80,7 +80,7 @@ const askEditsAndRewriteStatement = `
 		from events e
 		where e.type = 'ask.edited' and e.payload->>'id' = $1::text
 	)
-	select e.payload->'previous', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
+	select e.payload->'previous', e.payload->'previous_sources', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
 		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
 		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
 	from (select $1::text::uuid as id) k
@@ -108,13 +108,13 @@ func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *mod
 	var rewrite *model.TextRewrite
 	for rows.Next() {
 		row := askRewriteRow{id: ask.ID}
-		var editedBy []byte
-		if err := rows.Scan(&row.previous, &editedBy, &row.editedAt, &row.rewrite, &row.state, &row.startedAt,
+		var sources, editedBy []byte
+		if err := rows.Scan(&row.previous, &sources, &editedBy, &row.editedAt, &row.rewrite, &row.state, &row.startedAt,
 			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
 			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
 		if row.editedAt != nil {
-			edit, err := askEditOf(row.previous, editedBy, *row.editedAt)
+			edit, err := askEditOf(row.previous, sources, editedBy, *row.editedAt)
 			if err != nil {
 				return nil, err
 			}

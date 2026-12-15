@@ -452,16 +452,26 @@ async function readFormula(
       if (readMathML) {
         const wrapper = element.querySelector(".katex-mathml");
         if (wrapper === null) throw new Error("no MathML wrapper");
-        const rect = wrapper.getBoundingClientRect();
-        for (const across of [0.125, 0.375, 0.625, 0.875]) {
-          for (const down of [0.125, 0.375, 0.625, 0.875]) {
-            const x = rect.left + rect.width * across;
-            const y = rect.top + rect.height * down;
-            if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
-            mathMLHits.read++;
-            const hit = document.elementFromPoint(x, y);
-            if (hit !== null && wrapper.contains(hit)) mathMLHits.hit++;
+        // The drawn formula lies over the wrapper's box and would take these points whether or
+        // not the wrapper is clipped, so it leaves the hit test while they are read: what keeps
+        // them off the wrapper is then its clip alone.
+        const drawing = element.querySelector<HTMLElement>(".katex-html");
+        if (drawing === null) throw new Error("no drawn formula over the MathML wrapper");
+        drawing.style.setProperty("pointer-events", "none", "important");
+        try {
+          const rect = wrapper.getBoundingClientRect();
+          for (const across of [0.125, 0.375, 0.625, 0.875]) {
+            for (const down of [0.125, 0.375, 0.625, 0.875]) {
+              const x = rect.left + rect.width * across;
+              const y = rect.top + rect.height * down;
+              if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+              mathMLHits.read++;
+              const hit = document.elementFromPoint(x, y);
+              if (hit !== null && wrapper.contains(hit)) mathMLHits.hit++;
+            }
           }
+        } finally {
+          drawing.style.removeProperty("pointer-events");
         }
       }
       return { visiblePast, covered, baselineDelta, mathMLHits };
@@ -740,16 +750,12 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
       below: card.getByText("between-6", { exact: true }),
     };
     const reading = await readFormula(page, "ask", shell, formula, false, neighbours, true);
+    // The control removes the wrapper's clip and nothing else: the hit check keeps the drawing
+    // out of the hit test in both readings, so the clip is all that tells them apart.
     const wrapper = shell.locator(".katex-mathml");
-    // The drawn formula lies over the wrapper's box, so the wrapper takes hit points only once its
-    // clip is gone and the drawing lets pointer events through.
-    const drawing = shell.locator(".katex-html");
     let exposed: Reading;
     await wrapper.evaluate((element) => {
       (element as HTMLElement).style.setProperty("clip-path", "none", "important");
-    });
-    await drawing.evaluate((element) => {
-      (element as HTMLElement).style.setProperty("pointer-events", "none", "important");
     });
     try {
       exposed = await readFormula(
@@ -764,9 +770,6 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
     } finally {
       await wrapper.evaluate((element) => {
         (element as HTMLElement).style.removeProperty("clip-path");
-      });
-      await drawing.evaluate((element) => {
-        (element as HTMLElement).style.removeProperty("pointer-events");
       });
     }
     await testInfo.attach("ask-mathml-readings.json", {
@@ -783,7 +786,7 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
     ).toBeGreaterThan(0.5);
     expect(
       exposed.mathML?.hit,
-      "the unclipped wrapper takes sampled hit points once the drawing lets them through"
+      "the wrapper takes sampled hit points once its clip alone is gone"
     ).toBeGreaterThan(0);
   } finally {
     await alice.close();

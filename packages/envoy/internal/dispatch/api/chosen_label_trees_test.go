@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The labels of one ask's options, each holding markdown of its own, so a tree read from one
@@ -278,12 +279,23 @@ func TestChosenLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.T) {
 	}
 }
 
-// requireRowTree states that the tree at path of read is text's own reading: the row's plain text.
+// requireRowTree states that the tree at path of read is the row's text drawn as the characters it
+// holds (requireFlatTree).
 func requireRowTree(t *testing.T, read *httptest.ResponseRecorder, path, text string) {
 	t.Helper()
-	tree, held := valueAt(t, read, path)
-	if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))) {
-		t.Fatalf("%s drew %s, want the plain text %q", path, tree, text)
+	tree, _ := valueAt(t, read, path)
+	requireFlatTree(t, path, tree, text)
+}
+
+// requireFlatTree states that tree, the tree what names, is text drawn as the characters it holds,
+// each dollar drawing as itself. The tree it compares with is read in the base grammar on every
+// build, never in this build's, so a build that creates math and reads `$n$` as a formula fails
+// it.
+func requireFlatTree(t *testing.T, what string, tree json.RawMessage, text string) {
+	t.Helper()
+	want := builtDisplayTree(pmdoc.TextSum(text), text, pmdoc.DisplayLatest, pmdoc.DisplayFlatTextGrammar())
+	if tree == nil || !jsonEqual(t, tree, string(want)) || len(mathCutTreeSources(t, displaymodel.DisplayTree(tree))) != 0 {
+		t.Fatalf("%s drew %s, want the plain text %q", what, tree, text)
 	}
 }
 
@@ -292,39 +304,57 @@ func requireRowTree(t *testing.T, read *httptest.ResponseRecorder, path, text st
 func requireFormulaTree(t *testing.T, read *httptest.ResponseRecorder, path, source string) {
 	t.Helper()
 	tree, _ := valueAt(t, read, path)
+	requireFormula(t, path, tree, source)
+}
+
+// requireFormula states that tree, the tree what names, holds one formula, whose source is
+// source.
+func requireFormula(t *testing.T, what string, tree json.RawMessage, source string) {
+	t.Helper()
+	if tree == nil {
+		t.Fatalf("%s drew no tree, want the formula %q", what, source)
+	}
 	if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 1 || sources[0] != source {
-		t.Fatalf("%s drew %s, want the formula %q", path, tree, source)
+		t.Fatalf("%s drew %s, want the formula %q", what, tree, source)
 	}
 }
 
 // Two options share one flat label, one whose label holds a formula and one whose label holds
 // none. An answer naming that label snapshots the first of the two in document order: the formula,
 // or the plain label with no math grammar. After the lines trade places a new answer snapshots the
-// other one, while the earlier answer keeps what it stored, on every read that carries it.
+// other one, while the earlier answer keeps what it stored, on every read that carries it. The ask
+// is answered, so settlement writes its decided wording back over the trade, and the documents
+// settle only when the test asks, so the answer and the reads land before that. Until then the
+// document's options are no longer the row's and each option draws its row's flat label, the
+// formula option's too; once settlement has written the decided wording back, the formula option
+// draws its formula again.
 func TestADuplicateLabelSnapshotsItsFirstOptionInDocumentOrder(t *testing.T) {
-	// Not parallel: seedMathBlockAsk and CreateStagedForTest change the process-wide creation policy.
-	handler, _ := blockAskHandler(t)
+	// Not parallel: seedMathBlockAskSettlingOnRequest and CreateStagedForTest change the
+	// process-wide creation policy.
+	handler, documents := blockAskHandlerSettlingOnRequest(t)
 	const formulaLine, plainLine = "- Pick $x$ now: Formula", "- Pick x now: Plain"
 	ask := func(first, second string) string {
 		return ":::ask{#price urgency=\"med\"}\nWhich price?\n\n" + first + "\n" + second + "\n:::\n"
 	}
-	issue, askID := seedMathBlockAsk(t, handler, "Duplicate labels", "price", ask(formulaLine, plainLine), "Which price?")
+	issueKey, artifactID, askID := seedMathBlockAskSettlingOnRequest(t, handler, documents, "Duplicate labels", "price", ask(formulaLine, plainLine), "Which price?")
 	first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pick x now"}})
 	func() {
 		defer pmdoc.CreateStagedForTest()()
-		agentUploadAs(t, handler, issue.Key, "spec.md", ask(plainLine, formulaLine), nil)
+		agentUploadAs(t, handler, issueKey, "spec.md", ask(plainLine, formulaLine), nil)
 	}()
 	answerSearchAsk(t, handler, askID, map[string]any{
 		"selected": []string{"Pick x now"}, "expected_answer_at": timestampValue(first.At),
 	})
 	askTarget := "/api/v1/asks/" + askID
 	read := treesRequest(t, handler, askTarget, true)
+	requireRowTree(t, read, "ask.options.0.label_tree", "Pick x now")
+	requireRowTree(t, read, "ask.options.1.label_tree", "Pick x now")
 	requireRowTree(t, read, "ask.answer.selected_trees.0", "Pick x now")
 	requireFormulaTree(t, read, "answers.0.selected_trees.0", "x")
 	answers := treesRequest(t, handler, "/api/v1/me/answers", true)
 	requireRowTree(t, answers, "rows.0.answer.selected_trees.0", "Pick x now")
 	requireFormulaTree(t, answers, "rows.1.answer.selected_trees.0", "x")
-	requireRowTree(t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/asks", true), "0.answer.selected_trees.0", "Pick x now")
+	requireRowTree(t, treesRequest(t, handler, "/api/v1/issues/"+issueKey+"/asks", true), "0.answer.selected_trees.0", "Pick x now")
 	search := treesRequest(t, handler, "/api/v1/search?q=price&limit=50", true)
 	found := false
 	for index, hit := range rawSearchResults(t, search) {
@@ -340,6 +370,14 @@ func TestADuplicateLabelSnapshotsItsFirstOptionInDocumentOrder(t *testing.T) {
 	if strings.Contains(bare.Body.String(), `"selected_trees"`) || strings.Contains(bare.Body.String(), `"math_inline"`) {
 		t.Fatalf("a header-off ask read exposed label renderings: %s", bare.Body)
 	}
+	documents.SettleNow(artifactID)
+	testwait.Until(t, "settlement to write the answered ask's decided wording back", func() (string, bool) {
+		markdown := documentMarkdown(t, handler, artifactID)
+		return markdown, strings.Contains(markdown, formulaLine+"\n"+plainLine)
+	})
+	settled := treesRequest(t, handler, askTarget, true)
+	requireFormulaTree(t, settled, "ask.options.0.label_tree", "x")
+	requireRowTree(t, settled, "ask.options.1.label_tree", "Pick x now")
 }
 
 // A block ask whose options hold no formula draws its options, the labels its answer chose and its
@@ -368,13 +406,36 @@ func TestBaseNativeLabelsDrawAsTheirRowsDo(t *testing.T) {
 			requireRowTree(t, read, "ask.options.0.label_tree", "Pick now")
 			requireRowTree(t, read, "ask.options.0.description_tree", "A bold reason")
 			requireRowTree(t, read, "answers.0.selected_trees.0", "Pick now")
-			// The row's text reads in this build's grammar, which reads `$n$` as a formula on a
-			// build that creates math; the stored label reads in its own, the base grammar.
-			chosen, _ := valueAt(t, read, "ask.answer.selected_trees.0")
-			if sources := mathCutTreeSources(t, displaymodel.DisplayTree(chosen)); len(sources) != 0 ||
-				!strings.Contains(string(chosen), "Cost $n$ now") {
-				t.Fatalf("a chosen label holding no formula drew %s, want its dollars as text", chosen)
+			requireRowTree(t, read, "ask.options.1.label_tree", "Cost $n$ now")
+			requireRowTree(t, read, "ask.answer.selected_trees.0", "Cost $n$ now")
+		})
+	}
+}
+
+// An option whose label and description hold escaped dollars and no formula draws each as the
+// characters it holds on either build, in a block that holds no formula and in one where the next
+// option's label holds one: its row's flat text, which a build that creates math would read as a
+// formula in its input grammar.
+func TestAnOptionsEscapedDollarsDrawAsTheirCharacters(t *testing.T) {
+	// Not parallel: seedMathBlockAsk and CreateStagedForTest change the process-wide creation policy.
+	const costLine = "- Cost \\$n\\$ now: Pays \\$m\\$\n"
+	for _, creating := range []bool{false, true} {
+		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
 			}
+			aloneHandler, _ := blockAskHandler(t)
+			_, alone := seedBlockAsk(t, aloneHandler, "Escaped dollars alone", "cost",
+				":::ask{#cost urgency=\"med\"}\nWhich cost?\n\n"+costLine+"- Wait\n:::\n", "Which cost?")
+			besideHandler, _ := blockAskHandler(t)
+			_, beside := seedMathBlockAsk(t, besideHandler, "Escaped dollars beside a formula", "cost",
+				":::ask{#cost urgency=\"med\"}\nWhich cost?\n\n"+costLine+"- Pick $x^2$ now\n:::\n", "Which cost?")
+			besideRead := treesRequest(t, besideHandler, "/api/v1/asks/"+beside, true)
+			for _, read := range []*httptest.ResponseRecorder{treesRequest(t, aloneHandler, "/api/v1/asks/"+alone, true), besideRead} {
+				requireRowTree(t, read, "ask.options.0.label_tree", "Cost $n$ now")
+				requireRowTree(t, read, "ask.options.0.description_tree", "Pays $m$")
+			}
+			requireFormulaTree(t, besideRead, "ask.options.1.label_tree", "x^2")
 		})
 	}
 }
@@ -668,7 +729,7 @@ type failingNativeLabelDocs struct {
 	docs.API
 }
 
-func (f failingNativeLabelDocs) AskOptionRenderings(context.Context, string, []string) (map[string][]docs.AskOptionRendering, error) {
+func (f failingNativeLabelDocs) AskRenderings(context.Context, string, []string) (map[string]docs.AskBlockRendering, error) {
 	return nil, fmt.Errorf("extract native labels: %w", pmdoc.ErrPanic)
 }
 
@@ -694,9 +755,10 @@ func TestNativeLabelExtractionFailureKeepsTheInternalErrorMapping(t *testing.T) 
 }
 
 // mathOptionAsk is transportAsk with a formula in its first option, so a read that drew that
-// option from anything but the row would draw the formula.
+// option from anything but the row would draw the formula, and escaped dollars in its second,
+// whose flat label a build that creates math would read as a formula.
 const mathOptionAsk = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n\n" +
-	"- REST $r$: Matches the platform\n- gRPC: Adds streaming\n:::\n"
+	"- REST $r$: Matches the platform\n- gRPC \\$g\\$: Adds streaming\n:::\n"
 
 // seedMathBlockAsk is seedBlockAsk on a build that creates math, so the block's formula is a math
 // node in the stored document; the reads that follow run on the build the caller sets.
@@ -741,11 +803,39 @@ func seedMathBlockAskSettlingOnRequest(t *testing.T, handler http.Handler, docum
 	return issue.Key, issue.PrimaryArtifactID, blockAskID(t, handler, issue.Key, blockID)
 }
 
+// roomTextEdit is a person's edit in the room of the document artifactID names: the first text
+// that holds from holds to in its place.
+func roomTextEdit(t *testing.T, documents *docs.Service, artifactID, from, to string) {
+	t.Helper()
+	peer := connectBrowserPeer(t, documents, artifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		var edited bool
+		var walk func(node *pmdoc.Node)
+		walk = func(node *pmdoc.Node) {
+			if node.Type == "text" && strings.Contains(node.Text, from) && !edited {
+				node.Text, edited = strings.Replace(node.Text, from, to, 1), true
+			}
+			for _, child := range node.Children {
+				walk(child)
+			}
+		}
+		walk(tree)
+		if !edited {
+			return fmt.Errorf("the document holds no text %q", from)
+		}
+		return nil
+	})
+	peer.barrier(t)
+}
+
 // An answer is checked against the ask row, as on main, so no state of the live document refuses
-// it or fails a read of the ask: neither a block whose options a person renamed in the room before
-// settlement writes the row, nor a block settlement cannot parse, nor an answered ask's block that
-// a person removed. Each option then draws from its row, the new answer stores its label with no
-// math grammar, and the earlier answer keeps the rendering it stored when it was given.
+// it or fails a read of the ask: neither a block whose option a person renamed, or whose option's
+// description a person edited, in the room before settlement writes the row, nor a block
+// settlement cannot parse, nor an answered ask's block that a person removed. Each option then
+// draws from its row, the new answer stores its label with no math grammar, so its escaped
+// dollars draw as themselves, and the earlier answer keeps the rendering it stored when it was
+// given.
 func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 	// Not parallel: seedMathBlockAsk changes the process-wide creation policy.
 	for _, state := range []struct {
@@ -756,26 +846,10 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 		change    func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string)
 	}{
 		{"option renamed in the settle window", true, func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
-			peer := connectBrowserPeer(t, documents, artifactID)
-			testcleanup.Add(t, peer.close)
-			peer.edit(t, func(tree *pmdoc.Node) error {
-				var renamed bool
-				var walk func(node *pmdoc.Node)
-				walk = func(node *pmdoc.Node) {
-					if node.Type == "text" && strings.HasPrefix(node.Text, "gRPC") && !renamed {
-						node.Text, renamed = "HTTP/3"+strings.TrimPrefix(node.Text, "gRPC"), true
-					}
-					for _, child := range node.Children {
-						walk(child)
-					}
-				}
-				walk(tree)
-				if !renamed {
-					return fmt.Errorf("the document holds no option line starting %q", "gRPC")
-				}
-				return nil
-			})
-			peer.barrier(t)
+			roomTextEdit(t, documents, artifactID, "gRPC", "HTTP/3")
+		}},
+		{"description edited in the settle window", true, func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
+			roomTextEdit(t, documents, artifactID, "Adds streaming", "Adds bidirectional streaming")
 		}},
 		{"unparseable block", false, func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
 			peer := connectBrowserPeer(t, documents, artifactID)
@@ -819,7 +893,7 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 				}
 				first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"REST r"}})
 				state.change(t, handler, documents, issueKey, artifactID)
-				answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"gRPC"}, "expected_answer_at": timestampValue(first.At)})
+				answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"gRPC $g$"}, "expected_answer_at": timestampValue(first.At)})
 				for _, target := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v1/issues/" + issueKey + "/asks"} {
 					if read := treesRequest(t, handler, target, true); read.Code != http.StatusOK {
 						t.Fatalf("%s returned %d %s", target, read.Code, read.Body)
@@ -827,8 +901,8 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 				}
 				read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
 				requireRowTree(t, read, "ask.options.0.label_tree", "REST r")
-				requireRowTree(t, read, "ask.options.1.label_tree", "gRPC")
-				requireRowTree(t, read, "ask.answer.selected_trees.0", "gRPC")
+				requireRowTree(t, read, "ask.options.1.label_tree", "gRPC $g$")
+				requireRowTree(t, read, "ask.answer.selected_trees.0", "gRPC $g$")
 				requireFormulaTree(t, read, "answers.0.selected_trees.0", "r")
 			})
 		}

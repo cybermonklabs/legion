@@ -175,7 +175,8 @@ type definitionAnswerRead struct {
 // (readAskRewrites), nil where the ask carries no rewrite. A decision block's block is its own
 // question and options at the version of its document the page draws (blockWordingAt), nil where
 // the page draws the newest, whose wording the record reads. blockMath is the grammar that
-// rendered block's question, not the input grammar of its options or the original wording.
+// rendered block's question, not that of its options or the original wording, which are the
+// block's flat text (definedText).
 type defineSubject struct {
 	subject    reviewer.Subject
 	answers    string
@@ -637,11 +638,17 @@ func heldWords(own string, words []string) []string {
 // drawnReferences), for person, who reads the card: an issue's reference as the issue's key, its
 // title nowhere. A decision block's question is a render of the block's, shown in the grammar that
 // render wrote: defineSubject.blockMath at a past version, and at the newest the record's read of
-// it (reviewer.Text.BodyRead), where the record holds the block's question as a render wrote it.
-// Every other part is authored text, shown in the input grammar.
+// it (reviewer.Text.BodyRead), which is the flat-text read where the record kept the row's
+// question. A decision block's options, at either version, and the original wording a rewrite
+// left are the block's flat text, as settlement reads the block and its row stores it, escapes
+// gone: they are shown in the base grammar (pmdoc.DisplayFlatTextGrammar), as an ordinary build
+// shows them. Every other ask's parts are authored text, shown in the input grammar.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
 	wording := where.block
-	inputGrammar := pmdoc.DisplayGrammarNow()
+	rowGrammar := pmdoc.DisplayGrammarNow()
+	if where.subject.Text.Kind == reviewer.KindDecisionBlock {
+		rowGrammar = pmdoc.DisplayFlatTextGrammar()
+	}
 	questionGrammar := pmdoc.DisplayRenderingGrammar(where.blockMath)
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
@@ -653,7 +660,7 @@ func (s *server) definedText(ctx context.Context, where defineSubject, record re
 	}
 	shown := make([]string, len(kept))
 	for index, part := range kept {
-		grammar := inputGrammar
+		grammar := rowGrammar
 		if index == 0 {
 			grammar = questionGrammar
 		}

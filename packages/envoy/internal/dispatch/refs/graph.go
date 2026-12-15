@@ -773,6 +773,8 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // of it, "" on an item of an issue and on every other target. Status is the issue's status as
 // its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
+// FlatText is the target's node's (model.GraphNode.FlatText): true on a block ask and on a part of
+// one, whose texts are the flat text of its document's block.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -783,6 +785,7 @@ type TargetName struct {
 	AskPart      string
 	DocumentName string
 	Status       string
+	FlatText     bool
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -825,7 +828,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, FlatText: node.FlatText,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -1018,7 +1021,8 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // excerpt, already cut, and a finding's (graphstore.KindLensBlock) its whole text, since the store
 // holds no excerpt of a finding (loadReasoningNodes). textMath is the grammar a document block's
 // stored excerpt is written in, pmdoc.StampReadsMath of the renderer stamp of the version it was
-// cut from (loadBlockNodes), and false on every other node, whose text is authored or a name.
+// cut from (loadBlockNodes), and false on every other node, whose text is unstamped: a request's
+// text, a name, or a block ask's flat text (model.GraphNode.FlatText).
 // wholeText says a read of the node's own address answers that text whole as the node's Text
 // (Node), which an interaction's loader says of a run's words (spec requirement r-interaction):
 // an edge at the run cuts them at excerptRunes, and the run's own address answers every word of
@@ -1490,14 +1494,16 @@ func anchorVersion(alias string) string {
 // prove the partial index serves it.
 //
 // An ask a project document owns carries that document's name beside its node
-// (projectDocumentName), read from the row that gives its reference the document's slug.
+// (projectDocumentName), read from the row that gives its reference the document's slug. A block
+// ask's node is FlatText (model.GraphNode.FlatText), read off the same row's block_id: its
+// question, which its name is cut from, is its block's flat text.
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question, k.block_id is not null,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
@@ -1532,6 +1538,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, slug, name, question string
+		var flat bool
 		var issueKey *string
 		var author, editedBy []byte
 		var createdAt time.Time
@@ -1539,11 +1546,11 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &flat, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
 		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
-		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
+		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id), FlatText: flat}
 		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
 			return err
 		}

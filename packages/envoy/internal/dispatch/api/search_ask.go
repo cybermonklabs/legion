@@ -37,7 +37,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 		return fmt.Errorf("load search ask states: %w", err)
 	}
 	defer rows.Close()
-	var resolvedIDs []string
+	var resolved []model.Ask
 	for rows.Next() {
 		var nodeAnswer []byte
 		ask, err := docs.ScanAsk(rows, &nodeAnswer)
@@ -50,12 +50,12 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 		}
 		node.ApplyTo(&ask)
 		if ask.State == "resolved" {
-			resolvedIDs = append(resolvedIDs, ask.ID)
+			resolved = append(resolved, ask)
 		}
 		result := &results[indexByID[ask.ID]]
 		result.Ask = &displaymodel.SearchAsk{
 			State:      ask.State,
-			Answer:     newAskAnswerWithTree(ask.ID, ask.Answer, reader),
+			Answer:     newAskAnswerWithTree(ask, ask.Answer, reader),
 			Resolution: ask.Resolution,
 		}
 		result.Author = &ask.Author
@@ -64,14 +64,18 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 		return fmt.Errorf("load search ask states: %w", err)
 	}
 
-	if len(resolvedIDs) > 0 {
-		answers, err := s.loadAskAnswersByAsk(ctx, q, resolvedIDs)
+	if len(resolved) > 0 {
+		ids := make([]string, len(resolved))
+		for index, ask := range resolved {
+			ids[index] = ask.ID
+		}
+		answers, err := s.loadAskAnswersByAsk(ctx, q, ids)
 		if err != nil {
 			return fmt.Errorf("load search ask answers: %w", err)
 		}
-		for _, id := range resolvedIDs {
-			if history := answers[id]; len(history) > 0 {
-				results[indexByID[id]].Ask.Answer = newAskAnswerWithTree(id, &history[len(history)-1], reader)
+		for _, ask := range resolved {
+			if history := answers[ask.ID]; len(history) > 0 {
+				results[indexByID[ask.ID]].Ask.Answer = newAskAnswerWithTree(ask, &history[len(history)-1], reader)
 			}
 		}
 	}

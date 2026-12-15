@@ -723,6 +723,10 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 // event names as its question map's (model.AskEventPayload.ScopeArtifactID).
 func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {
 	previous := model.NewAskEditPrevious(ask)
+	// previousSources is what the block held of the previous wording, read before the block is
+	// written: the edit history draws each previous text that held a formula from it, since the
+	// row keeps the previous wording as flat text alone.
+	var previousSources *model.AskEditSources
 	ask = wording.applyTo(ask)
 	// The block is the text's source of truth. Write it first, then take the row's values from
 	// what the block parses back to, so trimming can never leave the two disagreeing and the
@@ -739,6 +743,13 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		// reads each carriage return of them back as a line feed (docs' parseAskBlockLeniently).
 		// So the block is written them with line feeds alone (pmdoc.LineFeeds), and the row takes
 		// what the block parses back to.
+		renderings, err := s.deps.Docs.AskRenderings(ctx, blockArtifact, []string{*ask.BlockID})
+		if err != nil {
+			return model.Ask{}, previous, nil, err
+		}
+		if block, held := renderings[*ask.BlockID]; held {
+			previousSources = block.EditSources(previous)
+		}
 		edit := docs.AskBlockEdit{
 			Question: lineFeedsOf(wording.Question), Options: optionLineFeedsOf(wording.Options),
 			Multiple: wording.Multiple, Urgency: wording.Urgency,
@@ -829,6 +840,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		}
 	}
 	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope)
+	payload.PreviousSources = previousSources
 	if rewrite != nil {
 		payload.Rewrite, payload.Quiet = rewrite, true
 	}
@@ -1159,10 +1171,12 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 // list, which does carry answered asks, merges them over the same ask ids itself.
 func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
 	askIDs := make([]string, len(rows))
+	blocks := map[string]bool{}
 	for index := range rows {
 		askIDs[index] = rows[index].ID
+		blocks[rows[index].ID] = rows[index].InBlock()
 	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
+	threads, err := s.loadAskThreads(ctx, who, askIDs, blocks, reader)
 	if err != nil {
 		return err
 	}
@@ -1175,7 +1189,7 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	// answered twice shows the superseded one here.
 	for index := range rows {
 		thread := threads[rows[index].ID]
-		thread.Answers = askAnswerReads(rows[index].ID, answers[rows[index].ID], reader)
+		thread.Answers = askAnswerReads(rows[index].ID, rows[index].InBlock(), answers[rows[index].ID], reader)
 		rows[index].Thread = &thread
 	}
 	return nil
@@ -1285,8 +1299,8 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
-		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(ask.ID, answers, reader),
+		Edits:     askEditReads(edits, ask.InBlock(), reader),
+		Answers:   askAnswerReads(ask.ID, ask.InBlock(), answers, reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}

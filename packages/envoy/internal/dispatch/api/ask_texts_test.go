@@ -131,7 +131,7 @@ func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	ask, previous := askWithEveryText()
 	reader := builtDisplayTrees(true)
 	asks := shapedAsks([]model.Ask{ask}, reader)
-	edits := askEditReads([]model.AskEdit{{Previous: previous}}, reader)
+	edits := askEditReads([]model.AskEdit{{Previous: previous}}, false, reader)
 	if err := reader.resolve(); err != nil {
 		t.Fatal(err)
 	}

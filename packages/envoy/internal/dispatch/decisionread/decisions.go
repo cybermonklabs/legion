@@ -102,8 +102,10 @@ const mathTextSumDomain = "math\x00"
 //     version, whose markdown holds it as it stands (walker.changed). TextMath is the grammar the
 //     render of those words wrote (renderedWords), which a reader draws them in and their sum
 //     holds, so the same bytes kept as text do not stay kept as a formula. A person's words are
-//     the ask's question, from its row, authored text with no TextMath, summed in the base
-//     grammar: the answer is the ask node's, and no other field restates it.
+//     the ask's question, from its row, with no TextMath, summed in the base grammar: the text a
+//     request wrote, or a block ask's flat text (its block's question paragraphs with their
+//     escapes gone), which a reader draws in the flat-text grammar (pmdoc.DisplayFlatTextGrammar).
+//     The answer is the ask node's, and no other field restates it.
 //   - Kind, `person` for an ask and `agent` for a `decision` block, the node's shape whoever
 //     decided it; Heading, the ask's question or the decision's first paragraph; Ref, the node's
 //     own address; Asks, the ask an agent's decision settles (from_ask) or the ask itself; Unsure,

@@ -25,9 +25,10 @@ type chosenLabelSource struct {
 }
 
 // chosenLabelRead is one answer whose chosen labels a read shows: assign takes the tree of each
-// selected slot, read in mode.
+// selected slot, read in mode. block is whether the ask is a block ask, whose labels are flat text.
 type chosenLabelRead struct {
 	askID  string
+	block  bool
 	answer model.AskAnswer
 	mode   pmdoc.DisplayMode
 	assign func(index int, tree json.RawMessage)
@@ -57,11 +58,11 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 	native := ask.BlockArtifactID != nil && ask.BlockID != nil
 	var options []docs.AskOptionRendering
 	if native {
-		renderings, err := s.deps.Docs.AskOptionRenderings(ctx, *ask.BlockArtifactID, []string{*ask.BlockID})
+		renderings, err := s.deps.Docs.AskRenderings(ctx, *ask.BlockArtifactID, []string{*ask.BlockID})
 		if err != nil {
 			return err
 		}
-		options = renderings[*ask.BlockID]
+		options = renderings[*ask.BlockID].Options
 	}
 	sources := make([]chosenLabelSource, len(ask.Answer.Selected))
 	for index, label := range ask.Answer.Selected {
@@ -96,16 +97,20 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 
 // chosenLabels registers assign to be given the tree of each label answer chose, read in mode:
 // from the rendering the answer stored where it stored one, else from the label's own text
-// (resolveLabelSources).
-func (r *displayTreeReader) chosenLabels(mode pmdoc.DisplayMode, askID string, answer model.AskAnswer, assign func(int, json.RawMessage)) {
+// (resolveLabelSources). block is whether the ask is a block ask.
+func (r *displayTreeReader) chosenLabels(mode pmdoc.DisplayMode, askID string, block bool, answer model.AskAnswer, assign func(int, json.RawMessage)) {
 	if r != nil && len(answer.Selected) > 0 {
-		r.chosen = append(r.chosen, chosenLabelRead{askID: askID, answer: answer, mode: mode, assign: assign})
+		r.chosen = append(r.chosen, chosenLabelRead{askID: askID, block: block, answer: answer, mode: mode, assign: assign})
 	}
 }
 
 // resolveLabelSources registers the tree of every chosen label this read shows. A stored rendering
 // that does not match its answer's slots fails the read rather than changing what the answer
-// showed.
+// showed. An answer with no stored rendering - one recorded before the renderings were stored, by
+// a build that stores none, or read with no sources - reads each label's own text: a block ask's
+// label is its option line's flat text, read in the flat-text grammar
+// (pmdoc.DisplayFlatTextGrammar), and any other ask's label is the text its answer sent, read in
+// this build's grammar as the request that sent it was.
 func (r *displayTreeReader) resolveLabelSources() error {
 	sources, err := r.readChosenSources()
 	if err != nil {
@@ -120,6 +125,9 @@ func (r *displayTreeReader) resolveLabelSources() error {
 		}
 		for index, label := range read.answer.Selected {
 			markdown, grammar := label, pmdoc.DisplayGrammarNow()
+			if read.block {
+				grammar = pmdoc.DisplayFlatTextGrammar()
+			}
 			if present {
 				markdown, grammar = labels[index].Markdown, pmdoc.DisplayRenderingGrammar(*labels[index].Math)
 			}

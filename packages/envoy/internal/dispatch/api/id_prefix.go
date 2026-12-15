@@ -29,9 +29,11 @@ import (
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
 // draws as the characters it is, so it has none. A block's first line is cut from its stored
 // text, so it is read in the grammar of the version that text was cut from, which the read of the
-// candidates read with it (refs.Candidate.FirstLineMath); an ask's, a comment's and a message's
-// first line is authored, read in the input grammar. A first line is a cut, which the table holds
-// no row of, so the ten candidates at most are read where they stand (shapeBuilt).
+// candidates read with it (refs.Candidate.FirstLineMath). A block ask's question is its block's
+// flat text, read in the base grammar (refs.Candidate.FirstLineFlat); every other ask's, a
+// comment's and a message's first line is authored, read in the input grammar. A first line is a
+// cut, which the table holds no row of, so the ten candidates at most are read where they stand
+// (shapeBuilt).
 // A first line is read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line
 // that starts at its body's first byte as the whole text it starts, and a document block's, cut
 // from inside its document's markdown, or an item's that starts past its body's first byte, as a
@@ -42,17 +44,16 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		for index := range candidates {
 			candidate := &candidates[index]
 			mode := texttrees.ModeOfKind(candidate.Kind)
-			line := candidate.FirstLine
-			if candidate.FirstLinePiece {
-				line = pmdoc.PieceMarkdown(line)
-			}
-			switch candidate.Kind {
-			case "artifact":
+			field, line, piece := &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece
+			switch {
+			case candidate.Kind == "artifact":
 				// A document's first line is its file's name, drawn as the characters it is.
-			case "block":
-				reader.textInGrammar(mode, &candidate.FirstLineTree, line, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath).Cut())
+			case candidate.Kind == "block":
+				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath))
+			case candidate.FirstLineFlat:
+				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayFlatTextGrammar())
 			default:
-				reader.textInGrammar(mode, &candidate.FirstLineTree, line, pmdoc.DisplayGrammarNow().Cut())
+				reader.firstLineIn(mode, field, line, piece)
 			}
 		}
 	})

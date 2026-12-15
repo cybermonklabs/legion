@@ -53,9 +53,15 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // FirstLineMath is the grammar FirstLine is written in, which no wire shape carries: for a block
 // candidate of an ambiguous id (blockPrefixCandidates), pmdoc.StampReadsMath of the renderer stamp
 // of the version its text was cut from, read in the statement that reads the text, so the API
-// draws FirstLineTree as that version's text reads; false for every other kind, whose first line
-// is authored or a name and is drawn in the input grammar, and for a candidate ResolvePrefixes
-// answers, whose first line no reader draws.
+// draws FirstLineTree as that version's text reads; false for every other kind, and for a
+// candidate ResolvePrefixes answers, whose first line no reader draws.
+//
+// FirstLineFlat is whether FirstLine is cut from a block ask's question, which its row stores as
+// the flat text of its document's block, escapes gone, read in the statement that reads the
+// question (itemPrefixCandidates), so the API draws FirstLineTree in the base grammar
+// (pmdoc.DisplayFlatTextGrammar) on every build; no answer carries it. Every other ask's, a
+// comment's and a message's first line is authored, drawn in the input grammar; a candidate
+// ResolvePrefixes answers leaves it false, its first line drawn by no reader.
 //
 // FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
 // starts with being its first character, rather than as the whole text it starts, whose leading
@@ -80,6 +86,7 @@ type Candidate struct {
 	FirstLinePiece bool                     `json:"-"`
 	FirstLineTree  displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
 	FirstLineMath  bool                     `json:"-"`
+	FirstLineFlat  bool                     `json:"-"`
 	EditedAt       *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt      *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy      *model.Actor             `json:"deleted_by,omitempty"`
@@ -255,19 +262,19 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them. Its errors name the table it reads, which kind chooses and does not spell
-// (ResolvePrefix).
+// (ResolvePrefix). An ask's row says whether it is a block ask (Candidate.FirstLineFlat).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
 	}
-	table, column := "asks", "question"
+	table, column, flat := "asks", "question", "item.block_id is not null"
 	if kind == "comment" {
-		table, column = "comments", "body"
+		table, column, flat = "comments", "body", "false"
 	}
 	var args queryArgs
 	query := `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.` + column + `,
-		       ` + ItemKind(kind).postMarkColumns("item") + `
+		       ` + flat + `, ` + ItemKind(kind).postMarkColumns("item") + `
 		from ` + table + ` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
@@ -288,14 +295,16 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	for rows.Next() {
 		var id, project, slug, body string
 		var issueKey *string
+		var inBlock bool
 		var marks postMarks
-		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body, &inBlock}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
 		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
 		if err != nil {
 			return nil, err
 		}
+		candidate.FirstLineFlat = inBlock
 		found = append(found, candidate)
 	}
 	return found, rows.Err()

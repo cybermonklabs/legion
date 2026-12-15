@@ -56,7 +56,8 @@ type itemBlockNode struct {
 // its item at that revision. A block of a comment carries its comment's EditedAt and delete mark
 // (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
 // A part of an ask carries its type (ask_blocks.type), and a block of an item a project document
-// owns that document's name, both read by the same statement (itemBlockNode).
+// owns that document's name, both read by the same statement (itemBlockNode); so is whether the
+// ask is a block ask, whose parts are its block's flat text (model.GraphNode.FlatText).
 //
 // Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
 // row rather than two (visibleStoredKind), as the block loader reads a document's blocks: the
@@ -78,14 +79,14 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		maker = "coalesce(b.made_by, t.author)"
 	}
 	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
-	part := "''"
+	part, flat := "''", "false"
 	if kind == ItemAsk {
-		part = "b.type"
+		part, flat = "b.type", "t.block_id is not null"
 	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
-		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`
+		       `+part+`, `+flat+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
 		left join issues i on i.key = t.issue_key
@@ -106,10 +107,11 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		var changedAt time.Time
 		var changedRevision int
 		var author []byte
+		var flat bool
 		var stored StoredNode
 		var marks postMarks
 		if err := rows.Scan(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
+			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &flat, &stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
@@ -132,6 +134,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 			Parent:         itemParent(string(kind), issueKey, project, slug, itemID),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
+			FlatText:       flat,
 		}
 		if block.node.DeletedAt, block.node.DeletedBy, err = marks.deleted(); err != nil {
 			return nil, fmt.Errorf("block node %s: %w", nodeID, err)

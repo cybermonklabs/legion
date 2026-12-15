@@ -508,8 +508,9 @@ const searchLatestVersionSQL = `  left join lateral (
 // searchPresentTexts is the page's lateral joins that give each hit the text its snippet is cut
 // from (txt.text) and, for a document hit, the renderer_version of the version that text is
 // (txt.stamp), selected from the same row, which the snippet is read by (scanSearchRows); every
-// other hit's stamp is null. It is a var, not a const, because askSearchTextOf builds its read of
-// the ask's node from graphstore.CurrentTupleRead.
+// other hit's stamp is null. txt.block_ask is whether an ask hit is a block ask, whose question
+// and options are its block's flat text (searchBlockAskSQL). It is a var, not a const, because
+// askSearchTextOf builds its read of the ask's node from graphstore.CurrentTupleRead.
 var searchPresentTexts = `  -- A document hit's latest version: its markdown and the stamp it is read by. It re-resolves the
   -- latest version kinds already found once; accepted, bounded by the page size.
 ` + searchLatestVersionSQL + `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -527,9 +528,18 @@ var searchPresentTexts = `  -- A document hit's latest version: its markdown and
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text,
-    latest.renderer_version as stamp
+    latest.renderer_version as stamp,
+    ` + searchBlockAskSQL + ` as block_ask
   ) txt on true
 `
+
+// searchBlockAskSQL is whether a hit of the page is a block ask (its row's block_id), read for
+// the page's own rows in its texts lateral (searchPresentTexts, searchAsOfTexts), where a bare
+// asks is the asks shadow at a cut: false for every hit of another kind, which the case keeps
+// from casting an id that is no uuid.
+const searchBlockAskSQL = `case when r.kind = 'ask'
+      then exists (select 1 from asks k where k.id = r.id::uuid and k.block_id is not null)
+      else false end`
 
 // searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
 // private-use characters its headline is cut and read with, selected beside the headline and
@@ -537,11 +547,12 @@ var searchPresentTexts = `  -- A document hit's latest version: its markdown and
 // U+E00E and U+E00F, of which the source holds neither character (is_free), so no character
 // of that text is read as a match. Where it holds a character of every pair, or is null,
 // the pair is the first and is_free is false, and scanSearchRows reads the headline alone.
-// The last column is the stamp of a document hit's text, null for every other hit.
+// The last two columns are the stamp of a document hit's text, null for every other hit, and
+// whether the hit is a block ask.
 const (
 	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       snippet_source.text, sel.start_sel, sel.stop_sel, sel.is_free, txt.stamp`
+       snippet_source.text, sel.start_sel, sel.stop_sel, sel.is_free, txt.stamp, txt.block_ask`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
@@ -557,10 +568,11 @@ const (
 
 // searchSnippetSourceSQL keeps the whole text where its grammar may read math:
 // the bounded headline source can start inside a formula and lose its opener.
-// Text that cannot hold math keeps the bounded source and its bounded display read.
+// Text that cannot hold math keeps the bounded source and its bounded display read, a block
+// ask's among them, whose flat text is read in the base grammar on every build (scanSearchRows).
 func searchSnippetSourceSQL() string {
 	return fmt.Sprintf(`case when (case when r.kind = 'document'
-           then coalesce(txt.stamp >= %d, false) else %t end)
+           then coalesce(txt.stamp >= %d, false) when txt.block_ask then false else %t end)
          and (strpos(txt.text, '$') > 0 or strpos(txt.text, 'math') > 0)
        then search_text(txt.text) else src.text end`, pmdoc.MathRendererVersion, pmdoc.WritesMath(nil))
 }
@@ -3473,16 +3485,16 @@ const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 // scanSearchRows reads the shared column shape of every search statement's page
 // (searchPageAndTailReading) - every column through the headline, the text it was cut from, the
-// row's sentinel pair, the stamp of a document hit's text and whether the total stopped at its cap -
-// into a SearchResponse. q is the original query text, for each result's href (searchHref's own
-// query-string echo).
+// row's sentinel pair, the stamp of a document hit's text, whether the hit is a block ask and
+// whether the total stopped at its cap - into a SearchResponse. q is the original query text, for
+// each result's href (searchHref's own query-string echo).
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var result displaymodel.SearchResult
 		var kind, ownerKind, id, headline, source *string
 		var start, stop string
-		var pairFree bool
+		var pairFree, blockAsk bool
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -3514,6 +3526,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&stop,
 			&pairFree,
 			&stamp,
+			&blockAsk,
 			&response.TotalCapped,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -3563,11 +3576,16 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
 		// the reader is shown, and in that text's grammar: a document hit's text is a stored
 		// version's markdown, read by that version's renderer_version (txt.stamp), as every read
-		// of a stored version is, and every other hit's text has no stamp.
+		// of a stored version is; a block ask's is its block's flat text (txt.block_ask), its
+		// question and options with their escapes gone and its answer beside them, read in the
+		// base grammar as an ordinary build reads it; and every other hit's text has no stamp.
 		mode := texttrees.ModeOfKind(result.Kind)
 		grammar := pmdoc.DisplayGrammarNow()
-		if result.Kind == "document" {
+		switch {
+		case result.Kind == "document":
 			grammar = pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))
+		case blockAsk:
+			grammar = pmdoc.DisplayFlatTextGrammar()
 		}
 		setBackInto := deref(source)
 		if !pairFree {

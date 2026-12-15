@@ -289,7 +289,7 @@ const NODE_LINE_NO_QUESTION_ID: DispatchReadingUncarried = {
 const COMMAND_OUTPUT_REASON =
   "A check's words and a result's report are commands and what running them printed - a shell line, a log, a diff - where a `*`, a `_` or a `[` is a character of the output, so reading them as markdown would change what they say. They are shown as the characters they are.";
 
-const ONE_LINE_FIELD_REASON =
+export const ONE_LINE_FIELD_REASON =
   "It is a one-line field its writer fills in, which the reference framework leaves out, as it leaves a title: it is stored and shown as the characters its writer gave it.";
 
 /** Why the Proof editor's own drawing of a document is no mount of the renderer, which is what

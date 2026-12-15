@@ -26,7 +26,7 @@ type API interface {
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
 	Text(ctx context.Context, artifactID string) (string, bool, error)
-	AskOptionRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string][]AskOptionRendering, error)
+	AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error)

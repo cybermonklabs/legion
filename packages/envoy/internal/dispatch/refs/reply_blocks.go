@@ -214,7 +214,8 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // reply's owner (as itemBlockParent addresses the reply's parent); a message is owned by its
 // issue alone, so a message reply needs neither project nor slug, and a direct message's block
 // has no reference. Text is the block's stored excerpt, which a removal keeps, so a removed
-// block reads the last text it held. A block of a comment or a message carries the post's
+// block reads the last text it held; a part of a block ask is FlatText, read off the ask's row,
+// since its text is its block's flat text. A block of a comment or a message carries the post's
 // EditedAt, read from the item row the block belongs to, so a read of the reply alone says its
 // parent was edited. A block of a post its author deleted reads removed with no text, since the
 // delete clears every excerpt (TombstoneItem), and carries the post's delete mark, read from the
@@ -244,12 +245,16 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 				select a.project_key, a.slug from artifacts a
 				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
 			) a on true`
+	flat := `false`
+	if kind == ItemAsk {
+		flat = `post.block_id is not null`
+	}
 	if repliesFrom(kind) == ItemMessage {
 		owner, joins = `'', ''`, ``
 	}
 	query := `
 		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + flat + `, ` + kind.postMarkColumns("post") + `
 		from ` + replies.items + ` r
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
 		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
@@ -266,7 +271,7 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 		var occurrence *int
 		var marks postMarks
 		block := model.ReplyBlock{}
-		if err := rows.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &block.FlatText}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 		}
 		if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {

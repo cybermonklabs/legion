@@ -70,8 +70,8 @@ type decisionEntry struct {
 
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
-	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, and an
-	// ask's question in the input grammar (graphTextSource).
+	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, an ask's
+	// question in the input grammar and a block ask's in the flat-text grammar (graphTextSource).
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
@@ -112,8 +112,11 @@ type decisionEntry struct {
 	// openedAt is the ask row's created_at, which orders the open asks among themselves.
 	openedAt time.Time
 	// textMath is the grammar Text is written in, decisionread's displaymodel.Decision.TextMath:
-	// the grammar the render of a decision's own words wrote, false for an ask's authored question.
+	// the grammar the render of a decision's own words wrote, false for an ask's question.
 	textMath bool
+	// flatText is whether Text is a block ask's question (asks.block_id), a copy of its block's
+	// flat text.
+	flatText bool
 }
 
 // decisionEntryNode names a node of the store: its kind and its id as graph_nodes keys it.
@@ -359,6 +362,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		}
 		if entry.Node.Kind == graphstore.KindAsk {
 			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
+			entry.flatText = askBlock != ""
 			if opened != nil {
 				entry.openedAt = *opened
 			}
@@ -440,12 +444,12 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	// kept for one release: compat-objects
 	decisions := []displaymodel.Decision{}
 	// kept for one release: compat-objects
-	compatNodes := []decisionEntryNode{}
+	compatEntries := []int{}
 	// kept for one release: compat-objects
-	for _, entry := range entries {
+	for index, entry := range entries {
 		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == "answered") {
 			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
-			compatNodes = append(compatNodes, entry.Node)
+			compatEntries = append(compatEntries, index)
 		}
 	}
 	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
@@ -453,16 +457,16 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	// alone (decisionread's ownWords), which opens with the block's own line.
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
-		node := entries[index].Node
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text,
-			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, entries[index].textMath))
-		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
+		entry := &entries[index]
+		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text,
+			graphTextSource(called[entry.Node], entry.Node.Kind == refs.BlockNodeKind, entry.flatText, entry.textMath))
+		reader.textOf(&entry.AnswerTree, entry.Answer)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		node := compatNodes[index]
+		entry := &entries[compatEntries[index]]
 		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text,
-			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, decisions[index].TextMath))
+			graphTextSource(called[entry.Node], entry.Node.Kind == refs.BlockNodeKind, entry.flatText, decisions[index].TextMath))
 	}
 	return entries, decisions, nil
 }

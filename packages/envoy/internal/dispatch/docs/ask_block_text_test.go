@@ -350,8 +350,8 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				"- $u\n- v$\n" +
 				"- &#x2003;&#13;&#10;**Wide**&#x2003;: &#13;&#10;  trimmed&#x2003;\n" +
 				"- **Bold** choice: costs $y$ now\n:::\n"
-			renderings := AskBlockOptionRenderings(markdown, []string{"price", "missing"}, new(pmdoc.MathRendererVersion))
-			options := renderings["price"]
+			renderings := AskBlockRenderings(markdown, []string{"price", "missing"}, new(pmdoc.MathRendererVersion))
+			options := renderings["price"].Options
 			if len(options) != 7 {
 				t.Fatalf("native options = %+v, want seven", options)
 			}

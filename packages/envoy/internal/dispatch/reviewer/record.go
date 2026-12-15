@@ -47,8 +47,10 @@ type Text struct {
 	// BodyRead is how Body is read back (pmdoc.RenderingRead): a decision block's question as
 	// its document holds it, rendered again from the version the record reads (blockQuestion),
 	// is a rendering in the grammar that render wrote (docs.AskBlockQuestionMarkdown), which need
-	// not be that version's grammar; every other Body is request input, the zero value. No wire
-	// shape and no model reply carries it.
+	// not be that version's grammar; a decision block's question kept from its ask's row, where
+	// that version gives none, is the block's flat text (pmdoc.FlatTextRead), which a Define shows
+	// and a rewrite of it is written back in. Every other Body is request input, the zero value.
+	// No wire shape and no model reply carries it.
 	BodyRead pmdoc.RenderingRead `json:"-"`
 	// Options are an ask's or a decision block's options, and Multiple is whether its reader may
 	// choose more than one.
@@ -493,12 +495,14 @@ const versionAt = `left join lateral (
 // row leaves out, so every rule of what a rewrite keeps weighs them (Preserve) and the rewrite
 // writes them back (the server's rewriteDecisionBlock), and with the grammar its render wrote
 // (Text.BodyRead), which a Define reads it in and a rewrite of it is written back in. It leaves
-// every other kind's text as it is, and keeps the ask row's wording when the
-// version read does not hold the block or cannot be read as a document.
+// every other kind's text as it is, and keeps the ask row's wording, the block's flat text
+// (pmdoc.FlatTextRead), when the version read does not hold the block or cannot be read as a
+// document.
 func blockQuestion(text *Text, markdown, blockID string, stamp *int) {
 	if text.Kind != KindDecisionBlock || blockID == "" {
 		return
 	}
+	text.BodyRead = pmdoc.FlatTextRead()
 	question, math, err := docs.AskBlockQuestionMarkdown(markdown, blockID, stamp)
 	if err != nil {
 		return

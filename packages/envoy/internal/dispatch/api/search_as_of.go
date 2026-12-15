@@ -580,8 +580,9 @@ func searchAsOfDocumentLegs(cut string) string {
 // every other hit's version in the keyword table at the cut, the text its arm matched. The keyword
 // table's version of an ask holds the answer of the event that wrote it, and a resolution writes
 // no version, so that version shows the answer of an ask resolved after it was answered. Every
-// hit but a document's has a null stamp. It is a var, not a const, because askSearchTextOf builds
-// it, as it builds searchPresentTexts.
+// hit but a document's has a null stamp. Whether an ask hit is a block ask (txt.block_ask) is read
+// from the asks shadow too (searchBlockAskSQL). It is a var, not a const, because askSearchTextOf
+// builds it, as it builds searchPresentTexts.
 var searchAsOfTexts = `  -- A document hit's newest version at the cut: its markdown and the stamp it is read by.
 ` + searchLatestVersionSQL + `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
@@ -592,7 +593,8 @@ var searchAsOfTexts = `  -- A document hit's newest version at the cut: its mark
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text,
-    latest.renderer_version as stamp
+    latest.renderer_version as stamp,
+    ` + searchBlockAskSQL + ` as block_ask
   ) txt on true
 `
 

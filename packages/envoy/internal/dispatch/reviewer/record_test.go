@@ -282,9 +282,10 @@ func TestAuthor(t *testing.T) {
 
 // A decision block's record holds its question as the document holds it, picture and link with
 // it, which the ask's row leaves out, marked as that render with the grammar it wrote, here the
-// base grammar of a question holding no formula; every other kind's text, a block the version
-// does not hold yet, and a version the parser cannot read keep the text they were given, read in
-// the input grammar.
+// base grammar of a question holding no formula; where the version does not hold the block yet
+// or the parser cannot read it, the record keeps the row's question, the block's flat text, read
+// as such (pmdoc.FlatTextRead); every other kind's text keeps the text it was given, read in the
+// input grammar.
 func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 	const (
 		markdown = "# Rollout\n\n:::ask{#flip urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
@@ -297,16 +298,16 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		markdown string
 		blockID  string
 		want     string
-		rendered bool
+		read     pmdoc.RenderingRead
 	}{
-		"decision block": {KindDecisionBlock, markdown, "flip", "Run the audit first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)", true},
-		"ask":            {KindAsk, markdown, "flip", "the row's question", false},
-		"block not held": {KindDecisionBlock, markdown, "elsewhere", "the row's question", false},
-		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question", false},
+		"decision block": {KindDecisionBlock, markdown, "flip", "Run the audit first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)", pmdoc.RenderingRead{Rendered: true}},
+		"ask":            {KindAsk, markdown, "flip", "the row's question", pmdoc.RenderingRead{}},
+		"block not held": {KindDecisionBlock, markdown, "elsewhere", "the row's question", pmdoc.FlatTextRead()},
+		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question", pmdoc.FlatTextRead()},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
 		blockQuestion(&text, test.markdown, test.blockID, nil)
-		if want := (pmdoc.RenderingRead{Rendered: test.rendered}); text.Body != test.want || text.BodyRead != want {
+		if want := test.read; text.Body != test.want || text.BodyRead != want {
 			t.Errorf("%s: the record's question is %q (read %+v), want %q (read %+v)",
 				name, text.Body, text.BodyRead, test.want, want)
 		}

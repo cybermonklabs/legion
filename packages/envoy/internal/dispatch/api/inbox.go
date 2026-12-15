@@ -221,10 +221,12 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
+	blocks := map[string]bool{}
 	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
+		blocks[asks[index].ID] = asks[index].InBlock()
 		if issue := asks[index].Issue; issue != nil {
 			issueKeys = append(issueKeys, issue.Key)
 		}
@@ -247,7 +249,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// registers its texts with this reader, and one query answers the page.
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, blocks, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

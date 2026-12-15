@@ -211,7 +211,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		answer := &answers[unresolvedAnswers[index]]
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 	}
-	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
+	if err := s.blockTrees(ctx, who, answers, named, names, trees); err != nil {
 		return nil, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
@@ -316,7 +316,10 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // A block of a comment's or a message's body is read in the body mode its post is read in, and a
 // document's block, a part of an ask and a finding in the latest mode (blockTextMode). A block of
 // a document or of a comment's or a message's body is a piece of the text it is cut from, and a
-// part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece).
+// part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece). A
+// document's block is read in the grammar of its version's stamp, a part of a block ask, whose
+// text is its block's flat text, in the flat-text grammar (refs.TargetName.FlatText, which names
+// carries for each member), and every other block in the input grammar.
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -374,7 +377,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // carrying a deleted document's mark must not reach it.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, names map[refs.Target]refs.TargetName, trees *displayTreeReader) error {
 	if trees == nil {
 		return nil
 	}
@@ -449,6 +452,9 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		}
 		document := target.Kind == "block"
 		read := pmdoc.RenderingRead{Rendered: document, Math: pmdoc.StampReadsMath(stamps[target])}
+		if names[target].FlatText {
+			read = pmdoc.FlatTextRead()
+		}
 		contents[target] = renderingText{text: blockTextContent(whole, document, prefixes[target], read), read: read}
 	}
 	for index, target := range named {

@@ -211,7 +211,7 @@ type shapedAsk struct {
 // each of them lands here: a text the walk gains that this shape has no field for is registered
 // nowhere, which is what the agreement test refuses (ask_texts_test.go). The labels the answer
 // chose are registered beside the walk (registerChosenLabels), since each is an option's label
-// the walk already names, and so are a block ask's options (resolveNativeOptions).
+// the walk already names, and so are a block ask's question and options (blockAsk).
 func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
@@ -219,21 +219,22 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	if a.Ask.Resolution != nil {
 		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
 	}
-	if reader != nil && len(a.Options) > 0 && a.BlockArtifactID != nil && a.BlockID != nil {
-		reader.nativeOptions = append(reader.nativeOptions, nativeOptionRead{
-			artifactID: *a.BlockArtifactID, blockID: *a.BlockID, options: a.Options,
-		})
+	if a.InBlock() {
+		reader.blockAskFields(a.BlockArtifactID, *a.BlockID, &a.QuestionTree, a.Question, a.Options)
 	}
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
-	registerChosenLabels(reader, a.ID, a.Answer)
+	registerChosenLabels(reader, a.ID, a.InBlock(), a.Answer)
 }
 
 // treeField is the field of this read that carries the tree of text, and nil for a text this
-// read shows nowhere or whose tree comes from elsewhere: a block ask's option, whose tree its
-// document's option line gives (resolveNativeOptions) rather than its row's flat label.
+// read shows nowhere or whose tree comes from elsewhere: a block ask's question and options,
+// whose trees its document's block gives (blockAsk) rather than its row's flat text alone.
 func (a *shapedAsk) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
 	switch text.Field {
 	case texttrees.AskQuestionText:
+		if a.InBlock() {
+			return nil
+		}
 		return &a.QuestionTree
 	case texttrees.AskAnswerText:
 		if a.Answer == nil {
@@ -246,7 +247,7 @@ func (a *shapedAsk) treeField(text texttrees.AskText) *displaymodel.DisplayTree 
 		}
 		return &a.Resolution.ReasonTree
 	default:
-		if a.BlockArtifactID != nil && a.BlockID != nil {
+		if a.InBlock() {
 			return nil
 		}
 		return askOptionTreeField(a.Options, text)
@@ -332,7 +333,7 @@ func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 // chose. An earlier answer can name an option the ask no longer holds, so each label's tree is
 // read from the rendering that answer stored, else from the label's own text, never from an
 // option of the row (resolveLabelSources).
-func askAnswerReads(askID string, answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
+func askAnswerReads(askID string, block bool, answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
 	if answers == nil {
 		return nil
 	}
@@ -340,13 +341,14 @@ func askAnswerReads(askID string, answers []model.AskAnswer, reader *displayTree
 	for index := range answers {
 		reads[index] = displaymodel.AskAnswerWithTree{AskAnswer: answers[index]}
 		reader.textOf(&reads[index].TextTree, answers[index].Text)
-		registerChosenLabels(reader, askID, &reads[index])
+		registerChosenLabels(reader, askID, block, &reads[index])
 	}
 	return reads
 }
 
-// askEditReads is an ask's recorded rewordings, each previous content carrying its trees.
-func askEditReads(edits []model.AskEdit, reader *displayTreeReader) []askEditRead {
+// askEditReads is an ask's recorded rewordings, each previous content carrying its trees. block
+// is whether the ask is a block ask, whose edits' previous texts are flat text (editPreviousText).
+func askEditReads(edits []model.AskEdit, block bool, reader *displayTreeReader) []askEditRead {
 	if edits == nil {
 		return nil
 	}
@@ -357,9 +359,38 @@ func askEditReads(edits []model.AskEdit, reader *displayTreeReader) []askEditRea
 			Options:         askOptionReads(edit.Previous.Options),
 		}}
 		previous := &reads[index].Previous
-		registerAskTexts(reader, texttrees.AskEditPreviousContent(edit.Previous), previous.treeField)
+		texttrees.VisitAskTexts(texttrees.AskEditPreviousContent(edit.Previous), func(text texttrees.AskText) {
+			if field := previous.treeField(text); field != nil {
+				markdown, grammar := editPreviousText(text, edit.Sources, block)
+				reader.textInOwnMode(field, markdown, grammar)
+			}
+		})
 	}
 	return reads
+}
+
+// editPreviousText is the Markdown and the grammar a previous text of an ask's edit draws in: the
+// native source its edit kept of it where it kept one (model.AskEditSources), else, for a block
+// ask, the flat text it is (pmdoc.DisplayFlatTextGrammar), and else the text a request wrote, in
+// this build's grammar.
+func editPreviousText(text texttrees.AskText, sources *model.AskEditSources, block bool) (string, pmdoc.DisplayGrammar) {
+	var source *model.AskTextSource
+	switch text.Field {
+	case texttrees.AskQuestionText:
+		source = sources.QuestionSource()
+	case texttrees.AskOptionLabelText:
+		source = sources.Option(text.Option).Label
+	case texttrees.AskOptionDescriptionText:
+		source = sources.Option(text.Option).Description
+	}
+	switch {
+	case source != nil:
+		return source.Markdown, pmdoc.DisplayRenderingGrammar(source.Math)
+	case block:
+		return text.Text, pmdoc.DisplayFlatTextGrammar()
+	default:
+		return text.Text, pmdoc.DisplayGrammarNow()
+	}
 }
 
 // treeField is the field of this previous content that carries the tree of text, and nil for a
@@ -382,7 +413,9 @@ type replyBlockRead struct {
 // excerpt is read in the mode of that item (texttrees.ModeOfKind). The excerpt of a block of a
 // comment's or a message's body is a piece of that body, so a U+FEFF it starts with is read as
 // text (pmdoc.PieceMarkdown); that of a part of an ask is read as the whole text it is
-// (itemBodyBlock).
+// (itemBodyBlock). The excerpt is a cut, read in the input grammar's cut, and a part of a block
+// ask's in the flat-text grammar's (model.ReplyBlock.FlatText), since that ask's parts are its
+// block's flat text.
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
@@ -392,7 +425,11 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
 	}
-	reader.textInGrammar(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt, pmdoc.DisplayGrammarNow().Cut())
+	grammar := pmdoc.DisplayGrammarNow()
+	if block.FlatText {
+		grammar = pmdoc.DisplayFlatTextGrammar()
+	}
+	reader.textInGrammar(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt, grammar.Cut())
 	return read
 }
 
@@ -579,10 +616,10 @@ type graphNodeRead struct {
 // that document (readGraphFootnotes). The footnotes are read from the texts as stored, which call
 // the same labels. Every other node's prefixes are empty (readGraphPrefixes), and withoutPrefix
 // answers a text with no prefix as it stands, so its texts are registered as they stand, in the
-// input grammar. Both texts are read in the node's mode (graphTextMode), as the piece a block's
-// text is or as the whole text any other text is (graphTextPiece). Whether the node is a
-// document's block is read off its parent (graphDocumentBlock), and its texts are drawn by
-// shapeTexts.
+// input grammar, or, for a part of a block ask, in the flat-text grammar (graphTextSource). Both
+// texts are read in the node's mode (graphTextMode), as the piece a block's text is or as the
+// whole text any other text is (graphTextPiece). Whether the node is a document's block is read
+// off its parent (graphDocumentBlock), and its texts are drawn by shapeTexts.
 func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
 	_, document := graphDocumentBlock(n.GraphNode, "")
 	n.shapeTexts(reader, document, footnotes, prefixes)
@@ -590,10 +627,12 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 
 // shapeTexts is shape with the origin of the node's texts stated by its caller: document, whether
 // they are the stored texts of a document's block, which graphTextSource reads in the grammar of
-// the version their bytes were cut from (model.GraphNode.TextMath and model.BlockPin.TextMath)
-// and every other text in this build's input grammar. A node of the reference graph's read names
-// its parent, which shape reads that origin off; a decision's link names none, and states it from
-// the read that answered the link (shapeDecisionLinks).
+// the version their bytes were cut from (model.GraphNode.TextMath and model.BlockPin.TextMath).
+// A part of a block ask (model.GraphNode.FlatText) has its text and its pin's, a text that
+// revision of the same ask's parts recorded, read in the flat-text grammar, and every other text
+// is read in this build's input grammar. A node of the reference graph's read names its parent,
+// which shape reads that origin off; a decision's link names none, and states it from the read
+// that answered the link (shapeDecisionLinks).
 func (n *graphNodeRead) shapeTexts(reader *displayTreeReader, document bool, footnotes graphFootnotes, prefixes graphPrefixes) {
 	mode := graphTextMode(n.GraphNode)
 	piece := graphTextPiece(n.GraphNode, document)
@@ -601,9 +640,9 @@ func (n *graphNodeRead) shapeTexts(reader *displayTreeReader, document bool, foo
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), graphTextSource(footnotes.pin, document, pin.TextMath))
+		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), graphTextSource(footnotes.pin, document, n.FlatText, pin.TextMath))
 	}
-	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), graphTextSource(footnotes.node, document, n.GraphNode.TextMath))
+	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), graphTextSource(footnotes.node, document, n.FlatText, n.GraphNode.TextMath))
 }
 
 // graphTextSource is source, the footnotes one text calls that its document defines outside it (its
@@ -613,12 +652,18 @@ func (n *graphNodeRead) shapeTexts(reader *displayTreeReader, document bool, foo
 // cut of it (graphDocumentBlock; the text's TextMath, read with it from that version's renderer
 // stamp), as the batched reference read reads a block's stored text (blockTrees), or the grammar of
 // the render that wrote it, for a `decision` block's own words, which decisionread renders alone
-// (displaymodel.Decision.TextMath). Every other text - an ask's question, an item block's, a run's
-// words, an excerpt that is an item's head or a name - is authored and keeps the zero read, this
-// build's input grammar.
-func graphTextSource(source blockTreeSource, document, math bool) blockTreeSource {
-	if document {
+// (displaymodel.Decision.TextMath). A text of a block ask (flat) - its question, a part, an
+// excerpt or a name cut from one, or a person decision's text, which is the ask's question - is a
+// copy of the flat text its row stores of its document's block, and is read in the flat-text
+// grammar (pmdoc.FlatTextRead). Every other text - another ask's question or part, a comment's or a
+// message's block, a run's words, an excerpt that is an item's head or a name - is unstamped and
+// keeps the zero read, this build's input grammar.
+func graphTextSource(source blockTreeSource, document, flat, math bool) blockTreeSource {
+	switch {
+	case document:
 		source.read = pmdoc.RenderingRead{Rendered: true, Math: math}
+	case flat:
+		source.read = pmdoc.FlatTextRead()
 	}
 	return source
 }
@@ -766,14 +811,16 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 // read in the mode of node (graphTextMode). An excerpt of a document's block, a block node's stored
 // excerpt or the one stored on a document's mention, is read in the grammar of the version it was
 // cut from (graphTextSource, model.GraphExcerpt.TextMath), with footnotes, the footnotes it calls
-// that its document defines outside the block (registerBlockTree); every other excerpt is read
-// from its text alone, in the input grammar. Being a cut, such an excerpt can stop inside a block
-// whose end the cut leaves out, a fenced code block among them, which then holds the stand-in
-// definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree), so
-// every excerpt with a text carries a tree (graphExcerptRead).
+// that its document defines outside the block (registerBlockTree); an excerpt of a block ask or of
+// a part of one (model.GraphNode.FlatText), the head of its question or a part's stored excerpt,
+// is read in the flat-text grammar; every other excerpt is read from its text alone, in the input
+// grammar. Being a cut, such an excerpt can stop inside a block whose end the cut leaves out, a
+// fenced code block among them, which then holds the stand-in definitions read after it: that
+// excerpt keeps the tree of its text alone (registerBlockTree), so every excerpt with a text
+// carries a tree (graphExcerptRead).
 func registerGraphExcerpt(reader *displayTreeReader, node model.GraphNode, excerpt model.GraphExcerpt, field *displaymodel.DisplayTree, footnotes blockTreeSource) {
 	_, document := graphDocumentBlock(node, excerpt.BlockID)
-	source := graphTextSource(footnotes, document, excerpt.TextMath)
+	source := graphTextSource(footnotes, document, node.FlatText, excerpt.TextMath)
 	source.piece = graphTextPiece(node, document)
 	registerBlockTree(reader, graphTextMode(node), field, excerpt.Text, source)
 }
@@ -816,7 +863,8 @@ type issueReferencesRead struct {
 // read into its tree where it stands for a caller that asked for the trees (shapeBuilt). A name
 // is the words the graph read shows for the far node (refs.Closure): a document's name, an
 // issue's title, or the head of an item's text, a cut no writer stores a tree of. So it is read
-// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere.
+// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere
+// (registerReferenceName).
 func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
 	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
@@ -826,11 +874,9 @@ func newIssueReferencesRead(references model.IssueReferences, trees bool) issueR
 	return read
 }
 
-// referenceLinkReads is rows shaped to carry each name's tree, an absent list staying absent and
-// an empty one empty. A block's name is its excerpt, a piece of the text the block is cut from
-// where the block is a document's, a comment's or a message's, and every other name is read as
-// the whole text it is (graphTextPiece). The list is made whole before any name is registered,
-// since each tree field must stand where it will still stand when reader resolves.
+// referenceLinkReads is rows shaped to carry each name's tree (registerReferenceName), an absent
+// list staying absent and an empty one empty. The list is made whole before any name is
+// registered, since each tree field must stand where it will still stand when reader resolves.
 func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) []referenceLinkRead {
 	if rows == nil {
 		return nil
@@ -838,11 +884,24 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	reads := make([]referenceLinkRead, len(rows))
 	for index, row := range rows {
 		reads[index] = referenceLinkRead{Node: row.Node, Name: row.Name, Kinds: row.Kinds, Via: row.Via}
-		_, document := graphDocumentBlock(row.Node, "")
-		source := blockTreeSource{piece: graphTextPiece(row.Node, document)}
-		registerBlockTree(reader, graphTextMode(row.Node), &reads[index].NameTree, row.Name, source)
+		registerReferenceName(reader, row, &reads[index].NameTree)
 	}
 	return reads
+}
+
+// registerReferenceName registers with reader the tree of row's name into field, as both versions
+// of an issue's references read draw it (referenceLinkReads, referenceRowsV2). A name is a cut,
+// read as an edge's excerpt is (registerGraphExcerpt): a block ask's, the head of its question, in
+// the flat-text grammar (model.GraphNode.FlatText), and every other in the input grammar
+// (graphTextSource), each as the whole text it is, or as a piece where it is a block of a
+// document, a comment or a message (graphTextPiece). refs.Closure names no block: it names each
+// link's end by the node it reduces it to, a document's block to its document and a block of an
+// item to the item, so no name is a document block's excerpt, which its version's stamp reads.
+func registerReferenceName(reader *displayTreeReader, row model.ReferenceLink, field *displaymodel.DisplayTree) {
+	_, document := graphDocumentBlock(row.Node, "")
+	source := graphTextSource(blockTreeSource{}, false, row.Node.FlatText, false)
+	source.piece = graphTextPiece(row.Node, document)
+	registerBlockTree(reader, graphTextMode(row.Node), field, row.Name, source)
 }
 
 // architectureComponentRead is one component of the model with the tree of the prose its
@@ -958,11 +1017,11 @@ func registerHandoffText(reader *displayTreeReader, trees *map[string]displaymod
 // answer through askAnswerWithTree instead and registers that text with
 // the rest of the ask's (shapedAsk.shape), so the one walk names every text of an ask exactly
 // once.
-func newAskAnswerWithTree(askID string, answer *model.AskAnswer, reader *displayTreeReader) *displaymodel.AskAnswerWithTree {
+func newAskAnswerWithTree(ask model.Ask, answer *model.AskAnswer, reader *displayTreeReader) *displaymodel.AskAnswerWithTree {
 	read := askAnswerWithTree(answer)
 	if read != nil {
 		reader.textOf(&read.TextTree, answer.Text)
-		registerChosenLabels(reader, askID, read)
+		registerChosenLabels(reader, ask.ID, ask.InBlock(), read)
 	}
 	return read
 }
@@ -981,19 +1040,19 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 // label beside it and never parses one. The tree is read from the rendering the answer's own
 // transaction stored (queueChosenLabelSources), so a later rename, reorder or removal of the
 // option changes nothing the answer shows; an answer that stored none reads the label's own
-// text (resolveLabelSources).
+// text, a block ask's as the flat text it is (resolveLabelSources).
 //
 // Every answer a read gives carries the list, the ask's own current answer too, so a reader of an
 // answer is never handed a chosen label without its tree. With no reader the list stays nil and
 // is left out, so a caller that asked for no trees reads the bytes it read before; it is made
 // whole before any entry is registered, because each entry must stand where it will stand when
 // the reader resolves.
-func registerChosenLabels(reader *displayTreeReader, askID string, answer *displaymodel.AskAnswerWithTree) {
+func registerChosenLabels(reader *displayTreeReader, askID string, block bool, answer *displaymodel.AskAnswerWithTree) {
 	if reader == nil || answer == nil || len(answer.Selected) == 0 {
 		return
 	}
 	answer.SelectedTrees = make([]displaymodel.DisplayTree, len(answer.Selected))
-	reader.chosenLabels(reader.mode, askID, answer.AskAnswer, func(index int, tree json.RawMessage) {
+	reader.chosenLabels(reader.mode, askID, block, answer.AskAnswer, func(index int, tree json.RawMessage) {
 		answer.SelectedTrees[index] = displaymodel.DisplayTree(tree)
 	})
 }
