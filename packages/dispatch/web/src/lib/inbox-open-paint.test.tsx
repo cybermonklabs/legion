@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
+import type { InboxOpenRenewalEvent } from "./browser-timing-draws";
 import {
   claimInboxOpenRenewal,
   type InboxOpenRenewal,
@@ -260,6 +261,44 @@ test("a renewal whose body was detached when its batch ran renews the body once 
     expect(handed[0]?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
   } finally {
     root.remove();
+  }
+});
+
+// An open's record of renewals tells a body whose completion came while it was off the page from
+// one with nothing to time.
+test("a claim's journal names each renewal's reason and what it did, until the claim ends", async () => {
+  const events: InboxOpenRenewalEvent[] = [];
+  const release = claimInboxOpenRenewal((event) => events.push(event));
+  const named = (root: HTMLElement, name: string): InboxOpenRenewal => ({
+    ...trackedRenewal(root).renewal,
+    identifier: `inbox-open:thread:${name}`,
+  });
+  const detached = document.createElement("div");
+  detached.innerHTML = "<p>Words of a body moved while it completed</p>";
+  const empty = document.createElement("div");
+  empty.innerHTML = "<p> </p><hr>";
+  document.body.append(empty);
+  try {
+    renewInboxOpenContent(named(detached, "detached"));
+    renewInboxOpenContent(named(empty, "empty"));
+    await batchesRun();
+    document.body.append(detached);
+    renewInboxOpenBodies([detached]);
+    await batchesRun();
+    release();
+    renewInboxOpenBodies([detached]);
+    await batchesRun();
+    expect(
+      events.map(({ identifier, outcome, reason }) => ({ identifier, outcome, reason }))
+    ).toEqual([
+      { identifier: "inbox-open:thread:detached", outcome: "detached", reason: "complete" },
+      { identifier: "inbox-open:thread:empty", outcome: "no_target", reason: "complete" },
+      { identifier: "inbox-open:thread:detached", outcome: "moved", reason: "ready" },
+    ]);
+  } finally {
+    release();
+    detached.remove();
+    empty.remove();
   }
 });
 
