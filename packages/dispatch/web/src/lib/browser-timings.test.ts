@@ -2048,6 +2048,37 @@ test("an Inbox open whose result is drawn again just before its estimate timer w
   });
 });
 
+// An estimate stands for a completed result whose native paint went unobserved, so a result still
+// incomplete at the open's bound (here a body pending again after the frame bound) ends over its
+// bound, never at an estimate.
+test("an Inbox open whose result is still incomplete at its bound ends over its bound, not at an estimate", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    const reply = document.createElement("div");
+    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+    reply.setAttribute("data-markdown-pending", "true");
+    reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+    const text = document.createElement("p");
+    text.textContent = "A reply that never formats";
+    text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+    reply.append(text);
+    result.append(reply);
+    await batchesRun();
+    frame(250);
+    to(15_099);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const [name, context] = screen.mark.mock.calls[0] ?? [];
+    expect(name).toBe("dispatch.inbox.open");
+    expect(context).toMatchObject({ over_bound_ms: 15_000 });
+    expect(context).not.toHaveProperty("render_source");
+    expect(context).not.toHaveProperty("missed_paint");
+  });
+});
+
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 
 // A readiness commit can leave the same element connected with the same identifier. Its earlier
@@ -2119,6 +2150,7 @@ test("a delayed registration replays a current element's post-commit paint by th
         inboxOpen: {
           candidates: "p",
           estimated: () => {},
+          overBound: () => {},
           held,
           identifierPrefix: "inbox-open:row-1:",
           recover: () => {},
@@ -2149,6 +2181,7 @@ test("a watcher that throws on a batch of entries leaves the other watchers' pas
         inboxOpen: {
           candidates: "p",
           estimated: () => {},
+          overBound: () => {},
           identifierPrefix: "inbox-open:row-1:",
           recover: () => {},
           renewals: [],

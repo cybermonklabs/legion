@@ -401,6 +401,8 @@ export class BrowserDraws {
         readonly support: ElementTimingSupport;
         readonly identifierPrefix: string;
         readonly estimated: () => void;
+        /** Ends the open as over its bound: its result was still incomplete there. */
+        readonly overBound: () => void;
         readonly held?: InboxPaintHold;
         /** The selector of a body's candidate holders, whose visibility the watch observes. */
         readonly candidates: string;
@@ -908,6 +910,12 @@ export class BrowserDraws {
             if (more > 0 && left > 0) {
               waitNative(Math.min(more, left));
               watch.queue();
+            } else if (drawing) {
+              // A result still incomplete at the open's bound (a body pending, a picture loading,
+              // a stand-in in view, names unsettled) is a late-content run, never an estimate: an
+              // estimate stands for a completed result whose native paint went unobserved.
+              finish();
+              inboxOpen.overBound();
             } else {
               output(draw, missedPaint());
             }

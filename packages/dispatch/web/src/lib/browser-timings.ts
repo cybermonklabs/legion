@@ -377,6 +377,8 @@ interface PressState {
   answeredRequestStart?: number;
   /** Cancels the press's bound (`armBound`). */
   cancelBound?: () => void;
+  /** Sends an Inbox open's over-bound mark now, as its bound does (`armInboxOpenBound`). */
+  markOverBound?: () => void;
 }
 
 /** The request that answered a press, as its mark names it, and how many timed attempts of it
@@ -496,7 +498,7 @@ export function armInboxOpenBound(
       timeout: setTimeout(() => releaseInboxPaints(press), untilBound(press.started)),
     });
   }
-  const cancelBound = armBound(press, () => {
+  press.markOverBound = () => {
     releaseInboxPaints(press);
     if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
     press.marked = true;
@@ -514,7 +516,8 @@ export function armInboxOpenBound(
           ? {}
           : { request_pending: true as const, request_route: out }),
     });
-  });
+  };
+  const cancelBound = armBound(press, press.markOverBound);
   return () => {
     releaseInboxPaints(press);
     cancelBound();
@@ -706,6 +709,7 @@ export function drawInboxOpenResult(
           estimated = true;
           press.cancelBound?.();
         },
+        overBound: () => press.markOverBound?.(),
         support: elementTimingSupport(),
       },
       // The open's bound counts from its press, not from the commit.
