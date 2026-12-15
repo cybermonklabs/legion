@@ -81,6 +81,7 @@ go_library(
         "contract_20261212165454_stamped-plan-and-gate-reads.go",
         "contract_20261213110235_review-assignment.go",
         "contract_20261214231304_repository-visibility.go",
+        "contract_20261215031312_gh-session-rest-budget-removed.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

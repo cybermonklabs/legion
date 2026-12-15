@@ -1,63 +1,71 @@
 # Proof editor architecture
 
-`@legion/proof-editor` is Dispatch's document editor.
+`@legion/proof-editor` is Dispatch's document editor, on Milkdown, ProseMirror and Yjs.
+The Dispatch web app draws and edits documents with it, and the server's Go document parser is tested against how it reads them.
+Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (`docs/copied-files.md`); the rest is legion's own.
 `AGENTS.md` says how to work in it.
 
-## Modules
+## Entries
 
-- `src/lib.ts`: the Milkdown/ProseMirror entry point.
+`package.json`'s `exports` splits the package so that a host loads only what a view needs:
 
-- `src/display.ts`: the collab-free display entry.
+- The editor (`.`): editing, with marks, typed blocks and collaboration.
 
-- `src/transport.ts`: the document's live connection and its store of unsent edits.
+- The display view (`./display`): draws a shown document with no editor and no collaboration library.
 
-- `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
+- The live transport (`./transport`): the Yjs document, the Hocuspocus connection and the unsent edits, a chunk that loads with the first document that connects.
 
-- `src/math.ts` holds the math schemas and Markdown grammar, with creation gated by the manifest.
-  `src/math-dom.ts`, served as `@legion/proof-editor/math`, draws formulas and loads `src/math-katex.ts` and KaTeX on first use.
+- The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
 
-- `src/formula-writing-setup.ts` prepares the writer of a document holding a formula before attention planning.
-  It writes mark-edge and cell-edge whitespace as decimal references, which a shared edge-text pass splits off.
-  It also replaces mdast-util-to-markdown's strong and emphasis handlers so they add no hexadecimal reference of their own.
-  `src/math.ts` installs those handlers before the planner and readback guard wrap them.
+- The math view (`./math`): draws a formula, and loads KaTeX on its first use.
 
-- `src/fused-delimiter-runs.ts` plans the attention references and markers of a document holding a formula, for strong, emphasis and strikethrough alike: it walks the writer's tree and keeps or takes back each component's choice.
-  It plans no junction inside a link label.
-  Every reference it adds is decimal, as Go's writer writes it.
-  The rules it reads, each reader's class of a character beside a delimiter run, whether such a run opens and closes, and which characters a reference keeps, are in `src/attention-rules.ts`, which reads no tree and keeps no state.
+- Smaller entries, each for one need: `./roots` loads no library, `./testing` serves a host's tests, and `./sync-wire` is JavaScript, since the browser suite's Node strips no types under `node_modules`.
 
-- `src/attention-readback.ts` keeps unplanned textblock copies and checks each affected writing as a whole, so delimiter pairing across reference components cannot retain a partial repair.
-  `src/math.ts` supplies its grammar-backed reader and source canonicalizer without a reverse dependency.
-  It tries the candidates Go's writer tries, in the same order, and keeps the first that reads back under both readers' classes: the planned writing, the unplanned base, the base with each attention run inside a link label written outside it and the link split at the run's edges, and an empty-link separator spelling.
-  Separators stay outside formula, code, image-alt and HTML source, and are suppressed throughout link labels.
-  Readback gives each textblock a neutral leading line, keeping an interior U+FEFF out of document-BOM normalization while preserving source positions for opaque-range masking.
-  A real leading prose U+FEFF is written as a numeric reference; parser BOM handling and opaque source remain unchanged.
+## Invariants
 
-- `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
+- Edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
+  `bun run check:copies` holds each copy to its recorded difference from its source.
 
-- There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
+- The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
-## Consumers
+- The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine, so the server reads a document as the browser does; a bound both enforce changes on both sides (`AGENTS.md`).
 
-- `packages/dispatch`, the web app, which writes no class into the editor's DOM and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
+- The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
 
-- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), whose fixtures, made with the headless engine, are what the Dispatch server's Go parser of the same documents (`packages/envoy/internal/dispatch/pmdoc`) is tested against.
+- Every build reads the math nodes, and a build creates them only where the block manifest the server serves says they are created (`src/math.ts`), so a release's two builds read each other's documents.
 
-## Dependency rules
+- A document that holds a formula is written as Go's writer writes it: the same decimal references at mark and cell edges, the same attention references and markers for strong, emphasis and strikethrough, and the first of the same candidate writings, tried in the same order, that reads back under both readers.
 
-- Most of `src/` is copied from the `sjawhar/proof-sdk` fork:
-  edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs;
-  put new behaviour in a module of legion's own that the copy imports.
+- A module that acts when it loads joins `sideEffects` in `package.json`: a bundler drops every other module a page does not reach.
 
-- `src/` imports the fork's modules as `proof-sdk-upstream/src/…`, and no TypeScript program may open those sources:
-  each resolves through the packed tarball's `exports`, whose `types` condition gives tsc the declarations `scripts/build-upstream-tarball.ts` generated, never edited by hand, and a module the tarball does not export yet means repacking it (`docs/upstream.md`).
+- The web app reaches the editor stack only through this package's `exports`, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
 
-- `docs/upstream.md` says how the fork's modules are pinned and resolved.
+## Decisions
+
+- `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
+  An import the tarball does not export yet means repacking it (`docs/upstream.md`).
+
+- A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`, named in `docs/upstream.md` with the rows that fail without it.
+
+- The attention writing of a document that holds a formula plans each delimiter run on the writer's tree and then checks each affected textblock's writing whole (`src/fused-delimiter-runs.ts`, `src/attention-readback.ts`), since pairing across a reference can undo a repair that looks right run by run.
+  The rules of a character beside a run are kept apart from both, in a module that reads no tree and keeps no state (`src/attention-rules.ts`), so the planner and the readback judge alike.
+
+## Build and deploy
+
+There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+The package is private; `docs/upstream.md` says how to move the fork pin.
+
+## Where to start
+
+- `src/lib.ts`: the editor and its handle.
+
+- `docs/copied-files.md`: which files are copies.
 
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root names this package among its `paths`.
-Two notes describe what it serves:
+The notes in `.dispatch/architecture/` at the repository root that describe this package and what it serves:
+
+- `.dispatch/architecture/proof-editor.md`: the document editor.
 
 - `.dispatch/architecture/dispatch-web.md`: the web app.
 

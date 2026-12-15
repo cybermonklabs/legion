@@ -9,14 +9,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -151,7 +149,6 @@ func TestPanePairs(t *testing.T) {
 		"-e", "GH_HOST=",
 		"-e", "LEGION_GH_OWNERS_DIR=/state/secrets/legion-omp-legion-43-tester-gh",
 		"-e", "LEGION_GH_PATH=/usr/bin/gh",
-		"-e", ghconfig.SessionRESTBudgetVariable + "=" + strconv.Itoa(ghconfig.DefaultSessionRESTBudget),
 		"-e", "PI_SHELL_PREFIX=" + shellprefix.For("/state/bin"),
 		"-e", "PI_CONFIG_FILES=",
 		"-e", "GIT_TERMINAL_PROMPT=0",
@@ -192,13 +189,12 @@ func TestPanePairs(t *testing.T) {
 	}
 	in.GHOwnersDir = runtime.GHConfigDir("/state", controller.Claim)
 	wantPairs := map[string]string{
-		"GH_CONFIG_DIR=":                         in.GHOwnersDir + "/acme",
-		"GH_TOKEN=":                              "",
-		"GITHUB_TOKEN=":                          "",
-		"GH_HOST=":                               "",
-		"LEGION_GH_OWNERS_DIR=":                  in.GHOwnersDir,
-		"LEGION_GH_PATH=":                        "/usr/bin/gh",
-		ghconfig.SessionRESTBudgetVariable + "=": strconv.Itoa(ghconfig.DefaultSessionRESTBudget),
+		"GH_CONFIG_DIR=":        in.GHOwnersDir + "/acme",
+		"GH_TOKEN=":             "",
+		"GITHUB_TOKEN=":         "",
+		"GH_HOST=":              "",
+		"LEGION_GH_OWNERS_DIR=": in.GHOwnersDir,
+		"LEGION_GH_PATH=":       "/usr/bin/gh",
 	}
 	found := map[string]bool{}
 	for _, pair := range panePairs(controller, in, secretFiles("/state", controller)) {
@@ -353,8 +349,6 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 	}{
 		{"no claim", func(s *runtime.SpawnSpec) { s.Claim = "" }, "spawn: no claim token"},
 		{"the person sign-in trade", func(s *runtime.SpawnSpec) { s.Env[runtime.PersonTradeVariable] = "on" }, "spawn legion-omp-legion-43-tester: Env sets PERSON_SIGNIN_TRADE, which the runtime sets itself"},
-		{"the session REST budget", func(s *runtime.SpawnSpec) { s.Env[ghconfig.SessionRESTBudgetVariable] = "1" },
-			"spawn legion-omp-legion-43-tester: Env sets " + ghconfig.SessionRESTBudgetVariable + ", which the runtime sets itself"},
 		{"the controller's marker", func(s *runtime.SpawnSpec) { s.Env["LEGION_CONTROLLER"] = "1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_CONTROLLER, which the runtime sets itself"},
 		{"the composed spend attributes", func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},
@@ -420,7 +414,6 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 	}{
 		{"one the daemon's own environment carries", "HOME", "tmux runtime: provider key HOME is a variable every pane already carries"},
 		{"a variable the runtime sets", "LEGION_TREE", "tmux runtime: provider key LEGION_TREE is a variable every pane already carries"},
-		{"the session REST budget", ghconfig.SessionRESTBudgetVariable, "tmux runtime: provider key " + ghconfig.SessionRESTBudgetVariable + " is a variable every pane already carries"},
 		{"PATH", "PATH", "tmux runtime: provider key PATH is a variable every pane already carries"},
 		{"one whose pointer every pane carries", "LEGION_BOOT_TOKEN", "tmux runtime: provider key LEGION_BOOT_TOKEN would not reach OMP: every pane carries LEGION_BOOT_TOKEN_FILE"},
 		{"one a resumed Oh My Pi pane is told", "OMP_SESSION_EXCLUSIVE", "tmux runtime: provider key OMP_SESSION_EXCLUSIVE: the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"},
@@ -519,7 +512,6 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
-		GitHubSessionRESTBudget: 731,
 	}
 	owned := maps.Clone(runtimeOwned)
 	maps.Copy(owned, composed)
@@ -528,9 +520,6 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	for i := 1; i < len(pairs); i += 2 {
 		name, _, _ := strings.Cut(pairs[i], "=")
 		told[name] = true
-	}
-	if got, ok := pairValue(pairs, ghconfig.SessionRESTBudgetVariable); !ok || got != "731" {
-		t.Errorf("the pane is told %s=%q (set: %t), want 731", ghconfig.SessionRESTBudgetVariable, got, ok)
 	}
 	if !reflect.DeepEqual(told, owned) {
 		t.Errorf("a pane is told %v by the runtime, and runtimeOwned with the composed names is %v", slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
