@@ -16,13 +16,15 @@ body: |-
   `all_statuses`. A status whose state changes after its head settled re-arms those records, so
   each of those pull requests settles again naming it; a pull request whose record is made later,
   from a webhook that names it or a read of the head, takes the status then. Where the delivery
-  lists every branch that contains the commit and none was at it when GitHub made the status, the
-  status writes no pull request's record, so a pull request a push moved on settles nothing again
-  there and costs the daemon no merge-state read. A moved pull request still settles again where
-  another branch is at the commit (a head two pull requests share), where GitHub made the status
-  before the push and delivered it after, or where the delivery lists 10 branches, the most it
-  lists. A late status on a fork's head, which a branch of the repository carries only where one
-  holds the same commit, and one delivered after a push brought its pull request back to the
+  lists every branch that contains the commit, one to nine of them, and none was at it when GitHub
+  made the status, the status writes no pull request's record, so a pull request a push moved on
+  settles nothing again there and costs the daemon no merge-state read. An empty list, which a
+  fork's head and a commit a force push left in no branch both give, says nothing, so its status
+  re-arms each record. A moved pull request therefore still settles again where another branch is
+  at the commit (a head two pull requests share), where the push left the commit in no branch,
+  where GitHub made the status before the push and delivered it after, or where the delivery lists
+  10 branches, the most it lists. A late status on a fork's head that a branch of the repository
+  contains and has moved past, and one delivered after a push brought its pull request back to the
   commit, settle nothing again until the next write that names the pull request there.
   A redelivered status, and one older than the context's newest, change nothing, and a newer status in
   the same state settles nothing again. A status of a commit that no pull request's record names

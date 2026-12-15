@@ -33,7 +33,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`).
-  The listener records each GitHub commit status on the head and on every pull request it holds at that head.
+  The listener records each GitHub commit status on the head, and on each pull request it holds at that head unless the delivery lists one to nine branches that contain the commit and none is at it.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
