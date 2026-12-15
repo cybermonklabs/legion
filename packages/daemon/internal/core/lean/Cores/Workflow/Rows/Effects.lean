@@ -312,4 +312,97 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
       simp only [starts] at this hc ⊢
       omega
 
+/-! ## `enter` removes no task's start -/
+
+theorem starts_waitAgent_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
+    (since : Core.Time) : starts id st ≤ starts id (waitAgent st t step start since) := by
+  have := starts_mootAgentTask id st t.id Core.EntrySuperseded
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, starts, count, emit, List.countP_append,
+    List.countP_singleton, isStart]
+  simp only [starts, count] at this
+  omega
+
+theorem starts_awaitChildren_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff)
+    (ended : Notice) : starts id st ≤ starts id (awaitChildren st ti t mb c ended) := by
+  unfold awaitChildren
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
+  kinds
+  repeat' split
+  all_goals omega
+
+theorem starts_holdRetro_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
+    starts id st ≤ starts id (holdRetro st ti t hold ended) := by
+  unfold holdRetro
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
+    count_tellEnded]
+  kinds
+  repeat' split
+  all_goals omega
+
+theorem starts_holdsStart_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
+    starts id st ≤ starts id (holdsStart st t mb c ended).2 := by
+  unfold holdsStart
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' split
+  all_goals first | exact Nat.le_refl _ | exact starts_holdRetro_ge _ _ _ _ _ _ |
+    exact starts_awaitChildren_ge _ _ _ _ _ _ _ | (simp only [starts, count_mk]; exact Nat.le_refl _)
+
+theorem starts_takeMerge_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (ended : Notice) : starts id st ≤ starts id (takeMerge st t step claim ended) := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
+    count_tellEnded]
+  kinds
+  repeat' split
+  all_goals omega
+
+set_option maxHeartbeats 2000000 in
+theorem starts_enterReady_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    starts id st ≤ starts id (enterReady st t step claim mb c reason ended fromAgent failed) := by
+  have htm := fun x => starts_takeMerge_ge id x t step claim ended
+  simp only [starts] at htm
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
+    count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed, starts_mootAgentTask,
+    starts_owe, count_mk]
+  kinds
+  repeat' split
+  all_goals first
+    | omega
+    | (refine Nat.le_trans ?_ (htm _)
+       simp only [count_mootOwed _ (moot_not_start id), count_mootAgentTask _ (moot_not_start id), count_mk]
+       omega)
+
+theorem starts_waitAgent_eq (id : String) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
+    (since : Core.Time) : starts id (waitAgent st t step start since) = starts id st + (if t.id == id then 1 else 0) := by
+  have := starts_mootAgentTask id st t.id Core.EntrySuperseded
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, starts, count, emit, List.countP_append,
+    List.countP_singleton, isStart]
+  simp only [starts, count] at this
+  simp (config := { decide := true }) [EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, this]
+
+/-- `enter` removes no task's start from the effects. -/
+theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
+  have h1 := starts_holdsStart_ge id (forgetRunningAgent st t.id) t mb c ended
+  rw [show starts id (forgetRunningAgent st t.id) = starts id st from count_forget _ _ _] at h1
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  obtain ⟨holds, st2⟩ := p
+  dsimp only at h1 ⊢
+  have hw := fun x a b c d => starts_waitAgent_eq id x a b c d
+  have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
+  have hmo := fun x m b => starts_mootOwed id x m b
+  simp only [starts] at h1 hw hr hmo ⊢
+  simp only [count_ite, count_ite', count_emit, count_tellEnded, count_rememberHeld, count_mk, hmo, hw]
+  repeat' split
+  all_goals
+    first
+      | omega
+      | exact Nat.le_trans h1 (hr _ _ _ _ _ _ _ _ _ _)
+
 end Workflow.Rows

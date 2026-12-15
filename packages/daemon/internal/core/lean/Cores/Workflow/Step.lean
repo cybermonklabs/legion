@@ -430,9 +430,11 @@ def endFailedRun (st : Stepping) (t : Task) (returnedTo : Int64) : Stepping :=
 task `hf.task`. It changes nothing where that task is none of the state's, the tree lingers, the head
 is not the task's own pull request's head (stale), or the task does not run or wait for attestation
 at a step of its line. A task that implements goes back as a failed step that names no step does
-(`returnPlace`), counted, its passed head cleared. A task that implements nothing records a defect
-and is done where every task it reads is on main; otherwise it waits, passed, with its join cleared,
-so the settle joins it again once its inputs passed, and each input that may go back returns, counted. -/
+(`returnPlace`, its first implementation step), counted, its passed head cleared. A task that
+implements nothing, where every task it reads is on main, records a defect and is cancelled with the
+defect as the reason (R16's disposition, which the runner carries out): not merged and with no pass.
+Otherwise it waits, passed, with its join cleared, so the settle joins it again once its inputs passed
+and reruns it from its first attesting step, and each input that may go back returns, counted. -/
 def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks hf.task
   let t := s.tasks.getD ti default
@@ -456,10 +458,13 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
     return (st.s, st.effects)
   let inputs := implementationInputs s.tasks t
   if inputs.all (fun id => onMain (taskOf s.tasks id).1) then
+    let defectWhy := headFailedDefectWords s.issue t.id hf.head hf.kind
     st := (emit st { (default : Effect) with
-      kind := EffectRecordDefect,
-      defect := { task := t.id, place := t.«at», why := headFailedDefectWords s.issue t.id hf.head hf.kind } }).2
-    st := { st with s.tasks := putTask st.s.tasks ti { t with state := TaskDone, wait := "" } }
+      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
+    let cancelled := { t with state := TaskCancelled, wait := "", passedHead := "", joinedHead := "", joinedInputs := [] }
+    st := { st with s.tasks := putTask st.s.tasks ti cancelled }
+    st := (emit st { (default : Effect) with
+      kind := EffectCancelTask, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
     st := endFailedRun st t 0
     return (st.s, st.effects)
   let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
