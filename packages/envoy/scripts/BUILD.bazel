@@ -881,9 +881,11 @@ bun_script_test(
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
 # (`bun packages/envoy/scripts/count-filters/run.ts` from the root), c-count-filters' check.
-# run.ts starts the Dispatch stack, which builds ./cmd/dispatch with the host go and migrates a
-# database of its own on the leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros
-# give each external target). It runs outside the sandbox with a 900-second deadline.
+# run.ts starts the Dispatch stack, which copies ./cmd/dispatch from LEGION_ENVOY_STACK_BIN
+# (//packages/envoy:envoy_stack_binaries, which the target declares and the leg exports), or
+# without it builds the command with the host go, and migrates a database of its own on the leg's
+# Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external target). It
+# runs outside the sandbox with a 900-second deadline.
 bun_script_test(
     name = "count_filters",
     before = GEN_API,
@@ -894,9 +896,11 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA + [
         ":count_filters_go_srcs",
         "//:go_work",
+        "//packages/envoy:envoy_stack_binaries",
     ],
     deadline = 900,
     directory = "",
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
         "no-sandbox",
         "requires-network",

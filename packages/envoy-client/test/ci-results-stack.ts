@@ -6,6 +6,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -375,24 +376,6 @@ function spawnLogged(
   }
 }
 
-/** Builds `./cmd/cipher` as `<bin>/agent-secrets`, the name a job's step runs it by, and answers
- *  its path. */
-async function buildAgentSecrets(bin: string): Promise<string> {
-  const binary = path.join(bin, "agent-secrets");
-  const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {
-    cwd: ENVOY_MODULE,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
-  if (code !== 0) {
-    throw new Error(
-      `go build -o ${binary} ./cmd/cipher in ${ENVOY_MODULE} exited ${code}: ${stderr}`
-    );
-  }
-  return binary;
-}
-
 /** The byte offset after the last whole line of `file`, 0 for a file not there yet. */
 function wholeLinesEnd(file: string): number {
   let text: Buffer;
@@ -465,11 +448,18 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const bin = path.join(work, "bin");
     await buildGoBinaries({
       bin,
-      packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
+      packages: [
+        "./cmd/cipherd",
+        "./cmd/dev-oidc-issuer",
+        "./cmd/dev-proxy-stands",
+        "./cmd/cipher",
+      ],
       stack: "CI results",
       binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
     });
-    const agentSecrets = await buildAgentSecrets(bin);
+    // ./cmd/cipher as agent-secrets, the name a job's step runs it by.
+    const agentSecrets = path.join(bin, "agent-secrets");
+    renameSync(path.join(bin, "cipher"), agentSecrets);
     const stands = path.join(bin, "dev-proxy-stands");
 
     // The cluster's issuer: Dispatch's own token at the brokers, rewritten before it lapses, and

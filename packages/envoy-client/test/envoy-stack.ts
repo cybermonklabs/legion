@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -7,13 +7,16 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd,
-// fixturebuckets and listener built from this checkout (`go build -o <dir>/
-// ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener` in
-// packages/envoy): each stack uses those three binaries without running Go. In CI the test-arm64
-// leg's prepare step (.github/scripts/ci-leg.sh prepare) builds the three once, before any test
-// runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that inherit it, so no
-// suite links them beside rows that read real clocks.
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the commands
+// of packages/envoy the stacks and suites start, built from this checkout: each name of
+// STACK_COMMANDS below. The Envoy stack starts natsd, fixturebuckets and listener from it, and
+// buildGoBinaries copies every other command from it; neither runs Go. In CI the test-arm64 leg's
+// prepare step (.github/scripts/ci-leg.sh prepare) builds //packages/envoy:envoy_stack_binaries
+// once, before any test runs, and passes its directory to the targets that inherit the variable.
+// A Bazel target runs in a copy of the tree at a directory of its own, and Go keys a package outside
+// the module cache on its directory, so a go build there compiles every package of the module the
+// command imports again, whatever another directory's build put in the cache, beside rows that
+// read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -133,12 +136,48 @@ export interface GoBuild {
   readonly signal?: AbortSignal;
 }
 
-/** Builds `build.packages` from `build.module` into `build.bin`, a binary each. */
+/**
+ * The directory LEGION_ENVOY_STACK_BIN names, once it is shown to hold each of `binaries` as a
+ * regular file, or undefined when the variable is unset or empty. It throws, naming the setting,
+ * for a relative directory or a binary that is not there.
+ */
+function stackBinDirectory(binaries: readonly string[]): string | undefined {
+  if (!LEGION_ENVOY_STACK_BIN) return undefined;
+  const bin = LEGION_ENVOY_STACK_BIN;
+  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+  if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+  const missing = binaries.filter(
+    (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
+  );
+  if (missing.length > 0) {
+    throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+  }
+  return bin;
+}
+
+/**
+ * Builds `build.packages` from `build.module` into `build.bin`, a binary each. A build of this
+ * checkout's module with no environment of its own, where LEGION_ENVOY_STACK_BIN is set, copies
+ * each binary from that directory instead and runs no `go`; a binary it lacks fails the build.
+ */
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
+  const module = build.module ?? ENVOY_MODULE;
+  // A main package's binary is named after the package's directory, as `go build -o <dir>/` names it.
+  const binaries = build.packages.map((pkg) => path.basename(pkg));
+  const prebuilt =
+    build.env === undefined && path.resolve(module) === ENVOY_MODULE
+      ? stackBinDirectory(binaries)
+      : undefined;
+  if (prebuilt !== undefined) {
+    mkdirSync(build.bin, { recursive: true });
+    for (const binary of binaries) {
+      copyFileSync(path.join(prebuilt, binary), path.join(build.bin, binary));
+    }
+    return;
+  }
   if (Bun.which("go") === null) {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
-  const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
   // after the package's directory.
   const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
@@ -452,18 +491,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    let bin: string;
-    if (LEGION_ENVOY_STACK_BIN) {
-      bin = LEGION_ENVOY_STACK_BIN;
-      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
-      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
-      const missing = ["natsd", "fixturebuckets", "listener"].filter(
-        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
-      );
-      if (missing.length > 0) {
-        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
-      }
-    } else {
+    // The stack starts the three in place from LEGION_ENVOY_STACK_BIN, with no copy.
+    let bin = stackBinDirectory(["natsd", "fixturebuckets", "listener"]);
+    if (bin === undefined) {
       bin = path.join(work, "bin");
       await buildGoBinaries({
         bin,

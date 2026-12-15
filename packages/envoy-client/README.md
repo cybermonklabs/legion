@@ -403,26 +403,38 @@ command: its first command's guard, 45000 ms, is far shorter than the stack's st
 its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
-`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory holding the commands of
+`packages/envoy` the stacks start, built from this checkout, as regular files. Build them in
+`packages/envoy`:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+  ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer \
+  ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
 ```
 
-Each stack provisions its own natsd and builds nothing. A start refuses a relative directory or a
-binary that is not a regular file. A CI leg whose part holds a test that inherits the variable
-builds `//packages/envoy:envoy_stack_binaries` through Bazel, copies it into the leg's runtime
-directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer declares that bundle
-as data. To run these scripts locally, build the three first and add `LEGION_ENVOY_STACK_BIN=<dir>`
-to each command above. Without it, each stack builds its own
+An Envoy stack starts `natsd`, `fixturebuckets` and `listener` from it, provisions its own natsd
+and builds nothing; every other build of this checkout's commands with no environment of its own
+(`buildGoBinaries` in `test/envoy-stack.ts`: the Dispatch server, the CI results stack's four, the
+auth service, `ci-report` and `spec-check`) copies each binary from it into its scratch directory
+and runs no `go`. A Bazel target runs in a copy of the tree at a directory of its own, and Go keys a
+package outside the module cache on its directory, so a `go build` there compiles every package of
+the module the command imports again, whatever a build in another directory put in the cache. A
+start refuses a relative directory or a binary that is not a regular file, and `buildGoBinaries`
+refuses a command `STACK_COMMANDS` does not name. A CI leg whose part holds a test that inherits the
+variable builds `//packages/envoy:envoy_stack_binaries` through Bazel, copies it into the leg's
+runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer declares that
+bundle as data, and `//packages/envoy-client:stack_commands_test` fails when `STACK_COMMANDS`
+names a command the bundle lacks. To run these scripts locally, build them first and add
+`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. Without it, each stack builds its own
 binaries in its scratch directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
-a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
-own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
-names and drops it at the end, starts the server, which migrates that database as it boots, and
-answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
+a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy`
+into its own scratch directory, or copies it from `LEGION_ENVOY_STACK_BIN`, makes a database of its
+own on the server `DISPATCH_TEST_DATABASE_URL` names and drops it at the end, starts the server,
+which migrates that database as it boots, and answers its URL and the agent bearer token it minted
+for the run. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
