@@ -1017,16 +1017,21 @@ func TestALaterVersionStartsAStoppedTaskAgainAtItsPlace(t *testing.T) {
 	}
 }
 
-// A stop does not pause an issue; a move to backlog does, and a later version of the plan given
-// while the issue is in backlog starts nothing. Its owner stopped task a at the implementer's step
-// and a person moved the root to backlog, which leaves the task with its issue (left, its stop's
-// reason kept). Version 3, which changes a's text, is refused `409 TASK_DONE` (intake.FinishedTask)
-// and changes nothing: the root stays done at its generation, the task as it stood, and
-// no start, step record or status is queued.
+// A stop does not pause an issue; a move to backlog does (R36), and a later version of the plan
+// given while the issue is paused changes no status of it (R7: a plan edit alone does not change the
+// status of backlogged work). Its owner stopped task a at the implementer's step and a person moved
+// the root to backlog, which pauses it with the task kept as it stood, stopped with its stop's
+// reason (backlogLeave). Version 3, which changes a's text, is taken and makes the task eligible to
+// start again at its place, step 1, its stop's reason gone (restartTask); the root stays paused in
+// backlog at its generation, its record keeps the status Dispatch shows, and no status is queued
+// for it: Dispatch keeps the backlog the person gave until the pause ends (ResumeFromBacklog, or
+// a todo before the save). No agent of the task starts meanwhile: while the save runs the daemon's
+// outbox holds every start of the paused issue, and once the save stopped it a workflow start
+// finishes without acting, and the promotion that ends the pause queues the starts again.
 //
-// The fault it catches is a version judged on a task its issue's move out of the workflow left as
-// on a task still in it (its control: intake.FinishedTask answering nil for a left task, under which
-// the refusal is the lingering tree's, `409 TREE_LINGERING`, and nothing changes either).
+// The fault it catches is a restart that writes the status of its place over the pause (its
+// control: restartTask queueing the phase's status whatever the pause, under which version 3
+// queues in_progress over the backlog).
 func TestALaterVersionGivenInBacklogStartsNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1036,30 +1041,25 @@ func TestALaterVersionGivenInBacklogStartsNothing(t *testing.T) {
 	backlog := personsTodo(root.Key)
 	backlog.Status = "backlog"
 	mustTake(t, "the person's move to backlog", apply("backlog", backlog))
-	task := taskOf(t, pool, engine, root.Key)
-	if task.State != record.TaskLeft || task.StoppedReason != stopsBy {
-		t.Fatalf("the premise: task a after the move to backlog is %s (%q), want left with its stop's reason %q", task.State, task.StoppedReason, stopsBy)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != stepPlace(1) {
+		t.Fatalf("the premise: task a after the move to backlog is %s (%q) at %+v, want stopped at step 1 with its stop's reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
 	}
-	writes, statuses := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key))
-	mark := lastOutboxID(t, pool)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Backlog == nil {
+		t.Fatalf("the premise: %s after the move to backlog holds no pause, want the backlog to pause it", root.Key)
+	}
+	statuses := len(statusWrites(t, pool, root.Key))
 
-	result := apply("version-3", restartVersion(t, root.Key, root.Generation))
+	mustTake(t, "version 3", apply("version-3", restartVersion(t, root.Key, root.Generation)))
 
-	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "TASK_DONE" {
-		t.Fatalf("version 3 on %s in backlog was answered %+v, want 409 TASK_DONE: its task left the workflow with its issue", root.Key, result.Refusal)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Backlog == nil || issue.Generation != root.Generation || issue.Status != issue.DispatchStatus {
+		t.Fatalf("%s after version 3 holds the pause %+v at generation %d with status %q over Dispatch's %q, want it still paused at %d with the status Dispatch shows: a plan edit alone ends no pause",
+			root.Key, issue.Backlog, issue.Generation, issue.Status, issue.DispatchStatus, root.Generation)
 	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Done || issue.Generation != root.Generation {
-		t.Fatalf("%s after version 3 stands in %s at generation %d, want done at %d: nothing of its run starts again",
-			root.Key, issue.Phase, issue.Generation, root.Generation)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(1) || task.StoppedReason != "" {
+		t.Fatalf("task a after version 3 = %s at %+v (%q), want it eligible at step 1, its place, with no stop's reason", task.State, task.Place, task.StoppedReason)
 	}
-	if after := taskOf(t, pool, engine, root.Key); after.State != task.State || after.Place != task.Place || after.StoppedReason != task.StoppedReason {
-		t.Fatalf("task a after version 3 = %s at %+v (%q), want %s at %+v (%q) as it stood", after.State, after.Place, after.StoppedReason, task.State, task.Place, task.StoppedReason)
-	}
-	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 0 {
-		t.Fatalf("version 3 queued the starts %+v on %s in backlog, want none", starts, root.Key)
-	}
-	if w, s := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)); w != writes || s != statuses {
-		t.Fatalf("version 3 wrote %d step records and %d status writes on %s in backlog, want none", w-writes, s-statuses, root.Key)
+	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 0 {
+		t.Fatalf("version 3 queued the status writes %+v on %s in backlog, want none: a plan edit alone does not change the status of backlogged work", got, root.Key)
 	}
 }
 

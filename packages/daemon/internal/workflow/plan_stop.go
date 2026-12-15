@@ -408,23 +408,26 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // its first), runs at its restart place with its stop's reason gone (moveTask), and the issue
 // stands where its tasks then put it (putScope). The Dispatch status of the phase of that place is
 // queued over the status Dispatch shows, not through Engine.status: the record still reads the
-// status of the phase the task stopped at. The role of that place is started at a raised entry
-// (start), which writes the start of its step, and its entry counts as a move back from the phase
-// the task stood at, since it asks for the work of that step again; its task, start commit and new
-// run name the one pull request this start chooses on its task's branch. The step the task stood
-// in ended when it stopped (stopTask), so none is ended here; a restart that moves the task back
-// out of its merge ends the open retro beside that merge (endRetroAtReturn). After the start, the
-// restart does what a move does after its start: it queues the reconcile of the tree's news
-// (queueMovedNews), and it acts on the pull request's merge forward as a move into the phase of
-// its place does (mergeForwardOnEntry). Then, where a read would decide a conflict the record
-// holds, which no read decided while the task was stopped, it asks GitHub's merge state again
-// (readConflictAgain). The act is task_restarted, which the log line names.
+// status of the phase the task stopped at. An issue a move to backlog paused is queued no status:
+// it keeps the status Dispatch shows until its pause ends (R7, R36). The role of that place
+// is started at a raised entry (start), which writes the start of its step, and its entry counts as
+// a move back from the phase the task stood at, since it asks for the work of that step again; its
+// task, start commit and new run name the one pull request this start chooses on its task's branch.
+// The step the task stood in ended when it stopped (stopTask), so none is ended here; a restart
+// that moves the task back out of its merge ends the open retro beside that merge
+// (endRetroAtReturn). After the start, the restart does what a move does after its start: it
+// queues the reconcile of the tree's news (queueMovedNews), and it acts on the pull request's
+// merge forward as a move into the phase of its place does (mergeForwardOnEntry). Then, where a
+// read would decide a conflict the record holds, which no read decided while the task was
+// stopped, it asks GitHub's merge state again (readConflictAgain). The act is task_restarted,
+// which the log line names.
 //
 // The start is a phase start like any other (dispatch://INFRA-3320 R9): where a Dispatch child of
 // the issue is open and its pull request has not merged, the task moves to its place all the same,
 // and the issue waits in awaiting_children holding that start, with the task its worker would have
 // been given and the restart's reason as its cause (awaitChildren), in place of the start, so no
-// role is started, and Dispatch is written the status of awaiting_children over the one it shows.
+// role is started, and Dispatch is written the status of awaiting_children over the one it shows,
+// unless a move to backlog paused the issue.
 // The wait drops the merge forward of the task's pull request (awaitChildren) in place of the
 // entry rule, and no conflict read is asked, here or at the return (ReturnFromChildren), which
 // starts the task once no child is open.
@@ -489,8 +492,10 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, s TaskScope, before
 	if len(open) > 0 {
 		to = phase.AwaitingChildren
 	}
+	// An issue a move to backlog paused keeps the status Dispatch shows until its pause ends, as
+	// Engine.status keeps it: a plan edit alone does not change the status of backlogged work.
 	status := PhaseStatus(to)
-	if status != issue.DispatchStatus {
+	if status != issue.DispatchStatus && issue.Backlog == nil {
 		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
 			return err
 		}
