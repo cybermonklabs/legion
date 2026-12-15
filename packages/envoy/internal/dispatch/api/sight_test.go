@@ -34,21 +34,43 @@ const (
 )
 
 // sightFixture is a server holding SEEN and HIDDEN, each with an issue, a project document, an ask,
-// a comment and a message on its issue, and HIDDEN's issue with a check result.
+// a comment and a message on its issue, and HIDDEN's issue with a check result. Two links cross
+// from SEEN into HIDDEN: hiddenChild, an issue of HIDDEN whose parent is SEEN's issue, and
+// seenWaiting, an issue of SEEN blocked by HIDDEN's issue. hiddenSession acted in HIDDEN
+// (session_projects) and holds hiddenFile, a file of its conversation.
 type sightFixture struct {
-	rig            *brokerTokenRig
-	seen, hidden   projectFixture
-	hiddenNoLonger func(t *testing.T)
+	rig                       *brokerTokenRig
+	seen, hidden              projectFixture
+	hiddenChild, seenWaiting  string
+	hiddenSession, hiddenFile string
+	hiddenNoLonger            func(t *testing.T)
 }
+
+// sightHiddenSession is the session of the fixture that acted in HIDDEN.
+const sightHiddenSession = "session-of-HIDDEN-0001"
 
 // newSightFixture builds the fixture on a server with its test hooks in, so its table is the
 // largest any server mounts.
 func newSightFixture(t *testing.T) *sightFixture {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
-	fixture := &sightFixture{rig: rig}
+	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession}
 	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
 	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
+	fixture.hiddenChild = createdIssue(t, "file HIDDEN's child of SEEN's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightHidden, "title": "A HIDDEN child", "parent": fixture.seen.issue, "force": true})).Key
+	fixture.seenWaiting = createdIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Waiting on another", "blocked_by": []string{fixture.hidden.issue}, "force": true})).Key
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'hidden-png', 'HIDDEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, sightHiddenSession).Scan(&fixture.hiddenFile); err != nil {
+		t.Fatalf("store HIDDEN's session's file: %v", err)
+	}
+	seedExec(t, rig.database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		sightHiddenSession, sightHidden)
+	seedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	accessWrite(t, rig.database, "make HIDDEN private", func(tx pgx.Tx) error {
@@ -71,11 +93,16 @@ func newSightFixture(t *testing.T) *sightFixture {
 	return fixture
 }
 
-// value is the value of HIDDEN's fixture that a route's wildcard names: the project's key where
-// the path names a project, the issue's key for every other {key}, and for an {id} the row of the
-// kind the path names or the route's ID resolves.
+// value is the value of the fixture that a route's wildcard names, of HIDDEN's or of SEEN's: the
+// project's key where the path names a project, the issue's key for every other {key}, for an {id}
+// the row of the kind the path names or the route's ID resolves, and HIDDEN's session for a
+// {session_id} of HIDDEN's.
 func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture) string {
 	switch wildcard {
+	case "session_id":
+		if of.key == sightHidden {
+			return f.hiddenSession
+		}
 	case "key":
 		if route.ProjectOf == projectPathProject {
 			return of.key
