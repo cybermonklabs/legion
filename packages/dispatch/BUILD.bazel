@@ -864,6 +864,14 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# The frame guard //scripts/e2e/lib's bun_test runs: live-conversation-sender-check.test.ts imports
+# scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
 # holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test), and every
 # scroll site of which the reader's-place check's harness holds to its module
