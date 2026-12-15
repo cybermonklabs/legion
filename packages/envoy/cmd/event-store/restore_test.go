@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -37,9 +36,9 @@ func snapshotStream(t *testing.T, nc *nats.Conn) testnats.StreamSnapshot {
 	return snapshot
 }
 
-// A restore replays messages already stored and reuses the sequences of messages seen after the
-// snapshot, some of them seen but never stored; new messages then pass last_seen before the writer
-// starts again.
+// A stream restore under its id reuses the sequences of messages the writer saw but could not
+// store: they are in a gap, the messages published at those sequences after the restore are
+// stored, and each message is one row.
 func TestStreamRestoreStoresEachMessageOnce(t *testing.T) {
 	url := testnats.URL(t)
 	nc := testnats.Connect(t, url)
@@ -50,153 +49,41 @@ func TestStreamRestoreStoresEachMessageOnce(t *testing.T) {
 	}
 	notificationStream(t, js, "restore")
 	replica := newFakeCluster(t).replica("first")
+	highestMark := func() (through, seen uint64) {
+		for _, m := range replica.marksFinal() {
+			through, seen = max(through, m.Through), max(seen, m.Seen)
+		}
+		return through, seen
+	}
 	publishAll(t, js, "notifications.legion.p.state", "original-1")
 	stop := startWriter(t, url, replica)
-	waitUntil(t, "original-1 stored", 15*time.Second, func() bool { return replica.raws()["original-1"] == 1 && settled(js) })
-	stop()
-	stop = startWriter(t, url, replica)
-	waitUntil(t, "coverage through original-1", 15*time.Second, func() bool { return replica.own().Covered == 1 })
+	waitUntil(t, "a mark through original-1", 15*time.Second, func() bool { through, _ := highestMark(); return through == 1 })
 	snapshot := snapshotStream(t, nc)
-	replica.set(false, true)
+	replica.refuseInserts(fakeBus)
 	publishAll(t, js, "notifications.legion.p.state", "unstored-2", "unstored-3")
-	waitUntil(t, "an unstored message seen", 15*time.Second, func() bool { return replica.own().LastSeen >= 2 })
+	waitUntil(t, "a mark recording the unstored messages as seen", 15*time.Second, func() bool { _, seen := highestMark(); return seen == 3 })
 	stop()
-	lastSeen := replica.own().LastSeen
+	if raws := replica.raws(); !maps.Equal(raws, map[string]int{"original-1": 1}) {
+		t.Fatalf("before the restore the replica holds %v; want original-1 alone, or the case judges nothing", raws)
+	}
 	restoreStream(t, nc, js, snapshot)
-	replica.set(false, false)
+	replica.takeInserts(fakeBus)
 	publishAll(t, js, "notifications.legion.p.state", "new-2", "new-3", "new-4")
 	startWriter(t, url, replica)
 	waitUntil(t, "the new messages stored", 15*time.Second, func() bool {
 		raws := replica.raws()
-		return raws["new-2"] == 1 && raws["new-3"] == 1 && raws["new-4"] == 1 && settled(js)
+		return raws["new-2"] == 1 && raws["new-3"] == 1 && raws["new-4"] == 1
 	})
 	if got, want := replica.raws(), map[string]int{"original-1": 1, "new-2": 1, "new-3": 1, "new-4": 1}; !maps.Equal(got, want) {
 		t.Fatalf("stored rows = %v, want %v", got, want)
 	}
-	if inserted := replica.insertedRows(); inserted <= 4 {
-		t.Fatalf("inserted %d rows: the restored original-1 was not delivered again", inserted)
+	var gaps []fakeGap
+	for _, g := range replica.gapsFinal() {
+		g.FoundAt = time.Time{}
+		gaps = append(gaps, g)
 	}
-	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@restore", First: 2, Last: lastSeen, Reason: reasonRestored}}
-	if got := replica.gapList(); !slices.Equal(got, want) {
-		t.Fatalf("gaps = %v, want %v", got, want)
+	want := []fakeGap{{Stream: streamKey(streamName, "restore"), First: 2, Last: 3, Reason: reasonRestored + endingCountUnknown}}
+	if !slices.Equal(gaps, want) {
+		t.Fatalf("gaps = %v, want %v: the seen and replaced range", gaps, want)
 	}
-}
-
-func TestCaughtUpWriterRecordsNoEmptyGapAfterRestore(t *testing.T) {
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "caught-up")
-	publishAll(t, js, "notifications.legion.p.state", "first-1")
-	snapshot := snapshotStream(t, nc)
-	publishAll(t, js, "notifications.legion.p.state", "second-2")
-	replica := newFakeCluster(t).replica("first")
-	stop := startWriter(t, url, replica)
-	waitUntil(t, "both stored", 15*time.Second, func() bool { return len(replica.raws()) == 2 && settled(js) })
-	stop()
-	stop = startWriter(t, url, replica)
-	waitUntil(t, "coverage through second-2", 15*time.Second, func() bool { return replica.own().Covered == 2 })
-	stop()
-	restoreStream(t, nc, js, snapshot)
-	publishAll(t, js, "notifications.legion.p.state", "replacement-2")
-	startWriter(t, url, replica)
-	waitUntil(t, "replacement-2 stored", 15*time.Second, func() bool { return replica.raws()["replacement-2"] == 1 && settled(js) })
-	if got, want := replica.raws(), map[string]int{"first-1": 1, "second-2": 1, "replacement-2": 1}; !maps.Equal(got, want) {
-		t.Fatalf("stored rows = %v, want %v", got, want)
-	}
-	if gaps := replica.gapList(); len(gaps) != 0 {
-		t.Fatalf("gaps = %v, want none: every seen message was covered", gaps)
-	}
-}
-
-// The coverage check reads the stream before any message of the restored stream is delivered.
-func TestCoverageCheckSeesRestoreThatOutranLastSeen(t *testing.T) {
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "outrun")
-	publishAll(t, js, "notifications.legion.p.state", "seen-1")
-	snapshot := snapshotStream(t, nc)
-	publishAll(t, js, "notifications.legion.p.state", "seen-2")
-	seen, err := js.GetMsg(streamName, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restoreStream(t, nc, js, snapshot)
-	publishAll(t, js, "notifications.legion.p.state", "new-2", "new-3")
-	replica := newFakeCluster(t).replica("first")
-	w := stepWriter(t, js, url, replica)
-	identifyReplicas(t, &w)
-	w.stream, w.covered, w.lastSeen, w.lastSeenAt = checkpointKey("outrun"), 1, 2, seen.Time
-	if err := w.checkCoverage(context.Background()); !errors.Is(err, errStreamReset) {
-		t.Fatalf("coverage check = %v, want %v", err, errStreamReset)
-	}
-	if rows := replica.allCoverage(); w.lastSeen != 2 || len(rows) != 0 {
-		t.Fatalf("last_seen moved to %d over a restore (coverage rows %+v)", w.lastSeen, rows)
-	}
-}
-
-func TestDeliveredMessagePublishedAfterLastSeenRecordsRestore(t *testing.T) {
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "delivered")
-	publishAll(t, js, "notifications.legion.p.state", "old-1")
-	snapshot := snapshotStream(t, nc)
-	publishAll(t, js, "notifications.legion.p.state", "old-2")
-	seen, err := js.GetMsg(streamName, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restoreStream(t, nc, js, snapshot)
-	publishAll(t, js, "notifications.legion.p.state", "new-2")
-	if _, err := js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", AckPolicy: nats.AckExplicitPolicy}); err != nil {
-		t.Fatal(err)
-	}
-	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs, err := sub.Fetch(2, nats.MaxWait(5*time.Second))
-	if err != nil || len(msgs) != 2 {
-		t.Fatalf("fetched %d: %v", len(msgs), err)
-	}
-	replica := newFakeCluster(t).replica("first")
-	w := stepWriter(t, js, url, replica)
-	identifyReplicas(t, &w)
-	w.stream, w.covered, w.lastSeen, w.lastSeenAt = checkpointKey("delivered"), 1, 2, seen.Time
-	if err := w.insertAndAck(context.Background(), msgs); err != nil {
-		t.Fatal(err)
-	}
-	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@delivered", First: 2, Last: 2, Reason: reasonRestored}}
-	if got := replica.gapList(); !slices.Equal(got, want) {
-		t.Fatalf("gaps = %v, want %v", got, want)
-	}
-	if got, want := replica.raws(), map[string]int{"old-1": 1, "new-2": 1}; !maps.Equal(got, want) {
-		t.Fatalf("stored rows = %v, want %v", got, want)
-	}
-	if own := replica.own(); own.Covered != 0 || own.LastSeen != 2 || !w.lastSeenAt.Equal(msgTime(t, msgs[1])) {
-		t.Fatalf("own row = %+v, last seen at %s; want it at the restored stream's position", own, w.lastSeenAt)
-	}
-}
-
-func msgTime(t *testing.T, msg *nats.Msg) time.Time {
-	t.Helper()
-	meta, err := msg.Metadata()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return meta.Timestamp
 }

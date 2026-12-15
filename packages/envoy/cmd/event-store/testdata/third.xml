@@ -1,0 +1,7 @@
+<clickhouse>
+  <listen_host>0.0.0.0</listen_host>
+  <zookeeper><node><host>keeper</host><port>9181</port></node></zookeeper>
+  <macros><shard>01</shard><replica>third</replica></macros>
+  <default_replica_path>/event-store/{database}/{table}</default_replica_path>
+  <default_replica_name>{replica}</default_replica_name>
+</clickhouse>

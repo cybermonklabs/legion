@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -206,9 +207,9 @@ func composeReplica(t *testing.T, project, service string) string {
 	}
 	compose("start", service)
 	endpoint := "http://" + compose("port", service, "8123")
-	c := clickhouse{urls: []string{endpoint}, user: "test", password: "test", client: &http.Client{Timeout: 10 * time.Second}}
+	client := &http.Client{Timeout: 10 * time.Second}
 	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
-		if _, err := c.query(context.Background(), "SELECT 1"); err == nil {
+		if _, err := clickhouseAs(context.Background(), client, endpoint, "test", "test", "SELECT 1"); err == nil {
 			return endpoint
 		} else if time.Now().After(deadline) {
 			t.Fatalf("the %s replica does not answer at %s: %v", service, endpoint, err)
@@ -217,9 +218,33 @@ func composeReplica(t *testing.T, project, service string) string {
 }
 
 func (f *historyFixture) as(endpoint, user, password, sql string) (string, error) {
-	c := clickhouse{urls: []string{endpoint}, user: user, password: password, client: f.client}
-	b, err := c.query(f.ctx, sql)
+	b, err := clickhouseAs(f.ctx, f.client, endpoint, user, password, sql)
 	return strings.TrimSpace(string(b)), err
+}
+
+// clickhouseAs runs sql on the one replica at endpoint as user, over ClickHouse's HTTP interface,
+// and answers its body, or an error naming the status and the body for any status but 200. The
+// test reads and administers each replica as a client does, apart from the writer's own client,
+// which identifies each replica before any statement.
+func clickhouseAs(ctx context.Context, client *http.Client, endpoint, user, password, sql string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/", strings.NewReader(sql))
+	if err != nil {
+		return nil, err
+	}
+	request.SetBasicAuth(user, password)
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(body)))
+	}
+	return body, nil
 }
 
 func (f *historyFixture) admin(endpoint, sql string) string {

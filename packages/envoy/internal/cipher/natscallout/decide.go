@@ -203,10 +203,10 @@ func credentialKind(req Request) string {
 // natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
 // consumer of the notification stream, which serves every project, and is held to no project:
 // config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
-// scopeGrant passes it whole. The event store's writer's is natsgrant.EventStore, which creates,
-// reads, pulls from and acknowledges its one durable of the notification stream and reads the
-// stream's info and stored messages; it is held to no project: config.ParseNATSServices takes an
-// event-store entry only with *, so scopeGrant passes it whole. The topology service's is
+// scopeGrant passes it whole. The event store's writer's is natsgrant.EventStore, which reads the
+// notification stream's info and its stored messages of every subject, and holds no consumer
+// request; it is held to no project: config.ParseNATSServices takes an event-store entry only
+// with *, so scopeGrant passes it whole. The topology service's is
 // natsgrant.Topology, which creates and updates only the streams and consumers the public
 // topology table declares, and is held to no project: config.ParseNATSServices takes a topology
 // entry only with *, so scopeGrant passes it whole. The proof-frontier grant reaches only

@@ -18,5 +18,6 @@ go_test(
     name = "proof_test",
     srcs = ["proof_test.go"],
     embed = [":proof"],
+    tags = ["native-envoy-go"],
     deps = ["@com_github_go_jose_go_jose_v4//:go-jose"],
 )

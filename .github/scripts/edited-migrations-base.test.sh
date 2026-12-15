@@ -2,7 +2,7 @@
 # Tests for `edited-migrations-base.sh`: the base envoy-go-build's edited-migrations check
 # compares a run's tree with, for each event the job runs on.
 #
-# Each case but the last three clones a fixture origin the way actions/checkout leaves a run's
+# Each case but the three whole-clone ones clones a fixture origin the way actions/checkout leaves a run's
 # tree, one commit deep at the commit the run tests (over file://, so git honours --depth), and
 # runs the script there with the event, sha, ref and migration-base Actions would hand it. The
 # fixture's history has the real shapes: a main that is one line of commits, as the queue lands
@@ -12,9 +12,10 @@
 # merge queue of three groups, each entry's commit on the one ahead of it and the first on main's
 # tip; and a history that shares no commit with main. One case
 # breaks the checkout's object store once the fetch has written main's ref, so git merge-base
-# fails with 128 rather than answers. The last three cases run the script in a whole clone
+# fails with 128 rather than answers. Three cases run the script in a whole clone
 # instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
-# shallow: each finds the same base and leaves the clone whole.
+# shallow: each finds the same base and leaves the clone whole. The last three write the no-base
+# fact outside Actions only, and only for a run with no base.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
 # CI runs it in ci.yaml's test job.
@@ -179,11 +180,12 @@ checkout() {
 
 # pick <checkout> <event> <ref> <sha> <migration-base> [--require-ancestor]: sets the runner's
 # inputs and captures the script's stdout, stderr and exit code. A timeout bounds a broken loop.
+# GITHUB_ACTIONS is true, as in a run of ci.yaml, unless the case sets actions to another value.
 pick() {
   local dir=$1 event=$2 ref=$3 sha=$4 base=$5
   shift 5
   set +e
-  out=$(cd "$dir" && GITHUB_EVENT_NAME=$event GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
+  out=$(cd "$dir" && GITHUB_ACTIONS=${actions-true} GITHUB_EVENT_NAME=$event GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" "$@" 2> "$work/err")
   status=$?
   set -e
@@ -531,5 +533,23 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $newer, the merge base of HEAD $two_paths with main $main_tip: ")"
 check "main is fetched whole: its 1200 commits all read" "$(stays_whole "$dir" "$main_tip")"
 check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
+
+# The no-base fact (CI_COMPARISON_KIND=none, #8626's readers): written for a run with no base alone.
+echo "case: a run outside GitHub Actions that names no event has no base, and the script prints the no-base fact"
+dir=$(checkout main)
+actions='' pick "$dir" '' '' '' ''
+check "it answers" "$(is "$status" 0)"
+check "it prints the no-base fact and nothing else" "$(is "$out" "CI_COMPARISON_KIND=none")"
+check "it says why" "$(contains "$err" '^edited-migrations base: none: this run is outside GitHub Actions and names no event')"
+
+echo "case: a run in GitHub Actions that names no event fails, and prints neither a base nor the no-base fact"
+actions=true pick "$dir" '' '' "$main_tip" ''
+check "it fails" "$(is "$([ "$status" -ne 0 ] && echo failed || echo passed)" failed)"
+check "it prints nothing on stdout" "$(is "$out" "")"
+
+echo "case: a run with a base prints its sha alone, with no CI_COMPARISON_KIND, outside Actions too"
+actions='' pick "$dir" push refs/heads/main "$main_tip" ''
+check "it answers" "$(is "$status" 0)"
+check "it prints the tip's first parent and nothing else" "$(is "$out" "$main_parent")"
 
 summary "the base the edited-migrations check compares each run's tree with"

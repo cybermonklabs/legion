@@ -14,7 +14,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- The event store's writer (`cmd/event-store`) copies the retained Legion, Dispatch and GitHub notification messages to ClickHouse, acknowledging each batch only after the insert and recording potentially expired sequence ranges.
+- The event store's writer (`cmd/event-store`) copies the retained Legion, Dispatch and GitHub notification messages to ClickHouse.
+  It reads each stream itself in sequence order, stores every batch where a quorum of replicas holds it before the mark that claims it, and records the ranges the stream dropped before it read them.
   Its `history` subcommand copies, once, the rows Dispatch's database wrote before the bus began carrying each table's writes, and `history windows` the step, run and plan rows a rollback wrote with no event, for a daily run; both read Dispatch's database and write through the store's front door alone.
 
 ### The Dispatch server

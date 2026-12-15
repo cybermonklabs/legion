@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestEventStoreGrantAllowsOnlyItsConsumerAndNoNotificationPublish(t *testing.T) {
+// The event store's writer reads the stream's info and its stored messages through its own inbox,
+// and the server refuses it every consumer request, every acknowledgement, the direct get and any
+// publish outside them.
+func TestEventStoreGrantReadsTheStreamAndHoldsNoConsumer(t *testing.T) {
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.EventStore())})
 	admin := testnats.Connect(t, server.AdminURL)
@@ -28,55 +31,36 @@ func TestEventStoreGrantAllowsOnlyItsConsumerAndNoNotificationPublish(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.Publish("notifications.legion.example.state", []byte("stored"))
-	if err != nil {
+	if _, err = js.Publish("notifications.legion.example.state", []byte("stored")); err != nil {
 		t.Fatal(err)
 	}
-	errs := make(chan error, 8)
+	errs := make(chan error, 16)
 	client, err := testnats.AwaitConnectSeed(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.EventStoreInbox), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	consumerJS, err := client.JetStream(natsgo.MaxWait(time.Second))
+	writerJS, err := client.JetStream(natsgo.MaxWait(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = consumerJS.StreamInfo(bus.Stream); err != nil {
+	if _, err = writerJS.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{DeletedDetails: true}); err != nil {
 		t.Fatalf("stream info: %v", err)
 	}
-	raw, err := consumerJS.GetMsg(bus.Stream, 1)
+	raw, err := writerJS.GetMsg(bus.Stream, 1)
 	if err != nil || string(raw.Data) != "stored" {
 		t.Fatalf("stored-message get: %v", err)
 	}
-	_, err = consumerJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: "event-store", AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}})
-	if err != nil {
-		t.Fatalf("create consumer: %v", err)
-	}
-	if _, err = consumerJS.ConsumerInfo(bus.Stream, "event-store"); err != nil {
-		t.Fatalf("consumer info: %v", err)
-	}
-	sub, err := consumerJS.PullSubscribe("", "", natsgo.Bind(bus.Stream, "event-store"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs, err := sub.Fetch(1, natsgo.MaxWait(time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(msgs[0].Data) != "stored" {
-		t.Fatalf("wrong message: %q", msgs[0].Data)
-	}
-	if err = msgs[0].AckSync(); err != nil {
-		t.Fatalf("acknowledge: %v", err)
-	}
 	for _, subject := range []string{
 		"notifications.legion.example",
-		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".other",
-		"$JS.API.CONSUMER.INFO." + bus.Stream + ".other",
-		"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".other",
-		"$JS.ACK." + bus.Stream + ".other.1.1.1.1.1",
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".event-store",
+		"$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + ".event-store",
+		"$JS.API.CONSUMER.CREATE." + bus.Stream,
+		"$JS.API.CONSUMER.INFO." + bus.Stream + ".event-store",
+		"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".event-store",
+		"$JS.ACK." + bus.Stream + ".event-store.1.1.1.1.1",
 		"$JS.API.DIRECT.GET." + bus.Stream,
+		"$JS.API.STREAM.MSG.DELETE." + bus.Stream,
 	} {
 		if err = client.Publish(subject, []byte("test")); err != nil {
 			t.Fatal(err)

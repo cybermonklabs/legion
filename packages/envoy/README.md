@@ -149,23 +149,25 @@ The event-store command reads `NATS_URLS`, `CLICKHOUSE_URLS`, `CLICKHOUSE_USER` 
 `CLICKHOUSE_PASSWORD`.
 `CLICKHOUSE_URLS` lists one address per replica, separated by commas: each ClickHouse pod's own
 name, never a Service name that reaches several. The writer reads each address's `{replica}` macro
-and server name when it first answers; it stops when two addresses reach one replica or a host
-resolves to more than one address, and takes an answer from another server as a failed request.
-It writes through one replica at a time and moves to the next, in order, after any failure.
-Coverage rows in `events.writer_coverage` are kept per replica, and a row vouches for its replica
-only: the writer writes the serving replica's row after its own inserts there, and another
-replica's row only once `SYSTEM SYNC REPLICA … LIGHTWEIGHT` of `events.bus` and `events.gaps`
-returned on that replica. Setup takes coverage from the serving replica's own row alone, after the
-same two SYNCs there; when one runs out of time, a part that replica is still to fetch below the
-row's recorded block bound (one past the highest block each table held) sets its coverage to 0.
-`last_seen` is the highest that any row and the writer itself hold, so a replica that lags hides no
-message any of them recorded. When the own row's `last_seen` holds another message than it saw,
-or has left the stream while the row is not the last this writer process wrote for that replica,
-that replica's rows may predate a restore, and setup reads back. A reset whose writes fail is
-written at the next setup. A read-back runs a batch at a time between delivered batches, so new
-messages are stored while it runs. The ClickHouse user needs `SELECT` and `INSERT`
-on `events.*`, `SYSTEM SYNC REPLICA` on `events.bus` and `events.gaps`, and `SELECT` on
-`system.parts` and `system.replication_queue`.
+and server name when it first answers, and takes a later answer from another server as a failed
+request. When two addresses reach one replica, or an address reaches a replica that is not a
+replica of the events tables, the writer stores nothing and checks again each minute.
+The writer reads the stream itself with the stored-message get, creates no consumer and
+acknowledges nothing. Every insert into `events.bus`, `events.gaps` and `events.writer_marks`
+asks for an insert quorum: every listed address, plus every active replica that no address
+reaches, as one read of `system.replicas` shows it. When a quorum insert of rows fails, the writer
+sends the same rows with no quorum to every address that answers, and a tail keeps storing new
+messages while the writer catches up.
+The writer's only state in the store is `events.writer_marks`, an append-only table. A mark
+claims that every captured message of a stream key up to a sequence is in `events.bus` or inside
+a gap row; it names the newest rows that claim rests on and the message the stream held at that
+sequence, and the writer appends it only with quorum. At start, and after any error, the writer
+takes the highest mark whose rows are still in the store and whose message the stream still
+holds, and records a gap for each range it cannot vouch for.
+The ClickHouse user needs `SELECT` and `INSERT` on `events.*` and `SELECT` on `system.replicas`;
+its profile must leave `insert_quorum`, `insert_quorum_parallel`, `insert_quorum_timeout`,
+`async_insert`, `deduplicate_insert`, `materialized_views_ignore_errors` and `wait_end_of_query`
+writable. `cmd/event-store/statements.go` lists every statement the writer sends.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
@@ -178,12 +180,9 @@ row.
 The writer sends every insert with `deduplicate_insert=disable`, which on ClickHouse 26.8
 supersedes `insert_deduplicate`: each table's key collapses a repeat, and a block Keeper keeps
 through a restore would drop an insert the writer must make again.
-Coverage rows, keyed by the stream's persistent id and the replica, serve gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario and the history copy's.
 Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
-Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on a three-member
-cluster whose durable's leader has not stored a message the stream acknowledged.
 
 `event-store history` copies, once, the rows Dispatch's Postgres wrote before the bus began
 carrying their writes into `events.dispatch_history_by_issue`, each row's JSON, with the fields set
@@ -473,7 +472,8 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+`docker/merge-window.Dockerfile`. CI builds that file too, in its image target
+`//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
