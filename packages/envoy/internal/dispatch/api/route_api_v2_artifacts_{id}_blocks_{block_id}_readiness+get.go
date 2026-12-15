@@ -56,7 +56,7 @@ func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Requ
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
