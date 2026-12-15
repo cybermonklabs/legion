@@ -713,7 +713,7 @@ func TestLateEvidenceDecidesAnUndecidedFrame(t *testing.T) {
 		want       InboxAnswer
 	}{
 		{name: "a singleton result", late: "result:self:1", want: InboxAnswer{ID: "agent", OK: true}},
-		{name: "a prompt_check result", late: "result:self:0:pc", want: notTaken("agent")},
+		{name: "a prompt_check result", late: "result:self:0:pc", want: droppedAtPrompt("agent")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRigOn(t, &stopClock{}, "-p", "--resume", sessionID)

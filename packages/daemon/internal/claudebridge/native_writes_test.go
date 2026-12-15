@@ -838,6 +838,12 @@ func notTaken(id string) InboxAnswer {
 	return InboxAnswer{ID: id, Error: errNotTaken.Error()}
 }
 
+// droppedAtPrompt is the inbox's answer to delivery id that a prompt_check result named, which
+// Claude Code never runs again.
+func droppedAtPrompt(id string) InboxAnswer {
+	return InboxAnswer{ID: id, Error: errNotTaken.Error(), Drop: droppedAtPromptCheck}
+}
+
 // Claude Code 2.1.310 writes a user message that holds <local-command-stdout> or <bash-stdout> to
 // its transcript and answers it, but echoes none of it (fakeClaude plays it so). Such a delivery
 // is answered as taken at its step's end, once the read of the transcript after that end finds

@@ -162,8 +162,8 @@ func TestAnExactLineIsNotWrittenAfterTheBridgeWroteItsLegacyUUID(t *testing.T) {
 			r.expect("agent_start", nil)
 			r.expect("message_end", nil)
 			r.expect("agent_end", nil)
-			if answer := old.answer(); answer != notTaken("old") {
-				t.Fatalf("the line Claude Code refused before checking its prompt was answered %+v, want %+v", answer, notTaken("old"))
+			if answer := old.answer(); answer != droppedAtPrompt("old") {
+				t.Fatalf("the line Claude Code refused before checking its prompt was answered %+v, want %+v", answer, droppedAtPrompt("old"))
 			}
 			exact := r.dialInbox()
 			exact.writeLine(row.line)

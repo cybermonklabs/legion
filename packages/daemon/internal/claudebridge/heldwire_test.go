@@ -644,7 +644,7 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 			personHandover := heldSyncOf(t, r, files, JournalHandover, dispatchUUID)
 			want := InboxAnswer{ID: "agent-two", OK: true}
 			if !taken {
-				want = notTaken("agent-two")
+				want = droppedAtPrompt("agent-two")
 			}
 			if got := second.answer(); got != want {
 				t.Fatalf("the second agent got %+v, want %+v", got, want)
