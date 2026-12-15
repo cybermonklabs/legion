@@ -2053,16 +2053,30 @@ func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testi
 }
 
 // A claude-envoy 7.3.0 card that waits on an attempt of its Send (answeredAsCard) is refused with
-// that attempt's line, superseded or not taken, and keeps its id as any refused line does, so the
-// relay's notice of it, which names it by that id alone, is answered withdrawn while another
-// attempt of the Send still holds, never shown to Claude Code.
+// that attempt's line, whatever the refusal: superseded, not taken on evidence, not taken because
+// a read of the transcript that succeeded holds no row of it (answerUnechoed), or legacy_unknown
+// because which attempt was written is unknown (answeredNatively). It keeps its id as any refused
+// line does, so the relay's notice of it, which names it by that id alone, is answered withdrawn
+// while another attempt of the Send still holds, never shown to Claude Code.
 func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *testing.T) {
 	for _, row := range []struct {
 		name   string
-		refuse func(b *bridge, line, card delivery)
+		refuse func(t *testing.T, b *bridge, line, card delivery)
 	}{
-		{name: "superseded", refuse: func(b *bridge, line, _ delivery) { b.supersede(line, "the transcript holds another attempt's row") }},
-		{name: "not taken", refuse: func(b *bridge, _, card delivery) { b.answerNotTaken(card) }},
+		{name: "superseded", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
+			b.supersede(line, "the transcript holds another attempt's row")
+		}},
+		{name: "not taken", refuse: func(_ *testing.T, b *bridge, _, card delivery) { b.answerNotTaken(card) }},
+		{name: "not in the transcript a read loaded", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
+			b.native, b.unechoed, b.covered = map[string]struct{}{}, []delivery{line}, 1
+			b.answerUnechoed(nil)
+		}},
+		{name: "legacy_unknown", refuse: func(t *testing.T, b *bridge, line, _ delivery) {
+			b.native, b.offered = map[string]struct{}{}, map[string]struct{}{line.legacy: {}}
+			if !b.answeredNatively(line, nil, true) {
+				t.Fatal("the line whose legacy UUID the bridge wrote was not answered")
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := &bridge{log: log.New(io.Discard, "", 0)}
@@ -2074,7 +2088,7 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 			card.card, card.answer = releasedCardEvent, cardAnswer
 			b.pending = []delivery{card}
 			b.queue = []delivery{{id: "later", uuid: later["uuid"].(string), legacy: later["legacy_uuid"].(string), message: releasedCardMessage}}
-			row.refuse(b, line, card)
+			row.refuse(t, b, line, card)
 			if got := <-cardAnswer; got.OK {
 				t.Fatalf("the card got %+v, want refused", got)
 			}
@@ -2306,6 +2320,47 @@ func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsReco
 				t.Fatalf("Claude Code read the withdrawn Send's card or notice:\n%s", read)
 			}
 		})
+	}
+}
+
+// While Dispatch's record of a claude-envoy 7.3.0 card's Send cannot be read, the card stays held,
+// unanswered and unwritten, with no limit, and the record is read again at a rate that backs off
+// on the bridge's clock: 1 s after the first failure, doubling to 30 s, and 30 s from then on;
+// no read comes before its wait has passed. Once a read succeeds the card is answered as any card
+// is: here, no stop withdrew its Send, so it is handed over and taken.
+func TestACardWhoseRecordCannotBeReadIsReadAgainBackingOffTo30s(t *testing.T) {
+	const failures = 8
+	var reads atomic.Int32
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+		if reads.Add(1) <= failures {
+			return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+		}
+		return WithdrawalRead{}
+	}}
+	clock := &stopClock{}
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
+	chain := r.dialInbox()
+	chain.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card's Send")))
+	var at time.Duration
+	for n := 1; n <= failures; n++ {
+		r.waitFor(fmt.Sprintf("read %d of Dispatch's record", n), func() bool { return int(reads.Load()) >= n })
+		wait := min(rereadDelay<<(n-1), unreadBound)
+		at += wait
+		clock.raise(at - time.Millisecond)
+		if testwait.Holds(200*time.Millisecond, 5*time.Millisecond, func() bool { return int(reads.Load()) > n }) {
+			t.Fatalf("read %d came before its wait of %v had passed on the bridge's clock", n+1, wait)
+		}
+		r.logged(fmt.Sprintf("it is read again in %v\n", wait))
+		chain.noAnswer()
+		if written := r.writes(heldTag(releasedCardEvent)); written != 0 {
+			t.Fatalf("the card was written %d times while Dispatch could not be read", written)
+		}
+		clock.raise(at)
+	}
+	r.waitFor("the card handed over once a read succeeds", func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 })
+	r.stepEnds()
+	if got := chain.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+		t.Fatalf("the card got %+v, want taken once handed over", got)
 	}
 }
 

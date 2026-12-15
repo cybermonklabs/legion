@@ -39,9 +39,8 @@ package claudebridge
 // predicate answers true), a decided record says taken or not_taken, or a withdrawn record names
 // its message. A take settles nothing, even in a sealed turn, since Claude Code can drop a
 // transcript append that fails: the journal keeps it taken but not yet saved until its row is
-// found. A replay's decided record (written) and an owed record settle nothing. A withdrawn
-// record stays. A held record goes with its settled delivery, and once a withdrawn record names
-// its message.
+// found. An owed record settles nothing. A withdrawn record stays. A held record goes with its
+// settled delivery, and once a withdrawn record names its message.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -89,9 +88,8 @@ type JournalKind string
 const (
 	// JournalHandover is a frame the bridge hands to Claude Code: ID, UUID, LegacyUUID, Message,
 	// Line and ReceiptRequired, appended before the stdin write. It may name ClaudePID,
-	// ClaudeStart (boot id and /proc stat starttime), ClaudeVersion, JournalBootID, JournalDev,
-	// JournalIno and StoreSeq (the store's last confirmed seq at hand-over); the journal uses
-	// none of these as evidence, and leaves each out when zero.
+	// ClaudeStart (boot id and /proc stat starttime) and ClaudeVersion; the journal uses none of
+	// these as evidence, and leaves each out when zero.
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer.
 	JournalTake JournalKind = "take"
@@ -158,15 +156,12 @@ const (
 const (
 	JournalEvidenceRow    = "row"
 	JournalEvidenceEcho   = "echo"
-	JournalEvidenceFold   = "fold"
 	JournalEvidenceResult = "result"
 
-	// JournalOutcomeTaken settles its delivery. JournalOutcomeNotTaken does too, recorded only
-	// once a refusal reached its requester (a direct answer, or a refused line whose ack is
-	// durable) or the third refusal gave it up. A refusal with no such recorded answer settles
-	// nothing. JournalOutcomeWritten, a replay, does not settle it.
+	// JournalOutcomeTaken settles its delivery. JournalOutcomeNotTaken does too: this build
+	// records none, but an older build of this branch recorded it once a refusal reached its
+	// requester, and compaction still reads such a record so that its journal compacts.
 	JournalOutcomeTaken    = "taken"
-	JournalOutcomeWritten  = "written"
 	JournalOutcomeNotTaken = "not_taken"
 
 	JournalAckSettled = "settled"
@@ -194,10 +189,6 @@ type JournalRecord struct {
 	ClaudePID       int              `json:"claude_pid,omitempty"`
 	ClaudeStart     string           `json:"claude_start,omitempty"`
 	ClaudeVersion   string           `json:"claude_version,omitempty"`
-	JournalBootID   string           `json:"journal_boot_id,omitempty"`
-	JournalDev      uint64           `json:"journal_dev,omitempty"`
-	JournalIno      uint64           `json:"journal_ino,omitempty"`
-	StoreSeq        uint64           `json:"store_seq,omitempty"`
 	Evidence        string           `json:"evidence,omitempty"`
 	RowFound        bool             `json:"row_found,omitempty"`
 	Handovers       []JournalAttempt `json:"handovers,omitempty"`
