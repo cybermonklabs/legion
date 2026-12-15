@@ -1032,7 +1032,7 @@ func TestASessionGroupWriteChangesNoMembershipOfASessionTheCallerDoesNotSee(t *t
 // TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank: where HIDDEN's session made the idle
 // priority, wrote each of its acts, claimed a SEEN issue in flight under no priority, and created
 // and last edited a group holding a session of HIDDEN's and one of SEEN's, sightOutsider reads each
-// of those rows with that writer blank (model.Actor{}) and sightControl reads HIDDEN's session as
+// of those rows with that writer blank (a session with no id) and sightControl reads HIDDEN's session as
 // the writer: the priority list's maker and its fault row's claimer, the history's acts, the
 // timeline's group and an edit's answer, and a priority edit's answer.
 //
@@ -1062,7 +1062,7 @@ func TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank(t *testing.T) {
 		if login == sightControl {
 			return actor.Kind == "session" && actor.ID == f.hiddenSession
 		}
-		return actor.Kind == "" && actor.ID == ""
+		return actor.Kind == "session" && actor.ID == ""
 	}
 
 	t.Run("the priority list", func(t *testing.T) {

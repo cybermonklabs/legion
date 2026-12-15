@@ -56,7 +56,8 @@ func TestTheWriterPassAnswersNoWriterItCouldNotHold(t *testing.T) {
 	if held.Code != http.StatusOK || strings.Contains(held.Body.String(), f.hiddenSession) || strings.Contains(held.Body.String(), project) {
 		t.Errorf("the answer to %s: %d %s, want no writer of HIDDEN's session and no project HIDDEN", sightOutsider, held.Code, held.Body.String())
 	}
-	for _, kept := range []string{`"deleter":null`, `"id":"alice"`, `"recorder":""`, `"listed":["a-seen-session"]`} {
+	for _, kept := range []string{`"deleter":{"kind":"session","id":""}`, `"author":{"kind":"session","id":""}`, `"id":"alice"`,
+		`"recorder":""`, `"listed":["a-seen-session"]`} {
 		if !strings.Contains(held.Body.String(), kept) {
 			t.Errorf("the answer to %s: %s, want it to hold %s", sightOutsider, held.Body.String(), kept)
 		}

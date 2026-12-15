@@ -54,8 +54,12 @@ func (tour *routeTour) listSessions(t *testing.T, sessions ...map[string]any) {
 // about in HIDDEN. It also makes HIDDEN's session the writer of records of SEEN, which every
 // viewer reads, so the walk holds every route that answers one to the writer pass
 // (writer_sight.go): a handoff of SEEN's issue, SEEN's result and its retraction, a near-copy
-// record, an architecture source and a spec source of SEEN, and a deploy (seedHiddenReads makes it
-// the writer of SEEN's Legion daemon and of the delivery settings once those are written).
+// record, an architecture source and a spec source of SEEN, a deploy, the claim of SEEN's issue, a
+// comment on SEEN's issue and one on SEEN's document, and SEEN's document itself (seedHiddenReads
+// makes it the writer of SEEN's Legion daemon and of the delivery settings once those are written).
+// The claim, the comments and the document are read by answers encoded as their own bytes too - a
+// kept comment list, an issue's references - which hold their writers before they encode them
+// (heldAnswer).
 func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	tour.listSessions(t, rosterEntry(f.hiddenSession, "HIDDEN's session"))
@@ -88,9 +92,20 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			values ($4, 'example-org/seen-specs', 'main', ` + hiddenWriter + `)`,
 		"a deploy": `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
 			values ('` + sightDeployRepo + `', 'renderer', repeat('a', 40), now(), 'route', '', ` + hiddenWriter + `)`,
+		"the claim of SEEN's issue": `update issues set claimed_by = ` + hiddenWriter + `, claimed_at = now() where key = $2`,
+		"a comment on SEEN's issue": `insert into comments (issue_key, author, body)
+			values ($2, ` + hiddenWriter + `, 'A remark on SEEN by another project''s session.')`,
 	} {
 		seedExec(t, tour.database, "make HIDDEN's session the writer of "+what,
 			`with seed as (select $1::text, $2::text, $3::text, $4::text) `+statement, f.hiddenSession, f.seen.issue, f.seen.result, sightSeen)
+	}
+	for what, statement := range map[string]string{
+		"a comment on SEEN's document": `insert into comments (artifact_id, author, body)
+			values ($2::uuid, ` + hiddenWriter + `, 'A remark on SEEN''s document by another project''s session.')`,
+		"SEEN's document": `update artifacts set created_by = ` + hiddenWriter + ` where id = $2::uuid`,
+	} {
+		seedExec(t, tour.database, "make HIDDEN's session the writer of "+what,
+			`with seed as (select $1::text, $2::text) `+statement, f.hiddenSession, f.seen.document)
 	}
 }
 

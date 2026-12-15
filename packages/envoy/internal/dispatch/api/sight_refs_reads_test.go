@@ -475,8 +475,8 @@ func TestAWriterOfASeenNodeThatIsAHiddenSessionAnswersBlank(t *testing.T) {
 // stored as a delete through HIDDEN's session stores it: the first by the session itself, the
 // second by alice acting through the session (an act naming it), a shape a route writes for an
 // agent's credential acting as its person. sightOutsider reads both deleted rows on alice's page,
-// in both versions: the first with no deleter, and the second's alice with no act. sightControl
-// reads the session in each.
+// in both versions: the first's deleter a session with no id, and the second's alice with an act
+// that names no session. sightControl reads the session in each.
 func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 	t.Parallel()
 	var bySession, byAct string
@@ -520,19 +520,21 @@ func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 		for _, path := range paths {
 			found := deleted(path, login)
 			session, act := found[bySession], found[byAct]
-			if session.DeletedAt == nil || act.DeletedAt == nil || act.DeletedBy == nil {
-				t.Errorf("%s: GET %s lists the deleted comments %s and %s as %+v and %+v, want both rows deleted, alice's with its deleter",
+			if session.DeletedAt == nil || session.DeletedBy == nil || act.DeletedAt == nil || act.DeletedBy == nil {
+				t.Errorf("%s: GET %s lists the deleted comments %s and %s as %+v and %+v, want both rows deleted, each with its deleter",
 					login, path, bySession, byAct, session, act)
 				continue
 			}
-			if names := session.DeletedBy != nil && session.DeletedBy.Kind == "session" && session.DeletedBy.ID == f.hiddenSession; names != sees || !sees && session.DeletedBy != nil {
-				t.Errorf("%s: GET %s answers the session's delete deleted by %+v, want HIDDEN's session: %t, else none", login, path, session.DeletedBy, sees)
+			want := ""
+			if sees {
+				want = f.hiddenSession
 			}
-			if act.DeletedBy.Kind != "user" || act.DeletedBy.ID != brokerTestPerson {
-				t.Errorf("%s: GET %s answers alice's delete deleted by %+v, want alice", login, path, *act.DeletedBy)
+			if by := *session.DeletedBy; by.Kind != "session" || by.ID != want {
+				t.Errorf("%s: GET %s answers the session's delete deleted by %+v, want the session %q", login, path, by, want)
 			}
-			if names := act.DeletedBy.Act != nil && act.DeletedBy.Act.Session == f.hiddenSession; names != sees || !sees && act.DeletedBy.Act != nil {
-				t.Errorf("%s: GET %s answers alice's delete with the act %+v, want HIDDEN's session as its agent: %t, else none", login, path, act.DeletedBy.Act, sees)
+			if by := *act.DeletedBy; by.Kind != "user" || by.ID != brokerTestPerson || by.Act == nil || by.Act.Session != want {
+				t.Errorf("%s: GET %s answers alice's delete deleted by %+v with the act %+v, want alice acting through the session %q",
+					login, path, by, by.Act, want)
 			}
 		}
 	}
@@ -601,5 +603,116 @@ func TestARunOfTheCommandBarAnswersNoItemItsAskerNoLongerSees(t *testing.T) {
 	want = []string{"1 text", "2 item " + f.seen.issue, "3 end 1"}
 	if lines, data := frames(); !slices.Equal(lines, want) || strings.Contains(data, f.hidden.issue) {
 		t.Errorf("off HIDDEN's list %s reads the run's frames %v %s, want %v and nothing of %s", sightControl, lines, data, want, f.hidden.issue)
+	}
+}
+
+// TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession drives the reads that encode their answer
+// themselves rather than through WriteJSON, each holding a writer that is HIDDEN's session on a row
+// of SEEN every viewer reads: the unpaged listing of one priority's issues (writeIssueSummariesJSON)
+// with a SEEN issue HIDDEN's session claims, SEEN's issue's references (getIssueReferences), whose
+// member is SEEN's document that session made, and the comment lists of SEEN's issue and SEEN's
+// document in both versions, kept as bytes (encodeHeldListAnswer), with a comment of that session's
+// on each. sightControl reads first, so its answers are kept first; then sightOutsider reads each
+// twice, the second time from what the first read kept. sightControl reads the session in each,
+// and sightOutsider each row with the session answered as a session with no id.
+func TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession(t *testing.T) {
+	t.Parallel()
+	const priority = "sight-own-bytes"
+	var advancing, naming string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		createTestPriority(t, f.rig.handler, map[string]any{"id": priority, "title": "Hold answers written as bytes", "owner": brokerTestPerson}, brokerTestPerson)
+		advancing = createAdvancingIssue(t, f.rig.handler, map[string]any{
+			"project": sightSeen, "title": "Work toward the held answers", "advances": []string{priority}, "force": true,
+		}, brokerTestPerson).Key
+		naming = createReferenceAPIComment(t, f.rig.handler, f.seen.issue, "See "+f.refsDocumentRef(f.seen)+".").ID
+	})
+	for name, done := range map[string]func(context.Context) (bool, error){
+		"members":         f.rig.database.PriorityMembersFillDone,
+		"members' fields": f.rig.database.PriorityMembersFieldsFillDone,
+		"members' order":  f.rig.database.PriorityMembersOrderFillDone,
+	} {
+		if filled, err := done(t.Context()); err != nil || !filled {
+			t.Fatalf("the fill of priority_members' %s is not done (%t, %v), so a priority's listing is the general one and never reaches its own encoder", name, filled, err)
+		}
+	}
+	for what, statement := range map[string]string{
+		"claim SEEN's advancing issue":                          `update issues set claimed_by = ` + hiddenWriter + `, claimed_at = now() where key = $2`,
+		"make the comment naming SEEN's document the session's": `update comments set author = ` + hiddenWriter + ` where id = $3::uuid`,
+		"make SEEN's document the session's":                    `update artifacts set created_by = ` + hiddenWriter + ` where id = $4::uuid`,
+	} {
+		seedExec(t, f.rig.database, what, `with seed as (select $1::text, $2::text, $3::text, $4::text) `+statement,
+			f.hiddenSession, advancing, naming, f.seen.document)
+	}
+	var documentComment string
+	if err := f.rig.database.Pool.QueryRow(t.Context(), `
+		insert into comments (artifact_id, author, body)
+		values ($1::uuid, jsonb_build_object('kind', 'session', 'id', $2::text), 'A remark on the document by another project''s session.')
+		returning id::text`, f.seen.document, f.hiddenSession).Scan(&documentComment); err != nil {
+		t.Fatalf("write the session's comment on SEEN's document: %v", err)
+	}
+	reads := []struct{ path, row string }{
+		{"/api/v1/issues?advances=" + priority, advancing},
+		{"/api/v1/issues/" + f.seen.issue + "/references", f.seen.document},
+		{"/api/v1/issues/" + f.seen.issue + "/comments", naming},
+		{"/api/v2/issues/" + f.seen.issue + "/comments", naming},
+		{"/api/v1/artifacts/" + f.seen.document + "/comments", documentComment},
+		{"/api/v2/artifacts/" + f.seen.document + "/comments", documentComment},
+	}
+	blank := `{"kind":"session","id":""`
+	for _, login := range []string{sightControl, sightOutsider, sightOutsider} {
+		for _, read := range reads {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, read.path, nil, login)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, read.row) {
+				t.Errorf("%s: GET %s: %d %s, want 200 holding %s", login, read.path, response.Code, body, read.row)
+				continue
+			}
+			sees := login == sightControl
+			if names := strings.Contains(body, f.hiddenSession); names != sees || !sees && !strings.Contains(body, blank) {
+				t.Errorf("%s: GET %s names HIDDEN's session as a writer: %t, want %t, else a session with no id: %s", login, read.path, names, sees, body)
+			}
+		}
+	}
+}
+
+// TestAWriteNamesNoHiddenSessionInItsAudience drives a write's audience (write_recipients), which
+// the write recipients layer encodes beside the answer itself, and which a repeat of the write's
+// key reads again. The audience of every write on this server is HIDDEN's session. sightControl
+// and sightOutsider each comment on SEEN's issue under a key of their own, then send the same
+// request under that key again: sightControl reads the session in both answers, and sightOutsider
+// reads a session with no id in both.
+func TestAWriteNamesNoHiddenSessionInItsAudience(t *testing.T) {
+	t.Parallel()
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), nil)
+	f.rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return []model.WriteEventDestinations{{Items: []model.WriteRecipient{{Kind: "session", ID: f.hiddenSession, State: "routed"}}}}, nil
+	}
+	for _, login := range []string{sightControl, sightOutsider} {
+		key := uuid.NewString()
+		for _, attempt := range []string{"the first answer", "the repeat"} {
+			response := keyedRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/comments",
+				map[string]any{"body": "A remark another project's session hears."}, login, key)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("%s: %s of a comment on SEEN's issue: %d %s, want 201", login, attempt, response.Code, response.Body.String())
+			}
+			answer := decodeBody[struct {
+				Recipients *model.WriteRecipients `json:"write_recipients"`
+			}](t, response)
+			var sessions []string
+			if answer.Recipients != nil {
+				for _, item := range answer.Recipients.Items {
+					if item.Kind == "session" {
+						sessions = append(sessions, item.ID)
+					}
+				}
+			}
+			want := ""
+			if login == sightControl {
+				want = f.hiddenSession
+			}
+			if !slices.Equal(sessions, []string{want}) || strings.Contains(response.Body.String(), f.hiddenSession) != (want != "") {
+				t.Errorf("%s: %s names the session recipients %q, want the one session %q: %s", login, attempt, sessions, want, response.Body.String())
+			}
+		}
 	}
 }

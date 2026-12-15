@@ -672,8 +672,9 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
+	// The answer is kept and handed to every reader whose request names this owner, ETag and sight
+	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList),
+	// and its writers are held to what this caller sees before it is encoded (encodeHeldListAnswer).
 	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -682,7 +683,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
+	encoded, err := s.encodeHeldListAnswer(r, newPage(reads, listed.Total, query.pageQuery))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -174,7 +174,7 @@ func holdsString(typ reflect.Type) bool {
 // sessionTag is whether a sight tag says its field can hold a session's id: `session`,
 // `session:<Field>`, or `target`.
 func sessionTag(tag string) bool {
-	return tag == "session" || tag == "target" || strings.HasPrefix(tag, "session:")
+	return tag == "session" || tag == "target" || tag == "person" || strings.HasPrefix(tag, "session:")
 }
 
 // sightTagProblem is what is wrong with the sight tag tag of typ's field, "" for a tag the pass
@@ -185,7 +185,7 @@ func sightTagProblem(typ reflect.Type, field reflect.StructField, tag string) st
 		return ""
 	}
 	if !sessionTag(tag) {
-		return `is none of "-", "session", "session:<Field>" and "target"`
+		return `is none of "-", "session", "session:<Field>", "target" and "person"`
 	}
 	if !holdsString(field.Type) && (field.Type.Kind() != reflect.Map || field.Type.Key().Kind() != reflect.String) {
 		return "is on a field that holds no string and is no map keyed by one"

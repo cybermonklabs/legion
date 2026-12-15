@@ -315,8 +315,17 @@ var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"
 // stored, so a member the fresh read leaves out is never answered stale. With no stored answer it
 // answers fresh alone. Its status is the write's own, status. Its audience is stored's, read again
 // (replayedWriteRecipients), or, where stored names none, the one the recovered post's event names
-// (recoveredPostRecipients).
+// (recoveredPostRecipients). fresh and the audience are encoded here, so the writer pass reads
+// neither: each is held to what the caller sees of the sessions it names first (heldAnswer).
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
+	if r != nil {
+		held, err := s.heldAnswer(r, fresh)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		fresh = held
+	}
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode a replayed resource: %w", err))
@@ -343,9 +352,9 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
+			recipients = s.replayedWriteRecipients(r, previous.Recipients)
 		} else {
-			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
+			recipients = s.recoveredPostRecipients(r, fresh, current)
 		}
 		if recipients != nil {
 			current["write_recipients"], _ = json.Marshal(recipients)
@@ -1529,10 +1538,10 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		body := s.refreshWriteRecipients(r.Context(), held.response)
+		body := s.refreshWriteRecipients(r, held.response)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
-			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+			recipients = s.replayedWriteRecipients(r, recipients)
 		}
 		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)

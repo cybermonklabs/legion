@@ -153,9 +153,17 @@ func wantsWriteRecipients(r *http.Request) bool {
 	return false
 }
 
+// writeJSON answers a success with its audience beside it. The body and the audience are encoded
+// here, and the writer pass below reads the bytes this hands it as no value, so both are held to
+// what the caller sees of the sessions they name first (heldAnswer, recipientsSeen).
 func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		WriteJSON(w.ResponseWriter, status, body)
+		return
+	}
+	body, err := w.server.heldAnswer(w.request, body)
+	if err != nil {
+		w.server.writeHandlerError(w.ResponseWriter, w.request, err)
 		return
 	}
 	encoded, err := json.Marshal(body)
@@ -174,7 +182,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
-	keyed, keepsAnswer := w.ResponseWriter.(*keyedAnswer)
+	keyed, keepsAnswer := keyedAnswerUnder(w.ResponseWriter)
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keepsAnswer && !preferred {
 		mergeWriteVary(w.Header(), []string{"Prefer"})
@@ -189,6 +197,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	if !w.capture.complete {
 		recipients.Known = false
 	}
+	recipients = w.server.recipientsSeen(w.request, recipients)
 	if object {
 		WriteJSON(w.ResponseWriter, status, recipientJSON{body: encoded, recipients: recipients})
 		return
@@ -214,6 +223,32 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		status = http.StatusOK
 	}
 	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+}
+
+// keyedAnswerUnder is the keyed layer's writer under w: w itself, or the writer the writer pass
+// wraps where w is the pass's. The pass sits between this file's writer and the keyed layer for a
+// caller whose writers it holds (routeLayers), and passes every byte it is written to that layer.
+func keyedAnswerUnder(w http.ResponseWriter) (*keyedAnswer, bool) {
+	if pass, held := w.(*writerSightWriter); held {
+		w = pass.ResponseWriter
+	}
+	keyed, ok := w.(*keyedAnswer)
+	return keyed, ok
+}
+
+// recipientsSeen is recipients held to what r's caller sees of the sessions it names
+// (heldAnswer), as the writer pass holds every answer: a recipient that is such a session stays,
+// with no id. An audience the hold cannot read is answered unknown and empty, never unheld.
+func (s *server) recipientsSeen(r *http.Request, recipients *model.WriteRecipients) *model.WriteRecipients {
+	if recipients == nil {
+		return nil
+	}
+	held, err := s.heldAnswer(r, recipients)
+	if err != nil {
+		slog.Warn("dispatch: hold a write's audience to its caller's sight", "error", err)
+		return &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: recipients.EventIDs}
+	}
+	return held.(*model.WriteRecipients)
 }
 
 type recipientJSON struct {
@@ -504,7 +539,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 // its last newline among them: a replay whose audience has not moved since is its first answer
 // byte for byte. A body whose top level holds no such member, or holds null there, is answered as
 // it is.
-func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
+func (s *server) refreshWriteRecipients(r *http.Request, body []byte) []byte {
 	start, end, found := topLevelMember(body, "write_recipients")
 	if !found {
 		return body
@@ -513,7 +548,7 @@ func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
 		return body
 	}
-	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
+	fresh, err := json.Marshal(s.replayedWriteRecipients(r, stored))
 	if err != nil {
 		return body
 	}
@@ -523,16 +558,17 @@ func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 // replayedWriteRecipients is the audience a replay of an answer answers, where that answer stored
 // the audience stored: read again from the event ids stored names against the routing as it stands
 // now (writeRecipients), and unknown where stored called it unknown, since those ids need not name
-// every event the write reaches its audience through (partialWriteRecipients). Every replay that
-// reads a stored audience again reads it here: a kept answer's (refreshWriteRecipients) and a
-// recovered create's (writeRefreshed). A replay that runs the write again seeds its capture with
-// the stored audience instead, since it can observe more events (nameWriteRecipients).
-func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
-	recipients := s.writeRecipients(ctx, stored.EventIDs)
+// every event the write reaches its audience through (partialWriteRecipients), held to what r's
+// caller sees of the sessions it names (recipientsSeen). Every replay that reads a stored audience
+// again reads it here: a kept answer's (refreshWriteRecipients) and a recovered create's
+// (writeRefreshed). A replay that runs the write again seeds its capture with the stored audience
+// instead, since it can observe more events (nameWriteRecipients).
+func (s *server) replayedWriteRecipients(r *http.Request, stored *model.WriteRecipients) *model.WriteRecipients {
+	recipients := s.writeRecipients(r.Context(), stored.EventIDs)
 	if !stored.Known {
 		recipients.Known = false
 	}
-	return recipients
+	return s.recipientsSeen(r, recipients)
 }
 
 // topLevelMember is where the value of the member name of body, one JSON object, lies:
@@ -557,7 +593,12 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 	return 0, 0, false
 }
 
-func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
+// recoveredPostRecipients is the audience of the post a recovered create made, fresh as the
+// replay reads it again and current as it encodes it, read from the event the post's write
+// recorded and held to what r's caller sees of the sessions it names (recipientsSeen); unknown
+// where no such event is read, and nil for a fresh value that is no comment and no message.
+func (s *server) recoveredPostRecipients(r *http.Request, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
+	ctx := r.Context()
 	kind := ""
 	switch fresh.(type) {
 	case shapedComment, model.Comment:
@@ -581,7 +622,7 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	if err != nil {
 		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	}
-	return s.writeRecipients(ctx, []int64{eventID})
+	return s.recipientsSeen(r, s.writeRecipients(ctx, []int64{eventID}))
 }
 
 func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
