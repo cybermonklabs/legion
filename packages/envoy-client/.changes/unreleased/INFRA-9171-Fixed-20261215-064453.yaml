@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The ask gate reads a typed opening line that spaces or a tab end as Dispatch reads it, as no
+  opening, so its reading of a write matches the server's again.
+time: 2026-12-15T06:44:53Z
+custom:
+  Issue: INFRA-9171
