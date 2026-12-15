@@ -918,6 +918,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 813)
 			u := pageChild("requirement", "bullet_list")(t, writer)
 			want := path == "page Update" || path == "page SyncStep2" || path == "guarded landing"
+			var loaded *crdt.Doc
 			switch path {
 			case "page Update", "page SyncStep2":
 				message := ygsync.EncodeUpdate(u)
@@ -946,24 +947,34 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "load":
-				// A direct trusted load is made before installing the check on its replacement room.
-				// The room closes through Evict, which stops the document's armed settlement first. A
-				// bare close leaves it armed, and the pages' departure runs it, which ygo can do after
-				// the close has returned: finding no room, that settlement loads one of its own from
-				// the store, without u if it does so before the append, and the warm below then
-				// finds that room rather than loading u.
+				// The room's load decodes the stored state before the check is installed
+				// (installPageUpdateCheck), and must pass unjudged even where the check meets it: the
+				// stored document here holds what the check refuses, and its load is decoded into a
+				// document that already carries the check. The room closes through Evict, which stops
+				// the document's armed settlement first, so no settlement loads the room again.
 				if e := s.Evict(context.Background(), room); e != nil {
 					t.Fatal(e)
 				}
 				appendUpdates(t, s.persistence.pgVersioned(), room, u)
-				if e := s.warmLiveDocument(context.Background(), room); e != nil {
+				adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
+				if _, e := adapter.LoadDoc(room); e != nil {
 					t.Fatal(e)
+				}
+				loaded = newDocumentCopy()
+				testcleanup.Add(t, loaded.Destroy)
+				s.installPageUpdateCheck(room, loaded)
+				if e := s.bootstrapLoadedState(room, loaded, s.takeLoadedState(room)); e != nil {
+					t.Fatalf("load the stored document: %v", e)
 				}
 			}
 			if (judged.Load() > 0) != want {
 				t.Fatalf("%s judged %d inserted items, want judged=%t", path, judged.Load(), want)
 			}
-			if !want && !pageHolds(t, s.srv.GetDoc(room), u) {
+			target := s.srv.GetDoc(room)
+			if loaded != nil {
+				target = loaded
+			}
+			if !want && !pageHolds(t, target, u) {
 				t.Fatalf("%s did not apply to the room", path)
 			}
 		})
