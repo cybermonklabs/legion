@@ -33,8 +33,7 @@ type stopRequest struct {
 // records of its turn that are not durable yet, and pressed is whether it has sent its cancels and
 // interrupt (pressStop).
 //
-// interruptAnswered is whether Claude Code answered the interrupt the stop sent (interruptFrom);
-// unanswered marks a stop its bound answered without that answer (expireStop).
+// interruptAnswered is whether Claude Code answered the interrupt the stop sent (interruptFrom).
 //
 // The result fills in what the stop is settled with (settleStop): whether it aborted the step,
 // whether a step of the bridge's was open, the deliveries queued by then (seq below ended) and the
@@ -57,11 +56,11 @@ type turnStop struct {
 	bound           <-chan time.Time
 	started         time.Time
 
-	pressed                       bool
-	pressBy                       <-chan time.Time
-	cancels                       []string
-	interruptFrom                 uint64
-	interruptAnswered, unanswered bool
+	pressed           bool
+	pressBy           <-chan time.Time
+	cancels           []string
+	interruptFrom     uint64
+	interruptAnswered bool
 
 	aborted, stepped bool
 	ended            uint64
@@ -681,18 +680,16 @@ func (b *bridge) expireStopIfReady() {
 	}
 }
 
-// expireStop answers the pending stop, whose bound has passed before the result of its step. Where
-// Claude Code never answered the interrupt the stop sent, its turn may still run: the stop
-// withdraws and names the person's Sends it captured queued, none of which reached Claude Code, and
-// its answer says the interrupt had no answer (unanswered); one that names none is answered
-// not_taken (answerStop). One that stopped a turn ahead of its step's frame, which waits only on
-// the stop's cancel, settles as at that turn's result (stoppedAnotherTurn), answered at once
-// (settleAtBound). Otherwise it is answered not_taken, naming nothing: only the result that ends
-// its turn interrupted shows the stop stopped it, not Claude Code's acknowledgement of the
-// interrupt. Such a stop did not take, so it leaves the queue and every Send it targeted as they
-// were: it gives back every line it took out and drops every intent it recorded (releaseStop), and
-// withdraws nothing late. A stop deferred behind output the shim has not read, which never sent
-// its interrupt, records and takes out nothing.
+// expireStop answers the pending stop, whose bound has passed before the result of its step. One
+// that stopped a turn ahead of its step's frame, which waits only on the stop's cancel, settles as
+// at that turn's result (stoppedAnotherTurn), answered at once (settleAtBound). Any other is
+// answered not_taken, naming nothing: only the result that ends its turn interrupted shows the
+// stop stopped it, not Claude Code's acknowledgement of the interrupt, and a Claude Code that never
+// answered the interrupt, as one that reads no stdin, may still run the turn. Such a stop did not
+// take, so it leaves the queue and every Send it targeted as they were: it gives back every line it
+// took out and drops every intent it recorded (releaseStop), and withdraws nothing late; the Sends
+// it held back run once Claude Code runs a turn again. A stop deferred behind output the shim has
+// not read, which never sent its interrupt, records and takes out nothing.
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
@@ -703,28 +700,16 @@ func (b *bridge) expireStop() {
 		b.startQueued()
 		return
 	}
-	if p != nil && p.deferred && !p.held && !b.claudeExited {
-		b.log.Printf("stop %s sent no interrupt within its bound, Claude Code's output unread: the turn may still run", p.requests[0].id)
-	}
-	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
-		if p != nil && !p.held && !b.claudeExited {
-			b.releaseStop(p)
+	if p != nil && !p.held && !b.claudeExited {
+		switch {
+		case p.deferred:
+			b.log.Printf("stop %s sent no interrupt within its bound, Claude Code's output unread: the turn may still run", p.requests[0].id)
+		case p.pressed && p.interruptFrom != 0 && !p.interruptAnswered:
+			b.log.Printf("stop %s had no answer to its interrupt within its bound: the turn may still run", p.requests[0].id)
 		}
-		b.dropStop("not_taken", nil)
-		return
+		b.releaseStop(p)
 	}
-	b.pendingStop = nil
-	p.unanswered = true
-	b.log.Printf("stop %s had no answer to its interrupt within its bound: the turn may still run", p.requests[0].id)
-	b.stopResulted(p)
-	b.withdrawForStop(p, true)
-	if b.awaitsWithdrawal(p) {
-		p.outcome = "stopped"
-		b.expireRecordWait()
-		return
-	}
-	b.answerStop(p, "stopped", p.withdrawn, nil)
-	b.startQueued()
+	b.dropStop("not_taken", nil)
 }
 
 // stoppedAnotherTurn is whether p, past its bound, stopped a turn ahead of its step's frame while
@@ -1091,14 +1076,8 @@ func (b *bridge) expireSettling() {
 }
 
 // answerStop sends the same answer to every request that p holds. A stopped answer always carries
-// a withdrawn list, empty where the stop withdrew nothing, and says where Claude Code never
-// answered its interrupt (expireStop). Such a stop that names no Send is answered not_taken: a
-// plugin that drops interrupt_unanswered, as claude-envoy 7.3.0 does, would show a stopped answer
-// as a turn that stopped, while the turn may still run.
+// a withdrawn list, empty where the stop withdrew nothing.
 func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err error) {
-	if outcome == "stopped" && p.unanswered && len(withdrawn) == 0 {
-		outcome = "not_taken"
-	}
 	answer := InboxAnswer{OK: err == nil, Outcome: outcome}
 	label := outcome
 	if err != nil {
@@ -1110,7 +1089,6 @@ func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err
 			withdrawn = []string{}
 		}
 		answer.Withdrawn = &withdrawn
-		answer.InterruptUnanswered = p.unanswered
 	}
 	given := answer
 	p.answer = &given

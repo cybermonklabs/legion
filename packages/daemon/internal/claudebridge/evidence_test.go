@@ -1212,12 +1212,14 @@ func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T
 }
 
 // A stop pressed while a frame Claude Code reports nothing of is undecided, its step still open,
-// withdraws the Send G saved behind that frame (review round 7, 1): G's withdrawal joins the batch
+// takes out the Send G saved behind that frame (review round 7, 1): G's withdrawal joins the batch
 // the stop makes durable before its cancel and interrupt. The frozen Claude Code answers neither,
-// so the stop is answered at its bound stopped, naming G, with interrupt_unanswered; G's receipts
-// line is refused withdrawn, and G never reaches Claude Code. The frame stays owned and undecided,
-// and is taken by its echo once Claude Code goes on, its take sending its settled line.
-func TestAStopWhileAFrameWithNoStateIsUndecidedWithdrawsTheSendSavedBehindIt(t *testing.T) {
+// so no result comes by the stop's bound, and the stop did not take: it is answered not_taken,
+// naming nothing, gives G back, and G's receipts line is never refused. The frame stays owned and
+// undecided, and is taken by its echo once Claude Code goes on, its take sending its settled line;
+// G, its line saved, is handed over after it, once. A head that keeps the withdrawal answers the
+// stop stopped naming G, refuses G's receipts line, and never hands G over.
+func TestAStopWhileAFrameWithNoStateIsUndecidedGivesBackTheSendSavedBehindIt(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
 	w := r.idleWatch()
@@ -1243,23 +1245,16 @@ func TestAStopWhileAFrameWithNoStateIsUndecidedWithdrawsTheSendSavedBehindIt(t *
 		t.Fatalf("the stop sent its cancel before G's withdrawal was durable:\n%+v", r.journal())
 	}
 	clock.advance(turnStopTimeout)
-	var got unansweredStopAnswer
-	stop.readLine(&got)
-	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || !got.Unanswered || !slices.Equal(got.Withdrawn, []string{"dispatch-g"}) {
-		t.Fatalf("the stop was answered %+v, want stopped naming dispatch-g, its interrupt unanswered", got)
-	}
-	g.noAnswer()
+	stop.stopAnswer("stop", "not_taken")
+	r.waitFor("G given back", func() bool { return r.journalHolds(JournalReleased, gUUID) != nil })
 	receipts := r.receiptClient("receipts")
-	if got := receipts.receipt(JournalAckRefused, "g", gUUID, 1); got.Error != "withdrawn by a stop of turn "+turn {
-		t.Fatalf("G's receipts line is %+v, want refused withdrawn by the stop", got)
-	}
 	r.release("thaw")
 	r.logged("Envoy delivery frozen is taken: its echo")
 	receipts.receipt(JournalAckSettled, "frozen", dispatchUUID, 0)
-	if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(gUUID) != 0 }) {
-		t.Fatalf("Claude Code read the Send the stop withdrew:\n%s", claudeRead(r.recorded()))
+	r.waitFor("Claude Code to read G once", func() bool { return r.writes(gUUID) == 1 })
+	if r.journalHolds(JournalRefused, gUUID) != nil {
+		t.Fatalf("a stop that did not take refused G:\n%+v", r.journal())
 	}
-	g.noAnswer()
 }
 
 // agentUUID is the attempt of an agent's message no other UUID of a test is a family of.
