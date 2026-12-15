@@ -35,6 +35,15 @@ body: |-
   App's sweep a hook. `redeliver-webhooks` reads it too, and with `DISPATCH_APP_ID` set it records
   its App's rate limits under that App's own scope, while a limit the server recorded still holds
   it.
+
+  Rolling Dispatch back below this release is its image pin alone only while no sweep has
+  `DISPATCH_REDELIVERY_HOOK` set and the webhook carries no high-rate events such as
+  `workflow_job`. Once a hook is set, an older build sweeps the unprefixed keys as whatever App
+  `DISPATCH_APP_*` names, asks that App for the other App's deliveries, gets 404 and closes them:
+  the rollback returns `DISPATCH_APP_*` to the App those keys belong to in the same change, or
+  rolls forward instead. Once `workflow_job` is on the webhook, take it off before rolling back:
+  an older build lists the last 66 minutes every sweep, about 1,110 requests at 28 deliveries a
+  second, with no budget floor.
 time: 2026-12-15T03:46:13Z
 custom:
   Issue: INFRA-4192
