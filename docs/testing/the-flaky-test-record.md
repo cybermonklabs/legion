@@ -18,7 +18,9 @@ Every reader of test results calls this one function, so a failure and the recor
 `.github/ci/configurations.json` names, in `evidence_attempt`, the flag `--flaky_test_attempts=2`, and the planner (`tools/bazelci/cmd/bazel-shards`) adds it to each Bazel test group of these runs alone:
 
 - a merge-group run;
+
 - a dispatch of a branch under `force-march/` (the merge train) or `automation/merge-bot/` (the merge bot's staging);
+
 - a dispatch whose `merge-bot-staging` input is true.
 
 A test that fails runs once more.
@@ -34,6 +36,7 @@ A test that times out takes its time limit twice.
 `ci-test-results collect` lists that day's runs of `ci.yaml` and reads, from their `bazel-bep-*` artifacts:
 
 - every artifact of each run whose head commit is on `main`, or whose head commit's tree is the tree of a commit on `main` (a train or staging run whose tested tree landed);
+
 - of every other run that did not succeed, the artifacts of each job that failed.
 
 It reads no run of a fork.
@@ -48,7 +51,9 @@ A failure is no witness when its key is unknown, when its invocation's build eve
 An entry is a target and a key where:
 
 - the key is `main`'s key;
+
 - a failure at the key is in a run of the last 24 hours;
+
 - an executed pass at the key is in the week.
 
 `failing_on_main` lists each target and key with a failure at `main`'s key in the week, with the earliest run that shows it.
@@ -78,8 +83,11 @@ It publishes the artifact `main-record`, which holds `main-record.json` alone: v
 - `confirmed_flaky` holds one row for each target and key the evidence confirms: its `main` commit, its failed and passed witnesses' runs and run attempts, and `excluded_runs`, both witness runs and the run of the row that shows the key on `main`.
   Its `confirmation` is the evidence's publication: the `main-confirmed` artifact's `created_at`, and the run and attempt that published it.
   A row the previous record held at the same target and key keeps that record's confirmation and the runs it excluded.
+
 - `confirmed_cases` is empty: no browser case is confirmed, so no case retry is admitted.
+
 - `failing_on_main` holds the evidence's failures at `main`'s key.
+
 - `complete` is the evidence's.
 
 The record names no owner and no issue.

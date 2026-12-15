@@ -280,7 +280,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
     def test_scope_step_admission_refusals_and_broken_copy_controls(self):
         all_false = {"dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "formal_models": "false"}
-        empty_scope = {"two_builds_alone": "", "formal_models_deep": ""}
+        empty_scope = {"two_builds_alone": "", "formal_models_deep": "", "flake_drill": ""}
         # A dispatch of main names the commit main pointed at before the push it tests.
         on_main = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main",
                                      inputs={"migration-base": NAMED_BASE}, select_outputs=all_false)
@@ -318,7 +318,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                      inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)
             self.assertFalse(two["refused"])
-            self.assertEqual(two["steps"]["scope"]["outputs"], {"two_builds_alone": "true", "formal_models_deep": ""})
+            self.assertEqual(two["steps"]["scope"]["outputs"], {"two_builds_alone": "true", "formal_models_deep": "", "flake_drill": ""})
             self.assertEqual(two["outputs"]["dispatch_two_builds"], "true")
             self.assertEqual(two["outputs"]["dispatch_two_builds_go"], "true")
             for native in ("test", "envoy_go", "envoy_go_race_docs"):
@@ -342,7 +342,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                       inputs={"formal-models-deep": True}, select_outputs=all_false)
             self.assertFalse(deep["refused"])
-            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
+            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true", "flake_drill": ""})
             self.assertFalse(deep["base_ran"])
             self.assertEqual(deep["select_env"]["BASE"], "")
             self.assertEqual(deep["outputs"]["formal_models"], "true")
@@ -356,6 +356,28 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertTrue(refused["refused"])
             self.assertEqual(refused["step"], "scope")
             self.assertIn("::error::formal-models-deep runs alone", refused["stderr"])
+
+        # The flake drill runs alone on a branch: it suppresses the native fallbacks, and its
+        # selection comes from the planner alone.
+        for value in ("run", "break"):
+            drill = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                       inputs={"flake-drill": value}, select_outputs=all_false)
+            self.assertFalse(drill["refused"], value)
+            self.assertEqual(drill["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "", "flake_drill": "true"})
+            for native in ("test", "envoy_go", "envoy_go_race_docs"):
+                self.assertEqual(drill["outputs"][native], "false")
+        none = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                  inputs={"flake-drill": "none"}, select_outputs=all_false)
+        self.assertEqual(none["steps"]["scope"]["outputs"], empty_scope)
+        # Refused: on main, and beside every-job, two-builds-previous or formal-models-deep.
+        for ref, inputs in (("refs/heads/main", {"flake-drill": "run", "migration-base": NAMED_BASE}),
+                            ("refs/heads/feature", {"flake-drill": "run", "every-job": True}),
+                            ("refs/heads/feature", {"flake-drill": "break", "two-builds-previous": OLD_SHA}),
+                            ("refs/heads/feature", {"flake-drill": "run", "formal-models-deep": True})):
+            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
+            self.assertTrue(refused["refused"], (ref, inputs))
+            self.assertEqual(refused["step"], "scope")
+            self.assertIn("::error::flake-drill runs the drill alone", refused["stderr"])
 
         # Negative broken-copy controls against the real scope step and specialized outputs.
         no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
@@ -377,6 +399,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                 "steps.select.outputs.dispatch_two_builds_go"))
         self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                             inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)["outputs"]["dispatch_two_builds_go"], "false")
+        drill_ignored = mutate_ci(('[ "${FLAKE_DRILL:-none}" != none ] && f=true || f=', 'f='))
+        self.assertEqual(run_changes_prefix(drill_ignored, "workflow_dispatch", ref="refs/heads/feature",
+                                            inputs={"flake-drill": "run"}, select_outputs=all_false)["outputs"]["test"], "true")
 
     def test_comparison_base_and_real_migration_base_handoff(self):
         # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE
