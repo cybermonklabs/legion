@@ -209,6 +209,7 @@ go_test(
         "start_at_branch_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
+        "stream_rig_test.go",
         "suspendturn_test.go",
         "table_test.go",
         "takeback_restart_test.go",

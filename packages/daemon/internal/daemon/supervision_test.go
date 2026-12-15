@@ -1371,8 +1371,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true}},
+		// The send id names the send a result or a refusal answers, which the worker lane records
+		// it under.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the
@@ -1393,9 +1395,9 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 				Outcome: runtime.OutcomeAgentBusy}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+		{stream.LateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
 			Unawaited: true, ConnSequence: 3},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
 				Unawaited: true, ConnSequence: 3}},
 		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},

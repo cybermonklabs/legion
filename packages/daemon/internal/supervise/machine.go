@@ -2824,11 +2824,14 @@ type sending struct {
 // task as it would for an acknowledged entry, but only tentatively, since it is no proof that Oh
 // My Pi admitted the prompt: a confirmation that rests on held entries alone is unproven, because
 // nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
-// noTurn decides whether the held prompt stays when its turn does not arrive.
+// noTurn decides whether the held prompt stays when its turn does not arrive. A held entry keeps
+// its send's request id (send), since only a refusal of that send is the held prompt's
+// (answersEarlierSend).
 type awaitedPrompt struct {
 	id   string
 	news []byte
 	held bool
+	send string
 }
 
 // awaitedPrompts is every prompt the pending task waits on a result for, oldest first
@@ -4387,15 +4390,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 	case StreamLateRefusal:
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
-		// pending id, or a prompt of the pending task still outstanding, does when it is no unawaited
-		// refusal (it answers its connection's acknowledged prompt), when it names the task's held
-		// prompt (namesHeldPrompt: Oh My Pi took the prompt it parked behind the handoff and refused
-		// it, which nothing else the machine waits on answers), or when it takes back a task a turn
-		// not its own confirmed (takesBackConfirmed): an unawaited refusal answers an earlier send,
-		// and the pending id may be the one its connection re-sent.
+		// pending id, or a prompt of the pending task still outstanding, does when it answers no
+		// earlier send (answersEarlierSend): a refusal of its connection's acknowledged prompt, or
+		// of the task's held prompt, which is outstanding. So does one that takes back a task a
+		// turn not its own confirmed (takesBackConfirmed). Any other unawaited refusal answers an
+		// earlier send, and the pending id may be the one its connection re-sent.
 		named := pending != nil && pending.MarkedBy == ev.DeliveryID
-		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !ev.Unawaited
-		if pending == nil || !(named || pendingNamed || m.namesHeldPrompt(ev) || m.takesBackConfirmed(ev)) {
+		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !m.answersEarlierSend(ev)
+		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}

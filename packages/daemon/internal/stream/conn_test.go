@@ -870,11 +870,13 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsAnUnawaitedLateRefusal(t *testing.T) 
 }
 
 // The reader takes an answer off pending before it hands it over, so a request's context can end
-// between the two, and both cases of the request's select are then ready. An answer the reader
-// took is the request's answer all the same (waitEnded): a refusal is not lost as a timeout, nor
-// a success left acknowledged on the connection while the send reads as unanswered. A prompt
-// still waited on when its wait runs out is marked for an unawaited refusal of it; one whose
-// caller gave up is not.
+// between the two. The reader closes the connection only after its last hand-over, so a close can
+// come after a hand-over and before the request's select runs. Either way the select can take the
+// end or the close although the reader has taken the answer, and an answer the reader took is the
+// request's answer all the same (waitEnded): a refusal is not lost as a timeout, nor a success left
+// acknowledged on the connection while the send reads as unanswered. A prompt still waited on when
+// its wait runs out is marked for an unawaited refusal of it; one whose caller gave up, or whose
+// connection closed, is not.
 func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
 	refusal := func(id string) shimwire.Response {
 		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy}
@@ -894,6 +896,11 @@ func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
 			}},
 		{name: "still waited on as the bound ran out", cause: runtime.ErrNoAnswer, marked: true},
 		{name: "still waited on as its caller gave up", cause: context.Canceled},
+		{name: "a success taken as the connection closed", cause: ErrClosed,
+			taken: func(id string) shimwire.Frame {
+				return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
+			}},
+		{name: "still waited on as the connection closed", cause: ErrClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startListener(t, harnessOptions{})

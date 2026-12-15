@@ -154,10 +154,11 @@ func sendOutcome(err error) runtime.Outcome {
 // (promptResulted) — and each charges the outcome it returns through the one policy (Charges).
 // The same answers naming a prompt whose wait for its turn already ran out read it too
 // (waitedOutAnswer, from lateRefused's refusedElsewhere and from promptResulted): they charge
-// nothing, and a busy outcome records the turn there as it does on the pending prompt. So does a
-// replayed refusal of the pending prompt while the wait for its turn is armed (refusedElsewhere),
-// whose busy outcome is kept for that wait's end, which then charges nothing (answeredBusy,
-// noTurn).
+// nothing, and a busy outcome records the turn there as it does on the pending prompt. So does an
+// unawaited refusal of the pending delivery that answers an earlier send (answersEarlierSend, in
+// refusedElsewhere) while the wait for its turn is armed, whose busy outcome is kept for that
+// wait's end, which then charges nothing (answeredBusy, noTurn); a refusal of the held send is the
+// agent's refusal of the task's prompt (lateRefused) instead.
 //
 // The answer is the agent's refusal when o is a refusal with no code (OutcomeUnrecognised), one
 // with a code other than the busy one (OutcomePromptRefused), or a result that ran no turn

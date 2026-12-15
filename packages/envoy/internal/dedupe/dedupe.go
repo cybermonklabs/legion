@@ -1,8 +1,10 @@
 // Package dedupe provides a time-windowed cache for suppressing duplicate
 // envelope delivery. The cache is keyed by (message key, SessionID) so the same
 // envelope can be delivered to different sessions independently. The message key's
-// type is the user's: the listener keys its caches by bus.MsgKey, which only
-// bus.MsgIDKey builds, so a caller cannot hand a cache an envelope's raw dedupe key.
+// type is the user's: the listener keys its caches' delivery entries by bus.MsgKey,
+// whose only builder of a key with a value is bus.MsgIDKey, so a caller cannot hand
+// one of those entries an envelope's raw dedupe key. A cache's forward record
+// (RecordForward, Forward) is keyed by a plain string its caller composes.
 package dedupe
 
 import (

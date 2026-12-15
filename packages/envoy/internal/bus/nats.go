@@ -4338,10 +4338,12 @@ func ForwardMsgID(dedupeKey, subject string) string {
 }
 
 // MsgKey is the key a Nats-Msg-Id of an envelope is made from where the id is made from its key
-// (MsgIDKey), and the key the listener's records of what a session took (its delivery caches and
-// the publish route's record) hold the envelope under. Its field is unexported, so only MsgIDKey
-// builds one: a record cannot be handed an envelope's raw dedupe key, which for a Legion daemon
-// outbox key would put two distinct messages under one key, or one message under two.
+// (MsgIDKey), and the key the listener's delivery caches and the publish route's record hold the
+// envelope's delivery entries under. Its field is unexported, so MsgIDKey is the only thing that
+// builds a key with a value (any package can still write the zero MsgKey{}): such an entry cannot
+// be handed an envelope's raw dedupe key, which for a Legion daemon outbox key would put two
+// distinct messages under one key, or one message under two. The route's record of a forward is
+// keyed by a string of its own (forwardRequest in cmd/listener).
 type MsgKey struct{ key string }
 
 // String is the key's text, as a Nats-Msg-Id is made from it (ForwardMsgID, KeptMsgID).

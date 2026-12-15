@@ -2,14 +2,11 @@ package supervise
 
 import (
 	"context"
-	"net"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -18,12 +15,10 @@ import (
 // A send whose wait ran out was written, and Oh My Pi can still refuse it on the connection that
 // carried it after the daemon stopped waiting. Through the real stream and Machine: the prompt goes
 // out on the stream, its wait runs out (prompt_result timeout), and the refusal that comes on that
-// connection afterwards is an unawaited LateRefusal of that connection, which the test hands the
-// Machine field for field as the daemon's supervisor maps it (superviseEvent, which
-// TestEveryStreamEventMapsToItsSuperviseEvent checks), and is recorded under the send as
+// connection afterwards is an unawaited LateRefusal of that connection, which reaches the Machine
+// as the daemon's supervisor maps it (superviseEventOf) and is recorded under the send as
 // prompt_refused, which reads not delivered.
 func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
-	const bootToken = "unawaited-refusal-boot"
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
@@ -34,31 +29,8 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	h.reach(StateReady)
 	ctx, cancel := context.WithCancel(h.ctx)
 	t.Cleanup(cancel)
-	generation := h.generation()
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		return h.token, generation, false, token == bootToken, nil
-	}, stream.Options{RPCTimeout: time.Second, Log: h.deps.Log})
-	if err != nil {
-		t.Fatal(err)
-	}
-	shim, err := net.DialTimeout("tcp", strings.TrimPrefix(listener.Addr(), "tcp://"), helperWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = shim.Close() })
+	listener, conn, shim := registerShim(t, ctx, h, time.Second, "unawaited-refusal-boot")
 	writer, reader := shimwire.NewWriter(shim), shimwire.NewReader(shim)
-	if err := writer.WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reader.ReadLine(); err != nil {
-		t.Fatal(err)
-	}
-	testwait.ReceiveWithin(t, helperWait(t), "stream hello", "the stream did not register", listener.Events())
-	conn, err := listener.Await(ctx, h.token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.conns.Register(h.token, conn)
 	// The shim answers the negotiation a send makes ahead of its prompt, as the shim does, and
 	// hands every other frame to the test, answering none of them.
 	var writing sync.Mutex
@@ -107,8 +79,8 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 		if !refusal.Unawaited || refusal.ConnSequence != conn.Sequence() || refusal.SendID != prompt.ID {
 			t.Fatalf("the refusal = %#v, want an unawaited one of send %s on connection %d", refusal, prompt.ID, conn.Sequence())
 		}
-		h.must(StreamLateRefusal{Claim: refusal.Claim, DeliveryID: refusal.DeliveryID, SendID: refusal.SendID, Error: refusal.Error,
-			Outcome: refusal.Outcome, Unawaited: refusal.Unawaited, ConnSequence: refusal.ConnSequence})
+		mapped, _ := superviseEventOf(refusal)
+		h.must(mapped)
 		break
 	}
 	h.m.Wait()

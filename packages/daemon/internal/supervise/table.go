@@ -164,7 +164,10 @@ type StreamLateRefusal struct {
 	// the very delivery this connection is re-sending, so it charges nothing, and it clears the read
 	// mark only where an acknowledgement under its delivery id set it (Delivery.MarkedBy). It takes
 	// the task back only when a turn not its own confirmed it and the task was not sent through the
-	// connection it arrived on or a newer one (takesBackConfirmed).
+	// connection it arrived on or a newer one (takesBackConfirmed). A refusal of the task's held
+	// send is the exception (answersEarlierSend): unless takesBackConfirmed takes it first, it is
+	// the agent's refusal of the task's prompt (lateRefused), which takes the task back at once and
+	// charges a refusal that is not busy.
 	Unawaited bool
 	// ConnSequence is the registration sequence of the connection the refusal arrived on
 	// (runtime.Conn.Sequence).
@@ -188,11 +191,14 @@ type PromptAcked struct {
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
 // goroutine. Started is as on PromptAcked: a send that started the working copy and then failed
 // its adoption or its prompt has still moved the working copy, so the next send does not move it
-// again and still says it moved.
+// again and still says it moved. SendID is the send's request id (runtime.Send), which a held
+// prompt keeps (keepHeldPrompt) so that only a refusal of that send reads as its refusal
+// (answersEarlierSend).
 type PromptRefused struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
+	SendID     string
 	Err        error
 	Started    *runtime.StartedAt
 }
@@ -2405,13 +2411,13 @@ var (
 //     acknowledgement set the read mark (the fence lets no other through). The wait that gave up
 //     on it already re-queued the task under a new id and charged the prompt, so the mark goes and
 //     nothing else; rotating or charging again would spend the budget twice for one prompt.
-//   - An unawaited refusal (StreamLateRefusal.Unawaited): one the shim replayed from its backlog,
-//     answering a prompt an earlier connection sent, or one of a prompt whose wait ran out with no
-//     answer. The pending id may be the very delivery this connection is re-sending, whose own
-//     answer is still to come, so it clears only a read mark an acknowledgement under its delivery
-//     id set. A refusal of the task's held prompt is the one unawaited refusal that is not of
-//     these (namesHeldPrompt): the agent took that prompt after the handoff and refused it, so the
-//     caller reads it as the agent's refusal of the task's prompt.
+//   - An unawaited refusal that answers an earlier send (answersEarlierSend): one the shim
+//     replayed from its backlog, answering a prompt an earlier connection sent, or one of a
+//     prompt whose wait ran out with no answer. The pending id may be the very delivery this
+//     connection is re-sending, whose own answer is still to come, so it clears only a read mark
+//     an acknowledgement under its delivery id set. A refusal of the task's held send is no such
+//     refusal: the agent took that prompt after the handoff and refused it, so the caller reads it
+//     as the agent's refusal of the task's prompt.
 //
 // An unawaited refusal that takes back a task a turn not its own confirmed is the exception
 // (takesBackConfirmed): the task goes back unread, charged nothing, so that turn's end sends it
@@ -2439,7 +2445,7 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		return true, err
 	case r.DeliveryID != p.ID && m.outstandingPrompt(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
-	case (r.Unawaited && !m.namesHeldPrompt(r)) || r.DeliveryID != p.ID:
+	case m.answersEarlierSend(r) || r.DeliveryID != p.ID:
 		m.log.Warn("supervise: a refused prompt had marked the task as read; the mark is cleared",
 			"delivery", r.DeliveryID, "unawaited", r.Unawaited, "outcome", string(r.Outcome), "error", r.Error)
 		if _, awaiting := m.timers[TimerTurn]; awaiting && r.DeliveryID == p.ID && m.agentRefusalOutcome(ctx, r.Outcome) == runtime.OutcomeAgentBusy {
@@ -2484,10 +2490,10 @@ func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // lateRefused is the agent refusing a prompt it had acknowledged, or the task's held prompt, which
-// it took after the handoff without an acknowledgement any request of the daemon's read
-// (namesHeldPrompt). OMP answers that way when it finds a turn it did not start — a notice
-// delivered to the pane, a human's steer — and by the same route when the prompt fails before any
-// turn begins, a provider answering "No API key found for …" among them.
+// it took after the handoff without an acknowledgement any request of the daemon's read: a refusal
+// of the held send (answersEarlierSend). OMP answers that way when it finds a turn it did not
+// start — a notice delivered to the pane, a human's steer — and by the same route when the prompt
+// fails before any turn begins, a provider answering "No API key found for …" among them.
 //
 // Which of the two it is, is the turn, and the one rule of the three refusal paths reads it
 // (agentRefusalOutcome): a turn the agent names in its own busy answer, whose code the stream

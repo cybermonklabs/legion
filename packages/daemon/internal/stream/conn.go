@@ -749,25 +749,18 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 	case got := <-answer:
 		return got, nil
 	case <-c.done:
-		// The reader hands an answer over before it ends, so one that raced the close is
-		// still the answer.
-		select {
-		case got := <-answer:
-			return got, nil
-		default:
-		}
-		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)}
+		return c.waitEnded(frame, id, deliveryID, answer, fmt.Errorf("%w before it was answered", ErrClosed))
 	case <-ctx.Done():
 		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(ctx))
 	}
 }
 
-// waitEnded ends the wait of a written request whose context ended with cause. An answer the
-// reader already took off pending is the request's answer, since the reader hands every answer it
-// takes over (answer, answerShim): a success or a refusal that came as the wait ended is not lost.
-// Otherwise nothing waits on the request any more, and a prompt whose wait ran out
-// (unansweredWait) is marked, so that a refusal of it answers it as an unawaited LateRefusal
-// (answer).
+// waitEnded ends the wait of a written request whose context ended, or whose connection closed,
+// with cause. An answer the reader already took off pending is the request's answer, since the
+// reader hands every answer it takes over before it moves on, or ends (answer, answerShim): a
+// success or a refusal that came as the wait ended is not lost. Otherwise nothing waits on the
+// request any more, and a prompt whose wait ran out (unansweredWait) is marked, so that a refusal
+// of it answers it as an unawaited LateRefusal (answer).
 func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
 	c.mu.Lock()
 	_, waiting := c.pending[id]

@@ -2611,7 +2611,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		}
 		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, Started: started}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, Err: err, Started: started}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
@@ -3589,7 +3589,7 @@ func (m *Machine) awaitResult(id string, news []byte) {
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
-		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: p.News, held: true})
+		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: p.News, held: true, send: r.SendID})
 	}
 	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
 		"delivery", p.ID, "error", r.Err)
@@ -3609,14 +3609,24 @@ func (m *Machine) heldPrompt() (string, bool) {
 	return m.outstanding[at].id, true
 }
 
-// namesHeldPrompt is whether r names the task's held prompt (heldPrompt): Oh My Pi took the prompt
-// it parked behind the handoff and refused it, so that prompt ran no turn. Its refusal is the
-// agent's answer to a prompt of the task, read as one after its acknowledgement is (lateRefused),
-// and not an earlier send's (refusedElsewhere); the shim forwards one send of a delivery and
-// answers each later one itself, so the delivery id names the prompt whichever send it carries.
-func (m *Machine) namesHeldPrompt(r StreamLateRefusal) bool {
-	id, held := m.heldPrompt()
-	return held && r.DeliveryID == id
+// answersEarlierSend is whether r, a refusal no request of this machine's waits on
+// (StreamLateRefusal.Unawaited), answers a send made before the one the task may wait on now: one
+// an earlier connection sent, or one whose wait ran out. A refusal of the task's held prompt
+// (keepHeldPrompt) is the exception: Oh My Pi took the send the handoff parked and refused it, so
+// that prompt ran no turn, and the refusal is the agent's answer to the task's prompt, read as a
+// refusal after an acknowledgement is (lateRefused). It is matched by the held send's request id,
+// not by the delivery alone. The shim folds a later send of a delivery into the first only while
+// Oh My Pi has not answered the first, and forgets the delivery once Oh My Pi refuses it
+// (shimwire.Dedupe), so a refusal of an earlier send of the delivery can come after the held send
+// was forwarded as a prompt of its own, and it says nothing of that prompt. The held prompt's own
+// refusal carries the held send's id: as Oh My Pi's answer to it, or as the shim's copy of the
+// answer to the send it folded the held send into.
+func (m *Machine) answersEarlierSend(r StreamLateRefusal) bool {
+	if !r.Unawaited {
+		return false
+	}
+	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.held })
+	return at < 0 || r.DeliveryID != m.outstanding[at].id || r.SendID != m.outstanding[at].send
 }
 
 // forgetOutstanding ends the wait for every prompt of the pending task at once
