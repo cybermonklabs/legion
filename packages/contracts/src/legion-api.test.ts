@@ -5389,7 +5389,7 @@ test("a claim, a registration and an operator's claim take a role of the deploym
 
 test("a sub-owner claim registration is readable without defining a sub-owner step role", () => {
   const registration = { ...fixtureBody("register.json"), role: "sub-owner" };
-  expect(LegionRegisterResponse.parse(registration)).toEqual(registration);
+  expect<unknown>(LegionRegisterResponse.parse(registration)).toEqual(registration);
 });
 
 // `daemon.stateSeq` is the sequence of the last state event the state's snapshot holds, after
