@@ -4,6 +4,9 @@ name: CI job tool-fallback
 on:
   workflow_call:
     inputs:
+      merge-bot-staging:
+        type: string
+        default: 'false'
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -39,11 +42,17 @@ jobs:
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
+      - name: Require the staging base
+        if: inputs.merge-bot-staging == 'true'
+        env:
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: test -n "$BASE"
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-merge-base-is-checked-out
       - name: Check out the merge base the negative control installs from
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha || github.sha }}
+          ref: ${{ inputs.merge-bot-staging == 'true' && fromJSON(inputs.ci-ok-changes).outputs.base || github.event.pull_request.base.sha || steps.base.outputs.sha || github.sha }}
           path: base
           persist-credentials: false
 

@@ -75,6 +75,16 @@ func (c Conclusion) Class() ConclusionClass {
 	return ClassFail
 }
 
+// IsExactFailure reports the failure kind required by execution evidence.
+// Other members of ClassFail, including timeouts and unknown conclusions, do
+// not prove that the work ran and failed.
+func (c Conclusion) IsExactFailure() bool { return c == ConclusionFailure }
+
+// IsExactTimeout identifies the timeout kind separately from other failures.
+// Recovery uses this distinction to retain its own-timeout evidence rather
+// than treating it as an outside cancellation.
+func (c Conclusion) IsExactTimeout() bool { return c == ConclusionTimedOut }
+
 // RanNothing reports whether the run did no work: GitHub concluded it skipped. This is narrower
 // than ClassNoResult, which also includes neutral: a neutral run ran and its job chose that
 // conclusion. A skipped run says nothing of its check's verdict beside a run of the same name that

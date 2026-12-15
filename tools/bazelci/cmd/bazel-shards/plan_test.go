@@ -580,6 +580,55 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 	}
 }
 
+func TestPlanAdmitsSameBuildForStagingDispatch(t *testing.T) {
+	catalog := &configurations.File{Configurations: []configurations.Configuration{{
+		Name: "dispatch-two-builds-same", Architecture: "x86-64", Execution: "bazel", Command: "test",
+		Executor: configurations.Executor{
+			Workflow: ".github/workflows/ci-job-dispatch-two-builds.yaml", Job: "dispatch-two-builds-same",
+			Matrix: []map[string]any{{}}, DeadlineMinutes: 45, Runner: "ubuntu-24.04",
+		},
+		PatternSets: []configurations.PatternSet{{From: "dispatch-two-builds/same", Patterns: []string{"//p:same_test"}}},
+	}}}
+	for _, tc := range []struct {
+		name, event, payload string
+		reached              map[string]bool
+		want                 bool
+	}{
+		{"merge group", "merge_group", `{}`, nil, true},
+		{"staging dispatch", "workflow_dispatch", `{"inputs":{"merge-bot-staging":"true"}}`, nil, true},
+		{"ordinary dispatch", "workflow_dispatch", `{"inputs":{"merge-bot-staging":"false"}}`, nil, true},
+		{"unreached pull request", "pull_request", `{}`, map[string]bool{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := filepath.Join(t.TempDir(), "event.json")
+			if err := os.WriteFile(payload, []byte(tc.payload), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			only, deep, err := eventScope(tc.event, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: tc.event, mode: "merged-range", only: only, deep: deep, reached: tc.reached}, dependencies{
+				query: func(string) ([]target, error) { return []target{{Label: "//p:same_test"}}, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := p.Requested["dispatch-two-builds"]["same"]
+			if tc.want && !reflect.DeepEqual(got, []int{1}) || !tc.want && len(got) != 0 {
+				t.Fatalf("same-build legs = %v, selected = %v", got, tc.want)
+			}
+			var units map[string]map[string][]int
+			if err := json.Unmarshal([]byte(p.Outputs["bazel_units"]), &units); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(units["dispatch-two-builds"]["same"], got) {
+				t.Fatalf("bazel_units = %v, requested same-build legs = %v", units, got)
+			}
+		})
+	}
+}
+
 func TestPlanNativeBrowserAndImageReachIsolation(t *testing.T) {
 	_, fixture := planFixture(t, "pull_request")
 	catalog := &configurations.File{}
