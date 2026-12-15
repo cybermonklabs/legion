@@ -981,11 +981,13 @@ def St.expireOne (st : St) (d : Due) : St :=
         let (st, dropped) := st.dropWithdrawn u.seq
         if dropped then st else st.chargePrompt u.agent
       else if d.order == expireNoResult then
+        -- The worker's turn ended with the task still owed: it is owed again (R7), so the deliver
+        -- obligation opens, as a session's down opens it (`requeued`).
         let st := st.onTask u.seq fun v => { v with phase := TaskQueued }
-        (st.dropWithdrawn u.seq).1
+        st.requeueOrDrop u.seq
       else
         let st := st.onTask u.seq fun v => { v with doubt := false, phase := TaskQueued }
-        (st.dropWithdrawn u.seq).1
+        st.requeueOrDrop u.seq
 
 /-- `expire`: each deadline that has come, in ascending (time, order, key), each handler reading
 its row again. -/
