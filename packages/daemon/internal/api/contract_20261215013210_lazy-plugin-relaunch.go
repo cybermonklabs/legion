@@ -1,6 +1,6 @@
 package api
 
-// 20261212205340 lazy-plugin-relaunch: at a new plugin contract the daemon relaunches no idle
+// 20261215013210 lazy-plugin-relaunch: at a new plugin contract the daemon relaunches no idle
 // claim at once, so an idle claim on an older contract is served until the daemon's next task to
 // it, which relaunches it onto the current plugin. Its `legion` calls — ready, exit, turn-outcome,
 // activity, release-records, owed, ready-for-update, the grants route's claim form and every
@@ -19,7 +19,7 @@ package api
 // daemon started or carry a confirmed task. No key, request or answer changes its shape and no
 // code is added or removed, so DaemonAPIFloor does not move: a plugin below this entry reads every
 // answer it is now served as it read a current claim's.
-const lazyPluginRelaunchContract = 20261212205340
+const lazyPluginRelaunchContract = 20261215013210
 
 func init() {
 	registerEntry(contractEntry{id: lazyPluginRelaunchContract, slug: "lazy-plugin-relaunch"})
