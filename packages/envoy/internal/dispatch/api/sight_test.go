@@ -39,13 +39,17 @@ const (
 // seenWaiting, an issue of SEEN blocked by HIDDEN's issue. hiddenSession acted in HIDDEN
 // (session_projects) and holds hiddenFile, a file of its conversation. empty is EMPTY's fixture,
 // which the mounted walk alone builds (seedEmptyProject), and hiddenHandoff the handoff its seeds
-// write on HIDDEN's issue (seedHiddenReads).
+// write on HIDDEN's issue (seedHiddenReads). walkValues and walkMarkers are what the seeds of
+// sightWalkSeeds set: a value of HIDDEN's for one route's wildcard or one query key (value,
+// sightQueryValue), and more of HIDDEN's rows an answer can name (hiddenMarkers).
 type sightFixture struct {
 	rig                       *brokerTokenRig
 	seen, hidden, empty       projectFixture
 	hiddenChild, seenWaiting  string
 	hiddenSession, hiddenFile string
 	hiddenHandoff             string
+	walkValues                map[string]string
+	walkMarkers               []string
 	hiddenNoLonger            func(t *testing.T)
 }
 
@@ -63,7 +67,7 @@ func newSightFixture(t *testing.T) *sightFixture {
 // fixture before HIDDEN turns private, so its writes are made while every agent may make them.
 func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture)) *sightFixture {
 	t.Helper()
-	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession}
+	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}}
 	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
 	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
 	fixture.hiddenChild = createdIssue(t, "file HIDDEN's child of SEEN's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
@@ -106,10 +110,14 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 }
 
 // value is the value of the fixture that a route's wildcard names, of HIDDEN's or of SEEN's: the
-// project's key where the path names a project, the issue's key for every other {key}, for an {id}
-// the row of the kind the path names or the route's ID resolves, and HIDDEN's session for a
-// {session_id} of HIDDEN's.
+// value a seed set for that route's wildcard at HIDDEN's (walkValues, keyed "<method> <pattern>
+// {<wildcard>}"), the project's key where the path names a project, the issue's key for every
+// other {key}, for an {id} the row of the kind the path names or the route's ID resolves, and
+// HIDDEN's session for a {session_id} of HIDDEN's.
 func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture) string {
+	if set, held := f.walkValues[route.Method+" "+route.Pattern+" {"+wildcard+"}"]; held && of.key == sightHidden {
+		return set
+	}
 	switch wildcard {
 	case "session_id":
 		if of.key == sightHidden {

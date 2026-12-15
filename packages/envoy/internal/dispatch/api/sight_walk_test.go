@@ -16,15 +16,15 @@ import (
 )
 
 // hiddenMarkers is what of HIDDEN's fixture an answer can name: HIDDEN's key, which every key of
-// its issues starts with, the ids of its rows, its session and that session's file, and the
-// handoff the seeds write where they ran.
+// its issues starts with, the ids of its rows, its session and that session's file, the handoff
+// the seeds write where they ran, and what the seeds of sightWalkSeeds add (walkMarkers).
 func (f *sightFixture) hiddenMarkers() []string {
 	markers := []string{sightHidden, f.hidden.document, f.hidden.ask, f.hidden.comment, f.hidden.message, f.hidden.result,
 		f.hiddenSession, f.hiddenFile}
 	if f.hiddenHandoff != "" {
 		markers = append(markers, f.hiddenHandoff)
 	}
-	return markers
+	return append(markers, f.walkMarkers...)
 }
 
 // sightCall is one request of the mounted walk: its target, the values it sent, which an answer
@@ -35,14 +35,18 @@ type sightCall struct {
 	short  bool
 }
 
-// sightQueryValue is the value of of's fixture that a query key of a /api/v2 row takes, and false
-// for a key that names no project, issue, session or row. A session is HIDDEN's own session, and
-// one nobody holds for any other project's fixture.
+// sightQueryValue is the value of of's fixture that a query key of a row takes, and false for a
+// key that names no project, issue, session or row: at HIDDEN's, the value a seed set for the key
+// (walkValues, keyed "?<key>") first. A session is HIDDEN's own session, and one nobody holds for
+// any other project's fixture.
 func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, bool) {
+	if set, held := f.walkValues["?"+key]; held && of.key == sightHidden {
+		return set, true
+	}
 	switch key {
 	case "project":
 		return of.key, true
-	case "issue", "key", "parent":
+	case "issue", "key", "parent", "ref":
 		return of.issue, true
 	case "session":
 		if of.key == sightHidden {
@@ -102,7 +106,7 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 }
 
 // sightV1QueryKeys are the query keys a /api/v1 row is sent.
-var sightV1QueryKeys = []string{"q", "project", "issue", "session"}
+var sightV1QueryKeys = []string{"q", "project", "issue", "session", "ref"}
 
 // rowQueries are the queries some rows read their rows by, filled from of's fixture: the two
 // versions a document's changes lie between, the handoff whose body is read, the commit a

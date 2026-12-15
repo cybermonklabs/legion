@@ -113,4 +113,13 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
+	for _, seed := range sightWalkSeeds {
+		seed(t, tour, f)
+	}
 }
+
+// sightWalkSeeds are seeds other files add to the mounted walk's fixture, as each group of the
+// route tour adds its own steps (tourGroups): each writes rows of HIDDEN's that its rows read, and
+// may set a value of HIDDEN's for a route's wildcard or a query key (walkValues) and markers an
+// answer can name (walkMarkers). seedHiddenReads runs them last, before HIDDEN turns private.
+var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
