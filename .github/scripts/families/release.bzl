@@ -79,7 +79,9 @@ def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts. The fold-notes cases run the changie that the job's
     # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-    # installs from are inputs too.
+    # installs from are inputs too. Its host-key cases push over SSH to github.com:22, and its
+    # pinned-keys case asks GitHub's API (gh api meta), each where the network reaches them:
+    # requires-network, so its result is never reused from the cache.
     harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -100,6 +102,7 @@ def release_targets():
             "//.github/actions/install-changie:all_files",
             "//packages/pi-legion:.changie.yaml",
         ],
+        tags = ["requires-network"],
     )
 
     # Job test-arm64: the release version bump.

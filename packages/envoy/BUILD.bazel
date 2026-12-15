@@ -1386,18 +1386,32 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Envoy stack commands the client and plugin tests start from the leg's prepared directory.
-# Declaring this bundle in those tests' data makes their keys depend on the executable bytes.
+# The Go programs the live stacks of packages/envoy-client/test start (envoy-stack.ts,
+# dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
+# directory under the names the stacks run them by, as `go build` names each but cipher, which the
+# CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
+# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
+# prepare), so no such test builds a stack with the host go. Declaring this bundle in those tests'
+# data makes their keys depend on the executable bytes.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
+        "//packages/envoy/cmd/ci-report": "ci-report",
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipherd": "cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dev-proxy-stands": "dev-proxy-stands",
+        "//packages/envoy/cmd/dispatch": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/spec-check": "spec-check",
+        "//packages/envoy/internal/testnats/cmd/calloutd": "calloutd",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },
     visibility = [
         "//packages/claude-envoy:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
 )
@@ -1439,84 +1453,15 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd, fixturebuckets and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts,
-# which the session-stall suites and role takeover smoke start, and the three scripts/e2e-local.sh
-# builds in the local acceptance test (//packages/envoy/scripts:e2e_local).
+# natsd, fixturebuckets and the listener, which scripts/e2e-local.sh builds in the local acceptance
+# test (//packages/envoy/scripts:e2e_local).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
-    visibility = [
-        "//packages/claude-envoy:__pkg__",
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
-        "//packages/pi-envoy:__pkg__",
-    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
     deps = [
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The Envoy stack and the Dispatch server (packages/envoy-client/test/dispatch-stack.ts).
-# keep
-go_srcs(
-    name = "dispatch_stack_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The Dispatch stack and the broker's (packages/envoy-client/test/ci-results-stack.ts): cipherd,
-# the stand-in OIDC issuer and proxy, and the agent-secrets CLI.
-# keep
-go_srcs(
-    name = "ci_results_stack_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dev-proxy-stands",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The broker's stack, ci-report and spec-check (packages/envoy-client's ci-report live suites).
-# keep
-go_srcs(
-    name = "ci_report_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/ci-report",
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dev-proxy-stands",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/spec-check",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The Envoy stack and the auth callout service a hub runs behind
-# (packages/envoy-client/src/__tests__/nats-credential.test.ts).
-# keep
-go_srcs(
-    name = "nats_credential_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/calloutd",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )

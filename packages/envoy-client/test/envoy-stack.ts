@@ -7,13 +7,12 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd,
-// fixturebuckets and listener built from this checkout (`go build -o <dir>/
-// ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener` in
-// packages/envoy): each stack uses those three binaries without running Go. In CI the test-arm64
-// leg's prepare step (.github/scripts/ci-leg.sh prepare) builds the three once, before any test
-// runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that inherit it, so no
-// suite links them beside rows that read real clocks.
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the Go
+// commands the stacks start, each built from this checkout ({@link checkoutBinaries}): each stack
+// uses those binaries without running Go. In CI the test-arm64 leg's prepare step
+// (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
+// before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
+// inherit it, so no suite compiles them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -157,6 +156,37 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (code !== 0) {
     throw new Error(`go build ${build.packages.join(" ")} in ${module} exited ${code}: ${stderr}`);
   }
+}
+
+/**
+ * The directory LEGION_ENVOY_STACK_BIN names, which holds each of `names` as a regular file, or
+ * undefined when the variable is unset. A value that is no absolute directory holding them throws,
+ * naming what it lacks.
+ */
+export function prebuiltStackBin(names: readonly string[]): string | undefined {
+  if (!LEGION_ENVOY_STACK_BIN) return undefined;
+  const bin = LEGION_ENVOY_STACK_BIN;
+  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+  if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+  const missing = names.filter(
+    (name) => statSync(path.join(bin, name), { throwIfNoEntry: false })?.isFile() !== true
+  );
+  if (missing.length > 0) {
+    throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+  }
+  return bin;
+}
+
+/**
+ * The directory that holds a binary of each of `build.packages`, built from this checkout and
+ * named after the package's own directory: the one LEGION_ENVOY_STACK_BIN names
+ * ({@link prebuiltStackBin}), else `build.bin`, which {@link buildGoBinaries} fills here.
+ */
+export async function checkoutBinaries(build: Omit<GoBuild, "module" | "env">): Promise<string> {
+  const prebuilt = prebuiltStackBin(build.packages.map((pkg) => path.basename(pkg)));
+  if (prebuilt !== undefined) return prebuilt;
+  await buildGoBinaries(build);
+  return build.bin;
 }
 
 /** How a stack starts one of its servers. */
@@ -452,31 +482,17 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    let bin: string;
-    if (LEGION_ENVOY_STACK_BIN) {
-      bin = LEGION_ENVOY_STACK_BIN;
-      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
-      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
-      const missing = ["natsd", "fixturebuckets", "listener"].filter(
-        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
-      );
-      if (missing.length > 0) {
-        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
-      }
-    } else {
-      bin = path.join(work, "bin");
-      await buildGoBinaries({
-        bin,
-        packages: [
-          "./internal/testnats/cmd/natsd",
-          "./internal/testnats/cmd/fixturebuckets",
-          "./cmd/listener",
-        ],
-        stack: "Envoy",
-        binaries: "natsd, fixturebuckets and the listener",
-        ...stopping,
-      });
-    }
+    const bin = await checkoutBinaries({
+      bin: path.join(work, "bin"),
+      packages: [
+        "./internal/testnats/cmd/natsd",
+        "./internal/testnats/cmd/fixturebuckets",
+        "./cmd/listener",
+      ],
+      stack: "Envoy",
+      binaries: "natsd, fixturebuckets and the listener",
+      ...stopping,
+    });
     const natsHome = path.join(work, "nats-home");
     const listenerHome = path.join(work, "listener-home");
     mkdirSync(natsHome);
