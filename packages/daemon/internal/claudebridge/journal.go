@@ -592,9 +592,13 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 // before or after its take, owes the plugin a line for each take (settled), refused record
 // (refused) and unsynced record (transcript_unread) of it that no later ack of that line answers;
 // so does a delivery whose owed mark carries receipt_required itself, a line marked row_seen
-// (oweSeen). owed holds each with the record it answers. waiting holds every such delivery that
-// owes a line, or whose mark no take or refused record has answered yet. A take of a delivery no
-// record marks was answered on its own request, and owes nothing.
+// (oweSeen). A take whose settled line an ack answered owes it again where a later owed mark
+// that carries receipt_required itself names its delivery: that mark is a later client's, answered
+// take_unrecorded on the take as a line sent again after a restart is (holdUnsynced), and that
+// client holds the Send until a settled line of its own. owed holds each with the record it
+// answers. waiting holds every such delivery that owes a line, or whose mark no take or refused
+// record has answered yet. A take of a delivery no record marks was answered on its own request,
+// and owes nothing.
 func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
 	capable := make(map[JournalAttempt]bool)
 	marked := make(map[JournalAttempt]bool)
@@ -610,6 +614,7 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 	}
 	owed = make(map[JournalReceipt]JournalRecord)
 	answered := make(map[JournalAttempt]bool)
+	took := make(map[JournalAttempt]bool)
 	for _, entry := range entries {
 		r := entry.record
 		receipt := JournalReceipt{Attempt: JournalAttempt{ID: r.ID, UUID: r.UUID}}
@@ -619,6 +624,12 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 		switch r.Kind {
 		case JournalTake:
 			receipt.Of = JournalAckSettled
+			took[receipt.Attempt] = true
+		case JournalOwed:
+			receipt.Of = JournalAckSettled
+			if _, owes := owed[receipt]; owes || !r.ReceiptRequired || !took[receipt.Attempt] {
+				continue
+			}
 		case JournalRefused:
 			receipt.Of, receipt.Count = JournalAckRefused, r.Count
 		case JournalUnsynced:
