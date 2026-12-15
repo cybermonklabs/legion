@@ -651,21 +651,36 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 			}
 			return blockers
 		}
-		line := func(login string) bool {
-			read := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
-			return strings.Contains(read.Body.String(), `"waiting_line":{`)
-		}
-		if control := named(sightControl); !slices.Equal(control, []string{f.hidden.issue, unheld, foreign}) || !line(sightControl) {
-			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v and a waiting line %t, want all three blockers and its place",
-				path, sightControl, control, line(sightControl))
+		if control := named(sightControl); !slices.Equal(control, []string{f.hidden.issue, unheld, foreign}) {
+			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, sightControl, control)
 		}
 		for _, login := range []string{sightOutsider, sightRestricted} {
 			if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
 				t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
 			}
-			if line(login) {
-				t.Errorf("GET %s as %s names a place in the daemon's waiting line, which holds HIDDEN's issue", path, login)
+			if read := dispatchRequest(t, handler, http.MethodGet, path, nil, login); strings.Contains(read.Body.String(), `"waiting_line":{`) {
+				t.Errorf("GET %s as %s names a place in the daemon's waiting line, which counts the issues of every project it runs", path, login)
 			}
+		}
+	}
+	// The place in the line is the daemon's own count, which a daemon of this fixture's shape
+	// reports for no issue, so the hold itself is driven here: it keeps the line for a viewer that
+	// sees every row and drops it for one that does not.
+	for _, held := range []struct {
+		what   string
+		viewer *model.Viewer
+		kept   bool
+	}{
+		{"a viewer that sees every row", &model.Viewer{Open: true}, true},
+		{"a viewer that sees SEEN alone", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
+	} {
+		state := &legionIssueState{WaitingLine: &legionIssueWaitingLine{Place: 2, Length: 5}}
+		ctx := context.WithValue(context.Background(), viewerKey{}, *held.viewer)
+		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, state); err != nil {
+			t.Fatalf("hold the Legion state for %s: %v", held.what, err)
+		}
+		if (state.WaitingLine != nil) != held.kept {
+			t.Errorf("the Legion state of %s holds a waiting line %t, want %t", held.what, state.WaitingLine != nil, held.kept)
 		}
 	}
 }
@@ -686,7 +701,7 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	seenChild := file(sightSeen, "A seen child", f.seen.issue)
 	hiddenChild := file(sightHidden, "A hidden child", f.seen.issue)
 	seenGrandchild := file(sightSeen, "A seen child of the hidden one", hiddenChild)
-	whole := []string{hiddenChild, seenChild, seenGrandchild}
+	whole := []string{f.hiddenChild, hiddenChild, seenChild, seenGrandchild}
 	slices.Sort(whole)
 	walk := func(viewer *model.Viewer) []string {
 		ctx := context.Background()
