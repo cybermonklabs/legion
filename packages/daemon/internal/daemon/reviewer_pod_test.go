@@ -170,12 +170,13 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
 	logs := &testlog.Buffer{}
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
-	review := supervise.Claim{Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
+	review := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, "critic"), Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
 	if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the custom review role's first decision = %v, want a capability wait", err)
 	}
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		if err := pods.waits(supervise.Claim{Role: role, Issue: review.Issue}, deployment.ReviewsRecordedHead(role, nil), "row 1"); err != nil {
+		other := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, role), Role: role, Issue: review.Issue}
+		if err := pods.waits(other, deployment.ReviewsRecordedHead(role, nil), "row 1"); err != nil {
 			t.Fatalf("the %s's decision = %v, want no wait", role, err)
 		}
 		if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {
