@@ -2,11 +2,15 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -27,7 +33,8 @@ import (
 // its runner (openWorkflow). The implementer's starts, the rows that tell the core the task reached
 // its claim (the outbox's owedDelivered), are held (overrides.holdOutbox), so the obligation stays
 // open as it does when a start cannot deliver. The daemon's clock is an hourClock, which the test
-// moves past the work point; the points are due on the runner's time, which is that clock.
+// moves past the work point, or the real clock where the case measures how soon after its due time
+// a point is delivered; the points are due on the runner's time, which is that clock.
 
 // obligationSweepWait is how long a running daemon has to deliver a work point once the clock is
 // past it: a minute, the longest period the daemon may sweep the points at, and half a minute for
@@ -39,9 +46,13 @@ const obligationSweepWait = time.Minute + 30*time.Second
 // the owner notice the case reads, and only the boot's sweep can.
 const bootOnlySweepPeriod = 24 * time.Hour
 
-// obligationSweepRig is the walk of stepRecordsRig up to the planner's completion, on a clock the
-// test moves, with the implementer's starts held and every outbox row the database writes recorded
-// (recordOutboxWrites), so a notice the outbox has run and deleted is still read.
+// runnerAllowance is the runner's allowance r: each point is delivered within r of its due time.
+const runnerAllowance = 10 * time.Second
+
+// obligationSweepRig is the walk of stepRecordsRig up to the planner's completion, with the
+// implementer's starts held and every outbox row the database writes recorded (recordOutboxWrites),
+// so a notice the outbox has run and deleted is still read. clock is the daemon's clock where the
+// test moves it, and nil where the daemon runs on the real clock.
 type obligationSweepRig struct {
 	*stepRecordsRig
 	clock *hourClock
@@ -53,11 +64,10 @@ type obligationWorkPoint struct {
 	due time.Time
 }
 
-// newObligationSweepRig walks the rig's issue to the planner's completion on a daemon whose entry
-// sweep runs every entrySweep, the production period where entrySweep is 0.
-func newObligationSweepRig(t *testing.T, entrySweep time.Duration) *obligationSweepRig {
+// newObligationSweepRig walks the rig's issue to the planner's completion on a daemon whose clock is
+// clock and whose entry sweep runs every entrySweep, the production period where entrySweep is 0.
+func newObligationSweepRig(t *testing.T, entrySweep time.Duration, clock supervise.Clock) *obligationSweepRig {
 	t.Helper()
-	clock := &hourClock{}
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {
 			key := r.key
@@ -70,12 +80,66 @@ func newObligationSweepRig(t *testing.T, entrySweep time.Duration) *obligationSw
 			return true
 		})
 	recordOutboxWrites(t, r.st.Pool())
+	recordOwnerNoticesAtBoots(t, r.st.Pool())
 	r.plan()
-	rig := &obligationSweepRig{stepRecordsRig: r, clock: clock}
+	hours, _ := clock.(*hourClock)
+	rig := &obligationSweepRig{stepRecordsRig: r, clock: hours}
 	// The boot fact applies beside the serving API, so a boot that sweeps could otherwise sweep
 	// after the test moves the clock and stand in for the sweep a running daemon makes.
-	testwait.Eventually(t, "the first boot to apply its boot fact", func() bool { return rig.bootsApplied() == 1 })
+	testwait.Eventually(t, "the first boot to apply its boot fact", func() bool { return len(rig.bootFacts()) == 1 })
 	return rig
+}
+
+// recordOwnerNoticesAtBoots makes pool's database keep, in the statement that records each boot's
+// fact (processed_events, source daemon), how many owner notices outbox_written holds then: the
+// notices committed before that fact. A sweep that commits after the fact, on a timer or a tick, is
+// not counted. recordOutboxWrites makes outbox_written first.
+func recordOwnerNoticesAtBoots(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	for _, statement := range []string{
+		`create table boot_owner_notices (seq bigserial, event_id text, owner_notices bigint)`,
+		fmt.Sprintf(`create function record_boot_owner_notices() returns trigger language plpgsql as $$
+			begin insert into boot_owner_notices (event_id, owner_notices)
+				select new.event_id, count(*) from outbox_written where kind = '%s' and payload->>'kind' = '%s';
+			return null; end $$`, record.OutboxKindNotice, record.CoreObligationOwnerNotice),
+		`create trigger record_boot_owner_notices after insert on processed_events for each row
+			when (new.source = 'daemon' and new.event_id like 'boot:%') execute function record_boot_owner_notices()`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("record the owner notices at each boot: %v", err)
+		}
+	}
+}
+
+// bootFacts is the event id of each boot fact of the rig's project the daemon has recorded.
+func (r *obligationSweepRig) bootFacts() []string {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(r.t.Context(), `select event_id from processed_events where source = 'daemon' and event_id like $1`,
+		"boot:"+r.cfg.Project+":%")
+	if err != nil {
+		r.t.Fatalf("read the boot facts of %s: %v", r.cfg.Project, err)
+	}
+	facts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the boot facts of %s: %v", r.cfg.Project, err)
+	}
+	return facts
+}
+
+// ownerNoticesAtBootBut is how many owner notices had been written when the first boot fact of the
+// rig's project not among before was recorded, and whether such a fact has been recorded.
+func (r *obligationSweepRig) ownerNoticesAtBootBut(before []string) (int64, bool) {
+	r.t.Helper()
+	var notices int64
+	err := r.st.Pool().QueryRow(r.t.Context(), `select owner_notices from boot_owner_notices
+		where event_id like $1 and event_id <> all($2) order by seq limit 1`, "boot:"+r.cfg.Project+":%", before).Scan(&notices)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false
+	}
+	if err != nil {
+		r.t.Fatalf("read the owner notices at the boot after %v: %v", before, err)
+	}
+	return notices, true
 }
 
 // implementerStartOf says whether row is a supervise row of issue for its implementer: each start
@@ -131,6 +195,9 @@ func implementerWorkPoint(r *stepRecordsRig) obligationWorkPoint {
 // passTo moves the daemon's clock to at, which is later than the clock reads now.
 func (r *obligationSweepRig) passTo(at time.Time) {
 	r.t.Helper()
+	if r.clock == nil {
+		r.t.Fatalf("the daemon runs on the real clock, which the test does not move: the case's own premise")
+	}
 	ahead := at.Sub(r.clock.Now())
 	if ahead <= 0 {
 		r.t.Fatalf("the clock reads %s, already at or past %s: the case's own premise", r.clock.Now(), at)
@@ -169,24 +236,12 @@ func coreSweep(r *stepRecordsRig, now func() time.Time) int {
 	return delivered
 }
 
-// bootsApplied is how many boot facts of the rig's project the daemon has applied
-// (workflowRuntime.booted, under its bootFact).
-func (r *obligationSweepRig) bootsApplied() int {
-	r.t.Helper()
-	var applied int
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
-		"boot:"+r.cfg.Project+":%").Scan(&applied); err != nil {
-		r.t.Fatalf("count the boot facts of %s: %v", r.cfg.Project, err)
-	}
-	return applied
-}
-
 // A running daemon delivers an obligation's work point once its clock is past it, with no fact,
 // completion or restart to prompt it: the owner the obligation names is told the obligation is
 // still open. The daemon sweeps the points itself, at most a minute apart.
 func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, 0)
+	r := newObligationSweepRig(t, 0, &hourClock{})
 	point := implementerWorkPoint(r.stepRecordsRig)
 	r.passTo(point.due.Add(time.Second))
 
@@ -199,34 +254,62 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 
 // A work point that comes due while the daemon is stopped is delivered by the next daemon's boot,
 // before the boot's fact applies: the boot sweeps right after it restarts the workflow core, so by
-// the time its fact is recorded the owner has been told. The entry sweep's tick waits a day
-// (bootOnlySweepPeriod), so the notice is the boot's own.
+// the time its fact is recorded the owner has been told. The case reads the notices written as of
+// the statement that records the boot's fact (recordOwnerNoticesAtBoots), so a sweep that a timer
+// or a tick runs after that fact does not count, and the entry sweep's tick waits a day
+// (bootOnlySweepPeriod).
 func TestAWorkPointDueAcrossARestartTellsTheOwnerAtBoot(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, bootOnlySweepPeriod)
+	r := newObligationSweepRig(t, bootOnlySweepPeriod, &hourClock{})
 	point := implementerWorkPoint(r.stepRecordsRig)
-	if booted := r.bootsApplied(); booted != 1 {
-		t.Fatalf("boot facts applied before the restart = %d, want the first boot's: the case's own premise", booted)
+	before := r.bootFacts()
+	if len(before) != 1 {
+		t.Fatalf("boot facts recorded before the restart = %v, want the first boot's: the case's own premise", before)
 	}
 	r.d.stop()
 	r.passTo(point.due.Add(time.Second))
 	r.reboot()
 
-	testwait.Eventually(t, "the second boot to apply its boot fact", func() bool { return r.bootsApplied() == 2 })
-	if notices := r.ownerNotices(); len(notices) == 0 {
-		t.Fatalf("the restarted daemon applied its boot fact with the work point of %+v due since before it started (%s), and no owner notice was written: its boot delivers no due obligation point, since nothing at boot runs the workflow core's Sweep",
-			point.ref, point.due)
+	seen := testwait.Until(t, "the restarted daemon to record its boot fact", func() (int64, bool) { return r.ownerNoticesAtBootBut(before) })
+	if seen != 1 {
+		t.Fatalf("the restarted daemon recorded its boot fact with %d owner notices written before it, and the work point of %+v due since before it started (%s); want the one notice of that point: its boot delivers no due obligation point before its fact, since nothing at boot runs the workflow core's Sweep ahead of it",
+			seen, point.ref, point.due)
 	}
 	r.requireOwnerTold(point, r.ownerNotices())
 }
 
-// The controls of the two tests above, on the same walk: the workflow core's own Sweep, run as the
+// A running daemon delivers a work point within the runner's allowance (runnerAllowance) of its due
+// time, on the real clock: the planner's completion puts the work point of the implementer's owed
+// task two minutes on, and the owner is told after that point and no later than r after it. The
+// entry sweep's tick waits a day (bootOnlySweepPeriod): a sweep once a minute meets r only where a
+// tick happens to land within r after the point, so it cannot stand in for delivery when the point
+// comes due.
+func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
+	t.Parallel()
+	r := newObligationSweepRig(t, bootOnlySweepPeriod, supervise.RealClock{})
+	point := implementerWorkPoint(r.stepRecordsRig)
+	ahead := time.Until(point.due) - time.Second
+	if ahead <= 0 {
+		t.Fatalf("the walk passed a second before the work point of %+v (%s) before the case could watch it come due: the case's own premise", point.ref, point.due)
+	}
+	time.Sleep(ahead)
+	if notices := r.ownerNotices(); len(notices) != 0 {
+		t.Fatalf("owner notices a second before the work point of %+v (%s) = %+v, want none", point.ref, point.due, notices)
+	}
+	if !testwait.Holds(time.Until(point.due.Add(runnerAllowance)), 50*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
+		t.Fatalf("no owner notice for %+v by %s, the runner's allowance of %s past its work point (%s): the running daemon delivers no point when it comes due",
+			point.ref, point.due.Add(runnerAllowance), runnerAllowance, point.due)
+	}
+	r.requireOwnerTold(point, r.ownerNotices())
+}
+
+// The controls of the tests above, on the same walk: the workflow core's own Sweep, run as the
 // daemon's wiring would run it, delivers nothing while the clock is short of the work point, and
 // writes the owner notice they wait for once the clock is past it. So the notice they read is the
 // one a sweep writes, and the work point is the moment it comes due.
 func TestTheCoresSweepTellsTheOwnerAtTheWorkPointAndNotBefore(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, 0)
+	r := newObligationSweepRig(t, 0, &hourClock{})
 	point := implementerWorkPoint(r.stepRecordsRig)
 
 	r.passTo(point.due.Add(-30 * time.Second))
