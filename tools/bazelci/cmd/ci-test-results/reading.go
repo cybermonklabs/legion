@@ -1134,8 +1134,8 @@ func record(ctx context.Context, tool string, argv []string) int {
 	}
 	// A call that the session REST budget of a pod made before daemon API contract entry
 	// 20261215031312 refused is that pod's answer, not GitHub's: it is not recorded, so the resumed
-	// recording asks it again and records the answer. This check goes in the next release, with
-	// github_session_rest_budget's warning.
+	// recording asks it again and records the answer. This check is removed in the next release,
+	// with github_session_rest_budget's warning.
 	if exit != 0 && strings.Contains(stderr.String(), "LEGION_GH_SESSION_REST_BUDGET") {
 		os.Stderr.Write(stderr.Bytes())
 		return exit
