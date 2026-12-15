@@ -716,11 +716,9 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-// (operatorCall), presenting the operator's bearer every state read needs (connectStateReader):
-// --operator-token-file's, else the operator_token_file of the legion.yaml it read the daemon's
-// address from, so every legion.yaml a daemon boots with also serves `legion state --config`. With
-// it the state also names who suspended each stranded claim, which the state body does not carry
-// (strandedSuspenders).
+// (operatorCall), presenting the operator's bearer every state read needs (connectStateReader).
+// With it the state also names who suspended each stranded claim, which the state body does not
+// carry (strandedSuspenders).
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",

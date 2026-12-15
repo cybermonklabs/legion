@@ -150,7 +150,7 @@ func (c *operatorCall) connect() (operator, bool) {
 // (operator.configuredTokenFile), by the rule the daemon reads that key with
 // (config.ReadSecretPointer), so a pod's group-readable mounted Secret serves too. A command that
 // read no legion.yaml, or one that names none, presents no bearer, and the daemon refuses the read
-// saying what to present. `legion state` and `legion project save-workspaces` read the state so.
+// saying what to present.
 func (c *operatorCall) connectStateReader() (operator, bool) {
 	op, ok := c.connect()
 	if !ok || op.bearer != "" || op.configuredTokenFile == "" {
@@ -221,8 +221,6 @@ type operator struct {
 	bearer string
 	// configuredTokenFile is the operator_token_file of the legion.yaml the command read base from
 	// (stateAddress): "" when it read none (a pane, or --port alone) or that file names none.
-	// `legion state` reads its bearer from it when it was given no --operator-token-file (runState),
-	// so the bearer and the address are one file's answers.
 	configuredTokenFile string
 }
 
