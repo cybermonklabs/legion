@@ -91,34 +91,26 @@ issue's Artifacts tab and the project's Documents tab show each document's lates
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
 
-## Deleting and restoring a document
+## Deleting a document
 
-**Delete** is in the header of each document of an issue, open or closed, and of a project, and
-on the document's row in the issue's Artifacts tab and the project's Documents tab. The issue's
-spec and a document that plays a role, such as `plan.md`, cannot be deleted, so they show no
-**Delete**.
+**Delete** removes a document of an open issue that is still untouched: made by typing a title,
+never written in, and with nothing pointing at it or linking to it. The removal is permanent:
+Dispatch keeps no copy of the document, the issue's history records that it was removed, and its
+name is free for a new document. This Dispatch does not restore documents yet.
 
-**Delete** asks `Delete <name>?` with the document's name, and says what stays: comments, asks
-and links on the document stay, and **Restore** brings it back. **Cancel** keeps the document.
+Dispatch refuses the delete of any other document with `409 ARTIFACT_NOT_UNTOUCHED`, and says
+why: the document holds writing or a later version, an edit not yet saved, or a comment, ask,
+review, approval request, check result, read mark or link. The issue's spec, a document that plays
+a role, such as `plan.md`, and a file or an image are refused the same way. A project's document is
+refused `400 ARTIFACT_PROJECT_DOCUMENT`, and a closed issue's document `409 ISSUE_CLOSED`.
 
-Dispatch keeps every version, comment, ask, review and link of a deleted document, and records
-who deleted it and when. The document leaves the Artifacts tab, the Documents tab and search. Its
-page shows no text: it reads **Deleted by** who deleted it **at** the time, with a **Restore**
-button. A link to the document reads **Deleted by** and who deleted it.
+Only a person removes a document. An agent's `dispatch artifact-delete` is refused
+`403 OAUTH_SCOPE_REQUIRED`, and `dispatch artifact-restore` is refused `409 RESTORE_NOT_AVAILABLE`.
 
-The delete withdraws each open decision block and approval request of the document. An answered
-decision stays answered. **Restore** brings the document back with all that it kept, and opens
-again what the delete withdrew. On a closed issue, those open again when the issue reopens.
-
-While a document is deleted, Dispatch refuses a read or a write of the document itself, and an
-upload under its name, with `410 ARTIFACT_DELETED`, which names who deleted it and when and says
-that `dispatch artifact-restore` brings it back. Its comments, asks, reviews, check results and
-references still read. Nothing typed into the document after its delete is kept, also after its
-restore: a page that had the document open before the delete drops its copy and reads the
-document again once it is restored.
-
-An agent deletes a document with `dispatch artifact-delete` and restores it with
-`dispatch artifact-restore`.
+A database that an earlier build of Dispatch served can hold a document that build marked deleted.
+Dispatch refuses a read or a write of such a document, and an upload under its name, with
+`410 ARTIFACT_DELETED`, which names who deleted it and when. Its comments, asks, reviews, check
+results and references still read.
 
 ## Comments in the margin
 

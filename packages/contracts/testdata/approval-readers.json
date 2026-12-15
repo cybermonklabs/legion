@@ -339,12 +339,11 @@
     },
     {
       "id": "G19",
-      "reads": "the document removal's untouched check, which read whether a review names the document and nothing of the review",
-      "anchors": [],
+      "reads": "the document removal's untouched check, which reads whether a review names the document and nothing of the review",
+      "anchors": [["envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("]],
       "mode": "go typed",
       "held": [],
-      "later": [],
-      "removed": "https://github.com/cybermonklabs/legion/pull/6573 deleted the untouched check with the removal it guarded: the delete keeps every row of a document and reads no review"
+      "later": []
     },
     {
       "id": "G20",

@@ -582,10 +582,8 @@ var indexPasses = map[string]string{
 	// what a transition held under the event it appended after it (graphstore.QueueCaused).
 	"asks/settle.go#Queue":                              "the transition its caller names",
 	"api/ask_transitions.go#closeAskTx":                 "the transition the answer, resolve or decline request makes and the event it appended",
-	"api/issue_ask_lifecycle.go#queueRestoredAskEvents": "the asks an issue's reopen or a document's restore restores and the events it appended",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents": "the asks an issue's reopen restores and the events it appended",
 	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":  "the asks an issue's close withdraws and the events it appended",
-	"api/issue_ask_lifecycle.go#restoreDocumentAsks":    "the asks a closed issue's document restore rewrites to withdrawn and the events it appended",
-	"api/issue_ask_lifecycle.go#withdrawDocumentAsks":   "the asks a document's delete withdraws and the events it appended",
 	"docs/approval_carry.go#answerApprovalAsk":          "the approval the carry answers and the event it appended",
 	// A settlement states each copy among a document's ask blocks as a claim on its source, once
 	// its version is indexed: the copies its own reconciliation read off the document, and the
@@ -705,6 +703,13 @@ var indexPasses = map[string]string{
 	// text_sha256 it keeps where the body gives no text, and no side of a projection to mend the
 	// other.
 	"api/block_cut_hook.go#writeBlockCut": "the hook request's own body (the block's excerpt, and the text the cut was made from or the loss of it) and the block's document_blocks row of the document's latest indexed version, which it updates",
+	// The removal of an untouched document states its node gone before its row goes, caused by
+	// the artifact.removed event it appends, with each changed_by_run the node states now
+	// retracted - the store's own relations, retracted because the document they name has gone. The
+	// lenses on the document that the delete leaves stale go gone with all beneath them, read as the
+	// stale lenses on its node (refs.StaleLensesOn) and what stands beneath each
+	// (graphstore.WriteState), where it read one standing there.
+	"api/artifact_removal.go#removeArtifact": "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, and the event it appended",
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.

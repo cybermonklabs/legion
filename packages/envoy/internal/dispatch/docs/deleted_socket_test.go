@@ -194,7 +194,7 @@ func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
 // room loaded from the store, which holds none of it.
 func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *testing.T) {
 	t.Parallel()
-	room := openRoomAcrossDelete(t, false)
+	room := openRoomAcrossDelete(t)
 	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
 		t.Fatal(err)
 	}

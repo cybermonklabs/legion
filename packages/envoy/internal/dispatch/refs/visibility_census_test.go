@@ -196,6 +196,7 @@ var readsWithoutAViewer = map[string]string{
 	"CurrentItemBlockText": nodeDetail,
 	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
 	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
+	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
@@ -259,7 +260,9 @@ var readsWithoutAViewer = map[string]string{
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
 	"SourceText":       serverWork,
-	"StillOwed":        serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
+		"gone with all that stands beneath it, those its caller may not see included",
+	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +

@@ -57,12 +57,13 @@ const (
 	// issueOpenChangedChannel carries the key of an issue that was closed or reopened, sent by the
 	// trigger migration 20261101181500 puts on issues.closed_at (Service.issueOpenChanged).
 	issueOpenChangedChannel = "dispatch_issue_open_changed"
-	// documentRemovedChannel carries the bare id of a document whose delete has just marked it,
-	// whose retirement has just retired it, or whose row a removal by a release before this one
-	// has just deleted, sent inside that write's own transaction (AnnounceDocumentRemoved), so
-	// every process closes its room of it (Service.documentRemoved). It is a close, not a change:
-	// none of the three stores a version, so no head announcement (documentHeadChannel) would
-	// reach a catch-up, and a catch-up of a room already at the stored head closes nothing.
+	// documentRemovedChannel carries the bare id of a document whose row a removal has just
+	// deleted (api's removeArtifact), whose retirement has just retired it, or whose delete by an
+	// earlier build has just marked it, sent inside that write's own transaction
+	// (AnnounceDocumentRemoved), so every process closes its room of it (Service.documentRemoved).
+	// It is a close, not a change: none of the three stores a version, so no head announcement
+	// (documentHeadChannel) would reach a catch-up, and a catch-up of a room already at the stored
+	// head closes nothing.
 	documentRemovedChannel = "dispatch_doc_removed"
 	// documentQueryChannel carries one process's question about a room to every other member,
 	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.
@@ -506,26 +507,24 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx marks deleted, or just retired (RetireDocument): both marks keep its row
-// and refuse its socket. The delete's transaction is package api's (deleteArtifactAs), so this is
-// the seam it sends through: a package function taking that transaction, as the other document
-// work a delete or an upload runs inside its own transaction
-// is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
-// this process, which is what the API interface's methods are for. The notification is a write
-// (write): queued on ctx's ledger when the caller joined one, so it goes in the transaction's write
-// phase in the order the caller made it, beside the mark.
+// document whose row tx deletes (api's removeArtifact, the removal of an untouched document) or
+// that tx just retired (RetireDocument), whose mark keeps its row and refuses its socket. The
+// removal's transaction is package api's, so this is the seam it sends through: a package
+// function taking that transaction, as other document work a route runs inside its own
+// transaction is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and
+// no state of this process, which is what the API interface's methods are for. The notification
+// is a write (write): queued on ctx's ledger when the caller joined one, so it goes in the
+// transaction's write phase in the order the caller made it, beside the removal's own writes.
 //
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:
-// Postgres delivers a notification only if the transaction that sent it commits, so a delete
-// refused, or one whose commit failed, closes nobody's room - nothing announces the delete of a
+// Postgres delivers a notification only if the transaction that sent it commits, so a removal
+// refused, or one whose commit failed, closes nobody's room - nothing announces the removal of a
 // document whose row is still live.
 //
-// The deleting process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the delete closes its own
-// room after the commit anyway (deleteArtifactAs), which is the ordering the person at that
-// process is owed. Whichever close runs second finds the name holding no room and closes nothing,
-// and either one that runs after the document's restore has committed leaves its room open unless
-// it is still retired (Service.CloseDeletedRoom, which both go through).
+// The removing process hears its own announcement, and that is wanted rather than merely
+// tolerated: it needs no process id in the payload and no filter, and the removal closes its own
+// room after the commit anyway (Service.Evict), which is the ordering the person at that process
+// is owed. Whichever close runs second finds the name holding no room and closes nothing.
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
 }

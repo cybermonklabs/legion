@@ -1202,12 +1202,12 @@ func (rig *rewriteRig) askAt(path string, extra map[string]any) string {
 	}](rig.t, response).ID
 }
 
-// deletedAskSubject is an ask whose document a test deletes: what it is, the document, and the ask.
+// deletedAskSubject is an ask whose document a test marks deleted: what it is, the document, and
+// the ask.
 type deletedAskSubject struct{ name, document, ask string }
 
-// asksOfDeletableDocuments are two asks of documents a delete can mark: the decision block of
-// rollout.md, an issue's document, which the delete withdraws, and a question of brief.md, a
-// document of the rig's project, whose owner the delete marks.
+// asksOfDeletableDocuments are two asks of documents a mark can name: the decision block of
+// rollout.md, an issue's document, and a question of brief.md, a document of the rig's project.
 func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
 	rig.t.Helper()
 	block := rig.uploadBlock(rewriteDocument("Wait."))
@@ -1219,15 +1219,15 @@ func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
 	}
 }
 
-// A Rewrite refused for a deleted document is recorded, as every request for an ask that exists
-// is: the Rewrite of the decision block of a deleted issue document, and of a question of a
-// deleted project document, each answers 410 ARTIFACT_DELETED naming who deleted the document and
-// when, starts no run, and writes one rewrite_requested row.
+// A Rewrite refused for a document a database holds marked deleted is recorded, as every request
+// for an ask that exists is: the Rewrite of the decision block of a marked issue document, and of a
+// question of a marked project document, each answers 410 ARTIFACT_DELETED naming who deleted the
+// document and when, starts no run, and writes one rewrite_requested row.
 func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
 	for _, subject := range rig.asksOfDeletableDocuments() {
-		removedDocument(t, rig.handler, subject.document)
+		markDeleted(t, rig.database, subject.document, 1)
 		requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
 		before := countRows(t, rig.database, requested)
 		requireDeletedAnswer(t, "a Rewrite of "+subject.name+", deleted",
@@ -1241,9 +1241,9 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 	}
 }
 
-// A Rewrite of an issue ask anchored to a deleted document is refused at both API versions.
-// It names who deleted the document and when, records the request, and starts no run or model call.
-// Restoring the document lets the same Rewrite run.
+// A Rewrite of an issue ask anchored to a document a database holds marked deleted is refused at
+// both API versions. It names who deleted the document and when, records the request, and starts
+// no run or model call. The control: once the mark is gone (unmarkDeleted), the same Rewrite runs.
 func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -1254,7 +1254,7 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 			ask := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
 				"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 			})
-			removedDocument(t, rig.handler, notes.ID)
+			markDeleted(t, rig.database, notes.ID, 1)
 			requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
 			before, calls := countRows(t, rig.database, requested), len(rig.stand.Requests())
 			path := "/api/" + version + "/asks/" + ask + "/rewrites"
@@ -1269,7 +1269,7 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 			if after := len(rig.stand.Requests()); after != calls {
 				t.Errorf("the refused Rewrite made %d model calls, want none", after-calls)
 			}
-			restoredDocument(t, rig.handler, notes.ID)
+			unmarkDeleted(t, rig.database, notes.ID)
 			accepted := dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice")
 			if accepted.Code != http.StatusAccepted {
 				t.Fatalf("the Rewrite after restore: %d %s, want 202", accepted.Code, accepted.Body.String())
@@ -1279,12 +1279,11 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 	}
 }
 
-// A Rewrite whose document is deleted while its model call runs fails with the delete's 410 as
-// its reason (askRewriteRefusal), so the person reads why it was not written rather than
-// Dispatch's own failure: the decision block of an issue's document, which the delete withdraws,
-// a question of a project's document, whose owner the delete marks, and an issue ask anchored to
-// a document. Each run fails with the words GET /api/v1/artifacts/{id} answers the deleted
-// document with, and the ask keeps its wording.
+// A Rewrite whose document a database comes to hold marked deleted while its model call runs fails
+// with the 410 as its reason (askRewriteRefusal), so the person reads why it was not written rather
+// than Dispatch's own failure: the decision block of an issue's document, a question of a project's
+// document, and an issue ask anchored to a document. Each run fails with the words GET
+// /api/v1/artifacts/{id} answers the marked document with, and the ask keeps its wording.
 func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -1301,7 +1300,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 		original := rig.question(subject.ask)
 		rig.rewrite(subject.ask)
 		pollUntil(t, 10*time.Second, "the model call of the Rewrite of "+subject.name, func() bool { return len(rig.rewriteRequests()) > calls })
-		removedDocument(t, rig.handler, subject.document)
+		markDeleted(t, rig.database, subject.document, 1)
 		read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+subject.document, nil, "alice")
 		requireDeletedAnswer(t, "the read of the document of "+subject.name, read)
 		words := decodeBody[refusalAnswer](t, read).Error
@@ -1314,11 +1313,12 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 	}
 }
 
-// A Define of words in a deleted document is refused 410 ARTIFACT_DELETED, naming who deleted the
-// document and when, at /api/v1 and /api/v2, before any model call and with no definition stored
-// (defineSubject): the document named by its id, and an ask whose record reads the document - the
-// decision block it holds, a question of the issue anchored to its words, and a question of a
-// project document, its owner. Each is defined once the document is restored.
+// A Define of words in a document a database holds marked deleted is refused 410 ARTIFACT_DELETED,
+// naming who deleted the document and when, at /api/v1 and /api/v2, before any model call and with
+// no definition stored (defineSubject): the document named by its id, and an ask whose record reads
+// the document - the decision block it holds, a question of the issue anchored to its words, and a
+// question of a project document, its owner. Each mark is one a build of the marked delete left
+// (markDeleted); the control: each is defined once the mark is gone (unmarkDeleted).
 func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1339,7 +1339,7 @@ func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 		rows = append(rows, defineRow{subject.name, subject.document, map[string]any{"ask_id": subject.ask, "words": []string{"store"}}})
 	}
 	for _, row := range rows {
-		removedDocument(t, rig.handler, row.document)
+		markDeleted(t, rig.database, row.document, 1)
 		calls, definitions := len(rig.stand.Requests()), countRows(t, rig.database, `select count(*) from definitions`)
 		for _, version := range []string{"v1", "v2"} {
 			requireDeletedAnswer(t, "a Define at /api/"+version+" of "+row.name+", deleted",
@@ -1351,7 +1351,7 @@ func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 		if after := countRows(t, rig.database, `select count(*) from definitions`); after != definitions {
 			t.Errorf("the refused Defines of %s moved the definitions from %d to %d", row.name, definitions, after)
 		}
-		restoredDocument(t, rig.handler, row.document)
+		unmarkDeleted(t, rig.database, row.document)
 		rig.define("alice", row.body)
 	}
 }

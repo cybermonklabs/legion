@@ -212,7 +212,13 @@ func (s *server) resolvePathValue(
 		if notFound.none {
 			return true
 		}
-		writeError(w, r, notFound.code, fmt.Sprintf("no %s whose id starts with %q", kind, prefix))
+		message := fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
+		// The by-id text read's 404 says, whatever wrote it, that the browser's saved edits are
+		// kept (textNotFound).
+		if notFound.code == apicode.ArtifactTextNotFound {
+			message = textNotFoundMessage
+		}
+		writeError(w, r, notFound.code, message)
 		return false
 	}
 	r.SetPathValue(name, whole)

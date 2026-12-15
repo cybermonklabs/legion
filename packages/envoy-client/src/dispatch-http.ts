@@ -3368,10 +3368,13 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
-  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
-   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
-   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
-   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  /** `DELETE /api/v1/artifacts/{id}`: removes, for good, a document of an open issue that is still
+   *  untouched, as `actor`, and answers 204 with no body, or the write's recipients where it answers
+   *  them. Dispatch refuses any other document (409 `ARTIFACT_NOT_UNTOUCHED`, 400
+   *  `ARTIFACT_PROJECT_DOCUMENT`, 409 `ISSUE_CLOSED`) and a credential without the person scope (403
+   *  `OAUTH_SCOPE_REQUIRED`). A document a database already holds marked deleted is answered 204
+   *  and left as it is, so what the delete did is read back from `listIssueArtifacts` with
+   *  `includeDeleted`. */
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
@@ -3385,8 +3388,8 @@ export class DispatchClient {
     return answer === "" ? undefined : answer;
   }
 
-  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
-   *  answers the document as the restore left it; a live document is answered as it is. */
+  /** `POST /api/v1/artifacts/{id}/restores`: this Dispatch restores no document, and refuses every
+   *  restore 409 `RESTORE_NOT_AVAILABLE`, which this throws. */
   async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
     return this.#write(
       "POST",

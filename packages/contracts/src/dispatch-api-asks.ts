@@ -330,8 +330,9 @@ export const askScopeFields = {
  *  the event log, and one written during a rollout or an image rollback - carries no mark, so a
  *  missing `restored` does not prove an event is a new answer. `quiet` is true on an
  *  `ask.resolved` that records a change of an already closed ask's resolution that no one is told
- *  of: on a closed issue, a document's delete rewrites each ask the close withdrew to
- *  `document_deleted`, and its restore rewrites each such ask back to `withdrawn`. The ask stays
+ *  of: on a closed issue, an earlier build's delete of a document rewrote each ask the close
+ *  withdrew to `document_deleted`, and that build's restore rewrote each such ask back to
+ *  `withdrawn`; this Dispatch writes neither. The ask stays
  *  closed, and the event is there so a read at a past time reads the resolution the live read
  *  does: it carries `notify: false`, and reaches no route, claimant, author or follower. Absent on
  *  every other `ask.resolved` and on every other `ask.*` event but `ask.edited`, whose own `quiet`

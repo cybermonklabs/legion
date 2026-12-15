@@ -968,6 +968,7 @@ go_test(
         "artifact_removal_lenses_test.go",
         "artifact_removal_run_test.go",
         "artifact_removal_test.go",
+        "artifact_removal_whole_test.go",
         "artifact_rename_project_document_test.go",
         "artifact_rename_test.go",
         "artifact_script_type_test.go",

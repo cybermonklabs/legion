@@ -180,19 +180,19 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // nothing of it, fails no room and counts no failure, and the room's close and the resumption
 // after it settle the document from the store (endOnRefusedUpdate).
 //
-// A document a release before this one removed owes no settlement: that removal deleted its
-// versions, its stored updates and its pending-settlement row with its artifacts row, and closed
-// its room on every process once it had committed. A settlement already past its generation check
-// when that commit lands - one that queued behind the removal for the document's owner lock, or
-// that started before this process's eviction or another process's announcement reached its room
-// - stops short on the row that has gone: the latest version, the owner row, or the room's load
-// reads nothing. It ends there, saying nothing and retrying nothing, so no retry warms a room over
-// the row (documentRemoved). This build's delete removes no row: it keeps the document's versions,
-// its stored updates and its pending-settlement row, and marks the artifacts row
-// (api.deleteArtifactAs). A settlement of a deleted document ends the same way, saying nothing,
-// and keeps that row for the restore to arm (SettleRestoredDocument): one that has to load the
-// room stops short on the load, and one that holds the room reads the mark once it holds the
-// owner's lock, which the delete takes too, and ends before it reads or writes the document.
+// A removed document owes no settlement: the removal (api's removeArtifact) deletes its versions,
+// its stored updates and its pending-settlement row with its artifacts row, and closes its room on
+// every process once it has committed. A settlement already past its generation check when that
+// commit lands - one that queued behind the removal for the document's owner lock, or that started
+// before this process's eviction or another process's announcement reached its room - stops short
+// on the row that has gone: the latest version, the owner row, or the room's load reads nothing.
+// It ends there, saying nothing and retrying nothing, so no retry warms a room over the row
+// (documentRemoved). An earlier build's delete removed no row: it kept the document's versions,
+// its stored updates and its pending-settlement row, and marked the artifacts row; no route of
+// this build writes that mark. A settlement of a marked document ends the same way, saying
+// nothing, and keeps that row: one that has to load the room stops short on the load, and one that
+// holds the room reads the mark once it holds the owner's lock, which that delete took too, and
+// ends before it reads or writes the document.
 //
 // The settlement runs in stages, each of which answers settleOn where the settlement goes on and
 // the step and outcome it ends on otherwise: it takes the room's live instance (take), reads the

@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -173,8 +172,8 @@ func requireRemovalIndexMigrations(t *testing.T) {
 	}
 }
 
-// Each foreign-key check of a delete of a row of artifacts probes an index, and a document's
-// delete sets a lock_timeout once it holds the owner's lock.
+// Each foreign-key check of a document's removal probes an index, and the removal's transaction
+// sets a lock_timeout.
 //
 // On a migrated database, every foreign key that references artifacts (id) is read from the
 // catalogue (everyArtifactKey), the four of removalIndexedColumns among them. For each key the
@@ -187,12 +186,12 @@ func requireRemovalIndexMigrations(t *testing.T) {
 // one statement pgmigrate admits in a migration that runs outside a transaction (concurrentIndex,
 // requireRemovalIndexMigrations).
 //
-// Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is deleted
-// (DELETE /api/v1/artifacts/{id}) while a second transaction holds the document's room lock
-// (docs.LockDocumentRoom), which the delete takes after the owner's lock: the delete answers a
-// status other than 204 within its lock_timeout and removalIndexedSlack more, and the document
-// stays live. The second transaction ends once that time has passed, whatever the delete answered,
-// and the delete sent again answers 204 and marks the document deleted.
+// Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
+// (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
+// exclusive mode: the removal answers a status other than 204 within its lock_timeout and
+// removalIndexedSlack more, and the document's row stands. The second transaction ends once that
+// time has passed, whatever the removal answered, and the removal sent again answers 204 and the
+// row is gone.
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -234,15 +233,15 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	}()
 
 	createTestProject(t, handler, "TEST")
-	issue := titleIssue(t, handler, "A document deleted behind a held lock")
+	issue := titleIssue(t, handler, "A document removed behind a held lock")
 	document := emptyDocument(t, handler, issue.Key, "Removal notes")
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds the document's room lock: %v", err)
+		t.Fatalf("begin the transaction that holds user_document_reads: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := docs.LockDocumentRoom(ctx, holder, document.ID); err != nil {
-		t.Fatalf("hold the document's room lock: %v", err)
+	if _, err := holder.Exec(ctx, `lock table user_document_reads in access exclusive mode`); err != nil {
+		t.Fatalf("lock user_document_reads: %v", err)
 	}
 	type answer struct {
 		response *httptest.ResponseRecorder
@@ -269,36 +268,36 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		time.Sleep(wait)
 	}
 	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("end the transaction that holds the document's room lock: %v", err)
+		t.Fatalf("end the transaction that holds user_document_reads: %v", err)
 	}
 	if refused == nil {
 		select {
 		case late := <-answered:
-			t.Fatalf("the delete waited %.1f s on a held lock, past its lock_timeout of %s", late.after.Seconds(), removalIndexedLockTimeout)
+			t.Fatalf("the removal waited %.1f s on a held lock, past its lock_timeout of %s", late.after.Seconds(), removalIndexedLockTimeout)
 		case <-time.After(testwait.Remaining(t, 30*time.Second)):
-			t.Fatalf("the delete waited %.1f s on a held lock, past its lock_timeout of %s", time.Since(sent).Seconds(), removalIndexedLockTimeout)
+			t.Fatalf("the removal waited %.1f s on a held lock, past its lock_timeout of %s", time.Since(sent).Seconds(), removalIndexedLockTimeout)
 		}
 	}
 	if refused.response.Code == http.StatusNoContent {
-		t.Fatalf("the delete answered 204 after %.1f s while the document's room lock was held, want it refused: the lock it waits behind held nothing of it, so the case proves nothing",
+		t.Fatalf("the removal answered 204 after %.1f s while user_document_reads stood locked, want it refused: the lock it waits behind held nothing of it, so the case proves nothing",
 			refused.after.Seconds())
 	}
-	t.Logf("the delete behind the held lock answered %d after %.1f s: %s", refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
-	if deleted := documentDeletedMark(t, ctx, database, document.ID); deleted {
-		t.Errorf("the delete refused with %d left the document marked deleted, want it live", refused.response.Code)
+	t.Logf("the removal behind the held lock answered %d after %.1f s: %s", refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
+	if !documentRowStands(t, ctx, database, document.ID) {
+		t.Errorf("the removal refused with %d left the document's row gone, want it standing", refused.response.Code)
 	}
 	removedDocument(t, handler, document.ID)
-	if deleted := documentDeletedMark(t, ctx, database, document.ID); !deleted {
-		t.Errorf("the delete sent again answered 204 and left the document live, want it marked deleted")
+	if documentRowStands(t, ctx, database, document.ID) {
+		t.Errorf("the removal sent again answered 204 and left the document's row standing, want it gone")
 	}
 }
 
-// documentDeletedMark reads whether the document is marked deleted (its row of artifact_deletions).
-func documentDeletedMark(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
+// documentRowStands reads whether the document's row of artifacts stands.
+func documentRowStands(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
 	t.Helper()
-	var deleted bool
-	if err := database.Pool.QueryRow(ctx, `select d.deleted_at is not null from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, artifactID).Scan(&deleted); err != nil {
-		t.Fatalf("read the deleted mark of %s: %v", artifactID, err)
+	var stands bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from artifacts where id = $1)`, artifactID).Scan(&stands); err != nil {
+		t.Fatalf("read whether the document's row stands: %v", err)
 	}
-	return deleted
+	return stands
 }
