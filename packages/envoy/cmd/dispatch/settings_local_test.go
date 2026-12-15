@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -362,64 +360,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=true: HoldDecisionsStep true, want only 1 to set it")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
-	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": func(t *testing.T) {
-		const name = "DISPATCH_TEST_DECISIONS_STEP_INTERVAL"
-		if boot := resolveWith(t, map[string]string{}); boot.DecisionsStepInterval != 0 {
-			t.Errorf("%s unset: interval = %v, want the production default", name, boot.DecisionsStepInterval)
-		}
-		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "100ms"})
-		if boot.DecisionsStepInterval != 100*time.Millisecond {
-			t.Errorf("%s: interval = %v, want 100ms", name, boot.DecisionsStepInterval)
-		}
-		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
-				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
-		}
-		refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
-
-		// The boot's step must recount a later write without waiting the production interval.
-		database := storetest.Open(t)
-		step := newDecisionStepForBoot(database, boot)
-		ctx, cancel := context.WithCancel(context.Background())
-		stopped := make(chan struct{})
-		go func() {
-			step.Run(ctx)
-			close(stopped)
-		}()
-		defer func() { cancel(); <-stopped }()
-		deadline := time.Now().Add(10 * time.Second)
-		for step.Owed() == nil {
-			if time.Now().After(deadline) {
-				t.Fatal("the decisions step did not count its first tick")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee, gated_steps) values ('FAST', 'FAST', 'alice', '{decisions,spec}')`); err != nil {
-			t.Fatal(err)
-		}
-		key := "FAST"
-		if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-			ProjectKey: &key, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]string{"key": key},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			if owed := step.Owed(); owed != nil && owed.GatedStepsLists == 1 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the decisions step did not count the project within 10s with the 100ms interval")
-			}
-		}
 	},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.ArchitectureImportAtStart {

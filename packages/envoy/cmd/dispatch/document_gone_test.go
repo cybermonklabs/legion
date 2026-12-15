@@ -197,8 +197,10 @@ func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) h
 // document. Its role reads null, its node gone, the issue's document list leaves it out, and each
 // of its versions still answers. /healthz answers decisions_step_owed at zero once a pass has
 // found nothing owed. The stored steps read `criteria, spec` and `[spec]`. The decision node the
-// kept section became carries the Keep. A heading of the retired document is 404, a Keep on a
-// decision node 200. A new document named decisions.md, or slugged decisions-md, is refused 409
+// kept section became carries the Keep. The head starts again with the step held for the route
+// checks, so no tick can repair a bad write before the test reads it. A heading of the retired
+// document is 404, a Keep on a decision node 200. A new document named decisions.md, or slugged
+// decisions-md, is refused 409
 // DECISIONS_ARE_NODES, saying to write a `decision` block in the spec, on the issue whose
 // decisions document is retired and on an issue that holds none, and one of another name is
 // taken. The old members answer from the store: the same two decision nodes in displaymodel.Decision's
@@ -421,6 +423,14 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	if agentEntries != 2 || keptNodeBlock == "" {
 		t.Fatalf("after the conversion the Decisions read answers %d decision nodes and the kept one at %q, want the two sections as nodes", agentEntries, keptNodeBlock)
+	}
+	// Keep the step stopped while the routes run, so it cannot repair a write before the census.
+	stopProcess(t, current)
+	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
+		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+	current.waitHealthy(t)
+	if member, present := healthzMembers(t, current)["decisions_step_owed"]; present {
+		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)
 	}
 	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
