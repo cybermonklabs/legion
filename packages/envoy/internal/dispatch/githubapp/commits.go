@@ -1,8 +1,9 @@
 package githubapp
 
 // commits.go holds this package's reads about one repository's commits: whether the repository
-// holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch and a repository's default branch.
+// holds a commit at all, the reads a recorded check result is placed by — whether a commit sits
+// on a branch and a repository's default branch — and the read of one commit's statuses that
+// Dispatch's commit status recovery pass records from.
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +47,28 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // far smaller (a page of 100 pull requests is well under it) and share it, since one bound is one
 // thing to reason about.
 const PollResponseLimit = 16 << 20
+
+// objectsPerPage is the page size the polled reads ask GitHub for, its own maximum: a commit with
+// few statuses is then one request, and a page holding exactly this many says another page may
+// follow.
+const objectsPerPage = 100
+
+// readConditionalRepositoryJSON is readRepositoryJSON made conditional: it sends the ETag the
+// caller remembered from this path's last answer and returns the answer's own ETag beside the
+// body, with 304 Not Modified handled, since the caller reads that status itself. It reads
+// within PollResponseLimit rather than responseLimit.
+func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path, repoFull, etag string) ([]byte, int, string, error) {
+	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, PollResponseLimit)
+	if err != nil {
+		return nil, status, "", err
+	}
+	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), http.StatusNotModified); err != nil {
+		return nil, status, "", err
+	}
+	// GitHub repeats the ETag on a 304; when it does not, the empty value travels to the caller,
+	// which decides whether to keep the one it had.
+	return body, status, header.Get("ETag"), nil
+}
 
 // CheckRepositoryResponse classifies one repository read's answer. A 200, or a status the caller
 // names in handled and reads itself, is no error. A 403 or 404 is ErrRepositoryUnreadable — the
@@ -266,4 +290,64 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 // RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.
 func RepoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+}
+
+// pageNumber is the page a caller asked for, counting from one: a caller that counted from zero,
+// or below, asks GitHub for the first page rather than for a page GitHub does not name.
+func pageNumber(page int) int {
+	if page < 1 {
+		return 1
+	}
+	return page
+}
+
+// ObjectPage is one page of a conditional read of a commit's statuses: the statuses as
+// contracts.GithubStatusObservation takes them, the repository's `owner/name` as GitHub's answer
+// spells it ("" where the answer names none), the answer's ETag, whether GitHub answered 304 Not
+// Modified (Objects is then empty), and whether the page was full, so a caller knows another page
+// may follow.
+type ObjectPage struct {
+	Objects     []map[string]any
+	Repository  string
+	ETag        string
+	NotModified bool
+	Full        bool
+}
+
+// CommitStatuses reads page page (1-based) of GET
+// /repos/{owner}/{repo}/commits/{sha}/status?per_page=100, conditional on etag: GitHub's combined
+// status of the commit, whose statuses list holds the newest status of each context. Only that
+// list and the repository's full_name are decoded, each status as GitHub lists it (context, state,
+// created_at, target_url, description); the combined state beside them is GitHub's verdict over
+// those statuses, which no caller reads. A token without Commit statuses is answered 403, which is
+// ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
+	if c == nil {
+		return ObjectPage{}, ErrNoAppKey
+	}
+	repoFull := owner + "/" + repo
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
+		"/status?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
+	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, path, repoFull, etag)
+	if err != nil {
+		return ObjectPage{}, err
+	}
+	if status == http.StatusNotModified {
+		return ObjectPage{ETag: answerETag, NotModified: true}, nil
+	}
+	var answer struct {
+		Statuses   []map[string]any `json:"statuses"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return ObjectPage{}, fmt.Errorf("decode the statuses of %s: %w", repoFull, ShownErr(err))
+	}
+	return ObjectPage{
+		Objects:    answer.Statuses,
+		Repository: answer.Repository.FullName,
+		ETag:       answerETag,
+		Full:       len(answer.Statuses) == objectsPerPage,
+	}, nil
 }

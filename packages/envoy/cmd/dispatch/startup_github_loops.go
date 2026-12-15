@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -29,7 +30,7 @@ func (startup *startupState) startGitHubLoops() {
 	leases, wakes := startup.leases, startup.wakes
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
-	redeliverLeases := leases.redeliver
+	redeliverLeases, ciStatusesLeases := leases.redeliver, leases.ciStatuses
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
 	// Each of the three loops that read GitHub under a lease - the webhook redelivery sweep and
@@ -65,6 +66,23 @@ func (startup *startupState) startGitHubLoops() {
 		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
 	} else {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
+	}
+
+	// The commit status recovery pass (cistatuses.go): every 5 minutes one process, under the lease
+	// a build before this one runs its CI reconcile under, reads the commit statuses of the open
+	// pull request heads that are due and records each through the CI store's writer, since no
+	// event delivers a commit status. Its first pass is one interval after start. It records no
+	// attempt in the record of GitHub reads; its one line per pass says what it read.
+	statusPass, err := newStatusRecovery(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: build the commit status recovery pass", "error", err)
+		os.Exit(1)
+	}
+	if statusPass != nil {
+		slog.Info("dispatch: recovering the commit statuses no event delivered", "client_id", appCfg.ClientID, "interval", ciStatusesInterval)
+		go duty.RunLeased(ctx, ciStatusesLeases, ciStatusesLease, ciStatusesInterval, duty.TickAfterInterval, statusPass.pass)
+	} else {
+		slog.Info("dispatch: commit status recovery off: it needs NATS and the GitHub App private key")
 	}
 
 	switch {

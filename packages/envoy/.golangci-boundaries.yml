@@ -2478,6 +2478,15 @@ linters:
       - path: ^internal/dispatch/redeliver/sweep\.go$ # bus: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      # The commit status recovery pass writes commit statuses through the CI store's writer, on
+      # the bus client's own connection, until delivered `status` events cover every head; the
+      # pull request that removes the pass deletes these two.
+      - path: ^cmd/dispatch/cistatuses\.go$ # bus and cistore: the commit status recovery pass
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      - path: ^cmd/dispatch/cistatuses\.go$ # bus.Client's Connection() and JS(): the commit status recovery pass
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection|JS)`
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
       - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347

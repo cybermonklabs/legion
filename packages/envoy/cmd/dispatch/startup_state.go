@@ -129,6 +129,7 @@ type startupLeases struct {
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
+	ciStatuses              duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases
 	architectureImport      duty.Leases

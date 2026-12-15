@@ -428,20 +428,25 @@ func TestABootThatSetsARetiredAppIDStartsAndLogsIt(t *testing.T) {
 const ciEvidenceBucket = "envoy_ci_evidence"
 
 // ciRead is the path of a GitHub request only a CI reconcile pass or a verify loop sends: a
-// commit's check runs, check suites and statuses.
-var ciRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/commits/[^/]+/(check-runs|check-suites|statuses|status)$`)
+// commit's check runs and check suites. A commit's statuses are the commit status recovery pass's
+// to read (statusRecovery).
+var ciRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/commits/[^/]+/(check-runs|check-suites)$`)
 
 // deliveryReconcileRan is the line duty.Exclusive writes once a delivery reconcile pass has run.
 var deliveryReconcileRan = []string{`msg="dispatch duty: leased pass ran"`, "lease=delivery-reconcile"}
 
-// The server runs no CI reconcile pass and no verify loop: intake keeps each head's CI evidence.
-// The real binary, with NATS, a GitHub App whose every call goes to a loopback GitHub and a
-// delivery reconcile every second, starts. After the first delivery reconcile pass:
+// The server runs no CI reconcile pass and no verify loop: intake keeps each head's CI evidence,
+// and only the commit status recovery pass reads a head's commit statuses from GitHub. The real
+// binary, with NATS, a GitHub App whose every call goes to a loopback GitHub and a delivery
+// reconcile every second, starts. After the first delivery reconcile pass:
 //
-//   - GitHub was sent no request to a commit's check runs, check suites or statuses;
-//   - the CI state bucket holds no key outside ci.ask., and envoy_ci_evidence no key;
-//   - no lease ci-reconcile or ci-verify was taken, by the log or by the record of served periods
-//     (duty_passes);
+//   - the server logged once that it recovers the commit statuses no event delivered, the status
+//     pass's start line;
+//   - GitHub was sent no request to a commit's check runs or check suites;
+//   - the CI state bucket holds no key outside ci.ask., since no open head is stored for the
+//     status pass to write a record of, and envoy_ci_evidence no key;
+//   - no lease ci-verify was taken, by the log or by the record of served periods (duty_passes);
+//     ci-reconcile is the status pass's lease, whose first pass is one interval after start;
 //   - /healthz's github member names no ci_reconcile, names delivery_reconcile, and names
 //     webhook_redelivery in a state other than off, since the server runs its webhook redelivery
 //     sweep.
@@ -482,6 +487,9 @@ func TestTheServerStartsNoCIReconcile(t *testing.T) {
 	process.waitHealthy(t)
 	process.waitForLog(t, 60*time.Second, deliveryReconcileRan...)
 
+	if lines := process.logLines(`msg="dispatch: recovering the commit statuses no event delivered"`); len(lines) != 1 {
+		t.Errorf("the server logged %d start lines of the commit status recovery pass, want one:\n%s", len(lines), process.Output.String())
+	}
 	mu.Lock()
 	sent := slices.Clone(refused)
 	mu.Unlock()
@@ -502,7 +510,7 @@ func TestTheServerStartsNoCIReconcile(t *testing.T) {
 		t.Errorf("%s's last sequence is %d: the server wrote CI evidence", ciEvidenceBucket, writes)
 	}
 
-	retired := []string{"ci-reconcile", "ci-verify"}
+	retired := []string{"ci-verify"}
 	for _, lease := range retired {
 		if lines := process.logLines("lease=" + lease); len(lines) > 0 {
 			t.Errorf("the server took the lease %s:\n%s", lease, strings.Join(lines, "\n"))

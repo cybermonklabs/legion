@@ -49,16 +49,18 @@ func (startup *startupState) openLeasePool() {
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
-	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
-	//     import every 5 minutes, each starting after a random delay within one interval
-	//     (duty.RunJittered), and the webhook redelivery sweep every 2, sweeping at start
-	//     (redeliver.Sweeper.Run). A push of a source's branch imports that source at once
-	//     (delivery.PushImports, architecture.Importer.Pushed), so the architecture import's
-	//     timer repairs a push that never arrived. Each then
+	//     never arrived, a delivery that failed, a commit status no event delivers: the delivery
+	//     reconcile and the architecture import every 5 minutes, each starting after a random
+	//     delay within one interval (duty.RunJittered), the webhook redelivery sweep every 2,
+	//     sweeping at start (redeliver.Sweeper.Run), and the commit status recovery pass every 5,
+	//     from one interval after start (statusRecovery.pass, duty.RunLeased, which records each
+	//     pass in duty_passes at that interval). A push of a source's branch imports that source at
+	//     once (delivery.PushImports, architecture.Importer.Pushed), so the architecture import's
+	//     timer repairs a push that never arrived. Each but the status pass then
 	//     waits its interval less up to a tenth of it, drawn afresh every time
 	//     (duty.JitteredWithin), so no wait is longer than
 	//     the interval and two processes' ticks drift apart rather than staying in step. Under
-	//     the lease each of these passes is recorded with its loop's own period, 0.9 of its
+	//     the lease each of those three passes is recorded with its loop's own period, 0.9 of its
 	//     interval (duty.LeasePeriod, duty_passes, migration 0115), which every wait is longer
 	//     than: that is what makes it run once per period rather than once per process, and
 	//     never refuses a lone process's tick. Two tickers started minutes apart almost never
@@ -177,9 +179,11 @@ func (startup *startupState) reserveLeases() {
 	// before the added queues, and the pool's size stays what it was.
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")
-	// The webhook redelivery sweep's, reserved whether or not this configuration runs it, as every
-	// caller's here is: the count the pool is sized for is the same in every configuration.
+	// The webhook redelivery sweep's and the commit status recovery pass's, reserved whether or
+	// not this configuration runs them, as every caller's here is: the count the pool is sized for
+	// is the same in every configuration.
 	leases.redeliver = reserve("webhook redelivery")
+	leases.ciStatuses = reserve("CI statuses")
 	leases.windowReconcile = reserve("merge window reconcile")
 	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
 	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.

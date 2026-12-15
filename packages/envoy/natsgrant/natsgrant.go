@@ -685,12 +685,47 @@ const readRequestKeys = "ci.ask.*.*.*"
 //
 // Each answer comes on the sender's connection's inbox prefix, the reader's
 // (DispatchCIRevisionsInbox), which Dispatch's grant subscribes. Dispatch's grant holds these
-// three and no other call on the CI store: it takes out of the listener grant the CI store's
-// KVWrite, which listenerGrant gives every user built on it for each bucket of bus.ListenerBuckets,
-// but its stream info, which KVWrite names in the same words as the first call here.
+// three and the commit status write's (RecordStatusCalls) and no other call on the CI store: it
+// takes out of the listener grant the CI store's KVWrite, which listenerGrant gives every user
+// built on it for each bucket of bus.ListenerBuckets, but its stream info, which KVWrite names in
+// the same words as the first call here and of RecordStatusCalls.
 func ReadRequestCalls() []string {
 	stream := kvStream + cievidence.BucketName
 	keys := kvSubjects + cievidence.BucketName + "." + readRequestKeys
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		keys,
+		jsAPI + "DIRECT.GET." + stream + "." + keys,
+	}
+}
+
+// recordKeys are the keys of pull requests' records in the CI store, as internal/cistore's Key
+// writes them: <owner>.<repository>.pr<number>.<head SHA>, four tokens, since cievidence.Segment
+// writes each dot of a part '='. Every request key of the store has five tokens (a read request's,
+// cievidence.AskKey, and a listener's verify and read requests, verify.<record key> and
+// read.<record key>), so no request is among them.
+const recordKeys = "*.*.*.*"
+
+// RecordStatusCalls are the calls of the CI store's writer that Dispatch's commit status recovery
+// pass makes (cmd/dispatch's statusRecovery, through cistore.OpenWriter and then
+// Writer.RecordStatus), each no wider than its call, in the order it first makes them; jetstream
+// below is nats.go's jetstream package at v1.55.0:
+//   - $JS.API.STREAM.INFO.KV_envoy_ci_state: the writer's bind (bus.OpenKeyValue), whose legacy
+//     lookup and jetstream handle each read the bucket's stream info and create nothing;
+//   - $KV.envoy_ci_state.*.*.*.*: the write of a pull request's record, a create where the record
+//     is absent and an update at the revision the writer read where it is there (kvs.Create,
+//     kvs.Update);
+//   - $JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.*.*.*.*: the read of the record
+//     before each write, a direct get of the key's last message, since the bucket allows direct
+//     gets, and Create's read of a key it found written.
+//
+// Each answer comes on nats.go's _INBOX., which Dispatch's grant subscribes through the listener
+// grant. A record's put carries whatever record its writer sends: the grant cannot tell a record
+// that gained a commit status from one that gained a check run, so the pass's code is what keeps
+// its writes to statuses.
+func RecordStatusCalls() []string {
+	stream := kvStream + cievidence.BucketName
+	keys := kvSubjects + cievidence.BucketName + "." + recordKeys
 	return []string{
 		jsAPI + "STREAM.INFO." + stream,
 		keys,
@@ -714,14 +749,16 @@ func ReadRequestCalls() []string {
 // info alone, where the listener grant names it; the stream calls and acknowledgements of each
 // durable Dispatch binds on the notification stream (DispatchDurables); the info, pull and
 // acknowledgements of its durable on intake's CI evidence revisions stream; the read request's put
-// and direct get (ReadRequestCalls, whose stream info is the one kept); the KV calls for its
-// webhook-redelivery bucket; and every session's agent stream control subject. Subscribe: the
+// and direct get (ReadRequestCalls, whose stream info is the one kept); the put and direct get of a
+// pull request's record (RecordStatusCalls, whose stream info is that same one); the KV calls for
+// its webhook-redelivery bucket; and every session's agent stream control subject. Subscribe: the
 // inbox prefix of the reader of those revisions (DispatchCIRevisionsInbox), then every session's
 // agent stream frames.
 //
-// Of the CI store the set holds the read request's three calls and no other: it writes and reads
-// no pull request's record, watches nothing of the bucket, and creates, changes and raises none of
-// its stream. The listener makes and keeps the store. The listener beside envoy-dispatch shares
+// Of the CI store the set holds the read request's three calls and the commit status write's,
+// and no other: it writes no verify answer and no answer of a listener's read request, reads no
+// key by a stored-message get, watches nothing of the bucket, and creates, changes and raises none
+// of its stream. The listener makes and keeps the store. The listener beside envoy-dispatch shares
 // this user and keeps each of bus.ListenerBuckets, so where it finds the CI store with fewer copies
 // than the deployment's count, the server refuses its keeper's raise and it logs that the keeper
 // could not raise the bucket at each pass, until a listener whose grant holds the raise raises it.
@@ -764,10 +801,10 @@ func ReadRequestCalls() []string {
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane)
-	readRequest := ReadRequestCalls()
+	kept := union(ReadRequestCalls(), RecordStatusCalls())
 	ciStore := KVWrite(cievidence.BucketName)
 	publish := slices.DeleteFunc(listener.Publish, func(entry string) bool {
-		return slices.Contains(ciStore, entry) && !slices.Contains(readRequest, entry)
+		return slices.Contains(ciStore, entry) && !slices.Contains(kept, entry)
 	})
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
@@ -779,8 +816,8 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, pullDurableCalls(cievidence.RevisionsStream, cievidence.DispatchDurable)...)
 	// The CI store's stream info is kept above, so union adds the read request's put and direct
-	// get alone.
-	publish = union(publish, readRequest)
+	// get, and then a record's, alone.
+	publish = union(publish, kept)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{

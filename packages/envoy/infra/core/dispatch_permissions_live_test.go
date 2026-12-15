@@ -149,16 +149,19 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	}
 }
 
-// Dispatch's one sender of intake's read request (delivery.NewCIHeadReads) asks under Dispatch's
+// Dispatch's one sender of intake's read request (delivery.NewCIHeadReads) asks, and its commit
+// status recovery pass's writer (cistore.OpenWriter, Writer.RecordStatus) records, under Dispatch's
 // rendered grant, on the plain image and on the hub's. The server's authorization holds Dispatch's
 // user (core.DispatchPermissions) and a listener's (core.ListenerPermissions), whose connection
 // makes the CI store as the listener makes it (cistore.Open) and plays intake. On a connection as
 // Dispatch's user with the inbox prefix its sender asks on (natsgrant.DispatchCIRevisionsInbox),
 // the sender puts a head's request where none waits, answers false while it waits, and puts it
-// again once intake has answered and deleted it. The same connection is then refused the put of a
-// pull request's record, a key outside ci.ask., and that refusal is the only violation the server
-// logged: a refused call of an ask would have arrived before it.
-func TestDispatchAsksAReadUnderItsGrantOnARealServer(t *testing.T) {
+// again once intake has answered and deleted it; the writer then records two commit statuses of
+// the head, the first creating its record and the second writing it at the revision it read, and
+// the store holds the record. The same connection is then refused a verify answer, a key outside
+// ci.ask. and outside every record, and that refusal is the only violation the server logged: a
+// refused call of an ask or of a status's write would have arrived before it.
+func TestDispatchAsksAReadAndRecordsAStatusUnderItsGrantOnARealServer(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
@@ -199,11 +202,27 @@ func TestDispatchAsksAReadUnderItsGrantOnARealServer(t *testing.T) {
 			require.NoError(t, intake.Delete(t.Context(), key), "intake answers the request")
 			require.True(t, ask("an ask once intake deleted the answered request"), "an ask once intake deleted the request put none")
 
-			record := "$KV." + cievidence.BucketName + ".cybermonklabs.legion.7." + head.HeadSHA
-			require.NoError(t, conn.Publish(record, []byte("{}")))
-			requireViolation(t, conn, errs, `Publish to "`+record+`"`)
-			for _, violation := range violationsOnceLogged(t, server, record) {
-				require.Equal(t, []string{"Publish", record}, violation[1:], "the server refused something else: %s", violation[0])
+			record := cistore.Key("cybermonklabs", "legion", "7", head.HeadSHA)
+			legacy, err := conn.JetStream()
+			require.NoError(t, err)
+			writer, err := cistore.OpenWriter(conn, legacy, logging.New("dispatch-status-write-test"), nil)
+			require.NoError(t, err, "Dispatch's user binds the CI store's writer")
+			for _, name := range []string{"ci/build", "ci/lint"} {
+				recorded, err := writer.RecordStatus(t.Context(), contracts.StatusObservation{
+					Owner: "cybermonklabs", Repo: "legion", Number: "7", SHA: head.HeadSHA,
+					Context: name, State: "success", CreatedAt: "2026-12-15T09:00:00Z",
+				})
+				require.NoError(t, err, "record the commit status %s", name)
+				require.True(t, recorded, "the commit status %s changed no record", name)
+			}
+			_, err = intake.Get(t.Context(), record)
+			require.NoError(t, err, "the CI store holds no record at %s after the status writes", record)
+
+			verify := "$KV." + cievidence.BucketName + ".verify." + record
+			require.NoError(t, conn.Publish(verify, []byte("{}")))
+			requireViolation(t, conn, errs, `Publish to "`+verify+`"`)
+			for _, violation := range violationsOnceLogged(t, server, verify) {
+				require.Equal(t, []string{"Publish", verify}, violation[1:], "the server refused something else: %s", violation[0])
 			}
 		})
 	}

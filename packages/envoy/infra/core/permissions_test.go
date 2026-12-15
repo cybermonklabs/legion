@@ -366,14 +366,16 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
 // entries and no session consumer's call. Of envoy_ci_state it holds the calls of intake's read
-// request alone: the bucket's stream info, where the base grant names it, then the put of a
-// request's key and that key's direct get, and none of the base grant's other writes of the
-// bucket. Its durable on intake's CI evidence revisions stream it may read, pull and acknowledge,
-// and neither create, update nor delete; it holds every KV call of envoy_webhook_redelivery, the
-// bucket its webhook redelivery sweep opens; and it subscribes the inbox prefix of the reader of
-// those revisions. Its publish deny is the base grant's with Dispatch's lane taken off,
-// envoy-dispatch publishing every event there and nothing on GitHub's lane, then the listener's
-// resume lane, which only a listener holding the session consumers' calls writes.
+// request and of its commit status recovery pass's write alone: the bucket's stream info, where the
+// base grant names it, then the put of a request's key and that key's direct get, then the put of
+// a pull request's record, a key of four tokens, and that key's direct get, and none of the base
+// grant's other writes of the bucket. Its durable on intake's CI evidence revisions stream it may
+// read, pull and acknowledge, and neither create, update nor delete; it holds every KV call of
+// envoy_webhook_redelivery, the bucket its webhook redelivery sweep opens; and it subscribes the
+// inbox prefix of the reader of those revisions. Its publish deny is the base grant's with
+// Dispatch's lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's
+// lane, then the listener's resume lane, which only a listener holding the session consumers'
+// calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	ciStoreWrites := []string{
@@ -407,6 +409,8 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
 		"$KV.envoy_ci_state.ci.ask.*.*.*",
 		"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
+		"$KV.envoy_ci_state.*.*.*.*",
+		"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.*.*.*.*",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",

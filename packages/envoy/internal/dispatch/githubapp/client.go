@@ -190,6 +190,10 @@ type Source struct {
 type cachedToken struct {
 	token   string
 	expires time.Time
+	// statuses says GitHub's access_tokens answer named Commit statuses at read for this token,
+	// which the installation's grant, cached apart and able to change while the token lives, does
+	// not say of this token.
+	statuses bool
 }
 
 // mintedToken is what the client remembers of a token it minted: the installation that scopes
@@ -893,20 +897,29 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 // cannot be minted for it forgets it at once, so an App moved between installations is looked up
 // again within the TTL, or sooner when the old installation is gone.
 func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (string, error) {
+	token, _, err := c.RepositoryTokenWithStatuses(ctx, owner, repo)
+	return token, err
+}
+
+// RepositoryTokenWithStatuses is RepositoryToken with whether that token holds Commit statuses at
+// read, from the permissions GitHub's mint named for that very token, kept in the one cache entry
+// beside it, so a token is never paired with another mint's grant. A grant taken away while a
+// token lives can still cause a refused status read.
+func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
 	if c == nil {
-		return "", ErrNoAppKey
+		return "", false, ErrNoAppKey
 	}
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		c.repositories.forget(name)
-		return "", err
+		return "", false, err
 	}
-	return minted.token, nil
+	return minted.token, minted.statuses, nil
 }
 
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.
@@ -1157,7 +1170,8 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 	return minted.token, err
 }
 
-// token is Token with the cache entry it answers from: the token and GitHub's expiry for it.
+// token is Token with the cache entry it answers from: the token, GitHub's expiry for it and
+// whether GitHub's answer named Commit statuses at read for it.
 // It requests only readPermissions that the installation grants and refuses a wider answer
 // before handing out, caching or registering the token. Without a body, or with no permission in
 // it, GitHub grants the whole installation permission set, so a grant that leaves none of
@@ -1225,7 +1239,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if past := pastReads(granted, asked); past != "" {
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
-	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt}
+	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, statuses: granted["statuses"] == "read"}
 	c.mu.Lock()
 	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh

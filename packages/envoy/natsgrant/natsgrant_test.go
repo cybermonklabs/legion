@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -24,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -125,12 +128,12 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withCIRevisions,
-// withRoomSubjects) and the CI store's writes it gave up (withoutDispatchsBucketWrites), each to or
-// from the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// listenerGrant, the four grants Dispatch gained (withLegionStateDurable, withCIRevisions,
+// withRecordStatus, withRoomSubjects) and the CI store's writes it gave up
+// (withoutDispatchsBucketWrites), each to or from the Dispatch set alone, and the selection bucket.
+// The listener's two sets end their publish list with the selection bucket's reads and writes
+// (withSelectionBucket), which the fresh consumer naming mode needs, while Host, Dispatch, the
+// session's set and the daemon's gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -142,7 +145,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withCIRevisions(t, withLegionStateDurable(t, withStateBuckets(t, withoutDispatchsBucketWrites(t, base.Dispatch[id]), id)))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withRecordStatus(t, withCIRevisions(t, withLegionStateDurable(t, withStateBuckets(t, withoutDispatchsBucketWrites(t, base.Dispatch[id]), id))))), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -231,6 +234,25 @@ func withCIRevisions(t *testing.T, dispatch set) set {
 			"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
 		),
 		Subscribe: slices.Insert(slices.Clone(dispatch.Subscribe), frames, "_INBOX_envoy._dispatch_ci_revisions.>"),
+	}
+}
+
+// withRecordStatus is dispatch, a Dispatch set of the merge-base fixture with what withCIRevisions
+// adds, with the two calls of the CI store's writer that Dispatch's commit status recovery pass
+// gained (cmd/dispatch's statusRecovery, through cistore.Writer.RecordStatus), right after the read
+// request's direct get: the put of a pull request's record, whose key is four tokens, and that
+// key's direct get. The bucket's stream info, the writer's third call, is the one the fixture holds
+// already. Nothing else of the set moves here.
+func withRecordStatus(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*")
+	require.GreaterOrEqual(t, after, 0, "the Dispatch set holds no direct get of a read request's key")
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$KV.envoy_ci_state.*.*.*.*",
+			"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.*.*.*.*",
+		),
+		Subscribe: dispatch.Subscribe,
 	}
 }
 
@@ -1864,6 +1886,94 @@ func TestTheReadRequestCallsAreTheCallsAnAskMakes(t *testing.T) {
 	})
 }
 
+// The calls of a commit status's write (natsgrant.RecordStatusCalls) are the calls the CI store's
+// writer makes for one (cistore.OpenWriter, then Writer.RecordStatus), the one write Dispatch's
+// commit status recovery pass makes, and they are enough. On a server of its own whose admin makes
+// the CI store (cievidence.BucketName) as a key-value bucket, a client holding those calls alone,
+// beside a subscribe of nats.go's default inbox prefix, binds the writer and records a head's first
+// status, which creates its record after a direct get that finds no key; a status of a second
+// context, which reads the record back with that get and writes it at its revision; and the first
+// status again, which changes nothing. The record then holds both contexts. The control holds the
+// calls but the direct get of a record's key: its first write is refused at that get, which the
+// writer makes before it writes. Dispatch's grant holds every one of the calls.
+func TestTheRecordStatusCallsAreTheCallsAStatusWriteMakes(t *testing.T) {
+	const directGet = "$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.*.*.*.*"
+	calls := natsgrant.RecordStatusCalls()
+	require.Equal(t, []string{"$JS.API.STREAM.INFO.KV_envoy_ci_state", "$KV.envoy_ci_state.*.*.*.*", directGet}, calls)
+	require.Subset(t, natsgrant.Dispatch("example-dispatch").Publish, calls, "Dispatch's grant lacks a call of the commit status's write")
+	inbox := []string{"_INBOX.>"}
+	writerSeed, writerKey := testnats.User(t)
+	controlSeed, controlKey := testnats.User(t)
+	server := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: writerKey, Grant: grantOf(natsgrant.Permissions{Publish: calls, Subscribe: inbox})},
+		testnats.GrantedUser{Public: controlKey, Grant: grantOf(natsgrant.Permissions{
+			Publish:   slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return call == directGet }),
+			Subscribe: inbox,
+		})},
+	)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	ctx := testnats.Context(t)
+	store, err := adminJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: cievidence.BucketName, History: 1, Storage: jetstream.FileStorage})
+	require.NoError(t, err, "make the CI store")
+	status := func(head cievidence.Head, name string) contracts.StatusObservation {
+		return contracts.StatusObservation{Owner: head.Owner, Repo: head.Repo, Number: "7", SHA: head.SHA,
+			Context: name, State: "success", CreatedAt: "2026-12-15T09:00:00Z"}
+	}
+
+	// open binds the CI store's writer as the status pass does, on a client of seed.
+	open := func(t *testing.T, seed string) (*cistore.Writer, <-chan error) {
+		t.Helper()
+		client, errs := grantedConnection(t, server.URL(), seed)
+		var writer *cistore.Writer
+		err := answered(t, errs, "the bind of the CI store's writer", func() error {
+			legacy, err := client.JetStream()
+			if err != nil {
+				return err
+			}
+			writer, err = cistore.OpenWriter(client, legacy, logging.New("natsgrant-test"), nil)
+			return err
+		})
+		require.NoError(t, err, "bind the CI store's writer")
+		return writer, errs
+	}
+	// requireRecorded requires what, the write of observation, to be answered, and to change the
+	// head's record where changed is true and nothing where it is false.
+	requireRecorded := func(t *testing.T, writer *cistore.Writer, errs <-chan error, observation contracts.StatusObservation, changed bool, what string) {
+		t.Helper()
+		var got bool
+		err := answered(t, errs, what, func() (err error) {
+			got, err = writer.RecordStatus(ctx, observation)
+			return err
+		})
+		require.NoError(t, err, what)
+		require.Equal(t, changed, got, "%s changed the head's record", what)
+	}
+
+	writer, errs := open(t, writerSeed)
+	head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "4f2c6e1d9a8b7c3e5f60718293a4b5c6d7e8f901"}
+	requireRecorded(t, writer, errs, status(head, "ci/build"), true, "a head's first status")
+	requireRecorded(t, writer, errs, status(head, "ci/lint"), true, "a status of a second context")
+	requireRecorded(t, writer, errs, status(head, "ci/build"), false, "the first status again")
+	entry, err := store.Get(ctx, cistore.Key(head.Owner, head.Repo, "7", head.SHA))
+	require.NoError(t, err, "read the head's record")
+	var record cistore.State
+	require.NoError(t, json.Unmarshal(entry.Value(), &record), "decode the head's record")
+	require.ElementsMatch(t, []string{"ci/build", "ci/lint"}, slices.Collect(maps.Keys(record.Statuses)), "the contexts of the head's record")
+
+	t.Run("control: without the direct get of a record's key", func(t *testing.T) {
+		writer, errs := open(t, controlSeed)
+		other := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"}
+		key := cistore.Key(other.Owner, other.Repo, "7", other.SHA)
+		requireRefused(t, errs, "$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state."+key, func(ctx context.Context) error {
+			_, err := writer.RecordStatus(ctx, status(other, "ci/build"))
+			return err
+		})
+	})
+}
+
 // bucketSubjects are the subjects a call on bucket can send, as patterns: each key of it
 // ($KV.<bucket>.>); each JetStream API request on its stream KV_<bucket> - a stream verb of one
 // token (STREAM.INFO, STREAM.UPDATE) or two (STREAM.MSG.GET), the direct get, a consumer verb of
@@ -1907,29 +2017,50 @@ func reaching(grant natsgrant.Permissions, subjects []string) []string {
 
 // Dispatch's grant names of the webhook redelivery bucket its KV calls (natsgrant.KVWrite), which
 // its redelivery sweep makes, and of the CI store (cievidence.BucketName) only the read request's
-// calls (natsgrant.ReadRequestCalls): the entries that collide with a subject of the redelivery
-// bucket (bucketSubjects) are exactly its KVWrite, in order, and those that collide with a subject
-// of the CI store are exactly the read request's calls. The controls: each bucket's KV calls
-// (natsgrant.KVWrite) reach it, entry for entry, and those of a bucket whose name begins with its
-// name reach nothing of it; and each subject a client sends on the bucket, its key put, stream and
-// consumer calls among them, matches a pattern of bucketSubjects, while that subject of the other
-// bucket matches none. On a server of its own whose admin makes both buckets, a client holding the
-// grant, with the inbox prefix of the sender of the read request
+// calls and the calls of its commit status write (cistore.Writer.RecordStatus): the entries that
+// collide with a subject of the redelivery bucket (bucketSubjects) are exactly its KVWrite, in
+// order, and those that collide with a subject of the CI store are exactly the store's stream
+// info, the put and direct get of a read request's key, and the put and direct get of a pull
+// request's record. A record's key has four tokens (internal/cistore's Key), so those two reach no
+// verify request and no listener read request, whose keys have five. The controls: each bucket's
+// KV calls (natsgrant.KVWrite) reach it, entry for entry, and those of a bucket whose name begins
+// with its name reach nothing of it; and each subject a client sends on the bucket, its key put,
+// stream and consumer calls among them, matches a pattern of bucketSubjects, while that subject of
+// the other bucket matches none. On a server of its own whose admin makes both buckets, a client
+// holding the grant, with the inbox prefix of the sender of the read request
 // (natsgrant.DispatchCIRevisionsInbox), opens the CI store and asks a head's read (kvask.Ask),
+// records two commit statuses of the head through the CI store's writer (cistore.OpenWriter),
 // opens the redelivery bucket and puts its cursor, and is then refused, each as the server's
-// permissions violation naming the call's subject, the put of a pull request's record in the CI
-// store and a consumer create on the CI store. After them the CI store holds the one request and
-// the redelivery bucket the cursor.
-func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBucket(t *testing.T) {
+// permissions violation naming the call's subject, a verify answer and the answer of a listener's
+// read request in the CI store, a check run's write in the CI evidence store and a consumer create
+// on the CI store. After them the CI store holds the one request and the head's one record, and
+// the redelivery bucket the cursor. A record's put carries whatever record its writer sends, a
+// check run's among them: no grant tells one record from another by its subject, so what the
+// status pass writes is its code's to keep to statuses.
+func TestDispatchsGrantPutsOnlyReadRequestsAndRecordsInTheCIBucketAndWritesTheRedeliveryBucket(t *testing.T) {
 	const redelivery = "envoy_webhook_redelivery"
 	grant := natsgrant.Dispatch("example-dispatch")
 	require.NotEmpty(t, grant.Publish, "Dispatch's grant publishes nothing, so no entry can reach a bucket")
+	head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "4f2c6e1d9a8b7c3e5f60718293a4b5c6d7e8f901"}
+	record := "cybermonklabs.legion.pr7." + head.SHA
 
 	t.Run("of the redelivery bucket it names the bucket's KV calls alone", func(t *testing.T) {
 		require.Equal(t, natsgrant.KVWrite(redelivery), reaching(grant, bucketSubjects(redelivery)))
 	})
-	t.Run("of the CI store it names the read request's calls alone", func(t *testing.T) {
-		require.ElementsMatch(t, natsgrant.ReadRequestCalls(), reaching(grant, bucketSubjects(cievidence.BucketName)))
+	t.Run("of the CI store it names the read request's calls and the status write's alone", func(t *testing.T) {
+		require.ElementsMatch(t, []string{
+			"$JS.API.STREAM.INFO.KV_envoy_ci_state",
+			"$KV.envoy_ci_state.ci.ask.*.*.*",
+			"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
+			"$KV.envoy_ci_state.*.*.*.*",
+			"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.*.*.*.*",
+		}, reaching(grant, bucketSubjects(cievidence.BucketName)))
+	})
+	t.Run("a record's put reaches no verify request and no listener read request", func(t *testing.T) {
+		require.True(t, admits(grant.Publish, "$KV.envoy_ci_state."+record), "Dispatch's grant refuses the put of %s, a pull request's record", record)
+		for _, key := range []string{"verify." + record, "read." + record} {
+			require.False(t, admits(grant.Publish, "$KV.envoy_ci_state."+key), "Dispatch's grant admits the put of %s", key)
+		}
 	})
 	t.Run("control: the patterns reach each bucket's calls and no other bucket's", func(t *testing.T) {
 		for _, bucket := range []string{redelivery, cievidence.BucketName} {
@@ -1964,7 +2095,7 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBu
 		}
 	})
 
-	t.Run("on a server it asks a read, writes the redelivery bucket and is refused every other write", func(t *testing.T) {
+	t.Run("on a server it asks a read, records statuses, writes the redelivery bucket and is refused every other write", func(t *testing.T) {
 		seed, public := testnats.User(t)
 		server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(grant)})
 		admin := testnats.Connect(t, server.AdminURL)
@@ -1986,7 +2117,6 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBu
 			return err
 		})
 		require.NoError(t, err, "open the CI store")
-		head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "4f2c6e1d9a8b7c3e5f60718293a4b5c6d7e8f901"}
 		var asked bool
 		err = answered(t, errs, "a head's ask", func() (err error) {
 			asked, err = kvask.Ask(ctx, kv, cievidence.ReadRequest{Head: head, Reason: "the copy holds no revision of the head", AskedAt: time.Now()})
@@ -1994,6 +2124,29 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBu
 		})
 		require.NoError(t, err, "ask a head's read")
 		require.True(t, asked, "a head's first ask put no request")
+		require.Equal(t, record, cistore.Key(head.Owner, head.Repo, "7", head.SHA), "the record's key is not the one internal/cistore's Key writes")
+		// The first status creates the head's record, after a direct get that finds no key; the
+		// second reads the record back with that get and writes it at its revision.
+		for _, name := range []string{"ci/build", "ci/lint"} {
+			var recorded bool
+			err = answered(t, errs, "the write of the commit status "+name, func() error {
+				legacy, err := client.JetStream()
+				if err != nil {
+					return err
+				}
+				writer, err := cistore.OpenWriter(client, legacy, logging.New("natsgrant-test"), nil)
+				if err != nil {
+					return err
+				}
+				recorded, err = writer.RecordStatus(ctx, contracts.StatusObservation{
+					Owner: head.Owner, Repo: head.Repo, Number: "7", SHA: head.SHA,
+					Context: name, State: "success", CreatedAt: "2026-12-15T09:00:00Z",
+				})
+				return err
+			})
+			require.NoError(t, err, "record the commit status %s", name)
+			require.True(t, recorded, "the commit status %s changed no record", name)
+		}
 		var cursor jetstream.KeyValue
 		err = answered(t, errs, "the open of the redelivery bucket", func() (err error) {
 			cursor, err = js.KeyValue(ctx, redelivery)
@@ -2006,15 +2159,18 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBu
 		})
 		require.NoError(t, err, "put the redelivery bucket's cursor")
 
-		// A pull request's record, keyed as internal/cistore's Key writes it: owner, repository,
-		// number and head.
-		record := "cybermonklabs.legion.7." + head.SHA
 		for _, row := range []struct {
 			name, subject string
 			request       func(ctx context.Context) error
 		}{
-			{"the put of a pull request's record in the CI store", "$KV.envoy_ci_state." + record, func(ctx context.Context) error {
-				_, err := kv.Put(ctx, record, []byte("{}"))
+			{"a verify answer in the CI store", "$KV.envoy_ci_state.verify." + record, func(ctx context.Context) error {
+				return kv.Delete(ctx, "verify."+record)
+			}},
+			{"the answer of a listener's read request in the CI store", "$KV.envoy_ci_state.read." + record, func(ctx context.Context) error {
+				return kv.Delete(ctx, "read."+record)
+			}},
+			{"a check run's write in the CI evidence store", "$KV.envoy_ci_evidence.cybermonklabs.legion." + head.SHA, func(ctx context.Context) error {
+				_, err := js.Publish(ctx, "$KV.envoy_ci_evidence.cybermonklabs.legion."+head.SHA, []byte(`{"check_runs":[]}`))
 				return err
 			}},
 			{"a consumer create on the CI store", "$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.dispatch-ci-watch.$KV.envoy_ci_state.>", func(ctx context.Context) error {
@@ -2029,10 +2185,10 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBu
 			})
 		}
 
-		t.Run("the CI store holds the one request and the redelivery bucket the cursor", func(t *testing.T) {
+		t.Run("the CI store holds the one request and the head's record, and the redelivery bucket the cursor", func(t *testing.T) {
 			keys, err := stores[cievidence.BucketName].Keys(ctx)
 			require.NoError(t, err, "list the CI store's keys")
-			require.Equal(t, []string{cievidence.AskKey(head)}, keys)
+			require.ElementsMatch(t, []string{cievidence.AskKey(head), record}, keys)
 			keys, err = stores[redelivery].Keys(ctx)
 			require.NoError(t, err, "list the redelivery bucket's keys")
 			require.Equal(t, []string{"cursor"}, keys)
