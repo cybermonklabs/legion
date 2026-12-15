@@ -14,8 +14,10 @@ import {
 } from "./api";
 import { watchDocumentWrites } from "./document-writes";
 import { documentEditor, openSpec, placeCaret } from "./editor";
+import { sql } from "./psql";
 import { engineTables } from "./read-back";
 import { spendPageClock } from "./round-trips";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -81,6 +83,19 @@ async function storedTableAndParagraphs(id: string, afterTheTable: string) {
   return { paragraphsKept: stored.endsWith(afterTheTable), tables: engineTables(stored) };
 }
 
+/** Waits until the server owes the document `id` no settlement. The row of
+ *  `doc_settlements_pending` stands from the transaction that appends an update the document's
+ *  room took until the settlement that covers it, which deletes the row in the transaction that
+ *  writes its version (`docs/pending_authors.go`, `updateOwedStatement`). So once none is owed,
+ *  every update the room took, a page's or the server's own, is settled: a version any of them
+ *  makes is stored. */
+async function expectSettled(id: string): Promise<void> {
+  const owed = `select count(*) from doc_settlements_pending where artifact_id = ${sqlLiteral(id)}`;
+  await expect
+    .poll(() => sql(owed), { message: "the server never settled the document" })
+    .toBe("0");
+}
+
 /** Drags the mouse, in steps, from the middle of the cell of `editor` holding `from` to the middle
  *  of the cell holding `to`, as a reader drags across a table. */
 async function dragAcrossCells(page: Page, editor: Locator, from: string, to: string) {
@@ -133,7 +148,9 @@ test.describe("opening a document whose table has a header row alone", () => {
     } finally {
       await opened.close();
     }
-
+    // What the server makes of what it holds: a version the open or the server itself wrote is
+    // stored once the server owes the document no settlement.
+    await expectSettled(id);
     expect(
       (await getArtifactText(id)).markdown,
       "opening the document changed its stored text"
@@ -202,7 +219,9 @@ test.describe("another writer's change that brings a table with a header row alo
     } finally {
       await context.close();
     }
-
+    // What the server makes of what it holds: a version the open editor or the server itself
+    // wrote is stored once the server owes the document no settlement.
+    await expectSettled(id);
     expect(
       (await getArtifactText(id)).markdown,
       "the open editor changed the stored text the other writer's change made"
@@ -262,6 +281,7 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
           sent.writes,
           "the caret move or the arrow key, neither of them an edit, sent the document a write"
         ).toEqual([]);
+        await expectSettled(id);
         expect(
           await latestVersion(id),
           "the caret move or the arrow key, neither of them an edit, wrote a version"
@@ -311,6 +331,7 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
       // sent is read, the drag has had every chance to write.
       await sent.heard();
       expect(sent.writes, "the drag, which is no edit, sent the document a write").toEqual([]);
+      await expectSettled(id);
       expect(await latestVersion(id), "the drag, which is no edit, wrote a version").toBe(version);
       expect((await getArtifactText(id)).markdown, "the drag changed the stored text").toBe(stored);
 
