@@ -131,9 +131,7 @@ directory.
   lines are unchanged (`router_test.go:266-290`).
 - **D7. Refresh errors.** Membership already ends sessions on any refresh error; this plan keeps
   that and says in the docs that an outage at the issuer signs people out as their hour lapses.
-- **D8. Public text.** No Workspace domain, client id, secret, email or person's name goes in a
-  commit, the PR body or a comment; write `example.com`, and name the client's creator by role (the
-  organization's Workspace admin).
+- **D8. Public text.** No secret goes in a commit, the PR body or a comment.
 
 ## Tasks
 

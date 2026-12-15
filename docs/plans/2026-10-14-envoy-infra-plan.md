@@ -26,11 +26,7 @@ summarised under "Evidence" at the end.
 
 ## Global constraints
 
-- Legion is public. No file, commit, PR title, body, branch or comment names the private
-  repository the AWS footprint comes from, the company that runs it, a private host, a tailnet
-  name, a machine name of a real deployment, or an account id. Placeholders follow the root
-  `AGENTS.md` (`example-host-a`, `<name>.internal.example`). `.github/scripts/check-private-names.sh`
-  passes at every head. Port logic, never provenance comments or incident narratives.
+- Port logic, never provenance comments or incident narratives.
 - Plain git in every clone (no `.jj` in them). Never jj.
 - The Envoy binaries' module (`packages/envoy`) and the daemon's (`packages/daemon`) keep their
   dependency versions: `packages/envoy/go.mod`, `go.sum`, `packages/daemon/go.mod`, `go.sum`, the

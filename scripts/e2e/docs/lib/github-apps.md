@@ -23,7 +23,6 @@ Each item below names an input, then what it names.
   What it prints goes to the run's own `review/key.pem`, mode 0600 in a directory of mode 0700, and the review App's `private_key_command` is `cat -- '<that file>'`, the shape a Legion reviewer pod is configured with (`deploy/kubernetes/daemon/legion.yaml.example`, `private_key_command: cat ./review-app.pem`).
 
   The key route requires this input and gives it no default.
-  This repository is public (`AGENTS.md`), so it names no store that holds the key.
   [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) alone reads its absence as a choice: that of its proxy route, on which no review App runs and the review role acts as the implement App (`write_github_apps --proxy`, below).
 
   `require_app_inputs review` refuses a value that is unset, empty or whitespace alone.

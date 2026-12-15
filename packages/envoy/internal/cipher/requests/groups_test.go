@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The group and people of these tests: example.com names alone, since the repository is public.
+// The group and people of these tests: example.com names alone.
 const (
 	approversGroup = "approvers@example.com"
 	approversForm  = record.GroupPrefix + approversGroup

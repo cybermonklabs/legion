@@ -2465,8 +2465,8 @@ server picks for the form, from whether the embeddings `project_key` fill is don
 says otherwise, alternating `main`'s side and the head's, and each run is followed by its run with
 the constant rank. The 240 plans of 5 runs at `--scale 0.01` took one minute in the pod.
 
-A word that this public repository may not name (a person, a customer, a company, a repository
-or a host) is passed over for the next word by the same rule: give step 2
+A word that this public repository may not name, such as a customer's name, is passed over for
+the next word by the same rule: give step 2
 `-v pass_over='{word,...}'`. split.sql writes each plan to the absolute path of `$OUT` where step 3
 ran, so run psql where that path is writable.
 

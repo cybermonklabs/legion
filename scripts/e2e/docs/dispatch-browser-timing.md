@@ -52,7 +52,7 @@ It runs in the project `chromium`, which shares its configuration with `chromium
 
 - A Google identity on the metadata server that writes the bucket, and pods whose own identity reads and writes it.
 
-- A site file, which names what this public repository must not: the namespace, the bucket, the prefixes and what the cluster's admission asks of a Job.
+- A site file, which names the namespace, the bucket, the prefixes and what the cluster's admission asks of a Job.
 
 ```json
 {

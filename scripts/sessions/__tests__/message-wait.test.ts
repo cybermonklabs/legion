@@ -71,7 +71,7 @@ const card = (offset: number, details: Record<string, unknown>): string =>
 const assistant = (offset: number): string =>
   line(offset, { type: "message", message: { role: "assistant", content: "answered" } });
 
-/** A made-up session: this repository is public, so no real id, role or deployment is named. */
+/** A made-up session. */
 interface Fixture {
   readonly id: string;
   readonly role: string;
@@ -234,7 +234,7 @@ const ARCHIVE_WINDOW_PRINTED = "720h00m00s";
 /** The host the archive's objects are named for. */
 const ARCHIVE_HOST = "legion-example";
 
-/** Where a session file sits: a made-up directory, since this repository is public. */
+/** Where a session file sits: a made-up directory. */
 const DIRECTORY = "/example/sessions";
 /** What the report calls the session: the role it claimed and its own id. */
 const labelOf = (session: Fixture): string => `${session.role} ${session.id}`;

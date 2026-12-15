@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testInstance is a placeholder connection name: this repository names no real instance.
+// testInstance is a placeholder connection name.
 const testInstance = "example-project:us-central1:example-instance"
 
 // testProofTimeout bounds the proof dial of a test whose upstream answers at once, so it only has

@@ -29,7 +29,7 @@ import (
 
 // The group, its member, a person outside it, the reader account the broker reads the group as,
 // the account an anthropic-federation secret is bound to, and the bearers the stand-ins hand
-// out: example names alone, since the repository is public, and none of them a credential.
+// out: example names alone, and none of them a credential.
 const (
 	approversGroup    = "approvers@example.com"
 	approversForm     = record.GroupPrefix + approversGroup

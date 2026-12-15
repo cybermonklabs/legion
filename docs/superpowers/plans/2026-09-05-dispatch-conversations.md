@@ -20,7 +20,6 @@ Every task's requirements implicitly include this section. Parallel implementers
 
 ### Repo hygiene
 
-- Public repo. Never write the company org name, private repo names, the devbox hostname, Slack team ids, or internal webhook hostnames into code, tests, docs, or commit messages. Use `acme-org/example-repo` and `example-host`.
 - jj only: `jj status`, `jj diff --git`, `jj log`, `jj describe -m`, `jj new`, `jj bookmark set`, `jj git push`. `jj new` comes **before** the work of the next commit, never after. Never `jj undo` twice; never `git`.
 - Shell rules: (1) never `rm -rf`/`rm -r` on a path containing a variable, `~`, or `$HOME` — `ls` the literal path first and delete that literal path; (2) environment variables do not persist between shell calls — set them per command (`env ENVOY_IMAGE_TAG=x cmd`), never `export` and rely on it later.
 - Biome: double quotes, semicolons, ES5 trailing commas, 100-char lines; `node:` prefix for builtins; `type` imports; interfaces for object shapes; no barrel files; tests in co-located `__tests__/` (SPA, envoy-client, envoy-plugin), `*.test.ts` beside the module (pi-envoy), `tests/` (claude-envoy-bridge), `*_test.go` (Go).

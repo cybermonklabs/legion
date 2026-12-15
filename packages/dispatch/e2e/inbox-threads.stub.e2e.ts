@@ -9,8 +9,7 @@
  *  Three seeds, because the first row counts a whole Inbox of its own and the last reads one
  *  thread whose root its author deleted.
  *
- *  Everything here is made up: this repository is public, so nothing names a real person, host or
- *  project.
+ *  Everything here is made up.
  */
 import { expect } from "@playwright/test";
 

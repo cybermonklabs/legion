@@ -80,7 +80,7 @@
 #
 # The second sweep reads documentation and configuration. Each inventory row gives a path,
 # a tab, and whether it tells its reader to move a person's decision out of a spec.
-# A path containing a private issue key uses sha256:<path hash> instead.
+# A row may give its path as sha256:<path hash> instead.
 # The corpus is docs/, packages/**/README.md and the daemon's actual configuration example.
 # Every retained file needs a row, and no row may answer yes.
 #

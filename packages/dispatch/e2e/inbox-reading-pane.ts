@@ -3,8 +3,7 @@
  *  `inbox-reading-pane.e2e.ts` and the rows of that family which run against a recording
  *  (`inbox-reading-pane.stub.e2e.ts`).
  *
- *  Every document here is made up: this repository is public, so nothing names a real person,
- *  host or project.
+ *  Every document here is made up.
  */
 import { expect, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";

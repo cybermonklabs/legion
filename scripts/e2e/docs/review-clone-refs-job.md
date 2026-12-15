@@ -43,7 +43,6 @@ Run this driver from a Legion pod with these inputs and permissions:
 - The worker image digest from the `Worker Image` run's `Record digest` step, supplied through `--image`.
 
 - The deployment's namespace, compute class, labels and annotations through `--namespace`, `--node-selector`, `--label` and `--annotation`.
-  This public repository contains none of their deployment-specific values.
 
 `--dry-run` renders and prints the manifest without creating a Job.
 It validates the manifest with server admission when this pod can create Jobs.

@@ -22,8 +22,7 @@ import { expect, type Locator, type Page, test } from "./test";
  * copy's plain text, where the page draws the comment's citation, and a link to the comment's page
  * in its rich text; pasted into a reply, the text draws a reference to the comment that opens it.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The reply's first paragraph, which holds no reference. */

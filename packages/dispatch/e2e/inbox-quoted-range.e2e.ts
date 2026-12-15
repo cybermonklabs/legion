@@ -24,8 +24,7 @@ import { asUser } from "./users";
  * deleted from the spec draws the thread with its quote and the document page's sentence. The
  * pane reads a document only for a row the reader selected whose thread opens in it.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The spec's first paragraph. Its second sentence holds the words the third comment is on,

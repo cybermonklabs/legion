@@ -39,8 +39,7 @@ import { expect, test } from "./test";
  * are and where a thread row is the short row whose title is a link. No row carries `@phone`:
  * the `iphone` project's 390 px never draws the column.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The reading world's own session, writing as itself: an ask, a reply and an approval request

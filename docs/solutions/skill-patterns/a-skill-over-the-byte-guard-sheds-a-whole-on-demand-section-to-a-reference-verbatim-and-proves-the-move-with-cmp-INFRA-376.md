@@ -38,7 +38,7 @@ related_issues:
   the reference is `cmp`-identical to the base's lines `<a>-<b>`; the new `SKILL.md` is
   `cmp`-identical to the base's lines `1-(a-1)`, then the exact pointer block (`printf '%s\n' …`),
   then the base's lines `(b+2)-$`; and the generated Claude Code copy is `cmp`-identical to the
-  source. A reviewer approves that in one pass, and nothing new reaches the private-names check.
+  source. A reviewer approves that in one pass.
 - **Regenerate the Claude Code copy in the same commit.** `packages/claude-envoy/legion/skills/`
   is built from the staged partition, so a new `references/` file appears there only after
   `cd packages/claude-envoy && bun run build`, which needs `bun install --frozen-lockfile` first in

@@ -1,8 +1,7 @@
 /** One thread order everywhere: the three threads the rows are read over, the parts
  *  of a collapsing thread, and the control that picks the order. The browser rows share them.
  *
- *  Everything here is made up: this repository is public, so nothing names a real person, host
- *  or project.
+ *  Everything here is made up.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";

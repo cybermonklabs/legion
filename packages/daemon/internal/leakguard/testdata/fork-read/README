@@ -5,11 +5,11 @@ each capture through that parser. The cmd/legion credential helper tests and the
 serve these answers from a stand-in curl. cmd/legion's gh_notfound_test.go serves the captured 404
 the same way.
 
-This repository is public, so no file here carries an outside person's login or the company's
-name, or any value that leads back to a captured account or repository: GitHub answers an
-anonymous `GET /repositories/<id>` with a repository's real name, and its search finds a
-repository by its name, description, topics, times, size or counts. This file names the
-captured repositories by what they are rather than by their names. Each capture was copied in
+This repository is public, so no file here carries an outside person's login, or any value that
+leads back to a captured account or repository: GitHub answers an anonymous
+`GET /repositories/<id>` with a repository's real name, and its search finds a repository by its
+name, description, topics, times, size or counts. This file names the captured repositories by
+what they are rather than by their names. Each capture was copied in
 with only these values replaced, in the repository itself and in its `parent`, `source`, `owner`
 and `organization`:
 

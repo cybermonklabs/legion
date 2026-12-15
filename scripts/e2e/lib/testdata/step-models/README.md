@@ -2,7 +2,7 @@
 
 These files are the inputs of `scripts/e2e/step-models-check.sh` in its tests, which read them in `scripts/e2e/lib/testdata/step-models/`. The sections "Which test row reads which file" and "Rows on the captured files" below name each row and the files it reads.
 
-Every transcript is cut down to the fields its section names, and holds no message text. No file holds a path of this machine, a key or a private name. Each issue key is `LEGION-<n>`, and each claim is `legion-legion-legion-<n>-<role>`, except in the captured files. Those keep the keys and claims of the test that captured them.
+Every transcript is cut down to the fields its section names, and holds no message text. No file holds a credential. Each issue key is `LEGION-<n>`, and each claim is `legion-legion-legion-<n>-<role>`, except in the captured files. Those keep the keys and claims of the test that captured them.
 
 The clock was read with `date -u` at 2026-11-23T20:59:25Z before the first capture, and at 2026-11-23T21:03:19Z before the `dispatch steps` capture.
 

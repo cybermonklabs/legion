@@ -78,16 +78,3 @@ Ask `kubectl auth can-i` once per verb the sequence runs, and twice for `apply`.
 > create attempted, while `kubectl create` of the same file was refused on the create. In the same
 > matrix: `create`/`delete jobs`, `list`/`get pods` and `pods/log` granted; `patch`/`update jobs`,
 > `get`/`list endpoints` and `get`/`list`/`create services` not.
-
-## A name-matching lint cannot see a name it was never told about
-
-A check that matches a token list finds the tokens it holds and nothing else, so its green is not
-evidence that a class of name is absent. The sweep over the diff is the control and the lint is the
-backstop, never the other way round. The sweep covers **every** file the change adds, handoff and
-record files included: those are part of the public diff, and a name quoted inside a record of the
-decision to keep that name out is still published.
-
-> Measured: a private infrastructure name reached a public branch inside a plan record, where the
-> repository's own private-name check cannot match it and the change's own proof had swept the
-> non-record files alone. A common word needs its context in the pattern to be swept at all — the
-> namespace name here matched 896 files bare, and none in a Kubernetes context.

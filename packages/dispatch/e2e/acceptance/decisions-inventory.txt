@@ -10,11 +10,9 @@
 # Research records under docs/research/ have their lines here too: the first sweep leaves them out
 # as research evidence it does not sweep, and this one reads them.
 #
-# A path that names an issue key of the private tracker (many docs/solutions/ file names on main
-# end in one) is written as `sha256:` and the SHA-256, in hex, of the path's bytes with no newline,
-# then the tab and the answer as before: this repository is public, and a new line may not name
-# such a key, even one a file name on main already holds. decisions-gone.sh finds that file's line
-# by its path's hash.
+# A line may give its path as `sha256:` and the SHA-256, in hex, of the path's bytes with no
+# newline, then the tab and the answer as before; decisions-gone.sh finds that file's line by its
+# path's hash.
 #
 # Read on 2026-11-17T13:26:21Z. A file added to one of those places is added here, with its
 # answer, in the same change.
@@ -673,7 +671,6 @@ sha256:0ff4d2bdf861379d4d0e526d5b46247be1817a17824b0d462c6994148805a306	no
 sha256:5b3d521cf973f0217bd660ce376b1d424df0d85ea6ac181ea547afc911eb953d	no
 docs/solutions/best-practices/a-per-item-size-limit-over-nested-lists-gives-each-line-one-owner-and-is-tested-against-what-surrounds-the-item-pr2474.md	no
 docs/solutions/best-practices/a-printed-data-move-checks-the-dump-before-anything-irreversible-and-never-prints-the-delete-pr2364.md	no
-docs/solutions/best-practices/a-public-repository-fed-with-private-data-names-no-private-issue-key-and-takes-the-issue-as-a-required-operator-input-pr2466.md	no
 docs/solutions/best-practices/a-published-rule-is-a-claim-about-every-call-site-not-every-copy-of-the-sentence-pr2688.md	no
 docs/solutions/best-practices/a-refusal-names-one-edit-the-caller-may-make-and-a-test-follows-it-over-every-input-pr2433.md	no
 docs/solutions/best-practices/a-required-check-runs-mains-post-merge-command-and-writes-nothing-in-the-checkout-pr2423.md	no
@@ -727,7 +724,6 @@ sha256:6156afd4ce6670dca07bfef4381093a5bdc5f178c68177cae5faa7adf48d2a06	no
 docs/solutions/best-practices/subtract-the-generated-trees-before-a-sweep-and-let-the-generator-name-their-extent-pr2734.md	no
 docs/solutions/best-practices/take-the-lock-a-writer-holds-until-it-marks-its-work-done-before-you-read-the-queue-it-marks-pr2496.md	no
 sha256:80b3d121cb776217a56a539fafa5fa1d6d010043989d02abafe5d20dfc770930	no
-docs/solutions/best-practices/the-private-names-gate-does-not-see-a-deployments-own-kubernetes-object-names-pr2620.md	no
 sha256:41acd047dbbce6651d6111eea81bcfe721d5bf5ff5c3e838ab2f7feeea24247e	no
 docs/solutions/best-practices/the-working-directory-a-child-gets-outlives-its-command-and-is-resolved-as-the-kernel-will-pr2600.md	no
 docs/solutions/best-practices/two-scripts-that-classify-one-kind-of-string-need-one-imported-parser-pr2512.md	no
@@ -1341,7 +1337,6 @@ docs/solutions/legion/a-forward-merge-owes-every-gate-your-branch-feeds-and-the-
 sha256:909e18c04af732231c1773d46e00214c9e1308356967f68c9ebf8a1faf62918b	no
 docs/solutions/legion/a-forward-merge-where-main-shipped-an-earlier-draft-of-your-own-fix-keeps-yours-and-proves-it-by-reconstruction-pr2699.md	no
 docs/solutions/legion/a-gvisor-pods-reservation-is-the-pods-sum-qos-reads-cpu-and-memory-alone-and-ephemeral-storage-is-an-eviction-fence-over-a-small-request-LEGION-632.md	no
-docs/solutions/legion/a-handoff-only-push-runs-no-check-so-check-private-names-over-a-handoff-fires-only-at-the-next-code-push-LEGION-698.md	no
 sha256:1a27d6a057bbf910fbd3a331a7693d64898b0aa00899ede21b5436f5a3ff9a58	no
 docs/solutions/legion/a-husk-file-the-daemon-wrote-check-the-writer-then-remove-the-write-not-the-symptom.md	no
 docs/solutions/legion/a-jj-command-that-rewrites-the-working-copy-under-a-running-command-makes-it-measure-another-commit-pr2727.md	no
@@ -1358,7 +1353,6 @@ sha256:35899c410e21af9cfa9055e1aff9b83a1aee20376b3e172dd9b644695637d159	no
 sha256:e03c0b64797cb909d078c2e0dc5a8d7190f479d9ba417c9e976336f68f362ea5	no
 sha256:6b7f36ef7b2baf23a29358edd1cc34ae195807568e08a82bbd70f32c1619d201	no
 docs/solutions/legion/a-plugin-reaches-oh-my-pis-own-modules-through-string-literal-import-alone-and-measures-their-shapes-from-a-probe-extension-LEGION-663.md	no
-docs/solutions/legion/a-pod-name-copied-from-dispatch-into-a-pull-request-carries-the-deployments-project-key-and-fails-the-private-names-check-LEGION-164.md	no
 docs/solutions/legion/a-pod-rehearses-a-checkpoints-own-readers-over-its-session-and-probes-the-release-rootfs-under-unshare-before-asking-for-a-four-hour-run-LEGION-578.md	no
 docs/solutions/legion/a-pod-whose-bun-lags-the-pin-builds-the-claude-plugin-with-the-pinned-release-from-scratch-pr2366.md	no
 docs/solutions/legion/a-port-held-in-an-issue-pod-is-a-sibling-roles-harness-move-your-run-with-the-five-port-variables-and-your-own-database-and-never-stop-the-holder-LEGION-695.md	no
@@ -1462,8 +1456,6 @@ docs/solutions/legion/handoff-file-conflicts-during-rebases.md	no
 docs/solutions/legion/handoffs-are-dispatch-records-and-the-notes-that-teach-handoff-commits-are-superseded-pr2354.md	no
 docs/solutions/legion/jj-bookmark-facts-verified-on-0-44-0-and-0-45-1.md	no
 docs/solutions/legion/jj-commit-identity-is-per-process-and-the-working-copy-is-adopted-at-assignment.md	no
-sha256:e7def68da00cb220f9f82203edbe49803af4dffb9c9b1bf4ce40f0dfb6a88609	no
-docs/solutions/legion/lint-the-handoffs-you-inherit-before-your-first-code-push-a-redaction-commit-answers-another-roles-private-name-LEGION-791.md	no
 docs/solutions/legion/long-lived-branch-mechanics-jj-new-and-merge-not-rebase.md	no
 docs/solutions/legion/mains-test-fixture-change-is-a-conflict-mergeable-does-not-see.md	no
 sha256:aa5aaadb609a113cfe96978c63ed8c5cda1c5f9d356ae062bcccf12469ec64ea	no
@@ -1499,7 +1491,6 @@ sha256:68cb253ccd90313c7024daba01125d8ce4d0b59904397f2da58474015004569d	no
 sha256:7edb44e0748acbbdc5e4f14fc461b60f3fb5d69c262f316bc3d9d773cde1fe94	no
 docs/solutions/legion/the-bash-tools-jq-builtin-answers-for-a-jq-that-is-on-no-path-LEGION-764.md	no
 sha256:fab186cde76ae309be3c4dbb0706760ca06499015bbccd09073a01d03a8a248f	no
-sha256:89c86f103287e1c33297c8a1f39bd9b088421a275e4c6b601c66d9194d2cb850	no
 sha256:bdf98ebcd3fdf2f81ed0c603e4a2962652a2a90fa4badccab17aabccd9d79b25	no
 sha256:025ee62e9dcd059c169ccc44dddea8a5e7df8fa84fa64a0d604c84b50c2d9b26	no
 sha256:cb9382fe40be3d18a67947e15e06d829c6ce2e1cdae284311d0b21dd1fe87624	no

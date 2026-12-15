@@ -4,7 +4,7 @@
 // itself, and the notification an open page's live view of the issue moves on. No daemon runs in
 // the suite, so this is the one way a row gives an issue a Legion state.
 //
-// acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
+// acme/widgets-shaped placeholders throughout.
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 

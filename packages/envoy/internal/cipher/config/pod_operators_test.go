@@ -17,7 +17,7 @@ import (
 )
 
 // The accounts BROKER_POD_OPERATORS maps in these tests, and the login service each one logs in
-// under. This repository is public, so each name is a placeholder.
+// under. Each name is a placeholder.
 const (
 	adaAccount       = "system:serviceaccount:people:ada"
 	adaSecondAccount = "system:serviceaccount:people:ada-batch"

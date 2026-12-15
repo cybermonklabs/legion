@@ -19,8 +19,7 @@ import (
 )
 
 // The identities: the reader account a deployment names, the pod's own token that calls IAM, and
-// the token IAM mints for the reader account. Each is an example-project name, since the
-// repository is public.
+// the token IAM mints for the reader account. Each is an example-project name.
 const (
 	readerAccount = "group-reader@example-project.iam.gserviceaccount.com"
 	defaultToken  = "pod-default-token-5d2e"

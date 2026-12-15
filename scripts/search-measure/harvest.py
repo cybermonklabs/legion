@@ -271,7 +271,7 @@ def flatten_threads(threads, issue_key, into):
 
 def counts_only(coverage):
     """The item counts of a coverage answer and nothing else: its identity names a model service
-    host, and this repository is public."""
+    host."""
     return {
         "total_items": coverage["total"]["items"],
         "kinds": {kind: row["items"] for kind, row in coverage["kinds"].items()},

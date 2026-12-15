@@ -26,8 +26,7 @@ import { WHOLE_TEXT } from "./task-comments";
  * as a body, and for the references a row's own pass draws (`RowText`). The rows copy out of what
  * the page draws, as a reader's copy does, and read what the copy event was given.
  *
- * Everything here is made up: this repository is public, so nothing names a real person or
- * project.
+ * Everything here is made up.
  */
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

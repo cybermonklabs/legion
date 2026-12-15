@@ -20,7 +20,7 @@ import (
 )
 
 // The group, its member, an outsider and the reader account of the wiring test: example names
-// alone, since the repository is public. readerBearer is the reader account's token the IAM
+// alone. readerBearer is the reader account's token the IAM
 // stand-in mints, and podBearer the pod's own credential; neither is a credential.
 const (
 	wiredGroup    = "approvers@example.com"

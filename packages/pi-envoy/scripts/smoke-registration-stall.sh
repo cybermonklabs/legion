@@ -129,8 +129,8 @@ readonly arm control heartbeat_ms base_rev local_stack
 
 # The listener this run smokes: the operator's, or one the run builds from this checkout and
 # starts on loopback ports of its own (--local-stack), which needs no deployment and no bearer.
-# This repository is public and names no deployment, so without --local-stack the operator
-# supplies both. --local-stack ignores whatever the caller's environment names, and keeps it out
+# Without --local-stack the operator supplies both. --local-stack ignores whatever the caller's
+# environment names, and keeps it out
 # of the pane too: the pane's listener is the one this run started.
 envoy_url="${ENVOY_URL:-}"
 token_file="${ENVOY_TOKEN_FILE:-}"

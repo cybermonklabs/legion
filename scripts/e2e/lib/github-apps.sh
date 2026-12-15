@@ -21,11 +21,8 @@
 #                                      daemon never runs it: it reads the key from the run's own
 #                                      0600 file, whose `cat` is the private_key_command the
 #                                      block below carries. The input has no default and no
-#                                      fallback: this repository is public (AGENTS.md), so a
-#                                      value a live script needs is a required operator input the
-#                                      script refuses to start without, never a literal, and no
-#                                      name of the infrastructure a deployment keeps its key in
-#                                      belongs here. What that command prints enters no variable,
+#                                      fallback: the script refuses to start without it. What
+#                                      that command prints enters no variable,
 #                                      no argv, no note and no message here: it passes from its
 #                                      stdout to the run's own key file. The input itself may
 #                                      hold a key even so — a one-line `printf` of a PEM is a
@@ -202,7 +199,7 @@ require_app_inputs() {
     printf -v "${role}_app_id" %s "$id"
     if [ "$role" = review ]; then
       # The review App's credential is its key, which the operator's command prints: a required
-      # input with no default, since this repository is public (AGENTS.md). Only the command's text
+      # input with no default. Only the command's text
       # passes through this shell, and a refusal prints neither it nor the retired variable.
       [ -z "${LEGION_E2E_REVIEW_APP_SECRET+set}" ] ||
         fail "LEGION_E2E_REVIEW_APP_SECRET is retired: the review App's credential is its key, not a secrets broker release. Unset it and set LEGION_E2E_REVIEW_APP_KEY_COMMAND to a command that prints the App's PEM private key; neither value is printed"

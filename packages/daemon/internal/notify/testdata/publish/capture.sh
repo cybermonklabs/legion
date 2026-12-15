@@ -35,7 +35,7 @@
 #
 # Environment:
 #   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
-#                 (job/<capture-job>), which names no host and no private name
+#                 (job/<capture-job>)
 #   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
 #                 into this directory after the run
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d);
@@ -73,7 +73,7 @@ die() {
 	exit 2
 }
 [ -n "${CAPTURE_RUN:-}" ] || {
-	echo "capture.sh: CAPTURE_RUN is required: what each fixture's run holds, a placeholder for the run that made it (job/<capture-job>), which names no host and no private name" >&2
+	echo "capture.sh: CAPTURE_RUN is required: what each fixture's run holds, a placeholder for the run that made it (job/<capture-job>)" >&2
 	usage
 	exit 2
 }

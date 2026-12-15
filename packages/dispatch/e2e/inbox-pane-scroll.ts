@@ -3,8 +3,7 @@
  * the long documents its rows open, the drives that used to take the reader's place away, and
  * the readings of the column that say where the reader stands in it.
  *
- * Every document, project, person and host here is made up: this repository is public, so
- * nothing names a real one.
+ * Every document, project, person and host here is made up.
  */
 import { expect, type Page } from "@playwright/test";
 

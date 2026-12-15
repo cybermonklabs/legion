@@ -2,7 +2,7 @@
 // the Pipeline page read only stored facts, so these are the rows intake and reconcile would have
 // written, without a live GitHub App. One module so the timeline rows, the measures rows, the
 // Pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
-// throughout (AGENTS.md: "This repository is public").
+// throughout.
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;

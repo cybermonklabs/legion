@@ -20,8 +20,7 @@ import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
  * older than that is in the archive alone, and its read must not change when the store's rows go.
  * The pi-legion job has no PostgreSQL server, so psql is a stand-in: it answers the session query
  * as psql 17 answered it on a PostgreSQL 16 server with the read's own flags, a row as its text
- * and a newline and no row as nothing, and logs each call it takes. Every name here is made up,
- * since this repository is public.
+ * and a newline and no row as nothing, and logs each call it takes. Every name here is made up.
  */
 
 /** One psql call of a read: a run of the stand-in, a bun script. A row makes at most three. */

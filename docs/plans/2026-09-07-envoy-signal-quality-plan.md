@@ -15,7 +15,6 @@
 
 ## Global Constraints
 
-- **Public repository.** No company, private-repo, hostname, Slack team, or channel identifiers in any tracked file. Fixtures use `example-org/example-repo`, `T01234567`, `C01234567`, `example-host`.
 - **jj, not git.** Commit with `jj describe -m "<type>(<scope>): <subject>"` then `jj new`. Never `git add`/`git commit`. Check `jj log -r @ --no-graph -T 'description.first_line()'` before `jj describe`: it overwrites.
 - **Additive envelope only.** Every new field is optional with `omitempty` / `.optional()`. Existing consumers must parse new envelopes unchanged.
 - **Renderers never emit raw bytes.** A parse failure renders the recognised fields plus `unrecognised: <list>`.

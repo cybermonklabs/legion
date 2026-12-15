@@ -40,9 +40,9 @@
 #     the container as PACK_MEMORY_JJ_TOOL_VERSION, which the image's `jj --version` must print
 #     (c-release-source).
 #
-# Inputs. Every value private to a deployment is an input and never a literal here: this
-# repository is public, and its deployment's namespace, compute class, storage class and the
-# labels and annotations its admission requires are in that deployment's own declaration.
+# Inputs. Every value of a deployment is an input and never a literal here: its namespace, compute
+# class, storage class and the labels and annotations its admission requires are in that
+# deployment's own declaration.
 #
 #   --image <ref>@sha256:<64 hex>   required: the worker image to measure, by digest, never by
 #                                   tag. The digest is in the `Record digest` step of the
@@ -173,7 +173,7 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
                    this pod may create a Job, else kubectl's own schema), create nothing, and exit.
 
 The values of the first three, of --namespace and of the labels and annotations are the
-deployment's own; this public repository carries none of them.
+deployment's own.
 
 exit statuses: 0 every verdict held; 1 the Job ran and a verdict did not hold; 2 the harness could
 not run and nothing is proved; 3 the Job reached no verdict inside its deadline.
@@ -377,7 +377,7 @@ if command -v crane > /dev/null 2>&1; then
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/pack-memory-job.XXXXXX")
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
+# Outside the checkout on purpose: a workspace is a jj working copy of this repository, so
 # a manifest written there would be snapshotted into the role's own commit.
 
 # The two files written into the Job's command, each by a heredoc whose terminator is no line of it.

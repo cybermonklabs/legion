@@ -30,9 +30,9 @@
 #             volume.
 #   init      two init containers write the probe and the double's sources onto the volume first.
 #
-# Inputs. Every value private to a deployment is an input and never a literal here: this repository
-# is public, and its deployment's namespace, compute class, storage class and the labels and
-# annotations its admission requires are in that deployment's own declaration.
+# Inputs. Every value of a deployment is an input and never a literal here: its namespace, compute
+# class, storage class and the labels and annotations its admission requires are in that
+# deployment's own declaration.
 #
 #   --image <ref>@sha256:<64 hex>   required: the worker image to test, by digest, never by tag. The
 #                                   digest is in the `Record digest` step of the `Worker Image` run
@@ -207,7 +207,7 @@ usage: scripts/e2e/repository-cache-burst-job.sh --image <ref>@sha256:<64 hex>
                      this pod may create a Job, else kubectl's own schema), create nothing, and exit.
 
 The values of the first three, of --namespace, of --service-account and of the labels and
-annotations are the deployment's own; this public repository carries none of them.
+annotations are the deployment's own.
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
 run, or the run proved nothing; 3 the Job reached no verdict inside its deadline.
@@ -463,7 +463,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
+# Outside the checkout on purpose: a workspace is a jj working copy of this repository, so
 # a manifest written there would be snapshotted into the role's own commit.
 work=$(mktemp -d "${TMPDIR:-/tmp}/repository-cache-burst-job.XXXXXX")
 

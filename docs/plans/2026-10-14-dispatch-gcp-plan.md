@@ -37,10 +37,7 @@ marked `[INFERENCE]`.
 ## Global constraints
 
 Everything under "Global constraints" in `docs/plans/2026-10-14-envoy-infra-plan.md` holds here,
-in particular: Legion is public, so no file, commit, PR title, body, branch or comment names the
-deploying organization, its project, its tailnet, a host or an account (placeholders:
-`example-dispatch`, `example-tailnet.ts.net`, `example-project`, `example.com` for a Workspace
-domain), and `.github/scripts/check-private-names.sh` passes at every head; every component input
+in particular: every component input
 holding a secret carries `provider:"secret"`; every component refuses an invalid plain input and a
 missing provider before it registers anything; no defensive guards, no silent fallbacks; `gofmt`
 clean, tests beside the code, CI's exact commands pass locally before every push. In addition:

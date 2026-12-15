@@ -17,10 +17,8 @@ related_issues:
 
 # A trailered head is missing the checks a push starts, not every check run
 
-Extends docs/solutions/legion/a-handoff-only-push-runs-no-check-so-check-private-names-over-a-handoff-fires-only-at-the-next-code-push-LEGION-698.md.
-
-That document is right that a push changing only `.legion/` starts no workflow. The delta is what
-you may conclude from the head afterwards.
+A push that changes only `.legion/` starts no workflow. This note is about what you may conclude
+from the head afterwards.
 
 - **`skip-checks: true` suppresses the head's `push` and `pull_request` runs, and nothing else.**
   GitHub applies skip instructions to those two events alone

@@ -43,8 +43,7 @@ import { asUser } from "./users";
  * box, which sits where a reply box would.
  * The pick leaves the View menu open. On the phone's list, View is inside Inbox options.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 type Order = "newest" | "oldest";

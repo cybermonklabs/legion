@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The groups and people the tests read: example.com names alone, since the repository is public.
+// The groups and people the tests read: example.com names alone.
 const (
 	approvers = "approvers@example.com"
 	reviewers = "reviewers@example.com"

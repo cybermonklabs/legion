@@ -495,8 +495,7 @@ than search accepts. A 5xx, 408 or 429 can clear on its own, so it is `transport
 Output is allowlisted on stdout and stderr alike: keys, kind names, positions, counts, the build
 commit, match or mismatch, the place and the failure category. The script never prints a URL, the
 token, a response body, an issue title, a query, the coverage identity (on Azure it holds the
-endpoint host) or an exception's text. This repository is public, and a search result's link
-carries the private host while an issue title can carry a private name.
+endpoint host) or an exception's text.
 
 ### Lexeme database
 
@@ -661,4 +660,4 @@ category and the build commit. Anything the server answers that is none of these
 `other`, so a key, a name or an id of someone else's issue never appears. The script never prints
 a URL, the token, a response body, an exception's text, an issue title, or the output of the
 `dispatch` command it runs, of which only the exit status and whether the line appeared leave the
-run. This repository is public, and such a line carries private hosts and names.
+run.

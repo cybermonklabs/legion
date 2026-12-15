@@ -59,8 +59,7 @@ import { asUser } from "./users";
  * "The stubbed layer"). The spec is run on the pull request itself by the role driving the issue,
  * which is what `chk-pages` asks for.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host
- * or project.
+ * Everything here is made up.
  */
 
 const spec = "The quick brown fox jumps over the lazy dog.";
