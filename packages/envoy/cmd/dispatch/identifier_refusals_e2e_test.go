@@ -3658,6 +3658,7 @@ func (s *identifierRoleStack) sendPairedGETWitnessed(t *testing.T, label string,
 		Body:             getAns.body,
 		Window:           getWin,
 		BuildCommit:      s.Health.Commit,
+		BuiltCommit:      s.Input.DispatchCommit,
 		Clocks:           getClocks,
 	}
 	headObs := identifierObservedAnswer{
@@ -5057,7 +5058,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					if err != nil {
 						t.Fatalf("parse W logs: %v", err)
 					}
-					wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
+					wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, BuiltCommit: target.Input.DispatchCommit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
 					wObs.RequestEffects = req.inventoryEffects
 					if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
 						wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
@@ -5310,7 +5311,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if baseReq.AfterBaseWrite != nil {
 										baseReq.AfterBaseWrite(t, targetBase, ansBase)
 									}
-									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
 								}
 
 							case formClassCompat:
@@ -5336,7 +5337,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
 								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
 									Tokens:               req.SideTokens,
@@ -5368,7 +5369,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
 									bindFixtureTokenRows(t, targetBase, targetHead, binder)
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
@@ -5394,7 +5395,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
 								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
@@ -5419,7 +5420,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
 									bindFixtureTokenRows(t, targetBase, targetHead, binder)
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
@@ -5853,6 +5854,9 @@ type identifierInventoryEffectCapture struct {
 	// t is the case the capture runs in, which a hook stack's relay viewer fails where a frame
 	// published before one of its snapshots reaches it after (identifierAgentRelay.reportLate).
 	t identifierAgentRelayCase
+	// logFrom is the length of the stack's Dispatch log at the before snapshot, from which the
+	// window's read hand-backs are read (identifierReadHoldsOf).
+	logFrom int
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
@@ -5878,7 +5882,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	if err != nil {
 		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-snapshot", err)}
 	}
-	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL), t: t}
+	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL), t: t, logFrom: len(s.Process.Output.String())}
 }
 
 // finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
@@ -5926,6 +5930,9 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("delta", err), guard
 	}
 	delta.Endpoints = s.effectEndpoints()
+	out := s.Process.Output.String()
+	from := min(c.logFrom, len(out))
+	delta.ReadHolds, delta.PriorReadHolds = identifierReadHoldsOf(out[from:]), identifierReadHoldsOf(out[:from])
 	return delta, guard
 }
 

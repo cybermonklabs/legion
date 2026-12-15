@@ -849,6 +849,16 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 	if err := rows.Err(); err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)
 	}
+	// The keyword fill's one cursor row (id 1) is among the rows read: its token is the one each
+	// search_text_versions_spec row of its passes carries (identifierEffectSnapshot.FillToken).
+	for _, row := range snap.Rows["search_text_versions_fill"].Rows {
+		if string(row["id"]) != "1" {
+			continue
+		}
+		if err := json.Unmarshal(row["token"], &snap.FillToken); err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("decode the keyword fill's cursor token: %w", err)
+		}
+	}
 	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
