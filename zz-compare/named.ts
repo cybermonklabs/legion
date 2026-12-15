@@ -25,6 +25,7 @@ import {
   sameItems,
   serializeLeaves,
   type SourceLeaf,
+  terminalItemRunsBackslashed,
   terminalItemRunsDropped,
   terminalLinkBreakDropped,
   withDocumentBoxes,
@@ -1625,8 +1626,10 @@ export function classify(
     return JSON.stringify(compared.textareaItems) === JSON.stringify(document.items) && sameBlocks(compared.textareaBlocks, document.blocks)
       ? EDITOR_DEFECT
       : "differs";
-  // Matching R4's lossy output cannot excuse a textarea that also lost native break nodes.
-  if (alike && terminalItemRunsDropped(document, { blocks, items })) return "differs";
+  // Matching R4's lossy output, the omitted run or renderer 10's literal backslash, cannot excuse a
+  // textarea that also lost native break nodes.
+  if (alike && (terminalItemRunsDropped(document, { blocks, items }) || terminalItemRunsBackslashed(document, { blocks, items })))
+    return "differs";
   if (alike) return "same";
   // Every named test but (1), which names the writer's dropped box itself, reads the stored
   // Markdown with the editor document's empty-task boxes put back (`withDocumentBoxes`), so no

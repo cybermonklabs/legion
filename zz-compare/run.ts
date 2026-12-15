@@ -53,6 +53,7 @@ import {
   personCaret,
   sameBlocks,
   sameItems,
+  terminalItemRunsBackslashed,
   terminalItemRunsDropped,
   terminalLinkBreakDropped,
   wordsAndHtmlOnOneLine,
@@ -1059,7 +1060,8 @@ async function compare(args: Args) {
   // 33, plan v126), words written onto an HTML block's first line LINUX-3729 and item words that
   // begin with blank lines LINUX-3468 (the carrier placement of plan v129's two readings), and a
   // hard break that ends a link's words, which the editor holds unmarked after the link, LINUX-3425
-  // R4's final break, which its writers write none of (plan v138).
+  // R4's final break, which its writers write none of (plan v138), and renderer 10's literal
+  // backslash at the end of such a run, which R4 also removes (plan v247).
   const WRITER_EJECTION_CARRIER = "LINUX-3425";
   const WRITER_PATHS = {
     blankParagraph: ["LINUX-3425", "an item's marker written alone before its later paragraph"],
@@ -1068,6 +1070,7 @@ async function compare(args: Args) {
     oneLine: ["LINUX-3729", "words written onto an HTML block's first line"],
     terminalLinkBreak: ["LINUX-3425", "R4 final break: a hard break that ends a link's words, not written"],
     terminalBreakRun: ["LINUX-3425", "R4 final hard-break run not written"],
+    terminalBreakBackslash: ["LINUX-3425", "R4 final hard-break run written with a literal backslash at its end"],
   } as const;
   const terminalLinkBreakTexts = new Set<string>();
   // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
@@ -1300,6 +1303,9 @@ async function compare(args: Args) {
               ? [terminalLinkBreakDropped({ blocks: docBlocks, items: docItems }, { blocks: document.stored, items })
                 ? WRITER_PATHS.terminalLinkBreak
                 : WRITER_PATHS.terminalBreakRun]
+              : []),
+            ...(items !== null && document.stored !== null && terminalItemRunsBackslashed({ blocks: docBlocks, items: docItems }, { blocks: document.stored, items })
+              ? [WRITER_PATHS.terminalBreakBackslash]
               : []),
           ];
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);

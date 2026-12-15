@@ -30,6 +30,8 @@ import {
   sameItems,
   joinLinksSplitAtBreaks,
   linkSplitAlike,
+  terminalItemRunsBackslashed,
+  terminalItemRunsDropped,
   terminalLinkBreakDropped,
   WRITER_EJECTION,
   wordsAndHtmlOnOneLine,
@@ -5304,6 +5306,9 @@ const hardBreakContentTree = (node: PmNode): unknown => {
   node.forEach((child) => children.push(hardBreakContentTree(child)));
   return [node.type.name, ...children];
 };
+// `stored` is what the tested base's writer, renderer 10, stores after the editor's own Enter: the
+// run less its last break, so Zed's paragraph ends in a literal backslash. That backslash is the
+// defect LINUX-3425's R4 carries on this writer path (plan v247).
 const completedBreakRuns: readonly {
   readonly name: string;
   readonly before: string;
@@ -5322,7 +5327,7 @@ const completedBreakRuns: readonly {
     caret: 23,
     after: "- Alpha\n  - Zed\\\n    \\\n    []()\n  - More\n\n    - Bravo\n\n    Para\n- Charlie\n",
     afterCaret: 36,
-    stored: "* Alpha\n  * Zed\n  * More\n\n    * Bravo\n\n    Para\n* Charlie\n",
+    stored: "* Alpha\n  * Zed\\\n\n  * More\n\n    * Bravo\n\n    Para\n* Charlie\n",
     indent: "    ",
     items: [["Alpha", null, 1, null], ["Zed\\\n\\\n", "Alpha", 2, null], ["More", "Alpha", 2, null], ["Bravo", "More", 3, null], ["Charlie", null, 1, null]],
     blocks: [["paragraph", "Para", "More", 2, 0, 4]],
@@ -5351,7 +5356,7 @@ const completedBreakRuns: readonly {
     caret: 13,
     after: "- Zed\\\n  \\\n  []()\n- More\n",
     afterCaret: 20,
-    stored: "* Zed\n* More\n",
+    stored: "* Zed\\\n\n* More\n",
     indent: "  ",
     items: [["Zed\\\n\\\n", null, 1, null], ["More", null, 1, null]],
     blocks: [],
@@ -5382,11 +5387,14 @@ for (const row of completedBreakRuns) {
     editor.pressKey(view, "Enter");
     const docItems = editorItems(view.state.doc).map((each) => each.item);
     const docBlocks = editorBlocks(view.state.doc);
-    want(`completed breaks ${row.name}: native Enter keeps the independent tree, while R4 omits the terminal run`, [
+    const stored = handle.getMarkdown();
+    want(`completed breaks ${row.name}: native Enter keeps the independent tree, while the writer leaves R4's literal backslash`, [
       hardBreakContentTree(view.state.doc), docItems, docBlocks,
-      sameItems(read(handle.getMarkdown()), read(row.stored)) && sameBlocks(readBlocks(handle.getMarkdown()), readBlocks(row.stored)),
-      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: handle.getMarkdown() }),
-    ], [row.tree, row.items, row.blocks, true, "editor-defect"]);
+      sameItems(read(stored), read(row.stored)) && sameBlocks(readBlocks(stored), readBlocks(row.stored)),
+      terminalItemRunsBackslashed({ blocks: docBlocks, items: docItems }, { blocks: readBlocks(stored), items: read(stored) }),
+      terminalItemRunsDropped({ blocks: docBlocks, items: docItems }, { blocks: readBlocks(stored), items: read(stored) }),
+      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: stored }),
+    ], [row.tree, row.items, row.blocks, true, true, false, "editor-defect"]);
   });
   const token = `\\\n${row.indent}`;
   const first = row.after.indexOf(token);
@@ -5402,6 +5410,7 @@ for (const row of completedBreakRuns) {
     ["added HTML", row.after.replace("[]()", "[]()<br>"), false],
     ["added image", row.after.replace("[]()", "[]()![](x)"), false],
     ["changed mark", row.after.replace("Zed", "**Zed**"), false],
+    ["the writer's literal backslash", row.stored, false],
   ] as const;
   for (const [name, source, accepted] of controls) {
     want(`completed breaks ${row.name} ${name}: real Markdown items stay strict`, sameItems(read(source), row.items) && sameBlocks(readBlocks(source), row.blocks), accepted);

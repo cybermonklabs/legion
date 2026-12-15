@@ -133,29 +133,64 @@ export function terminalLinkBreakDropped(
   return JSON.stringify(stored.items) === JSON.stringify(document.items.map(([words, parent, depth, checked]) => [drop(words), parent === null ? null : drop(parent), depth, checked]));
 }
 
+/** Where `words` end in a run of hard breaks that no escape before it turns into a literal
+ *  backslash, the offset where that run starts; `words.length` where no such run ends them. */
+function terminalRunStart(words: string): number {
+  let end = words.length;
+  while (words.endsWith(HARD_BREAK, end)) {
+    const start = end - HARD_BREAK.length;
+    let escaped = false;
+    for (let at = start - 1; at >= 0 && words[at] === "\\"; at--) escaped = !escaped;
+    if (escaped) break;
+    end = start;
+  }
+  return end;
+}
+
+/** Whether the stored items are the document's with every item's and parent's terminal hard-break
+ *  run written as `write` gives it, at least one run changed; every block must remain exact. */
+function terminalRunsWritten(
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  write: (words: string, start: number) => string
+): boolean {
+  if (!sameBlocks(document.blocks, stored.blocks)) return false;
+  let changed = false;
+  const written = (words: string): string => {
+    const result = write(words, terminalRunStart(words));
+    changed ||= result !== words;
+    return result;
+  };
+  const items = document.items.map(([words, parent, depth, checked]): GfmItem =>
+    [written(words), parent === null ? null : written(parent), depth, checked]);
+  return changed && JSON.stringify(items) === JSON.stringify(stored.items);
+}
+
 /** R4's exact terminal-run loss identifies the writer path without normalizing a textarea's
  *  missing native breaks into equality. Every other item value and block must remain exact. */
 export function terminalItemRunsDropped(
   document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
   stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
 ): boolean {
-  if (!document.items.some(([words]) => words.endsWith(HARD_BREAK)) || !sameBlocks(document.blocks, stored.blocks)) return false;
-  let dropped = false;
-  const withoutRun = (words: string): string => {
-    let end = words.length;
-    while (words.endsWith(HARD_BREAK, end)) {
-      const start = end - HARD_BREAK.length;
-      let escaped = false;
-      for (let at = start - 1; at >= 0 && words[at] === "\\"; at--) escaped = !escaped;
-      if (escaped) break;
-      end = start;
-    }
-    dropped ||= end < words.length;
-    return words.slice(0, end);
-  };
-  const items = document.items.map(([words, parent, depth, checked]): GfmItem =>
-    [withoutRun(words), parent === null ? null : withoutRun(parent), depth, checked]);
-  return dropped && JSON.stringify(items) === JSON.stringify(stored.items);
+  return terminalRunsWritten(document, stored, (words, start) => words.slice(0, start));
+}
+
+/** Renderer 10's spelling of a terminal run, which R4 also removes: it writes the run less its
+ *  last break, so the break before the paragraph's end reads as a literal backslash (serialized
+ *  `\\`), and a run of one break as nothing. True only where at least one run of two or more
+ *  breaks is so written; every other item value and block must remain exact. */
+export function terminalItemRunsBackslashed(
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): boolean {
+  let backslash = false;
+  const written = terminalRunsWritten(document, stored, (words, start) => {
+    const breaks = (words.length - start) / HARD_BREAK.length;
+    if (breaks < 2) return words.slice(0, start);
+    backslash = true;
+    return `${words.slice(0, start)}${HARD_BREAK.repeat(breaks - 2)}\\\\`;
+  });
+  return written && backslash;
 }
 
 /** A block of a text that is no list item's first paragraph: a later block of an item (a paragraph
