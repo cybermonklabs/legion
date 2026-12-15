@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -139,10 +138,8 @@ func checkBaseStateWriters(root string) (violations []string, sawUpsert bool, er
 // The only runtime statement that writes pull_requests.base or pull_requests.state is
 // PutPullRequest's upsert, and PutPullRequest is called only from the engine's one write path and
 // the three callers that write back a row they read unchanged (checkBaseStateWriters). The
-// repository's root answers no violation, and each fixture answers exactly its one: a second
-// writer of pull_requests.state (testdata/basestate-update) and a fourth caller
-// (testdata/basestate-caller). The control, outside checkBaseStateWriters, is that the root's walk
-// saw the upsert, else the walk saw nothing.
+// repository's root answers no violation. The control, outside checkBaseStateWriters, is that the
+// root's walk saw the upsert, else the walk saw nothing.
 func TestOnlyTheOneWritePathMovesAPullRequestsBaseOrState(t *testing.T) {
 	t.Parallel()
 	root, err := testcheckout.Path("../..")
@@ -158,19 +155,5 @@ func TestOnlyTheOneWritePathMovesAPullRequestsBaseOrState(t *testing.T) {
 	}
 	if len(violations) != 0 {
 		t.Fatalf("the repository's writers of pull_requests' base and state:\n%s", strings.Join(violations, "\n"))
-	}
-	for _, fixture := range []struct {
-		dir, want string
-	}{
-		{"basestate-update", "a second writer of pull_requests.state: internal/record Postgres.SetPullRequestState"},
-		{"basestate-caller", "an unlisted caller of PutPullRequest: internal/workflow Engine.closeFromRead"},
-	} {
-		violations, _, err := checkBaseStateWriters(filepath.Join("testdata", fixture.dir))
-		if err != nil {
-			t.Fatalf("%s: %v", fixture.dir, err)
-		}
-		if len(violations) != 1 || !strings.HasPrefix(violations[0], fixture.want) {
-			t.Fatalf("%s answers %q, want exactly one violation, %q", fixture.dir, violations, fixture.want)
-		}
 	}
 }

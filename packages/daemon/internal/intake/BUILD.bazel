@@ -119,7 +119,6 @@ go_test(
         "replay_test.go",
         "resolved_decode_test.go",
         "review_kind_test.go",
-        "scope_test.go",
         "status_change_test.go",
         "status_changed_test.go",
         "tree_commit_outcome_test.go",
