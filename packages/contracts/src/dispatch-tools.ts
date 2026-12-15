@@ -315,18 +315,19 @@ const specFormDocumentOwner = documentOwnerValidation(true);
  * goes beside it. The schema hands each callback the parsed arguments object.
  */
 function specFormRefusal(value: unknown): string | undefined {
-  const input = value as Readonly<Record<string, unknown>>;
-  if (input["root"] !== undefined) {
+  const input = value as Readonly<Record<string, unknown>> & {
+    readonly root?: unknown;
+    readonly version?: unknown;
+    readonly artifact?: unknown;
+  };
+  if (input.root !== undefined) {
     return SPEC_FORM_DOCUMENT_ARGUMENTS.every((name) => input[name] === undefined)
       ? undefined
       : SPEC_FORM_ROOT_RULE;
   }
   return brokenParts([
     [specFormDocumentOwner.check(value), specFormDocumentOwner.message],
-    [
-      input["version"] === undefined || typeof input["artifact"] === "string",
-      SPEC_FORM_VERSION_RULE,
-    ],
+    [input.version === undefined || typeof input.artifact === "string", SPEC_FORM_VERSION_RULE],
   ]);
 }
 
@@ -491,7 +492,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -531,7 +532,6 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "remove_external_link",
   "route",
   "parent",
-  "blocked_by",
   "advances",
   "advances_revision",
   "components",
@@ -618,7 +618,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly remove_external_link?: unknown;
     readonly route?: unknown;
     readonly parent?: unknown;
-    readonly blocked_by?: unknown;
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
@@ -660,7 +659,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
     typeof input.route === "string" ||
     typeof input.parent === "string" ||
     input.parent === null ||
-    Array.isArray(input.blocked_by) ||
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
@@ -805,6 +803,13 @@ const CI_CHECK_RULE =
   "check block, or changes a check's ci_check, run, when or negative_control, so that it breaks " +
   "one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the rule. " +
   "A check that already holds a result never becomes CI's: write a new check block under a new id.";
+
+const CHECK_BRANCHES_RULE =
+  "When present, a check's branches attribute must list one or more entries separated by whitespace. " +
+  "Each entry is a Git branch name or <owner>/<repo>:<branch> with a valid GitHub owner and repository name. " +
+  "A repository name cannot end in .git, regardless of letter case. " +
+  "Where the block schema lets a write add or change branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
+const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
@@ -1080,8 +1085,8 @@ const DEPLOY_TIME =
   /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 function deployRepoProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown>;
-  return typeof input["repo"] !== "string" || !DEPLOY_REPO.test(input["repo"])
+  const input = value as { readonly repo?: unknown };
+  return typeof input.repo !== "string" || !DEPLOY_REPO.test(input.repo)
     ? "repo must be owner/repo"
     : undefined;
 }
@@ -1099,15 +1104,19 @@ function mergeBotDayProblem(value: unknown): string | undefined {
 }
 
 function deployProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown>;
+  const input = value as {
+    readonly program?: unknown;
+    readonly commit?: unknown;
+    readonly deployed_at?: unknown;
+  };
   const repo = deployRepoProblem(input);
   if (repo !== undefined) return repo;
-  if (typeof input["program"] !== "string" || !DEPLOY_PROGRAM.test(input["program"]))
+  if (typeof input.program !== "string" || !DEPLOY_PROGRAM.test(input.program))
     return "program must be 1 to 64 lowercase letters, digits or hyphens";
-  if (typeof input["commit"] !== "string" || !DEPLOY_COMMIT.test(input["commit"]))
+  if (typeof input.commit !== "string" || !DEPLOY_COMMIT.test(input.commit))
     return "commit must be 40 lowercase hexadecimal characters";
-  if (input["deployed_at"] !== undefined) {
-    const value = input["deployed_at"];
+  if (input.deployed_at !== undefined) {
+    const value = input.deployed_at;
     if (typeof value !== "string") return "deployed_at must be RFC3339";
     const parts = DEPLOY_TIME.exec(value);
     const timestamp = Date.parse(value);
@@ -1459,7 +1468,7 @@ export const dispatchToolSpecs = [
       "Create a native Dispatch issue for newly tracked work. Search first with dispatch search; if potentially duplicate issues exist, this returns 409 POSSIBLE_DUPLICATE unless --force is set after reading them, or, when the refusal cannot be recorded, creates the issue and names the near copy to read in the result. " +
       "Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect uses the readers that its role text names. " +
       "A spec holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK. " +
-      `${CI_CHECK_RULE} ` +
+      CHECK_WRITE_RULES +
       "Create a project only when a person asks for one; work that spans projects goes in the project that owns most of it. " +
       `${RELATED_CHECK_RESULT} With --force, the result also names each issue whose title you forced past. ` +
       `Do not use it when an existing issue already covers the work; read or update that issue instead. ${ISSUE_REFERENCE}`,
@@ -1485,7 +1494,7 @@ export const dispatchToolSpecs = [
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(
-          "Issue keys this issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle."
+          "The first list of issue keys a new issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle. After the issue exists, dispatch issue blocker add and dispatch issue blocker remove change only the named links."
         )
         .optional(),
       advances: z
@@ -1563,8 +1572,7 @@ export const dispatchToolSpecs = [
       "replace its labels, set " +
       "its priority, set or clear its assignee, link or remove a URL (the pull request that " +
       "delivers it, a run, a document), set its " +
-      "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
-      "blocked by, replace the priorities it advances, attach it to " +
+      "route, set or clear its parent (--clear-parent clears it), replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
       "it on its project's board. expected_sequence, the issue's last_seq as your own read of it " +
       "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
@@ -1572,8 +1580,8 @@ export const dispatchToolSpecs = [
       "include_children, unlink_children or include_parent, the status change route checks it " +
       "again at each step, so another writer's event on the issue between steps stops the call " +
       "at the next step with 409 ISSUE_CHANGED, and the steps that committed before it stay, " +
-      "which the refusal names. expected_sequence suits blocked_by, which replaces the whole " +
-      "list, and it never goes with reason or status done. Status is one of " +
+      "which the refusal names. expected_sequence never goes with reason or status done. " +
+      "Change blocked-by links with dispatch issue blocker add and dispatch issue blocker remove. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1718,12 +1726,6 @@ export const dispatchToolSpecs = [
             "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
             "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
-      blocked_by: z
-        .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
-        .describe(
-          "Replacement list of issue keys this issue waits on, of any project; [] clears it. Dispatch refuses a dependency cycle."
-        )
-        .optional(),
       advances: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })
         .describe(
@@ -1739,7 +1741,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 1 })
         .describe(
-          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It suits blocked_by, which replaces the whole list, so the write never drops a link another session added after your read. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -1775,6 +1777,54 @@ export const dispatchToolSpecs = [
       message: ISSUE_UPDATE_RULE,
       refusal: (value) => issueUpdateProblem(value) ?? ISSUE_UPDATE_RULE,
     },
+    strict: true,
+  },
+  {
+    name: "dispatch_issue_blocker_add",
+    example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
+    description:
+      "Add the named blocked-by links to an issue; it changes only those links, and every other " +
+      "link of the issue stays. Dispatch applies the change inside its own write, so a writer " +
+      "changing the issue's links at the same time loses nothing. A key the issue is already " +
+      "blocked by changes nothing. It prints the issue's whole list after the write, the keys it " +
+      "added, and each named key the issue was already blocked by. 400 BLOCKED_BY_INPUT: a named " +
+      "key is the issue itself, names no issue or one the credential cannot see, or the write " +
+      `would leave more than ${MAX_ISSUE_BLOCKERS} links. 409 DEPENDENCY_CYCLE: a named key ` +
+      "would make the issue wait on itself. 409 ISSUE_CLOSED: the issue is closed; reopen it " +
+      "first. A refusal changes no link. On a Dispatch server older than this command it exits 1 " +
+      "and changes nothing. To move a wait to another issue, add the new link first, then remove " +
+      `the old one with dispatch issue blocker remove. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      blocked_by: z
+        .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_BLOCKERS })
+        .describe(
+          `Issue keys whose blocked-by links to add, from 1 to ${MAX_ISSUE_BLOCKERS}; a key already linked changes nothing.`
+        ),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_issue_blocker_remove",
+    example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
+    description:
+      "Remove the named blocked-by links from an issue; it changes only those links, and every " +
+      "other link of the issue stays. Dispatch applies the change inside its own write, so a " +
+      "writer changing the issue's links at the same time loses nothing. A key the issue is not " +
+      "blocked by changes nothing, and Dispatch checks no removed key. It prints the issue's whole " +
+      "list after the write, the keys it removed, and each named key the issue was not blocked " +
+      "by. 409 ISSUE_CLOSED: the issue is closed; reopen it first. A refusal changes no link. On " +
+      "a Dispatch server older than this command it exits 1 and changes nothing. To move a wait " +
+      "to another issue, add the new link with dispatch issue blocker add first, then remove the " +
+      `old one. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      blocked_by: z
+        .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_BLOCKERS })
+        .describe(
+          `Issue keys whose blocked-by links to remove, from 1 to ${MAX_ISSUE_BLOCKERS}; a key not linked changes nothing.`
+        ),
+    }),
     strict: true,
   },
   {
@@ -2515,7 +2565,7 @@ export const dispatchToolSpecs = [
       'An insert writes inside a block instead with into, "block:<id>", after that block\'s last child: that is how a reading goes into a decision or an answered ask. ' +
       "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include the block each op names or whose text it matches, and for a move the block it moves; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it, naming each block it lacks. A guarded removal is refused when it takes a block that neither the guard names nor a named block contains, such as the nested lists of a list item a find's marker selects: it is refused with PRECONDITION_FAILED and nothing is written, and the refusal's unguarded_blocks, and a line of it, name each such block with the token it carries now. A list or quote a removal empties of blocks the guard covers is taken. A typed block a replace's with of blocks rewrites in place under its own id the guard need not name: the result's unguarded_blocks, and a line of the result, name each such block the guard left out with the token it carried before the edit, and naming it in the guard refuses the edit with PRECONDITION_FAILED if it changed. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. A PRECONDITION_FAILED carrying unguarded_blocks is answered by comparing each block's token there with the token your own read listed for it, never by sending the token it names: where they match, add the block to precondition.blocks at the token you read and send the edit again; where they differ, or your read listed no token for it, another writer changed or added that block since your read, so read the document again before you remove it. Any other PRECONDITION_FAILED means re-read. " +
       `${WRITE_REFUSAL_RETRY} ` +
-      `${CI_CHECK_RULE} ` +
+      CHECK_WRITE_RULES +
       "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
@@ -3104,13 +3154,17 @@ export const dispatchToolSpecs = [
     description:
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
-      "Each check prints what Dispatch compared its results with. A before_merge check is " +
-      "compared with the head of every open or merged pull request of the issue, of the " +
-      "repository its ci_repo names alone where it names one. If any such pull request is open, a " +
-      "pass must stand at every open head; with none open, only at the final head of the pull " +
-      "request that merged last. " +
-      "An after_merge result counts only at a commit that holds the work's merge " +
-      "on the compared branch. A default_branch check names the default branch alone. " +
+      "Each check's first line lists its branches, if it names any. The output says what " +
+      "Dispatch compared its results with. A before_merge check compares with open and merged " +
+      "pull request heads, limited to its branches if it names any. " +
+      "Its pass must stand at each open head, or at the final head of the last matching pull " +
+      "request to merge if none is open. A check without branches is not yet due while an open " +
+      "pull request matches another check's branches within that other check's ci_repo scope, " +
+      "if named. A check that names a repository in ci_repo is a check of that repository alone: " +
+      "it compares only with that repository's heads, and without branches it is not yet due " +
+      "only while such a pull request is open there. An after_merge result counts only at a " +
+      "commit that holds the work's merge on the compared branch. A default_branch check names " +
+      "the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
@@ -3120,7 +3174,9 @@ export const dispatchToolSpecs = [
       "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
       "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
-      "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
+      "read yes` where a pass and a fail count at one head; `not known, as a read Dispatch made " +
+      "did not answer, so a head may be missing; <k> of the <h> heads Dispatch knows read yes` " +
+      "where a read of the heads failed; or `not known` alone where Dispatch " +
       "gives no reason, such as a pass at a commit it could not place. A head is one commit of " +
       "one repository, so pull requests at that commit in that repository are one head, and <h> " +
       "can be less than <n>. A pass stands " +
@@ -3135,15 +3191,16 @@ export const dispatchToolSpecs = [
       "issue's as `<owner>/<repo>#<number>`. Then `  The <m> merged pull requests decide " +
       "nothing while one is open.`, where an open head and a merged one are both compared with. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
-      "its role, its whole 40-character commit, where that commit stands, whether the check's " +
-      "words moved after it was recorded, the time, its id, and the reading the role recorded. " +
+      "who recorded it, its whole 40-character commit, where that commit stands, whether the " +
+      "check's words moved after it was recorded, the time, its id, and the reading. If the " +
+      "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads GitHub at every open head, or the final head " +
-      "of the last pull request to merge when none is open, each in that pull request's own " +
-      "repository, and derives one result from the run that its ci_check names at each head it " +
-      "reads. The derived result at the open pull request of the highest " +
+      "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
+      "must stand, each in that pull request's own repository, and derives one result from the " +
+      "run that its ci_check names at each head it reads. It reads none for a check that is not " +
+      "yet due. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
@@ -3250,7 +3307,7 @@ export const dispatchToolSpecs = [
       `Markdown is also refused with 413 CAP_EXCEEDED when it makes more than 65,536 elements (a block weighs 3, and an empty list item, quote, footnote definition or typed block 3 more for the empty paragraph it holds; a table cell 4, a hard line break 3, an image 3, a piece of inline HTML 2, an autolink 2, a footnote reference 2; inline syntax, marks, lines of text and backslash escapes or character references 1 each), or when a new version would leave the document's stored markdown (what its text reads back as) longer than ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB or making more than 65,536 elements, and longer or heavier than before; shorten it or split it across documents. ` +
       "In a table row, write every | in a cell as \\|, in code too: a | after two backslashes ends the cell, and a row with more cells than its table is refused. " +
       "Markdown holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK; a new version of a document is held to it only for the asks it writes or changes. " +
-      `${CI_CHECK_RULE} ` +
+      CHECK_WRITE_RULES +
       `${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3968,7 +4025,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_api",
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
-      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When AskGate reviews this session's Dispatch writes, dispatch api sends GET and the exact POST /api/v1/markdown/round-trip with no query. That POST writes nothing and reads no row. It refuses every other request with method, exits 1, and names the dispatch command that makes the write. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
+      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
     arguments: (z) => ({
       path: z
         .string({ min: 1 })

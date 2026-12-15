@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -19,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// listReadOptions is how one read of a list is made: as the dashboard makes it (trees), as a
-// browser makes it (gzip), holding a validator it was given (etag), and counted by a roundTrips
-// when the test counts the statements the read runs (counted).
+// listReadOptions defaults to Alice. Trees select the dashboard representation; gzip and etag
+// reproduce browser cache reads. Counted reads opt into the statement tracer.
 type listReadOptions struct {
+	login   string
 	trees   bool
 	gzip    bool
 	etag    string
@@ -30,8 +31,8 @@ type listReadOptions struct {
 	timed   bool
 }
 
-// listRead is one GET of a list as alice under those options, answered however the server answers
-// it: a test of a 304 asserts the status itself.
+// listRead leaves status assertions to its caller so conditional reads can expect either 200 or
+// 304.
 func listRead(t *testing.T, handler http.Handler, target string, options listReadOptions) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -39,7 +40,7 @@ func listRead(t *testing.T, handler http.Handler, target string, options listRea
 		ctx = context.WithValue(ctx, countedRead{}, true)
 	}
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("X-Dispatch-User", cmp.Or(options.login, "alice"))
 	if options.trees {
 		request.Header.Set(displayTreesHeader, "1")
 	}
@@ -164,17 +165,18 @@ func TestAnUnchangedListAnswersNotModifiedToItsOwnETag(t *testing.T) {
 }
 
 func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
-	// Not parallel: captureLog swaps the default logger.
-	handler := newTestHandler(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
 	_, comments, _ := listTargets(t, handler, "TIMED", 1)
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	first := listRead(t, handler, comments, listReadOptions{timed: true})
 	etag := listETagOf(t, first, comments)
 	again := listRead(t, handler, comments, listReadOptions{timed: true, etag: etag})
 	requireNotModified(t, again, etag, comments)
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines: %v", len(lines), lines)
 	}
@@ -540,12 +542,14 @@ func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T
 
 	emptyIssuesAsAScenarioResetDoes(t, database)
 	// The comment list's counter starts again too, as a database restored under a running server
-	// starts it: the browser harness's reset does not empty comment_watermarks, which no foreign
-	// key reaches (migration 20261106020619), but a restore takes it back to the count the backup
-	// held, and an empty one holds none. Emptied, it stands where the new issue's own comment puts
-	// it, the count the first issue's list was read at.
-	if _, err := database.Pool.Exec(context.Background(), `truncate table comment_watermarks`); err != nil {
-		t.Fatalf("empty the comment lists' counters: %v", err)
+	// starts it: the browser harness's reset does not empty comment_watermarks or
+	// comment_list_marks, which no foreign key reaches (migrations 20261106020619 and
+	// 20261213074229), but a restore takes both back to what the backup held, and an empty one
+	// holds none. A write raises the counter past every mark of its list, so only with both emptied
+	// does it stand where the new issue's own comment puts it, the count the first issue's list was
+	// read at.
+	if _, err := database.Pool.Exec(context.Background(), `truncate table comment_watermarks, comment_list_marks`); err != nil {
+		t.Fatalf("empty the comment lists' counters and marks: %v", err)
 	}
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -638,7 +642,7 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 // would fill the pod.
 func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
-	cache := newListAnswerCache()
+	cache := newListAnswerCache(listAnswerCacheBytes)
 	const ownerBytes = 1 << 20
 	body := make(listAnswerBytes, 3, 4096)
 	key := listAnswerKey{route: eventFeedRoute, owner: strings.Repeat("k", ownerBytes), etag: `"a validator"`}

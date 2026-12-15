@@ -32,7 +32,14 @@ import {
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { HEAD_SHA, PROJECT, STRAY_SHA, seedLandedMerge } from "./issue-layout-seed-support";
+import {
+  HEAD_SHA,
+  PLANNER,
+  PROJECT,
+  recorderActor,
+  STRAY_SHA,
+  seedLandedMerge,
+} from "./issue-layout-seed-support";
 import { requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase } from "./issue-page";
 import {
@@ -92,7 +99,7 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * names it by.
  */
 
-/** The issue's results read, which row 1 rewrites to draw the seventh state. */
+/** The issue's results read, which row 1 rewrites to draw the `unreadable` state. */
 const RESULTS_ROUTE = "**/api/v1/issues/*/results";
 
 /** Records a pass of the whole issue's check 1 at the head commit, as the recorder's session,
@@ -118,10 +125,12 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
 
 // Row 1. The body the Verification view draws is `verification-filter/`: each statement with
 // the checks that serve it, each check beside its newest result, and its earlier results folded
-// to one line, as the approved picture draws one result for each check. Two of the seven states
+// to one line, as the approved picture draws one result for each check. Two of the eight states
 // the seed cannot make, so this row makes them: `retracted` by withdrawing every result of one
 // check, and `unreadable` by taking `pass_stands` out of the results answer in a route handler
-// of its own, which is the one way a page meets a server that does not send it. The seeded
+// of its own, which is the one way a page meets a server that does not send it. A third,
+// `not-yet-due`, needs a check that names branches, which no document holds before block schema
+// 19, so the row draws it in no card and reads only its legend count. The seeded
 // Verification document holds no picture, so the row records a result carrying the issue's own
 // uploaded shot. It reads too the view's measure at each break, the legend's counts, the facts
 // opening on the focus and not on hover, and the forced-colours marks.
@@ -330,8 +339,9 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the gap is not said in the page's own words at ${width} px`
       ).toBe(GAP_LINES.no_check);
 
-      // Each of the seven states a check can be in is told apart by a word and a shape. Six of
-      // them stand on the seeded checks; the seventh is below, on the rewritten answer.
+      // Each of the eight states a check can be in is told apart by a word and a shape. Six of
+      // them stand on the seeded checks; `unreadable` is below, on the rewritten answer, and
+      // `not-yet-due` needs a check that names branches, which no document holds before 19.
       const drawnChecks = cards.flatMap((card) => card.checks);
       const states = new Map(
         drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])
@@ -519,10 +529,10 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await page.emulateMedia({ forcedColors: "none" });
     }
 
-    // The seventh state: a payload carrying no answer over a check's results at all, which is
+    // The `unreadable` state: a payload carrying no answer over a check's results at all, which is
     // an older build behind the same load balancer as the one this page came from. The page
     // says what is true of it - that it could not read how the check stands - and never one of
-    // the other six.
+    // the other seven.
     await page.route(RESULTS_ROUTE, async (route) => {
       const answer = await route.fetch();
       // The results answer as the server sends it, of which this handler reads two fields.
@@ -795,13 +805,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
   });
 });
 
-// Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
-// and the view's top on screen, and asks the server for nothing the first load did not; Tab
-// alone then reaches the chips, a check's words, the copy control its facts draw and its line of
-// earlier results, in reading order, and Enter works each one; the tree answers the outline's
-// keys, and a press on a result's cell or on a statement's words opens a check's facts; axe finds
-// no break of the tree's structure; `t k` from a row turns the view off; and the view's own
-// address leaves the focus on the issue's row.
 // SLOW(>=2s): a whole seeded issue loaded and waited out to a quiet window twice, a walk of up to
 // 40 Tabs and some twenty keys and presses each waited on, an axe pass, and a third load.
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
@@ -823,14 +826,11 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
-    // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves
-    // the focus on the issue's row inside it with the view's top on screen under the header's
-    // band, and asks the server for nothing the first load did not.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
     await expectIssuePageDrawn(page);
-    const loaded = new Set(traffic.requests.map((request) => request.path));
+    const loaded = new Set(traffic.requests.map((request) => `${request.method} ${request.path}`));
     traffic.reset();
     await expectOpeningLanded(page);
     await focusThePage(page);
@@ -861,12 +861,42 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       page.viewportSize()?.height ?? 0
     );
     await expectLoadSettled(traffic);
+    // An existing states request may recur on the poller's cadence; only new requests belong
+    // to the view switch.
+    const statesReads = traffic.requests.filter(
+      (request) =>
+        new URL(request.path, page.url()).pathname === "/api/v1/agents/states" &&
+        !loaded.has(`${request.method} ${request.path}`)
+    );
     expect(
       traffic.requests
-        .filter((request) => !loaded.has(request.path))
+        .filter((request) => {
+          const url = new URL(request.path, page.url());
+          return (
+            url.pathname !== "/api/v1/agents/states" &&
+            (url.pathname === "/api/v1/agents" || !loaded.has(`${request.method} ${request.path}`))
+          );
+        })
         .map((request) => `${request.method} ${request.path}`),
-      "t k sent a request under /api/ to a path the first load did not"
+      "t k sent a full-roster read or a new non-states request under /api/"
     ).toEqual([]);
+    for (const request of statesReads) {
+      const sent = `${request.method} ${request.path}`;
+      const query = new URL(request.path, page.url()).searchParams;
+      expect(request.method, `t k sent a non-GET states request: ${sent}`).toBe("GET");
+      expect(
+        [...query.keys()].sort(),
+        `t k sent states parameters other than two ids: ${sent}`
+      ).toEqual(["id", "id"]);
+      expect(
+        query.getAll("id").sort(),
+        `t k read states other than the drawn agents: ${sent}`
+      ).toEqual([PLANNER, recorderActor.id].sort());
+    }
+    expect(
+      statesReads.length,
+      "t k sent more than one new batched states request for the drawn agents"
+    ).toBeLessThanOrEqual(1);
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
     const walk = tabWalk(page, 40);
