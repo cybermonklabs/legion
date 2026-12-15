@@ -61,7 +61,15 @@
       "Cores.Daemon.TableWitnesses",
       "Cores.Daemon.WorkflowDeliveryLink",
       "Cores.Daemon.WorkflowProofs",
-      "Cores.Daemon.WorkflowRun"
+      "Cores.Daemon.WorkflowRun",
+      "Cores.Acceptance.Daemon.TableOutageEndEarly",
+      "Cores.Acceptance.Daemon.TableOutageForgotOnRestart",
+      "Cores.Acceptance.Daemon.TableDoNothing",
+      "Cores.Acceptance.Daemon.RouteEffectsUnconstrained",
+      "Cores.Acceptance.Daemon.RouteStateFaults",
+      "Cores.Acceptance.Daemon.RouteTellsAfterCoreEnd",
+      "Cores.Acceptance.Daemon.RouteStartFaultAccepted",
+      "Cores.Acceptance.Daemon.PriorItemsPort"
     ],
     "archive": "Cores.Daemon.WorkflowDeliveryLink"
   },
@@ -768,6 +776,86 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean/a_moot_by_no_withdrawing_event_is_ignored_in_silence",
       "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "extra-join",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.ExtraJoin",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.extra_join_breaks_effects_emitted",
+      "test": "TestLean_extra_join_breaks_effects_emitted",
+      "valid": "Daemon.Faults.extra_join_valid",
+      "valid_test": "TestLean_extra_join_valid"
+    },
+    {
+      "id": "outage-end-while-open-effects",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.OutageEndWhileOpen",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.outage_end_while_open_breaks_effects_emitted",
+      "test": "TestLean_outage_end_while_open_breaks_effects_emitted",
+      "valid": "Daemon.Faults.outage_end_while_open_valid",
+      "valid_test": "TestLean_outage_end_while_open_valid"
+    },
+    {
+      "id": "route-owner-only",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteOwnerOnly",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.RouteOwnerOnly.owner_only_breaks_workflow_obligation_created",
+      "test": "TestLean_owner_only_breaks_workflow_obligation_created",
+      "valid": "Daemon.Faults.RouteOwnerOnly.owner_only_control",
+      "valid_test": "TestLean_owner_only_control"
+    },
+    {
+      "id": "route-later-point",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteLater",
+      "refutes": "Daemon.workflow_deadline_met",
+      "witness": "Daemon.Faults.RouteLater.later_route_breaks_workflow_deadline_met",
+      "test": "TestLean_later_route_breaks_workflow_deadline_met",
+      "valid": "Daemon.Faults.RouteLater.later_route_control",
+      "valid_test": "TestLean_later_route_control"
+    },
+    {
+      "id": "route-forget-on-restart",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteForget",
+      "refutes": "Daemon.workflow_outage_item_holds",
+      "witness": "Daemon.Faults.RouteForget.forget_route_breaks_workflow_outage_item_holds",
+      "test": "TestLean_forget_route_breaks_workflow_outage_item_holds",
+      "valid": "Daemon.Faults.RouteForget.forget_route_control",
+      "valid_test": "TestLean_forget_route_control"
+    },
+    {
+      "id": "route-shift-deadline",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteShift",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.RouteShift.shift_route_breaks_workflow_obligation_created",
+      "test": "TestLean_shift_route_breaks_workflow_obligation_created",
+      "valid": "Daemon.Faults.RouteShift.shift_route_control",
+      "valid_test": "TestLean_shift_route_control"
+    },
+    {
+      "id": "route-carry-any",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteCarryAny",
+      "refutes": "Daemon.workflow_obligation_kept",
+      "witness": "Daemon.Faults.RouteCarryAny.carry_any_breaks_workflow_obligation_kept",
+      "test": "TestLean_carry_any_breaks_workflow_obligation_kept",
+      "valid": "Daemon.Faults.RouteCarryAny.carry_any_control",
+      "valid_test": "TestLean_carry_any_control"
+    },
+    {
+      "id": "route-tell-anyway",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteTellAnyway",
+      "refutes": "Daemon.workflow_owner_told_at_check",
+      "witness": "Daemon.Faults.RouteTellAnyway.tell_anyway_breaks_workflow_owner_told_at_check",
+      "test": "TestLean_tell_anyway_breaks_workflow_owner_told_at_check",
+      "valid": "Daemon.Faults.RouteTellAnyway.tell_anyway_control",
+      "valid_test": "TestLean_tell_anyway_control"
     }
   ]
 }
