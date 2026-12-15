@@ -30,7 +30,7 @@ The Go side:
   `TestTableCodecRoundTrip` sends each type's values to the copy and back.
 - `internal/core/daemon/generate_test.go`: the generator, and `TestFixedSeedsReachEveryInput`, which fails when the fixed sequences stop reaching an input of the table, the zero skip of the outage item count, or one of its effects.
 - `internal/core/daemon/workflow_delivery_lean_test.go`: compares the complete routed state and effects after each generated event; its fault drops an external-carry refusal.
-- `internal/core/daemon/leancopy/lean_test.go`: `TestLean_<theorem>` for each theorem, witness and fault refutation.
+- `internal/core/daemon/leancopy/*lean_test.go`: `TestLean_<theorem>` for each theorem, witness and fault refutation.
 
 ## The episode rule
 
