@@ -68,7 +68,10 @@ type askFollowersRead struct {
 	Followers []model.AskFollower `json:"followers"`
 }
 
-// GET /api/v1/asks/{id}/followers  (any authenticated actor)
+// GET /api/v1/asks/{id}/followers  (any authenticated actor): the sessions the ask's answer and
+// replies reach, oldest first. A follower the caller does not see is no row of the answer
+// (followersSeenBy): its row says when that session joined, and the rows left would still count
+// the sessions of a private project that follow the ask.
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -83,6 +86,9 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, askID)
+	if err == nil {
+		followers, err = followersSeenBy(s, r, followers, func(follower model.AskFollower) string { return follower.SessionID })
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

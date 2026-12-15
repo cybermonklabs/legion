@@ -263,6 +263,10 @@ type commentThreadFollowers struct {
 // that does not exist (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and
 // one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse
 // them.
+//
+// A follower the caller does not see is no row of the answer (followersSeenBy): a row carries
+// that session's newest title and why the thread reaches it, which no blanked id holds back, and
+// the rows left would still count the sessions of a private project that follow the thread.
 func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
 	ctx, pool, id := r.Context(), s.deps.Store.Pool, r.PathValue("id")
 	missing := errorf(apicode.CommentNotFound, "no comment has the id %s", id)
@@ -289,11 +293,36 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	followers, err := readCommentThreadFollowers(ctx, pool, root)
+	if err == nil {
+		followers, err = followersSeenBy(s, r, followers, func(follower commentThreadFollower) string { return follower.SessionID })
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+}
+
+// followersSeenBy is rows without each row naming a session the caller of r does not see, by the
+// access package's rule (access.SessionClause through sessionsSeenBy), as the agents list holds
+// the listener's roster to its caller (seenRosterSessions): a row of such a session is no row of
+// the answer, since every field it carries beside the id - a title, a since, how the thread
+// reaches it - is that session's. session names each row's session. A caller that sees every row
+// reads the rows as they are, and pays no read.
+func followersSeenBy[Row any](s *server, r *http.Request, rows []Row, session func(Row) string) ([]Row, error) {
+	viewer, err := s.callerViewer(r)
+	if err != nil || viewerSeesEveryRow(viewer) || len(rows) == 0 {
+		return rows, err
+	}
+	ids := make([]string, len(rows))
+	for index, row := range rows {
+		ids[index] = session(row)
+	}
+	seen, err := sessionsSeenBy(r.Context(), s.deps.Store.Pool, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row Row) bool { return !seen[session(row)] }), nil
 }
 
 // commentIssueReachQuery reads the issue the thread rooted at $1 is on, that issue's route and its
