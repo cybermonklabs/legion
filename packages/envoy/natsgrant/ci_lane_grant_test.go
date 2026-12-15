@@ -3,7 +3,9 @@
 package natsgrant_test
 
 import (
+	"crypto/ed25519"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,15 +18,17 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// On a real nats-server holding the CI events stream, only the webhook listener's user publishes a
-// workflow_job directly on the CI lane. A host's shared user, which every session on the host
-// holds, a session's own user, Dispatch's user, a listener's and an edge listener's each send the
-// same publish and are refused it by name, and the stream holds the webhook listener's message
-// alone. The deny refuses a direct publish and nothing more: a stream update that adds a republish
-// into notifications.ci. and a JetStream answer on a CI reply subject still reach the stream (the
+// On a real nats-server holding the CI events stream, only the webhook listener's user and
+// Dispatch's publish a workflow_job directly on the CI lane. A host's shared user, which every
+// session on the host holds, a session's own user, a listener's and an edge listener's each send
+// the same publish and are refused it by name. Dispatch's user is not refused, so its grant stays
+// the earlier Dispatch releases' (natsgrant.Dispatch); the stream stores its bytes, and every
+// reader refuses them, since they carry no signature of the webhook listener's key. The deny
+// refuses a direct publish and nothing more: a stream update that adds a republish into
+// notifications.ci. and a JetStream answer on a CI reply subject still reach the stream (the
 // comment on natsgrant's dispatchLane). The host's user, subscribed to notifications.> before the
-// publishes, takes the webhook listener's next notification and none of its CI messages, and its own
-// subscription to notifications.ci.> is refused by name, so no session on a host reads a raw
+// publishes, takes the webhook listener's next notification and none of its CI messages, and its
+// own subscription to notifications.ci.> is refused by name, so no session on a host reads a raw
 // workflow_job body or answers a CI publish.
 func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostReadsNoneOfIt(t *testing.T) {
 	t.Parallel()
@@ -86,6 +90,7 @@ func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostReadsNoneOfIt(t 
 		t.Fatalf("host: flush: %v", err)
 	}
 
+	publishers := map[string]bool{"webhook listener": true, "dispatch": true}
 	for _, u := range users {
 		conn := conns[u.role]
 		if err := conn.Publish(subject, []byte(`{"from":"`+u.role+`"}`)); err != nil {
@@ -94,7 +99,7 @@ func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostReadsNoneOfIt(t 
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("%s: flush: %v", u.role, err)
 		}
-		if u.role == "webhook listener" {
+		if publishers[u.role] {
 			continue
 		}
 		for {
@@ -128,15 +133,33 @@ func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostReadsNoneOfIt(t 
 			break
 		}
 	}
-	testwait.Until(t, "the CI events stream to hold the webhook listener's message", func() (uint64, bool) {
+	testwait.Until(t, "the CI events stream to hold the webhook listener's and Dispatch's messages", func() (uint64, bool) {
 		info, err := js.StreamInfo(topology.CIEventsStream)
 		if err != nil {
 			return 0, false
 		}
-		return info.State.Msgs, info.State.Msgs == 1
+		return info.State.Msgs, info.State.Msgs == 2
 	})
-	msg, err := js.GetLastMsg(topology.CIEventsStream, subject)
-	if err != nil || string(msg.Data) != `{"from":"webhook listener"}` {
-		t.Fatalf("the stream's message is %v (%v), want the webhook listener's", msg, err)
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := contracts.ParseCIVerifyKeys(contracts.NewCISigner(key).KeyID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []string
+	for seq := uint64(1); seq <= 2; seq++ {
+		msg, err := js.GetMsg(topology.CIEventsStream, seq)
+		if err != nil {
+			t.Fatalf("read message %d of %s: %v", seq, topology.CIEventsStream, err)
+		}
+		held = append(held, string(msg.Data))
+		if _, err := contracts.VerifyCIMessage(keys, msg.Subject, msg.Header, msg.Data); !errors.Is(err, contracts.ErrCIMessageRefused) {
+			t.Errorf("the reader's check of the unsigned message %d = %v, want a refusal", seq, err)
+		}
+	}
+	if !slices.Equal(held, []string{`{"from":"webhook listener"}`, `{"from":"dispatch"}`}) {
+		t.Fatalf("the stream holds %q, want the webhook listener's message, then Dispatch's", held)
 	}
 }

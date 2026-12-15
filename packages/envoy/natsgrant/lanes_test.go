@@ -13,7 +13,7 @@ import (
 // listenerDeny is the publish deny of every grant built on the listener grant: Dispatch's lane,
 // which Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
 // listener that receives GitHub's webhook alone publishes. Each of those grants takes its own lanes
-// off.
+// off, and Dispatch's grant takes the CI lane off too.
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
@@ -28,7 +28,8 @@ func publishes(grant natsgrant.Permissions, subject string) bool {
 // Check, over natsgrant's own grants, which a hub renders and the auth
 // service answers a connection with: only Dispatch's NATS user may publish directly on Dispatch's
 // lane, and only the user of the listener that receives GitHub's webhook may publish directly on
-// GitHub's lane and on the CI lane, where a forged workflow_job would be read as GitHub's. The rows
+// GitHub's lane; the CI lane is denied to every user but that one and Dispatch's, whose bytes
+// there no reader takes without the webhook listener's signature. The rows
 // are infra/core's lanes_test.go rows, each set named by the natsgrant grant core wraps, then the
 // rows of WebhookListener, the webhook listener's grant as the auth service answers it, then the
 // rows of Edge, the edge listener's grant, to which the spec gives no lane. A session on a shared
@@ -92,7 +93,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"Listener may not publish the CI lane", natsgrant.Listener, ci, false},
 		{"ListenerHost may not publish the CI lane", natsgrant.ListenerHost, ci, false},
 		{"Host, the user a host's sessions share, may not publish the CI lane", natsgrant.Host, ci, false},
-		{"Dispatch may not publish the CI lane", natsgrant.Dispatch, ci, false},
+		{"Dispatch may publish the CI lane, whose readers refuse its unsigned bytes, so its grant stays the earlier releases'", natsgrant.Dispatch, ci, true},
 		{"Edge may not publish the CI lane", edge, ci, false},
 		{"WebhookListener may publish the CI lane", natsgrant.WebhookListener, ci, true},
 		{"WebhookListenerHost may publish the CI lane", natsgrant.WebhookListenerHost, ci, true},
@@ -109,8 +110,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // Each grant's deny lists, element for element, for each machine id the merge-base fixture names.
 // TestEachGrantMatchesTheSetItReplaces compares the allow lists alone, and the lane deny adds deny
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
-// built on it, Edge's included, the lane of each lane's one publisher taken off its own, the
-// resume lane added to Dispatch's, the CI lane denied in Host's subscribe alone, and no deny in a
+// built on it, Edge's included, the lane of each lane's one publisher taken off its own, the CI lane
+// taken off Dispatch's too and the resume lane added to it, the CI lane denied in Host's subscribe
+// alone, and no deny in a
 // session's, the daemon's, the measurement job's, the JetStream reader's, the leader step-down
 // service's, the OSS Verify find-index runner's or the grant of the Job that makes its durable.
 // The webhook listener's grants differ from the listener's in that deny and in one publish entry
@@ -129,7 +131,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Host":                {natsgrant.Host(id), listenerDeny, []string{"notifications.ci.>"}},
 			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, nil},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, nil},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.ci.>", "notifications.envoy.resume.>"}, nil},
+			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -170,7 +172,7 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.github.>", "notifications.ci.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
 	require.Equal(t, []string{"notifications.dispatch.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)

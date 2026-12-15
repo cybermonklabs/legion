@@ -6516,10 +6516,15 @@ messages and their replies under the same prefix. A `gcp:NatsHub` user with `dis
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
-off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
-denies GitHub's lane and the CI lane: Dispatch publishes nothing there, and its redelivery sweep
-asks GitHub to send a missed delivery to the webhook listener again. It also denies the listener's
-resume lane,
+off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It takes the
+CI lane, `notifications.ci.>`, off as well, though Dispatch publishes nothing there, so that its
+grant stays the grant of the Dispatch releases before the CI lane, which the deployment's hold of
+the auth service to releases whose Dispatch grant contains every serving Dispatch build's
+requires. A CI-lane message this user stores carries no signature of the webhook listener's key,
+so every reader refuses it (`contracts.VerifyCIMessage`), and its reach there is the stream's
+room (`ENVOY_CI_EVENTS`, above). It still denies GitHub's lane: its redelivery sweep asks GitHub
+to send a missed delivery to the webhook listener again. It also denies the listener's resume
+lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

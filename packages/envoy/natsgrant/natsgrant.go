@@ -666,9 +666,14 @@ func DispatchDurables() []string {
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
-// still denies GitHub's lane and the CI lane, which Dispatch never publishes: its redelivery sweep
-// asks GitHub to send a missed delivery to the webhook listener again. It also denies the
-// listener's resume lane (resumeLane).
+// takes the CI lane (ciLane) off as well, though Dispatch publishes nothing there, so that its
+// grant is the grant the Dispatch releases before the CI lane hold: the deployment holds the auth
+// service to releases whose Dispatch grant contains the grant of every Dispatch build that may
+// serve. A CI-lane message this user stores carries no signature of the webhook listener's key, so
+// every reader refuses it (contracts.VerifyCIMessage), and its reach there is the stream's room,
+// as through a reply subject. It still denies GitHub's lane, which Dispatch never publishes: its
+// redelivery sweep asks GitHub to send a missed delivery to the webhook listener again. It also
+// denies the listener's resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -689,7 +694,7 @@ func DispatchDurables() []string {
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
-	listener := publishing(listenerGrant(machineID), dispatchLane)
+	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	publish := listener.Publish
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,

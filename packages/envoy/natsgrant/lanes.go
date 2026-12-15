@@ -8,8 +8,9 @@ import (
 )
 
 // The three lanes of notifications.> that one user alone publishes. listenerGrant's publish deny
-// names all three. Only the grant of a lane's own publisher takes that lane off its deny
-// (publishing):
+// names all three. The grant of a lane's own publisher takes that lane off its deny (publishing),
+// and Dispatch's takes the CI lane off too, whose readers trust no message without the webhook
+// listener's signature (Dispatch's comment says why):
 //   - Dispatch's lane: Dispatch's user (Dispatch). envoy-dispatch's outbox publishes every issue,
 //     document and project event there. The Legion daemon trusts an event there as Dispatch's.
 //   - GitHub's lane: the user of the listener that receives GitHub's webhook (WebhookListener,
