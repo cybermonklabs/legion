@@ -46,6 +46,8 @@ var scheduleNames = []string{
 	"aLegacyRecordFirstBridgedAfterTheFirstCommitIsGuardedTest",
 	"anOldReadIsNoProofForALateRecordTest",
 	"aConcludedOlderRunRearmsAQueuedPrimaryTest",
+	"aSuccessThenAFailureLeaveOneUnresolvedRunTest",
+	"aFailureThenASuccessLeaveOneUnresolvedRunTest",
 }
 
 // scheduleCall is how a chain step's callee is driven: the leaf whose carrier it writes, the fields

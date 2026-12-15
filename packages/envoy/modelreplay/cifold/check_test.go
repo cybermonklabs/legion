@@ -419,15 +419,20 @@ func projectionsStep(pre, post modelState, prs []int64) error {
 	return nil
 }
 
-// derivedClass checks the named run's own unmasked status, not its masked display.
+// derivedClass checks the named run's own unmasked status, not its masked display, and no time while
+// that run is unresolved.
 func derivedClass(record modelRecord, projection modelProjection) error {
-	status := statusAbsent
+	named := notHeld()
 	if record.Named > 0 {
-		status = record.Runs[record.Named].Status
+		named = record.Runs[record.Named]
 	}
-	if want := timeClassOf(status); projection.TimeClass != want {
-		return fmt.Errorf("derived primary timeClass %d, want %d from named run %d status %d",
-			projection.TimeClass, want, record.Named, status)
+	want := timeClassOf(named.Status)
+	if named.Unresolved {
+		want = timeAbsent
+	}
+	if projection.TimeClass != want {
+		return fmt.Errorf("derived primary timeClass %d, want %d from named run %d status %d unresolved %t",
+			projection.TimeClass, want, record.Named, named.Status, named.Unresolved)
 	}
 	return nil
 }

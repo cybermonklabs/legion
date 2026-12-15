@@ -1,6 +1,6 @@
 // Package cifold replays the traces of the concrete model ci-fold (tests/models/ci-fold/ci_fold.qnt,
 // module ci_fold, NORMALIZE = false) against Envoy's CI evidence fold (internal/cistore) on a real
-// NATS server: 18 deterministic scripted schedules parsed from the model itself, and 12 sampled
+// NATS server: 20 deterministic scripted schedules parsed from the model itself, and 12 sampled
 // traces covering all 20 leaves. Each step dispatches on the model's mbtStep.leaf carrier and
 // checks Go's evidence record, revisions, per-PR projections with their stored concluded runs,
 // settlements, snapshots and dedupe identities against independent predictions from the model.
@@ -824,15 +824,17 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 
 // equalReadAgrees checks Go's equal read eq of run id, which cistore's proven counts apart from the
 // run's own read, against the read it names: one the model began, at the boundary Dispatch read for
-// it, whose answer of the run is the state the model holds.
+// it, whose answer of the run is the state the model holds. An unresolved run keeps no conclusion,
+// yet Go keeps the equal read it took before the run turned unresolved, so only its status counts.
 func (r *replay) equalReadAgrees(id int64, want modelRun, eq cievidence.ReadPoint) error {
 	for t, boundary := range r.boundaries {
 		if !readAt(t).Equal(eq.ReadAt) {
 			continue
 		}
-		if answer := r.answers[t][id]; eq.Boundary != boundary || answer.Status != want.Status || answer.Conclusion != want.Conclusion {
-			return fmt.Errorf("Go equal_reads[%d]=%+v names read %d, begun at boundary %d, whose answer of the run is %+v; the model holds status=%s conclusion=%q",
-				id, eq, t, boundary, answer, statusWords[want.Status], want.Conclusion)
+		answer := r.answers[t][id]
+		if eq.Boundary != boundary || answer.Status != want.Status || !want.Unresolved && answer.Conclusion != want.Conclusion {
+			return fmt.Errorf("Go equal_reads[%d]=%+v names read %d, begun at boundary %d, whose answer of the run is %+v; the model holds status=%s conclusion=%q unresolved=%t",
+				id, eq, t, boundary, answer, statusWords[want.Status], want.Conclusion, want.Unresolved)
 		}
 		return nil
 	}
@@ -846,12 +848,13 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 	success := modelRunState{Status: statusCompleted, Conclusion: conclusionSuccess}
 	r := &replay{
 		seqs:            map[int64]uint64{0: 0, 1: 101, 2: 102, 3: 103},
-		boundaries:      map[int64]uint64{1: 101, 2: 102, 3: 103},
-		modelBoundaries: map[int64]int64{1: 1, 2: 2, 3: 3},
+		boundaries:      map[int64]uint64{1: 101, 2: 102, 3: 103, 5: 105},
+		modelBoundaries: map[int64]int64{1: 1, 2: 2, 3: 3, 5: 5},
 		answers: map[int64]map[int64]modelRunState{
 			1: {1: success},
 			2: {1: success},
 			3: {1: {Status: statusCompleted, Conclusion: conclusionFailure}},
+			5: {1: {Status: statusInProgress, Conclusion: conclusionNone}},
 		},
 	}
 	resolved := modelRun{
@@ -860,6 +863,10 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 	}
 	byEqualRead := resolved
 	byEqualRead.Read, byEqualRead.Boundary = 2, 2
+	unresolved := modelRun{
+		Status: statusCompleted, Conclusion: conclusionNone, Unresolved: true, Seq: 1,
+		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionNone, Unresolved: true},
+	}
 	readOne := &cievidence.ReadPoint{ReadAt: readAt(1), Boundary: 101}
 	for _, tc := range []struct {
 		name  string
@@ -882,9 +889,14 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(3), Boundary: 103}}, fails: "names read 3"},
 		{name: "an equal read of a run neither holds", want: resolved, read: readOne,
 			equal: map[int64]cievidence.ReadPoint{2: {ReadAt: readAt(2), Boundary: 102}}, fails: "absent run has Go equal_reads"},
+		{name: "an equal read of a run unresolved since", want: unresolved,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
+		{name: "an equal read of an unresolved run that answered it in progress", want: unresolved,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(5), Boundary: 105}}, fails: "names read 5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run := cievidence.CheckRun{ID: 1, Name: checkName, Status: cievidence.RunCompleted, Conclusion: conclusionSuccess, Seq: 101, Read: tc.read}
+			run := cievidence.CheckRun{ID: 1, Name: checkName, Status: cievidence.RunCompleted, Conclusion: cievidence.Conclusion(tc.want.Conclusion),
+				Unresolved: tc.want.Unresolved, Seq: 101, Read: tc.read}
 			h := storedHead{found: true, source: storedSource{
 				Kind:       sourceKind,
 				Record:     cievidence.Record{CheckRuns: []cievidence.CheckRun{run}},
@@ -1240,6 +1252,23 @@ func checkNegativeControls(t *testing.T, traces []decodedTrace) {
 	wrongProjection.TimeClass = (wrongProjection.TimeClass + 1) % 3
 	mut.Projections[projectedPull] = wrongProjection
 	mustReject("time/wrong-derived-class", obs.pre, mut)
+
+	// A named run that a webhook leaves unresolved projects no time, not the completion its status
+	// alone would give.
+	unresolved, ok := find(func(pre, post modelState) bool {
+		return post.MBTStep.Leaf == "observe" && post.Seq == pre.Seq+1 && post.Record.Named > 0 &&
+			post.Record.Runs[post.Record.Named].Unresolved && len(pre.GitHub.PullRequests) > 0
+	})
+	if !ok {
+		t.Fatal("negative controls: no captured observation that leaves the named run unresolved")
+	}
+	mut = unresolved.post
+	mut.Projections = maps.Clone(unresolved.post.Projections)
+	unresolvedPull := unresolved.pre.GitHub.PullRequests[0]
+	completedClass := mut.Projections[unresolvedPull]
+	completedClass.TimeClass = timeCompleted
+	mut.Projections[unresolvedPull] = completedClass
+	mustReject("time/unresolved-named-run-keeps-its-completion", unresolved.pre, mut)
 
 	// A queued source masked in progress has no time. Supplying its natural start is an
 	// admitted class-only legacy write, but an unclaimed, unsettled record must keep C.
