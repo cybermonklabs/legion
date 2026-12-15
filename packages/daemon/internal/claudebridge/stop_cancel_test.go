@@ -2249,7 +2249,9 @@ func TestALegacyLineIsHandedOverAgainOnlyWhereItIsNoPersonsSend(t *testing.T) {
 			inbox.writeLine(releasedCardLine(row.id, row.content))
 			g := r.dialInbox()
 			if !row.rehands {
-				r.logged("Envoy delivery " + row.id + " is held undecided: Claude Code dropped a line of its uuid")
+				within(t, r, row.id+" to be held", func() bool {
+					return strings.Contains(r.log.String(), "Envoy delivery "+row.id+" is held undecided: Claude Code dropped a line of its uuid")
+				})
 				g.writeLine(releasedSendLine("dispatch-g", "say G must wait"))
 				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
 					t.Fatalf("the bridge wrote Claude Code more than the first line of %s:\n%s", row.id, claudeRead(r.recorded()))
