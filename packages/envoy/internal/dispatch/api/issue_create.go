@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,6 +178,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 		if !found || !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+			s.writeHandlerError(w, r, pgx.ErrNoRows)
+			return
+		}
+	}
+	// What the caller sees holds the body's project too, whatever its credential names: a project
+	// it does not see, while a project is private or for a restricted member, gets the same 404 as
+	// a project no row holds, before anything is read or written of it (sight.go).
+	if projectKeyPattern.MatchString(input.Project) {
+		viewer, err := s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}

@@ -11,7 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightOpenOnly,
 		Description: fmt.Sprintf("Create a project, a bearer naming its session in "+
 			"actor. Every project names a default assignee, %s. default_assignee is the email of a person who has "+
 			"signed in, and a call that names none takes the person creating the project, else the person its "+

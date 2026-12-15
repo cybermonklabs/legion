@@ -49,7 +49,9 @@ const (
 	sightUntilPrivate
 	// sightOpenOnly is a route refused to a restricted member, 403 RESTRICTED_MEMBER, and served
 	// to every other caller: the merge bot, the forward-merge read, GitHub's reads, the credential
-	// decisions and the deployment's own writes.
+	// decisions, the deployment's own writes, and the creates whose path names no row (an issue,
+	// whose handler holds the project its body names to the caller's viewer, a project, and a file
+	// of an agent's conversation).
 	sightOpenOnly
 	// sightOwn is a route that reads or writes the caller's own rows alone: who it is, its tokens,
 	// its sign-ins and its definitions.

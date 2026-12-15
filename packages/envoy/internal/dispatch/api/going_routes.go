@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -171,6 +172,19 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}}, project, private) {
+			s.writeHandlerError(w, r, errProjectNotFound())
+			return
+		}
+	}
+	// What the caller sees holds the project it asks of too, whatever its credential names: a
+	// project it does not see is answered 404 PROJECT_NOT_FOUND, as one no row holds (sight.go).
+	if project != "" {
+		viewer, err := s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
 			s.writeHandlerError(w, r, errProjectNotFound())
 			return
 		}

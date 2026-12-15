@@ -28,9 +28,9 @@ import (
 const (
 	sightSeen       = "SEEN"
 	sightHidden     = "HIDDEN"
-	sightControl    = "sight-control"
-	sightOutsider   = "sight-outsider"
-	sightRestricted = "sight-restricted"
+	sightControl    = "control@example.com"
+	sightOutsider   = "outsider@example.com"
+	sightRestricted = "restricted@example.com"
 )
 
 // sightFixture is a server holding SEEN and HIDDEN, each with an issue, a project document, an ask,
