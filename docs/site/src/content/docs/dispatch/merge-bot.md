@@ -347,7 +347,9 @@ identity is never bound or cancelled. If the response was lost, the bot finds th
 if none is visible after **5 minutes**, it may send again with the same identity. Where several
 matching runs exist, the first binding stays canonical, and only matching unfinished extras can be
 cancelled. A send is attempted at most **3 times**. Check posts also have persisted claims and
-read-before-post recovery rather than relying on process memory.
+read-before-post recovery rather than relying on process memory. The check run's `external_id` is a
+stable hash of the intent, not the intent, and the tree-check report omits the intent; only the
+title of the run the bot dispatched carries it.
 
 [NewMergeGroups](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
 creates head intents only for `passed` or `lands` stagings that ended in land mode. A stage-mode
@@ -393,7 +395,7 @@ from the operation descriptions and response schemas:
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/tree-checks` reads check intents created on that day, including later
   phase updates. It returns an empty list when none started. Bound members contain only public
-  pull-request identities, not private issue rank fields.
+  pull-request identities, not private issue rank fields, and no row carries its dispatch intent.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical

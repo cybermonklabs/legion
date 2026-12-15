@@ -13,7 +13,6 @@ type mergeBotTreeChecksV2 struct {
 }
 
 type mergeBotTreeCheckV2 struct {
-	ID      string `json:"id"`
 	Kind    string `json:"kind" enum:"head,merge_group"`
 	HeadSHA string `json:"head_sha"`
 	HeadRef string `json:"head_ref"`
@@ -55,7 +54,7 @@ func mergeBotTreeCheckDay(ctx context.Context, reads mergeBotTreeCheckReads, rep
 	}
 	answer := mergeBotTreeChecksV2{TreeChecks: make([]mergeBotTreeCheckV2, len(checks))}
 	for i, c := range checks {
-		row := mergeBotTreeCheckV2{ID: c.ID.String(), Kind: string(c.Kind), HeadSHA: c.HeadSHA, HeadRef: c.HeadRef, BaseSHA: c.BaseSHA, Verdict: string(c.Verdict),
+		row := mergeBotTreeCheckV2{Kind: string(c.Kind), HeadSHA: c.HeadSHA, HeadRef: c.HeadRef, BaseSHA: c.BaseSHA, Verdict: string(c.Verdict),
 			Staging: mergeBotID(c.Staging), State: string(c.State), CheckRun: c.CheckRun, CIRun: c.CIRun, CISends: c.CISends, Conclusion: c.Conclusion,
 			IntendedAt: c.IntendedAt.UTC(), SendingAt: mergeBotTime(c.SendingAt)}
 		if c.Members != nil {

@@ -68,7 +68,7 @@ func TestMergeBotGroupCheckReconciliationReadBudgetRotates(t *testing.T) {
 		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: n + 1, HeadSHA: head, State: mergebot.TreeDone, Verdict: "head_tested", Conclusion: "success", CheckRun: run}); err != nil {
 			t.Fatal(err)
 		}
-		h.gh.checkRuns[run] = githubapp.CheckRun{ID: run, Name: "merge-bot", HeadSHA: head, ExternalID: id.String(), Status: "in_progress"}
+		h.gh.checkRuns[run] = githubapp.CheckRun{ID: run, Name: "merge-bot", HeadSHA: head, ExternalID: treeExternalID(id), Status: "in_progress"}
 	}
 	counted := &countingTreeReads{TreeCheckReads: h.gh}
 	h.bot.TreeGitHub = counted

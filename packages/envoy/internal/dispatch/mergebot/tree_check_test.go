@@ -2,6 +2,8 @@ package mergebot_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,12 @@ const treeRepo = "acme/widgets"
 const groupCommit = "9a37e1f1d8f7749a98577071132b136c59617362"
 const memberHead = "a52774f50fb068d8c00f8603bab5745f0bc51c20"
 const groupRef = "refs/heads/gh-readonly-queue/main/pr-8338-f6e969538d9747d457ad3cf40e39593b7e7e07c6"
+
+// treeExternalID is the check run external_id the bot posts for intent id.
+func treeExternalID(id uuid.UUID) string {
+	sum := sha256.Sum256([]byte("merge-bot-check-v1\x00" + id.String()))
+	return "merge-bot-" + hex.EncodeToString(sum[:])
+}
 
 // treeGitHub replaces only GitHub; each transition below uses the real database store.
 type treeGitHub struct {
@@ -345,7 +353,7 @@ func TestMergeBotGroupCheckSendsNothingOutsideLand(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}, {GroupRun: mergebot.GroupRun{ID: 800}}}
-			h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: id.String(), Status: "in_progress"}
+			h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: treeExternalID(id), Status: "in_progress"}
 			h.bot.Modes[treeRepo] = mode
 			h.step()
 			if len(h.w.posts)+len(h.w.dispatches)+len(h.w.completions)+len(h.w.cancels) != 0 {

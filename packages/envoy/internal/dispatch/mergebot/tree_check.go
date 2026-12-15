@@ -2,6 +2,8 @@ package mergebot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -61,7 +63,7 @@ const (
 // TreeCheck persists a check-run post and any CI dispatch it owes.
 type TreeCheck struct {
 	Repo                      string
-	ID                        uuid.UUID // UUIDv7: the check run's external_id and the dispatch's merge-bot-intent
+	ID                        uuid.UUID // UUIDv7: the dispatch's merge-bot-intent; the check run carries only treeCheckExternalID
 	Kind                      TreeCheckKind
 	Number                    int // pull-request number for a head check
 	HeadSHA, HeadRef, BaseSHA string
@@ -248,8 +250,15 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 	return c, false, nil
 }
 
+// treeCheckExternalID is the check run's external_id: stable for one intent and not the intent
+// itself, so a reader of check runs cannot copy the intent into a dispatch the bot would bind.
+func treeCheckExternalID(c TreeCheck) string {
+	sum := sha256.Sum256([]byte("merge-bot-check-v1\x00" + c.ID.String()))
+	return "merge-bot-" + hex.EncodeToString(sum[:])
+}
+
 func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
-	p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: c.HeadSHA, ExternalID: c.ID.String(), Status: "completed", Conclusion: "success"}
+	p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: c.HeadSHA, ExternalID: treeCheckExternalID(c), Status: "completed", Conclusion: "success"}
 	switch c.Verdict {
 	case TreeTestedTree:
 		p.Title = fmt.Sprintf("the tested tree of staging %s", c.Staging)
@@ -406,7 +415,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, error) {
 	ctx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
 	defer cancel()
-	ids, err := b.TreeGitHub.CheckRunsByExternalID(ctx, c.Repo, c.HeadSHA, c.ID.String())
+	ids, err := b.TreeGitHub.CheckRunsByExternalID(ctx, c.Repo, c.HeadSHA, treeCheckExternalID(c))
 	if err != nil {
 		return c, err
 	}
@@ -501,7 +510,7 @@ func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
 	if !active {
 		return b.retireTreeCheck(ctx, c)
 	}
-	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
+	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", treeCheckExternalID(c))
 	if err != nil {
 		return err
 	}

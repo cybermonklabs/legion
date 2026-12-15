@@ -273,8 +273,8 @@ func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
 				c := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "merge_group", HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", State: r.state, Verdict: "runs_ci"}
 				if r.state != mergebot.TreePostIntended {
 					c.CheckRun = 501
-					h.gh.checks[id.String()] = []int64{501}
-					h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: id.String(), Status: "in_progress"}
+					h.gh.checks[treeExternalID(id)] = []int64{501}
+					h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: treeExternalID(id), Status: "in_progress"}
 				}
 				claimed := r.state == mergebot.TreeCISending || r.state == mergebot.TreeCIDispatched || r.state == mergebot.TreeCIRunning
 				if claimed {

@@ -152,7 +152,7 @@ func TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay(t *testing.T) {
 	}
 	for i, id := range []uuid.UUID{first, later} {
 		row := rows[i].(map[string]any)
-		if row["id"] != id.String() || row["head_sha"] != id.String() || row["state"] != "ci_running" || row["check_run"] != float64(501) || row["ci_run"] != float64(601) || row["ci_sends"] != float64(2) {
+		if row["head_sha"] != id.String() || row["state"] != "ci_running" || row["check_run"] != float64(501) || row["ci_run"] != float64(601) || row["ci_sends"] != float64(2) {
 			t.Fatalf("row %d = %+v", i, row)
 		}
 		body, _ := json.Marshal(row)

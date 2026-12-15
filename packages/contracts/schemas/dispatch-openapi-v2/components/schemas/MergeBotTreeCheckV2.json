@@ -24,9 +24,6 @@
     "head_sha": {
       "type": "string"
     },
-    "id": {
-      "type": "string"
-    },
     "intended_at": {
       "format": "date-time",
       "type": "string"
@@ -68,7 +65,6 @@
     }
   },
   "required": [
-    "id",
     "kind",
     "head_sha",
     "head_ref",

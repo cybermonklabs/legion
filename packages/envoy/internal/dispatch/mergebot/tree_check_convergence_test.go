@@ -325,7 +325,7 @@ func TestMergeBotGroupCheckRecordedGroupTimeBoundsReconciliationWithoutAQueueRea
 				t.Fatal(err)
 			}
 			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
-			p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: groupCommit, ExternalID: id.String(), Status: "in_progress"}
+			p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: groupCommit, ExternalID: treeExternalID(id), Status: "in_progress"}
 			if _, err := h.w.PostCheck(t.Context(), treeRepo, p); err != nil {
 				t.Fatal(err)
 			}
