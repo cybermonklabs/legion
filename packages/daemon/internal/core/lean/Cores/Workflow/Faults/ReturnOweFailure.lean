@@ -34,7 +34,8 @@ theorem omits : omitFailure [returnedOwe "a"] 0 "a" failedWhy ≠
   decide +kernel
 
 theorem refutes : ¬ LastReturnedOwe omitFailure := fun h =>
-  omits ((h [returnedOwe "a"] 0 "a" failedWhy).2 0 (returnedOwe "a") (Nat.le_refl 0) rfl rfl rfl fun j hj ho => by
+  omits ((h [returnedOwe "a"] 0 "a" failedWhy).2 0 (returnedOwe "a") (Nat.le_refl 0) rfl (Or.inl rfl) rfl
+    fun j hj ho => by
     have hlt := ho.lt
     simp only [List.length_singleton] at hlt
     omega)
@@ -45,7 +46,7 @@ theorem marks_first : markFirst [returnedOwe "a", returnedOwe "a"] 0 "a" failedW
 
 theorem refutes_first : ¬ LastReturnedOwe markFirst := fun h =>
   marks_first ((h [returnedOwe "a", returnedOwe "a"] 0 "a" failedWhy).2 1 (returnedOwe "a") (Nat.zero_le 1)
-    rfl rfl rfl fun j hj ho => by
+    rfl (Or.inl rfl) rfl fun j hj ho => by
       have hlt := ho.lt
       simp only [List.length_cons, List.length_nil] at hlt
       omega)

@@ -260,6 +260,34 @@ theorem same_owe (a : Stepping) (k : EffectKind) (o : Owe) : Same a (owe a k o) 
   rw [owe_eq]
   exact ⟨rfl, rfl, rfl, _, rfl⟩
 
+theorem same_forgetRunningAgent (a : Stepping) (task : String) : Same a (forgetRunningAgent a task) := by
+  obtain ⟨ra, h⟩ := forgetRunningAgent_eq a task
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+theorem forgetRunningAgent_tasks (a : Stepping) (task : String) : (forgetRunningAgent a task).s.tasks = a.s.tasks :=
+  (same_forgetRunningAgent a task).1
+
+theorem same_rememberRunningAgent (a : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    Same a (rememberRunningAgent a t step claim) := by
+  obtain ⟨ra, h⟩ := rememberRunningAgent_eq a t step claim
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+theorem same_rememberHeldRetroAgent (a : Stepping) (task : String) : Same a (rememberHeldRetroAgent a task) := by
+  obtain ⟨ra, h⟩ := rememberHeldRetroAgent_eq a task
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+theorem same_mootAgentTask (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    Same a (mootAgentTask a task by_) := by
+  obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq a task by_
+  rw [h]
+  exact ⟨rfl, rfl, rfl, m, rfl⟩
+
+theorem mootAgentTask_tasks (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask a task by_).s.tasks = a.s.tasks := (same_mootAgentTask a task by_).1
+
 theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : String) (n : Notice)
     (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
     Frame j st (takeMerge st t line claim n) := by
@@ -275,6 +303,25 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
   dsimp only
   refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
   exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
+
+theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (waitAgent st t step claim mb c reason) := by
+  have hid : (st.s.tasks.getD j default).id = t.id := by
+    have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
+    rw [hti] at h
+    exact h
+  have hM := same_mootAgentTask st t.id Core.EntrySuperseded
+  unfold waitAgent
+  dsimp only [Id.run, pure, bind]
+  refine Frame.same ?_ (same_emit _ _)
+  refine frame_of_set { t with wait := WaitAgent } ?_ hid ?_ ?_ ?_
+  · dsimp only [emit]
+    rw [hM.1, hti]
+    rfl
+  · exact hM.2.1
+  · exact hM.2.2.1
+  · exact (hM.trans (same_emit _ _)).2.2.2
 
 theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttestationRead st s T) := by
   unfold queueAttestationRead
@@ -331,6 +378,10 @@ elab "same_step" : tactic => do
     | some ``Workflow.tellEnded => `(tactic| refine Same.trans ?_ (same_tellEnded _ _))
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
+    | some ``Workflow.mootAgentTask => `(tactic| refine Same.trans ?_ (same_mootAgentTask _ _ _))
+    | some ``Workflow.forgetRunningAgent => `(tactic| refine Same.trans ?_ (same_forgetRunningAgent _ _))
+    | some ``Workflow.rememberRunningAgent => `(tactic| refine Same.trans ?_ (same_rememberRunningAgent _ _ _ _))
+    | some ``Workflow.rememberHeldRetroAgent => `(tactic| refine Same.trans ?_ (same_rememberHeldRetroAgent _ _))
     | some ``Prod.snd => `(tactic| refine Same.trans ?_ (same_emit _ _))
     | some ``Workflow.Stepping.mk => throwError "same_step: unreachable record branch"
     | _ => throwError "same_step: no rule for {x.getAppFn}" : TacticM (TSyntax `tactic))
@@ -561,7 +612,8 @@ theorem frame_waitAttestation (st : Stepping) (j : Nat) : Frame j st (waitAttest
   unfold waitAttestation
   dsimp only
   split
-  · exact frame_set _ _ _ rfl
+  · exact ((same_forgetRunningAgent st (st.s.tasks.getD j default).id).whole.frame j).trans
+      (frame_set _ _ _ (by rw [forgetRunningAgent_tasks]))
   · exact Frame.refl _ _
 
 theorem passGate_frame (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
@@ -597,7 +649,7 @@ theorem passGate_held {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Boo
       unfold waitAttestation
       dsimp only
       split
-      · simp only [putTask, getD_set_self hl]
+      · simp only [putTask, forgetRunningAgent_tasks, getD_set_self hl]
         refine ⟨?_, fun hs => ?_⟩
         · first | trivial | rfl
         · rw [hMj.of_ne hs]; exact hs
@@ -660,15 +712,31 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 
+theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
+    (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (enterReady st t step claim mb c reason n fromAgent failed) := by
+  unfold enterReady
+  dsimp only [Id.run, pure, bind]
+  repeat' frame_split
+  all_goals first
+    | (frame_take
+       · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try exact Same.refl _
+       · simpa only [mootOwed_tasks, mootAgentTask_tasks] using hti)
+    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try exact Same.refl _; done)
+
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
   have hid := taskIndex_found hf
-  have hH := frame_holdsStart st t mb c n hf
+  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := by
+    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hf)
+    rw [forgetRunningAgent_tasks] at h
+    exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
   unfold enter
   dsimp only [Id.run, pure, bind]
-  generalize holdsStart st t mb c n = p at hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢
@@ -682,24 +750,25 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     have hn : (st'.s.tasks.map (·.id)).Nodup := by rw [hH.1.2.2.1]; exact hN
     have hti : taskIndex st'.s.tasks t.id = ((taskIndex st.s.tasks t.id).1, true) := by
       simpa only [hj] using taskIndex_nodup hn hl
+    have hti' : taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id =
+        ((taskIndex st.s.tasks t.id).1, true) := by
+      rw [hti]
+      dsimp only
+      rw [hj]
+      exact hti
     frame_split
     · refine Frame.same hH ?_
       repeat' same_step
       try exact Same.refl _
     frame_split
-    · rw [hti]
-      exact (hH.trans (frame_set st' _ { t with wait := WaitAgent } hj)).same
-        ((same_emit _ _).trans (same_tellEnded _ _))
-    generalize enteredRow st'.s t (stepAt t t.«at»).1 = er
-    obtain ⟨row, stands⟩ := er
-    dsimp only
-    repeat' frame_split
-    all_goals first
-      | (frame_take
-         · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
-         · simpa only [mootOwed_tasks] using hti)
-      | (refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _; done)
-  · exact hH
+    · frame_split
+      all_goals
+        refine Frame.same ?_ (same_tellEnded _ _)
+        refine Frame.trans ?_ (frame_waitAgent _ _ _ _ _ _ _ _ ?_)
+        · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
+        · simpa only [mootOwed_tasks] using hti'
+    · exact hH.trans (frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti')
+  · exact hH.same (same_rememberHeldRetroAgent _ _)
 
 /-! ### `moveOn` and `rejoinAttester` move the task at their index only -/
 
@@ -735,14 +804,16 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     generalize hT : st1.s.tasks.getD j default = T
     split
-    · have hX := hF.trans ((frame_set st1 j { T with state := doneState st1.s T } (by rw [hT])).same
-        (same_tellEnded _ n))
+    · have hX := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans
+        ((frame_set _ j { T with state := doneState st1.s T } (by rw [forgetRunningAgent_tasks, hT])).same
+          (same_tellEnded _ n))
       exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
     · split
-      · have hY := hF.trans (frame_set st1 j { T with
+      · have hY := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans (frame_set _ j { T with
             state := TaskStopped
-            stoppedReason := (stepAt T (T.«at» + 1)).1.lost } (by rw [hT]))
-        have hX := hY.same (same_mootOwed _ (fun o => o.task == T.id) Core.TaskStopped)
+            stoppedReason := (stepAt T (T.«at» + 1)).1.lost } (by rw [forgetRunningAgent_tasks, hT]))
+        have hX := (hY.same (same_mootAgentTask _ T.id Core.TaskStopped)).same
+          (same_mootOwed _ (fun o => o.task == T.id) Core.TaskStopped)
         unfold stopLost
         dsimp only [Id.run, pure, bind]
         rw [hT]
