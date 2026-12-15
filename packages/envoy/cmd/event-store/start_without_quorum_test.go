@@ -12,9 +12,10 @@ import (
 // From the live acceptance's mark-without-quorum case: a writer process starts with one listed
 // replica out of reach, so its start mark, every round's mark and every quorum insert fail, and p
 // cannot move. In "active" that replica's address answers nothing while Keeper still shows the
-// replica active and it fetches nothing, as a killed replica does until its session times out:
-// counted once, the quorum is 2, and each quorum insert ends with Code 319. In "expired" the replica
-// is down and inactive, and each quorum insert ends with Code 285. The backlog behind p is over a
+// replica active and it fetches nothing, as a killed replica does until its session times out: the
+// address never answered, so rule 1 counts it and its active replica apart, and each quorum insert
+// asks 3 and ends with Code 285. In "expired" the replica is down and inactive, and each quorum
+// insert asks 2 and ends with Code 285. The backlog behind p is over a
 // batch, so the tail runs from the stream's last sequence. Messages published after the start must
 // be stored on the replica that answers, by the tail under rule 7, within the tail's pace, while
 // p's rounds keep re-reading its backlog.
@@ -32,20 +33,20 @@ func TestATailStoresWhatIsPublishedAfterAStartWithoutQuorum(t *testing.T) {
 // reads the marks' through values again). If the stalled re-read held the rounds back, no setup
 // would run until some insert landed.
 func TestAStalledReReadLetsTheRoundsCheckTheStore(t *testing.T) {
-	s := newLagStream(t)
-	cluster := newFakeCluster(t)
+	s := newRig(t, "lag")
+	cluster := s.cluster
 	first, second := cluster.replica("first"), cluster.replica("second")
 	ctx := context.Background()
 	empty := second.backup()
 	marked := stepWriter(t, s.js, s.url, lagTiming(), first, second)
-	s.publish(lagNames("early", 1, 10)...)
+	s.publish(names("early", 1, 10)...)
 	if err := marked.setup(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := marked.round(ctx); err != nil || out.mark != roundMark {
 		t.Fatalf("the first round with both replicas up: %+v, %v; want its round mark: the case judges nothing", out, err)
 	}
-	s.publish(lagNames("backlog", 1, 2*fetchBatch+100)...)
+	s.publish(names("backlog", 1, 2*fetchBatch+100)...)
 	first.stopFetches()
 
 	w := stepWriter(t, s.js, s.url, lagTiming(), first, second)
@@ -81,12 +82,12 @@ func TestAStalledReReadLetsTheRoundsCheckTheStore(t *testing.T) {
 // batch of the oldest backlog misses its quorum every round: they are stored only if that miss
 // hands the range between the batch and the tail's start to a newest-first re-read.
 func tailAfterRuleSevenAndAStartWithoutQuorum(t *testing.T) {
-	s := newLagStream(t)
-	cluster := newFakeCluster(t)
+	s := newRig(t, "lag")
+	cluster := s.cluster
 	first, second := cluster.replica("first"), cluster.replica("second")
 	ctx := context.Background()
 
-	early := lagNames("early", 1, 3)
+	early := names("early", 1, 3)
 	s.publish(early...)
 	runCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -94,7 +95,7 @@ func tailAfterRuleSevenAndAStartWithoutQuorum(t *testing.T) {
 	wg.Go(func() { _ = w1.serve(runCtx) })
 	waitUntil(t, "the first writer's mark through the early messages", 10*time.Second, func() bool { return w1.view().p == 3 })
 	second.down()
-	batches := lagNames("batch", 1, 5*fetchBatch)
+	batches := names("batch", 1, 5*fetchBatch)
 	s.publish(batches...)
 	waitUntil(t, "rule 7 storing the five batches on the first", 20*time.Second, func() bool { return len(unheldOn(first, s.msgsOf(batches...))) == 0 })
 	cancel()
@@ -102,7 +103,7 @@ func tailAfterRuleSevenAndAStartWithoutQuorum(t *testing.T) {
 	second.up()
 	waitUntil(t, "the second fetching every part", 20*time.Second, func() bool { return len(unheldOn(second, s.msgsOf(batches...))) == 0 })
 	first.stopFetches()
-	after := lagNames("after", 1, 3)
+	after := names("after", 1, 3)
 	s.publish(after...)
 
 	w := stepWriter(t, s.js, s.url, lagTiming(), first, second)
@@ -125,20 +126,20 @@ func tailAfterRuleSevenAndAStartWithoutQuorum(t *testing.T) {
 }
 
 func tailAfterAStartWithoutQuorum(t *testing.T, stillActive bool) {
-	s := newLagStream(t)
-	cluster := newFakeCluster(t)
+	s := newRig(t, "lag")
+	cluster := s.cluster
 	first, second := cluster.replica("first"), cluster.replica("second")
 	ctx := context.Background()
 
 	marked := stepWriter(t, s.js, s.url, lagTiming(), first, second)
-	s.publish(lagNames("early", 1, 10)...)
+	s.publish(names("early", 1, 10)...)
 	if err := marked.setup(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := marked.round(ctx); err != nil || out.mark != roundMark {
 		t.Fatalf("the first round with both replicas up: %+v, %v; want its round mark: the case judges nothing", out, err)
 	}
-	backlog := lagNames("backlog", 1, 2*fetchBatch+100)
+	backlog := names("backlog", 1, 2*fetchBatch+100)
 	s.publish(backlog...)
 	if stillActive {
 		first.stopFetches()
@@ -159,7 +160,7 @@ func tailAfterAStartWithoutQuorum(t *testing.T, stillActive bool) {
 		t.Fatalf("after setup p = %d and the tail runs %t; want 10 and true: the case judges nothing", v.p, v.tail.running)
 	}
 
-	after := lagNames("after", 1, 3)
+	after := names("after", 1, 3)
 	s.publish(after...)
 	deadline := time.Now().Add(5 * time.Second)
 	for len(unheldOn(second, s.msgsOf(after...))) > 0 {

@@ -8,42 +8,49 @@ import (
 	"testing"
 )
 
-// Rule 1's quorum counts each replica once. The first replica's listed address does not answer
-// the writer (nothing listens there), as in the live case where a killed replica stayed active in
-// Keeper for its session timeout:
-//   - up: the replica itself is up and fetching, so Keeper shows it active. Counted once, the
-//     quorum is 2 and the round's mark lands; counted as the address and again as an active replica
-//     no address reaches, the quorum is 3 of 2 replicas and no mark can land.
-//   - down: the replica is down, so Keeper shows it inactive. The quorum is still 2 and no mark
-//     lands: a down listed replica blocks marks.
-//   - unlisted: the replica is down and an unlisted replica is active. The quorum is 3 and no mark
-//     lands: the unlisted replica does not stand in for the listed one.
-func TestAListedAddressThatDoesNotAnswerCountsItsReplicaOnce(t *testing.T) {
+// Rule 1's quorum is every listed address plus every active replica no answering address names.
+// The second listed address (the first replica's, in the fakes) answers nothing: nothing listens
+// there, so the writer never learns which replica it reaches. No form lands a mark:
+//   - up: that replica is up and active in Keeper, so it counts as the address and again as an
+//     active replica no address names; the quorum is 3 of 2 replicas. That is the rule's liveness
+//     cost: marks wait until the address answers, while rule 7 stores every row.
+//   - down: that replica is down and inactive; the quorum is 2 with one replica live.
+//   - unlisted: that replica is down and an unlisted replica is active; the quorum is 3, so the
+//     unlisted replica does not stand in for the listed one.
+//   - absent: the address reaches no replica Keeper registers and an unlisted replica is active;
+//     the quorum is 3. Counting the address as the unlisted replica would ask 2, met by the
+//     answering replica and the unlisted one, though the address may reach a replica that returns
+//     later with old parts.
+func TestAListedAddressThatNeverAnsweredHoldsBackEveryMark(t *testing.T) {
 	for _, form := range []struct {
-		name   string
-		down   bool
-		third  bool
-		quorum int
-		marks  bool
+		name     string
+		first    bool
+		down     bool
+		unlisted bool
+		quorum   int
 	}{
-		{name: "up", quorum: 2, marks: true},
-		{name: "down", down: true, quorum: 2},
-		{name: "unlisted", down: true, third: true, quorum: 3},
+		{name: "up", first: true, quorum: 3},
+		{name: "down", first: true, down: true, quorum: 2},
+		{name: "unlisted", first: true, down: true, unlisted: true, quorum: 3},
+		{name: "absent", unlisted: true, quorum: 3},
 	} {
 		t.Run(form.name, func(t *testing.T) {
-			s := newLagStream(t)
-			cluster := newFakeCluster(t)
-			first, second := cluster.replica("first"), cluster.replica("second")
-			if form.down {
-				first.down()
+			s := newRig(t, "quorum-"+form.name)
+			cluster := s.cluster
+			second := cluster.replica("second")
+			if form.first {
+				first := cluster.replica("first")
+				if form.down {
+					first.down()
+				}
 			}
-			if form.third {
+			if form.unlisted {
 				cluster.unlistedReplica("third")
 			}
-			w := stepWriter(t, s.js, s.url, lagTiming(), first, second)
+			w := stepWriter(t, s.js, s.url, rigTiming(), second, second)
 			w.ch.urls[0] = closedURL(t)
 			ctx := context.Background()
-			s.publish(lagNames("m", 1, 3)...)
+			s.publish(names("m", 1, 3)...)
 			if err := w.setup(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -58,8 +65,8 @@ func TestAListedAddressThatDoesNotAnswerCountsItsReplicaOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if landed := out.mark == roundMark; landed != form.marks {
-				t.Errorf("the round's mark landed %t (outcome %+v), want %t", landed, out, form.marks)
+			if out.mark == roundMark {
+				t.Errorf("the round's mark landed (outcome %+v): a listed address that never answered must hold back every mark", out)
 			}
 		})
 	}

@@ -154,12 +154,13 @@ request. When two addresses reach one replica, or an address reaches a replica t
 replica of the events tables, the writer stores nothing and checks again each minute.
 The writer reads the stream itself with the stored-message get, creates no consumer and
 acknowledges nothing. Every insert into `events.bus`, `events.gaps` and `events.writer_marks`
-asks for an insert quorum of every replica, each counted once: the replicas the addresses reached
-and every replica active in one read of `system.replicas`. A listed address that has not answered
-counts one more unless it can be one of the active replicas no address reaches; while that read
-shows an inactive replica no address reaches, it counts, so a down listed replica still blocks
-marks and an unlisted replica never stands in for it. When a quorum insert of rows fails, the writer
-sends the same rows with no quorum to every address that answers, and a tail keeps storing new
+asks for an insert quorum: every listed address, plus every active replica that no address
+reaches, as one read of `system.replicas` shows it. So a down listed replica blocks marks, and an
+unlisted replica never stands in for a listed one. A listed address that has not answered since
+the writer started tells it nothing of the replica it reaches, so when that replica is active it
+counts twice and no mark lands until the address answers; rule 7 stores every row meanwhile, and
+the alert on a stream's marks 90 minutes old reports it. When a quorum insert of rows fails, the
+writer sends the same rows with no quorum to every address that answers, and a tail keeps storing new
 messages while the writer catches up. A catch-up batch that misses its quorum below a running
 tail hands the range up to where that tail started to a newest-first re-read, so the backlog is
 stored as well while quorum fails.

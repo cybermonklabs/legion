@@ -15,9 +15,9 @@ import (
 // did store rows of the range.
 func TestABacklogExpiredBelowTheTailIsALoss(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "a", 1, 10)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	publishAt(r, gapSubject, "a", 1, 10)
 	r.setup(w)
 	for range 5 {
 		r.round(w)
@@ -25,9 +25,9 @@ func TestABacklogExpiredBelowTheTailIsALoss(t *testing.T) {
 	if v := w.view(); v.p != 10 {
 		t.Fatalf("p = %d, want 10: the case judges nothing", v.p)
 	}
-	r.publish(gapSubject, "b", 11, 600)
+	publishAt(r, gapSubject, "b", 11, 600)
 	r.setup(w) // no tail runs yet, so setup starts one at the stream's last sequence, 600
-	r.publish(gapSubject, "c", 601, 650)
+	publishAt(r, gapSubject, "c", 601, 650)
 	for range 5 {
 		if _, err := w.tailRound(r.ctx); err != nil {
 			t.Fatalf("tail round: %v", err)

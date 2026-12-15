@@ -22,10 +22,10 @@ import (
 func TestATailRestartFollowsARestoreStillLoading(t *testing.T) {
 	const bound = 2
 	ctx := context.Background()
-	r := newAnchorRig(t, "restore-loading")
-	r.publish("old", 1, 5)
+	r := newRig(t, "restore-loading", "first", "second")
+	r.publish(names("old", 1, 5)...)
 	at5 := r.snapshot()
-	r.publish("old", 6, 300)
+	r.publish(names("old", 6, 300)...)
 	w := stepWriter(t, r.js, r.url, defaultTiming(), r.a, r.b)
 	var inserts []insertPoint
 	w.hooks.beforeInsert = func(_ context.Context, at insertPoint) {
@@ -47,8 +47,8 @@ func TestATailRestartFollowsARestoreStillLoading(t *testing.T) {
 	if v := w.view(); v.tail.q != 5 || v.reread == nil || v.reread.hi != 5 {
 		t.Fatalf("the restart left q %d and the re-read %+v; want both at the L the restore had loaded, 5", v.tail.q, v.reread)
 	}
-	r.publish("restored", 6, 2005)
-	newSeq := r.publish("new", 1, 1)[0].seq
+	r.publish(names("restored", 6, 2005)...)
+	newSeq := r.publish(names("new", 1, 1)...)[0].seq
 	inserts = nil
 
 	// pStep runs roundLoop's next call; a setup that fails leaves the writer not ready.
@@ -82,7 +82,7 @@ func TestATailRestartFollowsARestoreStillLoading(t *testing.T) {
 
 	// The restore no longer grows: the next tail round ends the restart and stores a new message
 	// itself, in one insert.
-	r.publish("new", 2, 2)
+	r.publish(names("new", 2, 2)...)
 	inserts = nil
 	if out, err := w.tailRound(ctx); err != nil || out.read != 1 {
 		t.Fatalf("the tail round after new-2 returned %+v, %v; want it to read new-2", out, err)
@@ -97,12 +97,12 @@ func TestATailRestartFollowsARestoreStillLoading(t *testing.T) {
 // message while p's loop is held at its first batch's insert.
 func TestTheTailStoresNewMessagesWhileACatchUpAfterAFilterChangeIsHeld(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	backlog := r.publish(gapSubject, "b", 1, 800)
+	r := newRig(t, "gaps-1", "first", "second")
+	old := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	backlog := publishAt(r, gapSubject, "b", 1, 800)
 	r.setup(old)
 	requireMarked(t, old, r.round(old), 256)
-	w := r.writer(gapFilters(), r.a, r.b)
+	w := r.writer(rigTiming(), gapFilters(), r.a, r.b)
 	held, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	w.hooks.beforeInsert = func(ctx context.Context, at insertPoint) {
@@ -123,7 +123,7 @@ func TestTheTailStoresNewMessagesWhileACatchUpAfterAFilterChangeIsHeld(t *testin
 	if p := w.view().p; p != 0 {
 		t.Fatalf("setup with a filter added started at %d; want 0", p)
 	}
-	fresh := r.publish(gapSubject, "n", 801, 805)
+	fresh := publishAt(r, gapSubject, "n", 801, 805)
 	waitUntil(t, "the new messages stored while p's catch-up is held", gapWait, func() bool {
 		return len(unheldOn(r.a, fresh)) == 0 && len(unheldOn(r.b, fresh)) == 0
 	})
@@ -141,13 +141,13 @@ func TestTheTailStoresNewMessagesWhileACatchUpAfterAFilterChangeIsHeld(t *testin
 // message while setup's search is held before the mark at the restore point.
 func TestTheTailStoresNewMessagesWhileSetupSearchesTheMarksAboveARestore(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "old", 1, 100)
+	r := newRig(t, "gaps-1", "first", "second")
+	old := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	publishAt(r, gapSubject, "old", 1, 100)
 	r.setup(old)
 	requireMarked(t, old, r.round(old), 100)
 	snapshot := snapshotStream(t, r.nc)
-	r.publish(gapSubject, "old", 101, 700)
+	publishAt(r, gapSubject, "old", 101, 700)
 	for range 4 {
 		if old.view().p == 700 {
 			break
@@ -179,8 +179,8 @@ func TestTheTailStoresNewMessagesWhileSetupSearchesTheMarksAboveARestore(t *test
 	}
 	r.a.seed(fakeMarks, day...)
 	r.restore(snapshot)
-	restored := r.publish(gapSubject, "new", 101, 110)
-	w := r.writer(captureFilters, r.a, r.b)
+	restored := publishAt(r, gapSubject, "new", 101, 110)
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
 	get := w.stream.get
 	searching, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -204,7 +204,7 @@ func TestTheTailStoresNewMessagesWhileSetupSearchesTheMarksAboveARestore(t *test
 	case <-time.After(gapWait):
 		t.Fatal("setup did not reach the mark at the restore point: the case judges nothing")
 	}
-	fresh := r.publish(gapSubject, "fresh", 111, 115)
+	fresh := publishAt(r, gapSubject, "fresh", 111, 115)
 	waitUntil(t, "the new messages stored while setup searches the marks", gapWait, func() bool {
 		return len(unheldOn(r.a, fresh)) == 0 && len(unheldOn(r.b, fresh)) == 0
 	})
@@ -231,12 +231,12 @@ func TestSetupLeavesARunningTailWhereItIs(t *testing.T) {
 			const iterations = 8
 			published := make([][]rigMsg, iterations)
 			for i := range iterations {
-				published[i] = r.publish(fmt.Sprintf("during%d", i), 1, fetchBatch/2)
+				published[i] = r.publish(names(fmt.Sprintf("during%d", i), 1, fetchBatch/2)...)
 				if form == "setups" && (i == 1 || i == 3) {
 					w.mustSetup()
 				}
 				w.tailNext()
-				if err := w.next(); err != nil {
+				if err := w.step(); err != nil {
 					t.Logf("p's loop: %v", err)
 				}
 				if j := i - anchorBound + 1; j >= 0 {
@@ -262,9 +262,9 @@ func TestTheTailRestartStoresTheNewMessagesFirst(t *testing.T) {
 			var news []rigMsg
 			if form == "restored" {
 				r.restore(at2400)
-				news = r.publish("new", 2401, 2500)
+				news = r.publish(names("new", 2401, 2500)...)
 			} else {
-				news = r.publish("new", 3001, 3100)
+				news = r.publish(names("new", 3001, 3100)...)
 			}
 			anchorStoredWithin(t, r, w, r.a, news, anchorBound)
 			w.catchUp(60)
@@ -279,21 +279,21 @@ func TestTheTailRestartStoresTheNewMessagesFirst(t *testing.T) {
 // batch's b = 20, stores 21..600. With restore, the stream is then restored under its id to 300,
 // between p and the tail's q, and new-301..400 follow at the reused sequences, inside the range
 // the tail's restart jumps over; without it, new-601..700 follow.
-func anchorQuorumless(t *testing.T, id string, restore bool) (*anchorRig, *anchorWriter, []rigMsg) {
-	r := newAnchorRig(t, id)
-	w := r.writer()
-	r.publish("m", 1, 10)
+func anchorQuorumless(t *testing.T, id string, restore bool) (*rig, *driver, []rigMsg) {
+	r := newRig(t, id, "first", "second")
+	w := r.driver(rigTiming(), r.a, r.b)
+	r.publish(names("m", 1, 10)...)
 	w.catchUp(5)
 	r.wantRows(fakeBus, 10)
-	marks := len(r.storedRows(fakeMarks))
+	marks := len(r.storedRows(fakeMarks, 0))
 	r.b.down()
-	r.publish("old", 11, 20)
+	r.publish(names("old", 11, 20)...)
 	if out := w.mustRound(); !out.missed || out.read != 10 {
 		t.Fatalf("the round with the second down = %+v, want 10 rows read and the quorum missed", out)
 	}
-	r.publish("old", 21, 300)
+	r.publish(names("old", 21, 300)...)
 	at300 := r.snapshot()
-	r.publish("old", 301, 600)
+	r.publish(names("old", 301, 600)...)
 	for range 4 {
 		w.tailNext()
 	}
@@ -304,12 +304,12 @@ func anchorQuorumless(t *testing.T, id string, restore bool) (*anchorRig, *ancho
 	var news []rigMsg
 	if restore {
 		r.restore(at300)
-		news = r.publish("new", 301, 400)
+		news = r.publish(names("new", 301, 400)...)
 	} else {
-		news = r.publish("new", 601, 700)
+		news = r.publish(names("new", 601, 700)...)
 	}
 	t.Cleanup(func() {
-		if got := len(r.storedRows(fakeMarks)); got != marks {
+		if got := len(r.storedRows(fakeMarks, 0)); got != marks {
 			t.Errorf("%d marks landed while the second was down", got-marks)
 		}
 	})
@@ -356,30 +356,30 @@ func TestTheTailStoresNewMessagesWhileTheCatchUpDrainsALongOutage(t *testing.T) 
 		pace     = 25 * time.Millisecond
 		attempts = 5
 	)
-	s := newLagStream(t)
+	s := newRig(t, "lag")
 	c := newFakeCluster(t)
 	first, second := c.replica("first"), c.replica("second")
-	clock := newLagClock()
+	clock := newStoreClock()
 	tm := lagTiming()
 	tm.tailPace = 100 * time.Millisecond
 	tm.catchUpRetry = 100 * time.Millisecond
 	s.publish("outage-start")
-	w := s.servedWriter(tm, lagProxy(t, first, clock), lagProxy(t, second, clock))
+	w := servedWriter(s, tm, clockedProxy(t, first, clock), clockedProxy(t, second, clock))
 	waitUntil(t, "a mark over outage-start", 5*time.Second, func() bool {
 		v := w.view()
-		return v.newest != nil && v.newest.through == s.seqs["outage-start"]
+		return v.newest != nil && v.newest.through == s.seq("outage-start")
 	})
 
 	backlog := 2000
 	for attempt := range attempts {
 		began := time.Now()
 		second.down()
-		outage := s.publishPaced("down"+strconv.Itoa(attempt), backlog, 0)
+		outage := publishPaced(s, "down"+strconv.Itoa(attempt), backlog, 0)
 		waitUntil(t, "the outage's messages stored under rule 7", 2*time.Minute, func() bool {
 			_, unstored := clock.delays(outage)
 			return len(unstored) == 0
 		})
-		firstSeq, lastSeq := s.seqs["down"+strconv.Itoa(attempt)+"-0"], s.seqs["down"+strconv.Itoa(attempt)+"-"+strconv.Itoa(backlog-1)]
+		firstSeq, lastSeq := s.seq("down"+strconv.Itoa(attempt)+"-0"), s.seq("down"+strconv.Itoa(attempt)+"-"+strconv.Itoa(backlog-1))
 		if v := w.view(); v.p >= firstSeq {
 			t.Fatalf("p is at %d, past the outage's first message %d: the outage left p no backlog", v.p, firstSeq)
 		}

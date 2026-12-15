@@ -58,6 +58,7 @@ go_test(
         "recreated_memory_test.go",
         "restart_gap_test.go",
         "restore_test.go",
+        "rig_test.go",
         "setup_test.go",
         "start_without_quorum_test.go",
         "storerestore_test.go",

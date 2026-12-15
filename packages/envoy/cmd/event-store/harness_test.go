@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,57 +83,4 @@ func startWriter(t *testing.T, natsURL string, replicas ...*fakeReplica) (stop f
 	}
 	t.Cleanup(stop)
 	return stop
-}
-
-// rigMsg is one message a case published: its payload, unique within the case, and its sequence.
-type rigMsg struct {
-	raw string
-	seq uint64
-}
-
-// rigSample is the first few of names, and how many more there are.
-func rigSample(names []string) string {
-	if len(names) <= 8 {
-		return strings.Join(names, " ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:8], " "), len(names)-8)
-}
-
-// unheldOn is the payload of each of msgs that rep's events.bus FINAL lacks, whatever gap covers
-// it: rule 7's assertion.
-func unheldOn(rep *fakeReplica, msgs []rigMsg) []string {
-	held := rep.raws()
-	var unheld []string
-	for _, m := range msgs {
-		if held[m.raw] == 0 {
-			unheld = append(unheld, m.raw)
-		}
-	}
-	return unheld
-}
-
-// lackingOn is the no-loss assertion: the payload of each of msgs, published under key, that rep
-// holds neither in events.bus FINAL nor, once the stream js reads no longer holds it under key,
-// inside a gap row of key. A gap excuses no message the stream still holds; a key the stream no
-// longer carries holds none.
-func lackingOn(js nats.JetStreamContext, rep *fakeReplica, key string, msgs []rigMsg) []string {
-	held, gaps := rep.raws(), rep.gapsFinal()
-	info, err := js.StreamInfo(streamName)
-	current := err == nil && streamKey(streamName, info.Config.Metadata[bus.StreamIDMetadataKey]) == key
-	var lacking []string
-	for _, m := range msgs {
-		if held[m.raw] > 0 {
-			continue
-		}
-		inStream := false
-		if current {
-			stored, err := js.GetMsg(streamName, m.seq)
-			inStream = err == nil && string(stored.Data) == m.raw
-		}
-		if !inStream && slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.Stream == key && g.First <= m.seq && m.seq <= g.Last }) {
-			continue
-		}
-		lacking = append(lacking, m.raw)
-	}
-	return lacking
 }

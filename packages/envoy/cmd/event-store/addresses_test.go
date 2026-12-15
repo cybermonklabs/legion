@@ -118,14 +118,14 @@ func TestTwinAddressThatAnswersLateStopsTheWriter(t *testing.T) {
 // again before the next request through it.
 func TestAnAddressThatAnswersAsAnotherServerIsIdentifiedAgain(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a)
 	r.setup(w)
 	if n := r.a.requests(fakeIdentify); n != 1 {
 		t.Fatalf("setup read the first's macro %d times; want once", n)
 	}
 	r.a.answerAs("elsewhere.fake")
-	msgs := r.publish(gapSubject, "g", 1, 1)
+	msgs := publishAt(r, gapSubject, "g", 1, 1)
 	reads := r.a.requests(fakeReplicaRead)
 	before := len(r.cluster.inserts(fakeBus))
 	out := r.round(w)

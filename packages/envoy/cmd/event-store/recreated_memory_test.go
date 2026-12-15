@@ -19,22 +19,23 @@ func TestAnOldKeyKnownOnlyInMemoryKeepsItsGapAcrossARestart(t *testing.T) {
 		{name: "running"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b := newKeysBus(t, "first")
-			cluster := newFakeCluster(t)
+			b := newRig(t, "first")
+			cluster := b.cluster
 			replica := cluster.replica("only")
-			loop := &keysLoop{t: t, w: b.writer(keysTiming(), replica)}
+			loop := &driver{writer: b.writer(rigTiming(), captureFilters, replica), r: b}
 			firstKey := keysKey("first")
 			cluster.keeperDown()
-			old := b.publish("old", 1, 20)
-			loop.until("old-1..20 seen", func() bool { return loop.w.view().seen[firstKey].seq == 20 })
+			old := b.publish(names("old", 1, 20)...)
+			loop.stepUntil("old-1..20 seen", keysStepLimit, func() bool { return loop.writer.view().seen[firstKey].seq == 20 })
 			b.recreate("second")
-			fresh := b.publish("new", 1, 3)
+			fresh := b.publish(names("new", 1, 3)...)
 			cluster.keeperUp()
 			replica.refuseInserts(fakeGaps)
-			loop.until("new-1..3 marked under the second key", func() bool {
-				v := loop.w.view()
+			loop.stepUntil("new-1..3 marked under the second key", keysStepLimit, func() bool {
+				v := loop.writer.view()
 				return v.key == keysKey("second") && v.p == 3
 			})
+
 			if g := keysGapsOf(replica, firstKey); len(g) != 0 {
 				t.Fatalf("the first key's gap landed while events.gaps refused inserts: %+v; the case judges nothing", g)
 			}
@@ -43,15 +44,15 @@ func TestAnOldKeyKnownOnlyInMemoryKeepsItsGapAcrossARestart(t *testing.T) {
 			}
 			replica.takeInserts(fakeGaps)
 			if c.restart {
-				loop = &keysLoop{t: t, w: b.writer(keysTiming(), replica)}
+				loop = &driver{writer: b.writer(rigTiming(), captureFilters, replica), r: b}
 			}
 			for range keysStepLimit {
 				_ = loop.step()
-				if len(lackingOn(b.js, replica, firstKey, old)) == 0 {
+				if len(b.lackingUnder(firstKey, replica, old)) == 0 {
 					return
 				}
 			}
-			t.Fatalf("old-1..20, seen under the first key and never stored, are neither stored nor in its gap: lacking %v; first key's gaps %+v", lackingOn(b.js, replica, firstKey, old), keysGapsOf(replica, firstKey))
+			t.Fatalf("old-1..20, seen under the first key and never stored, are neither stored nor in its gap: lacking %v; first key's gaps %+v", b.lackingUnder(firstKey, replica, old), keysGapsOf(replica, firstKey))
 		})
 	}
 }
