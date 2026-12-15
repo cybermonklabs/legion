@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
@@ -201,15 +201,23 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
 
 function renderCard(
   thread: MyReplyRow,
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  onCommit?: () => void
 ): QueryClient {
   if (client.getQueryData(["whoami"]) === undefined) {
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   }
+  const card = <ThreadRowCard thread={thread} />;
   const tree: ReactNode = (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ThreadRowCard thread={thread} />
+        {onCommit === undefined ? (
+          card
+        ) : (
+          <Profiler id="card" onRender={onCommit}>
+            {card}
+          </Profiler>
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1561,6 +1569,59 @@ test("a selected Agent root out of the list draws its turns again only for an an
   await screen.findByText("Listed again");
   expect(layouts).toHaveBeenCalledTimes(1);
   expect(screen.queryByText("Fresher focused words")).toBeNull();
+});
+
+// A refresh sends the list read, then the read by root. Where the list's answer lands first and
+// still leaves the root out, a render for it, with the reads its commit starts, ran ahead of the read
+// by root's answer in the browser and held that answer's paint a frame behind the base build's.
+test("a selected Agent root out of the list renders nothing for a refresh's list answer that still leaves it out", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "refresh" = "listed";
+  const list = Promise.withResolvers<MessageRead[]>();
+  const byRoot = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    switch (stage) {
+      case "listed":
+        return listedOnce("Listed words");
+      case "evicted":
+        return root === undefined ? [] : listedOnce("Focused words");
+      case "refresh":
+        return root === undefined ? list.promise : byRoot.promise;
+    }
+  });
+  restores.push(reads);
+  let commits = 0;
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }), undefined, () => {
+    commits += 1;
+  });
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "refresh";
+  act(() => {
+    void client.invalidateQueries({ queryKey: listKey });
+  });
+  await waitFor(() => {
+    expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching");
+  });
+  commits = 0;
+  await act(async () => {
+    list.resolve([{ message: message("message-2", "Another conversation"), replies: [] }]);
+    // The observers' notifications go out a task later (TanStack's notifyManager).
+    const notified = Promise.withResolvers<void>();
+    setTimeout(notified.resolve, 0);
+    await notified.promise;
+  });
+  expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle");
+  expect(commits).toBe(0);
+  expect(screen.getByText("Focused words")).toBeInTheDocument();
+  await act(async () => byRoot.resolve(listedOnce("Fresher focused words")));
+  await screen.findByText("Fresher focused words");
+  expect(commits).toBeGreaterThan(0);
 });
 
 // While a release rolls, a build from before `root` answers a read by root with its window. The
