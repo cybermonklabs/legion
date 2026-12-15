@@ -380,10 +380,8 @@ func (b *liveDispatch) listing() {
 // as the field the move changed. Dispatch keeps every event of an issue in that log whether or not
 // its stream still carries the event, so a test that publishes no envelope of a move shows the
 // daemon that move in the log alone (serveEvents). Each event of key's log comes after the one
-// before it. The listing then reports key's log run to seq, as Dispatch's listing reports each
-// issue's last_seq; the board's other reads of key report its board sequence or the sequence its
-// log is fed at, 1 for neither, except where the board retains key's status writes, where every
-// read reports the listed sequence (issueBody).
+// before it. Every read then reports key's log run to seq, as Dispatch reports an issue at its
+// newest event, whether or not the stream still carries that event.
 func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
 	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
@@ -815,10 +813,9 @@ func (b *liveDispatch) showVerificationVersion(document string, number int, req 
 
 // issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
 // read alike, with its three priority keys only where the test gave it priorities (prioritize),
-// and its primary document where it has one. Its last_seq is the newer of its sequence (sequence)
-// and the one its log is fed at (feed), as Dispatch answers an issue at its newest event, except
-// that an issue whose status writes the board retains (retainedWrites) is sent at last_seq
-// max(listedSeq, 1) with an empty external_links; only a retained issue carries external_links.
+// and its primary document where it has one. Its last_seq is the newest of its board sequence,
+// its retained event and its fed sequence, as Dispatch answers an issue at its newest event.
+// Only an issue whose status writes the board retains carries empty external_links.
 // The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
@@ -827,6 +824,7 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 		parent = issue.parent
 	}
 	rank, lastSeq := issue.boardRank()
+	lastSeq = max(lastSeq, issue.listedSeq)
 	if seq, fed := b.fed[key]; fed {
 		lastSeq = max(lastSeq, seq)
 	}
@@ -835,7 +833,6 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 		"labels": liveDispatchLabels(issue.handed), "last_seq": lastSeq, "resolved_repo": liveRepo,
 	}
 	if b.retainedWrites[key] {
-		body["last_seq"] = max(issue.listedSeq, 1)
 		body["external_links"] = []any{}
 	}
 	if issue.priority != nil {
