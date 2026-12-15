@@ -25,9 +25,14 @@ type knownTouchRig struct {
 	kv     nats.KeyValue
 }
 
+// newKnownTouchRig opens a known-session store on a held bus client (setupHeldNATS): a touch of a
+// record in chunks reads the record whole from its leader, which on a raw client ends at
+// bus.RequestTimeout's 10 s on the wall clock, and a loaded runner outlasts that with nothing
+// wrong (CI job 152966133206 on main: "touch the known-session record of ses_touch_chunks: read it
+// whole: read key =chunk… from its stream's leader: context deadline exceeded").
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
 	// Ready never answers, so no start pass runs here; TestTheSweepTouchesOnceAfterAStartAndThenEachHour covers start passes.

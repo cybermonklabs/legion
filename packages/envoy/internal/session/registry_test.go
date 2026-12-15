@@ -38,6 +38,23 @@ func setupNATS(t *testing.T) *bus.Client {
 	return client
 }
 
+// setupHeldNATS is setupNATS with the client held (bustest.Held): its requests, its start and each
+// deadline the bus arms itself for a bucket call on its connection (bus.RequestTimeout's 10 s)
+// wait to the test's give-up, on a clock nothing moves before then, rather than to a fixed wait on
+// the wall clock. A test whose records are large enough for one bucket call to outlast 10 s on a
+// loaded runner opens its store on this client (newKnownTouchRig), as
+// docs/testing/a-go-test-that-opens-a-nats-client.md asks.
+func setupHeldNATS(t *testing.T) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append(bustest.Held(t), bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("failed to connect bus: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	return client
+}
+
 func TestSessionEntry_HostOrMachine(t *testing.T) {
 	t.Parallel()
 	reported := SessionEntry{MachineID: "example-listener", Host: "example-host-b"}
