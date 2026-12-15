@@ -41,7 +41,7 @@ func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (s
 			ttl := time.Hour
 			if entry.err != nil {
 				ttl = 30 * time.Second
-			} else if entry.visibility != "public" {
+			} else if entry.visibility != string(leakguard.Public) {
 				ttl = leakguard.PrivateVisibilityBound
 			}
 			if age >= 0 && age < ttl {
@@ -94,7 +94,7 @@ func (v *projectVisibility) fetch(ctx context.Context, repo ghrepo.Repository) (
 		return "", err
 	}
 	switch answer.Visibility {
-	case "public", "private", "internal":
+	case string(leakguard.Public), string(leakguard.Private), string(leakguard.Internal):
 		return answer.Visibility, nil
 	default:
 		return "", fmt.Errorf("GitHub returned an invalid repository visibility")

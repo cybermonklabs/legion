@@ -1,6 +1,5 @@
 package api
 
-// The visibility route lets a current launch reuse the project's GitHub repository read.
 const repositoryVisibilityContract = 20261214231304
 
 const AnswerRepositoryVisibility AnswerID = "repository-visibility"
