@@ -3081,7 +3081,7 @@ it replaces a controller pod built on another image, and the fresh pod installs 
 It keeps a controller pod whose other facets alone drifted — its reservation, an operator volume or mount, its disk — and installs the pair into it, and the next launch that installs nothing replaces that pod.
 So a release that moves the daemon API contract reaches the controller's running pod at the relaunch that installs its plugins, with no operator step ("Contract discipline" below).
 A daemon of a release before the one whose `version.go` carries the entry for `dispatch://INFRA-3531` keeps the controller's pod at that relaunch, whatever its image.
-Under such a daemon, and at a release that keeps the daemon API contract, whose boot relaunches no claim onto a plugin, an operator moving the controller onto a new image suspends its claim and resumes it (`legion claims suspend`, then `legion claims resume`).
+Under such a daemon, and at a release that keeps the daemon API contract, whose boot relaunches no claim onto a plugin, an operator moving the controller onto a new image stops its claim (`legion claims stop`), and the controller keeper's retry builds the pod on the new image.
 
 A launch replaces a pod other roles of its issue still run in only when the pod cannot run the launching role as a pod created now would and no worker in it can be asked to push first (`movedInPod`, `internal/runtime/sandbox/addresses.go`):
 it runs the layout before one container, one launcher container per role, or its launchers dial a worker stream other than the one a pod created now is handed and never redial it.
@@ -8553,7 +8553,7 @@ The launcher of an earlier image runs no guard in its single-role form, and it i
 The release that adds the guard also moves the daemon API contract, so a daemon's first boot on that release relaunches the controller onto its plugins at once, where the daemon knows a plugin pair to install ([Contract discipline](#contract-discipline)).
 That relaunch replaces a controller pod built on another image, and the fresh pod comes up on the configured image, with the release's launcher and its guard ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 So the controller's pod takes the guard at the deploy, with no operator step.
-A suspend and resume of the controller's claim (`legion claims suspend`, then `legion claims resume`) is for a controller pod that a daemon of an earlier release keeps: such a daemon keeps the pod at the relaunch that installs its plugins.
+A stop of the controller's claim (`legion claims stop`), after which the controller keeper's retry builds the pod, is for a controller pod that a daemon of an earlier release keeps: such a daemon keeps the pod at the relaunch that installs its plugins.
 
 **What it does not do.**
 
@@ -9798,8 +9798,8 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 Background work that a session still runs ends with its process.
 A stopped role's claim is `suspended` by the daemon with its session kept (`supervise.SuspendedByDaemon`), so `legion claims list` prints it as `suspended:daemon`.
-That suspension takes back the phase task the claim held, as every suspension of the daemon's own does (`SuspendSource.RetiresPhaseTask`), and the resume gives each phase owner its phase's work again (below).
-A suspension by the operator or the controller that takes the stopped agent over holds after the resume, and a park, a close or a linger takes the issue out of the workflow, so the resume starts neither (`store.Store.PauseStoppedClaims`).
+That suspension takes back the phase task the claim held, as a daemon suspension with a phase does, and the resume gives each phase owner its phase's work again (below).
+A park, a close or a linger takes the issue out of the workflow, so the resume does not start it (`store.Store.PauseStoppedClaims`).
 Each stop is one store transaction (`projectPause.stopped`, `internal/daemon/pause.go`).
 It writes the claim and the stop's record (`store.RecordPauseStoppedTx`), with whether the role is owed a launch, and arms nothing: it writes no `start` row, sets no timer and holds no pod.
 A role is owed a launch when it holds a task that no turn has taken, or when the stop met a launch of it: a wake parked in the pacing, a start that the stop cancelled, a launch held until its agent was ready, a relaunch waiting for its retry, or a launch that the gate held.
