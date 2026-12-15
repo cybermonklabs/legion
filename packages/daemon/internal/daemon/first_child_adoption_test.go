@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,6 +93,36 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	}
 }
 
+func TestAuthorizedDetachOfATodoChildAdmitsItAsRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, person, session string }{
+		{"person", "alice", ""},
+		{"controller", "", "session-controller"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const tree, child = "LEGION-168", "LEGION-169"
+			member := recordedOn(child, tree, "todo")
+			member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+			member.Parent = record.ParentOf(tree)
+			line := newAncestryLine(t, tree, member)
+			if tc.session != "" {
+				if _, err := line.w.pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at) values ('legion', 'x', 1, $1, 'x', now())`, tc.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fact := workflow.RecordedFact(member)
+			fact.Seq, fact.Type, fact.Parent = 2, "issue.updated", ""
+			fact.PersonActor, fact.ActorSession = tc.person, tc.session
+			if _, err := intake.ApplyFact(t.Context(), line.w.pool, "dispatch", "authorized-detach", fact, line.engine, line.admit); err != nil {
+				t.Fatal(err)
+			}
+			if got := readIssue(t, line.w.pool, child); got == nil || got.Tree != child || got.Parent != nil {
+				t.Fatalf("detached child = %+v, want its own tree and no parent", got)
+			}
+		})
+	}
+}
+
 // childRecordingPassReads counts admission's whole-project reads through the real store, as
 // admit's passReads does. The daemon's preparation and workflow keep their ordinary key reads.
 type childRecordingPassReads struct {
@@ -136,5 +167,26 @@ func TestARecordedChildsStatusOnlyTodoStillOwesItsPass(t *testing.T) {
 	}
 	if owed, paid, last := w.admission.OwedPasses(); reads.live != 0 || owed != 1 || paid != 0 || !last.Began.IsZero() {
 		t.Fatalf("status-only event read the project %d times, owed %d passes and paid %d, last pass = %+v; want no read, one owed and no pass run", reads.live, owed, paid, last)
+	}
+}
+
+func TestPartialIssueEventDoesNotUnlinkRecordedChild(t *testing.T) {
+	t.Parallel()
+	const tree, child = "LEGION-168", "LEGION-169"
+	member := recordedOn(child, tree, "todo")
+	member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+	member.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, member)
+	raw := []byte(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","title":"renamed","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets"}}`)
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", child, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "partial-parent", fact,
+		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, child); got == nil || got.Tree != tree || got.Parent == nil || *got.Parent != tree {
+		t.Fatalf("partial event left child = %+v, want the original tree and parent", got)
 	}
 }

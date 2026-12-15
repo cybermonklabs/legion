@@ -343,12 +343,16 @@ func TestUnrecordedChildRejectsSessionStatusWrites(t *testing.T) {
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: waitChild, Project: "LEGION", Seq: 1, Status: record.Carry("backlog"), Parent: record.Carry(tc.parent)})
 			})
-			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: tc.status, StatusChanged: true, Title: waitChild, Parent: tc.parent, Rank: "V", ActorSession: tc.actor})
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: tc.status, PriorStatus: "backlog", StatusChanged: true, Title: waitChild, Parent: tc.parent, Rank: "V", ActorSession: tc.actor})
 			if got := issueRecord(t, rig.pool, waitChild); got != nil {
 				t.Errorf("unrecorded child entered workflow: %+v", got)
 			}
-			if got := rig.statusWrites(waitChild, "backlog"); got != 1 {
-				t.Errorf("backlog set-backs = %d, want one restoring the previous status", got)
+			var restores int
+			if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert' and payload->>'status' = 'backlog' and payload->>'observedSeq' = '2' and payload->>'observedStatus' = $2`, waitChild, tc.status).Scan(&restores); err != nil {
+				t.Fatal(err)
+			}
+			if restores != 1 {
+				t.Errorf("backlog set-backs = %d, want one fenced on event 2 and %s", restores, tc.status)
 			}
 			var starts int
 			if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, waitChild).Scan(&starts); err != nil {
@@ -372,7 +376,7 @@ func TestUnrecordedChildAcceptsPersonAndControllerTodo(t *testing.T) {
 			rig.engine.cfg.Repositories = testRepositories
 			rig.seedRoot(phase.Implementing, "in_progress")
 			if tc.session != "" {
-				if _, err := rig.pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at) values ('LEGION', 'x', 1, $1, 'x', now())`, tc.session); err != nil {
+				if _, err := rig.pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at) values ('legion', 'x', 1, $1, 'x', now())`, tc.session); err != nil {
 					t.Fatal(err)
 				}
 			}

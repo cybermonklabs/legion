@@ -88,6 +88,12 @@ func Todo(s TodoState) (Effects, *Refusal) {
 	if refusal := closedAncestor(s.Members, key, chain, "set_child_todo"); refusal != nil {
 		return Effects{}, refusal
 	}
+	for _, member := range s.Members {
+		if member.Key == s.Tree && member.Phase == phase.Done {
+			return Effects{}, &Refusal{http.StatusConflict, "TREE_LEFT_WORKFLOW",
+				fmt.Sprintf("the tree %s left the workflow, so %s cannot start in it", s.Tree, key)}
+		}
+	}
 	parent := chain[0]
 	if !slices.ContainsFunc(s.Members, func(m Member) bool { return m.Key == parent && m.Tree == s.Tree }) {
 		return Effects{}, &Refusal{http.StatusConflict, "PARENT_NOT_RECORDED",

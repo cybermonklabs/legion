@@ -2231,14 +2231,12 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // An unrecorded issue has no sequence to fence a stale event with, and its admission event may come
 // after the issue's newer events: redelivered after its preparation or apply failed or its
 // acknowledgement window ran out, or put off by Dispatch's outbox, which publishes the events behind
-// a failed publish first. So an admission event of an unrecorded issue is prepared as Dispatch's
-// row of the issue now shows it, at the sequence Dispatch has run to (intake.ObservedIssue),
-// not as the event says: a person who withdrew the issue meanwhile is not overruled, and an issue
-// whose repository changed with no event of its own (an ancestor's, or the project's default) is
-// admitted on the one it resolves to now. That view applies only while the issue stays unrecorded
-// (intake.DispatchIssue.Observed): once release_children records it first, the event applies as
-// it was delivered, and once the issue is recorded, a stale event below its sequence is fenced as
-// any is.
+// a failed publish first. An admission event is normally prepared as Dispatch's current view, so a
+// later person's move is not overwritten. For a session's unrecorded-child event, the issue's
+// history decides whether the event changed status. A status change keeps its event and prior
+// status so the workflow can set it back; a later status change fences that set-back in the outbox.
+// A session's non-status edit keeps the ordinary current-view path. A missing or stale history
+// fails preparation for retry rather than guessing a status.
 //
 // Every labelled todo of an issue unrecorded or recorded as a root, under a Dispatch parent recorded
 // or not, also reads that parent's chain from Dispatch (withAncestry), which keeps the issue out
@@ -2284,6 +2282,24 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
+	if observe && issue.ActorSession != "" && issue.Parent != "" && (issue.Type == "issue.updated" || issue.Type == "issue.closed") {
+		events, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
+		if err != nil {
+			return issue, fmt.Errorf("read %s's status history: %w", issue.Key, err)
+		}
+		prior, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
+		if err != nil {
+			return issue, fmt.Errorf("read %s's status transition: %w", issue.Key, err)
+		}
+		issue.PriorStatus, issue.StatusChanged = prior, changed
+		if changed {
+			prepared, err := w.prepareUnrecorded(ctx, issue, false)
+			if err != nil {
+				return prepared, err
+			}
+			return w.withAncestry(ctx, prepared, nil, observe)
+		}
+	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
 			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
@@ -2304,6 +2320,22 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
+		if event.PersonActor != "" && event.StatusChanged && now.Status == event.Status && now.LastSeq >= event.Seq {
+			unchanged := now.LastSeq == event.Seq
+			if !unchanged {
+				events, err := w.dispatch.EventsAfter(ctx, event.Key, 0)
+				if err != nil {
+					return issue, fmt.Errorf("read %s's status history after the person's event: %w", event.Key, err)
+				}
+				unchanged, err = intake.StatusUnchangedThrough(events, event.Seq, now.LastSeq, event.Status)
+				if err != nil {
+					return issue, fmt.Errorf("read %s's status after the person's event: %w", event.Key, err)
+				}
+			}
+			if unchanged {
+				issue.PersonActor, issue.StatusChanged = event.PersonActor, true
+			}
+		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
 		// The view may show the root back in triage with the label, a person's move after the
 		// event: it is then the labelled triage root an event of that move would be, so it carries

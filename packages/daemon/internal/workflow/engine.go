@@ -1184,8 +1184,13 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
 // records only roots and orphans because this runs first in intake.ApplyFact.
+//
+// A session of the tree cannot start an unrecorded child or write its status: an architect
+// acquires work and cannot give it away, mark it done, or defer it, so only a person or the
+// project controller moves a child (R35, R38). A session's write on an unrecorded child is set
+// back as sessionStatusWrite sets back one on a recorded child, and records nothing.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" {
+	if fact.Parent == "" {
 		return intake.Result{}, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
@@ -1200,7 +1205,31 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
+	if fact.ActorSession != "" && fact.StatusChanged {
+		controller, err := e.store.ControllerSession(ctx, tx, e.cfg.Project)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if fact.ActorSession != controller {
+			return intake.Result{}, e.setBackUnrecordedChild(ctx, tx, fact)
+		}
+	}
+	if fact.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	pending, err := record.ReassertedStatuses(ctx, e.store, tx, fact.Key)
+	if err != nil || pending[fact.Status] {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+// An unrecorded child's previous status comes from Dispatch's history, never the mirror.
+func (e *Engine) setBackUnrecordedChild(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	if fact.Seq <= 0 || fact.PriorStatus == "" {
+		return fmt.Errorf("cannot set back unrecorded child %s without its prior status and event sequence", fact.Key)
+	}
+	return e.enqueue(ctx, tx, fact.Key, record.ReassertStatusWrite(fact.PriorStatus, fact.Status, fact.Seq))
 }
 
 // recordChild records an unrecorded todo child under root's live tree on the repository its event
@@ -1363,7 +1392,24 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if readmitted {
 		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
 	}
-	return e.WriteIssue(ctx, tx, child)
+	if err := e.WriteIssue(ctx, tx, child); err != nil {
+		return err
+	}
+	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
+	if err != nil {
+		return err
+	}
+	byKey := make(map[string]record.Issue, len(members))
+	for _, member := range members {
+		byKey[member.Key] = member
+	}
+	for _, ancestor := range record.Ancestors(child, byKey) {
+		if record.Accepted(ancestor) {
+			return e.notice(ctx, tx, child.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
+				Reason: fmt.Sprintf("%s is admitted under %s; it can start as its line, dependencies and capacity allow.", child.Key, ancestor.Key)})
+		}
+	}
+	return nil
 }
 
 // drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)

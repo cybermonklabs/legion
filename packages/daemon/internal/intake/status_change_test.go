@@ -359,3 +359,32 @@ func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
 	}
 }
+
+func TestStatusTransitionAtRequiresTheDeliveredEventAndItsPreviousStatus(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		statusLogEvent(1, "issue.created", "backlog", "child"),
+		statusLogEvent(2, "issue.updated", "triage", "child"),
+		statusLogEvent(3, "issue.updated", "todo", "child"),
+	}
+	for _, tc := range []struct {
+		name string
+		events []json.RawMessage
+		seq int64
+		status, prior string
+		changed, fails bool
+	}{
+		{"legacy status write", events, 3, "todo", "triage", true, false},
+		{"non-status edit", []json.RawMessage{events[0], events[1], statusLogEvent(3, "issue.updated", "triage", "new title")}, 3, "triage", "triage", false, false},
+		{"missing event", events[:2], 3, "todo", "", false, true},
+		{"missing intermediate event", []json.RawMessage{events[0], events[2]}, 3, "todo", "", false, true},
+		{"missing previous status", events[:1], 1, "backlog", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prior, changed, err := StatusTransitionAt(tc.events, tc.seq, tc.status)
+			if (err != nil) != tc.fails || prior != tc.prior || changed != tc.changed {
+				t.Fatalf("StatusTransitionAt = %q, %t, %v; want %q, %t, error=%t", prior, changed, err, tc.prior, tc.changed, tc.fails)
+			}
+		})
+	}
+}

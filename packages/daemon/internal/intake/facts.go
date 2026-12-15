@@ -75,6 +75,9 @@ type DispatchIssue struct {
 	// ActorSession is the id of a non-daemon session that wrote a delivered event.
 	// A listing recovers no ActorSession.
 	ActorSession string
+	// PriorStatus is the status immediately before a session's unrecorded-child event, read from
+	// Dispatch's log during preparation. Empty when no such history was prepared.
+	PriorStatus string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
@@ -191,8 +194,9 @@ type DispatchIssue struct {
 	Links      []PullRequestLink
 	LinksKnown bool
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
-	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
-	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
+	// fact was prepared (ObservedIssue). A delivered person's status event supplies its actor when
+	// the view is at that event or its history proves no later status change. It reaches only an
+	// issue still unrecorded when it applies, and only while no later
 	// issue fact of the issue has applied (the copy's applied sequence,
 	// record.Store.DispatchIssueApplied): ApplyFact,
 	// under the fact lock, applies Delivered in its place once the issue is recorded
@@ -2249,6 +2253,9 @@ type PlanGiven struct {
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	// OwnerRunID identifies a sub-owner attempt; workflow must recheck its claim and run under the
+	// fact lock before applying the plan, because Request defers that authority check to workflow.
+	OwnerRunID string
 	Held       HeldPlan
 }
 
@@ -2402,6 +2409,9 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
+	if f.OwnerRunID != "" {
+		return Request{}, false
+	}
 	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan"}, true
 }
 

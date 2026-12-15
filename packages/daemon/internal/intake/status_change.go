@@ -218,3 +218,61 @@ func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
 	}
 	return 0, nil
 }
+
+// StatusUnchangedThrough requires a complete log through end and no status move after seq.
+func StatusUnchangedThrough(events []json.RawMessage, seq, end int64, status string) (bool, error) {
+	_, changed, err := StatusTransitionAt(events, seq, status)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := completeHistoryThrough(events, end); err != nil {
+		return false, err
+	}
+	after, err := statusChangedAfter(events, seq)
+	return after == 0, err
+}
+
+// StatusTransitionAt reads the status before the delivered issue event at seq, and verifies that
+// the log contains that event at the expected status. An incomplete log cannot decide a write.
+func StatusTransitionAt(events []json.RawMessage, seq int64, status string) (string, bool, error) {
+	if err := completeHistoryThrough(events, seq); err != nil {
+		return "", false, err
+	}
+	var prior string
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return "", false, err
+		}
+		if event.Seq == seq {
+			if prior == "" || event.Status != status {
+				return "", false, fmt.Errorf("event %d has no prior status or does not show %q", seq, status)
+			}
+			return prior, prior != status, nil
+		}
+		if event.Seq > seq {
+			break
+		}
+		prior = event.Status
+	}
+	return "", false, fmt.Errorf("event %d is absent from the issue history", seq)
+}
+
+func completeHistoryThrough(events []json.RawMessage, end int64) error {
+	want := int64(1)
+	for _, raw := range events {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return err
+		}
+		if event.Seq != want {
+			return fmt.Errorf("issue history is missing sequence %d", want)
+		}
+		if event.Seq == end {
+			return nil
+		}
+		want++
+	}
+	return fmt.Errorf("issue history is missing sequence %d", want)
+}

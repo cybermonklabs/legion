@@ -1909,8 +1909,21 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return
 	}
-	reading, ok := s.cachedIssueReader(rerunChildRoute.name)(w, r, child.Key)
+	read := s.cachedIssueReader(rerunChildRoute.name)
+	reading, ok := read(w, r, child.Key)
 	if !ok {
+		return
+	}
+	if (reading.Parent == nil) != (child.Parent == nil) || reading.Parent != nil && *reading.Parent != *child.Parent {
+		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", fmt.Sprintf("%s's parent changed in Dispatch; nothing was written. Read it again after the daemon has taken the move.", child.Key))
+		return
+	}
+	below, ok := s.treeChain(w, r, child.Key, reading, tree.grant.Tree, read)
+	if !ok {
+		return
+	}
+	if tree.grant.Issue != tree.grant.Tree && !slices.Contains(below, tree.grant.Issue) {
+		s.notUnder(w, r, rerunChildRoute.name, child.Key, tree.grant)
 		return
 	}
 	if reading.Status != child.DispatchStatus {
