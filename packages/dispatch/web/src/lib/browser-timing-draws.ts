@@ -6,6 +6,7 @@ import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   INBOX_OPEN_RECORD_LIMIT,
+  INBOX_RENEWAL_OUTCOME,
   type InboxEntryCheck,
   type InboxOpenIncomplete,
   type InboxOpenMissedPaint,
@@ -239,6 +240,13 @@ export function untilBound(started: number): number {
 
 /** Runs each step, keeping every failure, and throws them together once all have run: a watch's
  *  steps serve several opens, so one that throws must not cost the others theirs. */
+/** Whether an element's paint at `at` replaces its kept paint at `prior`: the earliest paint at or
+ *  after the element's last renewal that kept it (`retained`) stands, else the earliest. */
+function replacesPaint(prior: number, at: number, retained: number): boolean {
+  const after = at >= retained;
+  return after === prior >= retained ? at < prior : after;
+}
+
 function failuresCollected(message: string) {
   const failures: unknown[] = [];
   return {
@@ -415,6 +423,20 @@ export class BrowserDraws {
     let frameBound: Draw | undefined;
     let painted = false;
     const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
+    // A renewal that keeps its element asks the browser for a new paint of that same element, so
+    // a paint after it stands for the body as renewed and replaces the element's earlier paint.
+    const retainedAt = new Map<string, number>();
+    let retainedFolded = 0;
+    const lastRetained = (identifier: string): number => {
+      const renewals = inboxOpen?.renewals ?? [];
+      for (; retainedFolded < renewals.length; retainedFolded++) {
+        const renewal = renewals[retainedFolded];
+        if (renewal?.outcome === INBOX_RENEWAL_OUTCOME.retained) {
+          retainedAt.set(renewal.identifier, renewal.at);
+        }
+      }
+      return retainedAt.get(identifier) ?? Number.NEGATIVE_INFINITY;
+    };
     const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
     const clipped =
       inboxOpen === undefined
@@ -790,7 +812,11 @@ export class BrowserDraws {
         output(elementDraw(entry));
       } else {
         const prior = paints.get(element);
-        if (prior === undefined || prior.identifier !== entry.identifier || renderTime < prior.at) {
+        if (
+          prior === undefined ||
+          prior.identifier !== entry.identifier ||
+          replacesPaint(prior.at, renderTime, lastRetained(entry.identifier))
+        ) {
           paints.set(element, { at: renderTime, identifier: entry.identifier });
         }
         // The content is checked once the batch has passed, not per entry: Chromium hands over

@@ -12,7 +12,12 @@ import { nextFrame } from "../__tests__/frames";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { BrowserDraws, type Draw, latestInboxPaint } from "./browser-timing-draws";
+import {
+  BrowserDraws,
+  type Draw,
+  type InboxOpenRenewalEvent,
+  latestInboxPaint,
+} from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -30,6 +35,8 @@ import {
   displayTiming,
   INBOX_OPEN_BODY_ATTRIBUTE,
   INBOX_OPEN_LATER_ATTRIBUTE,
+  INBOX_OPEN_NAMING_ATTRIBUTE,
+  INBOX_RENEWAL_OUTCOME,
 } from "./timing-contract";
 
 const stamp = {
@@ -2225,6 +2232,63 @@ test("a delayed registration replays a current element's post-commit paint by th
     } finally {
       stop();
       draws.releaseInboxPaints(held);
+    }
+  });
+});
+
+// A block holding the selection or the focus is renewed in place: the browser paints that same
+// element again, and the result as renewed is that later paint.
+test("an Inbox open whose body is renewed in place ends at the paint after that renewal", async () => {
+  await withNativeInboxOpen(({ result, content, screen, frame, to }) => {
+    const draws = new BrowserDraws();
+    screen.observe("/", () => draws.observe());
+    const byline = document.createElement("span");
+    byline.setAttribute(INBOX_OPEN_NAMING_ATTRIBUTE, "");
+    byline.textContent = "planner";
+    byline.getBoundingClientRect = () => new DOMRect(0, 0, 80, 20);
+    result.append(byline);
+    const renewals: InboxOpenRenewalEvent[] = [];
+    const completed: Draw[] = [];
+    to(220);
+    const stop = draws.waitForDraw(
+      () => true,
+      220,
+      result.parentNode as HTMLElement,
+      OPEN_RESULT,
+      (draw) => completed.push(draw),
+      {
+        inboxOpen: {
+          candidates: "p",
+          estimated: () => {},
+          overBound: () => {},
+          identifierPrefix: "inbox-open:row-1:",
+          recover: () => {},
+          renewals,
+          support: "supported",
+        },
+        started: 100,
+        stopped: () => {},
+      }
+    );
+    try {
+      to(250);
+      screen.emit([elementPaint(content, 240)]);
+      frame(256);
+      expect(completed).toEqual([]);
+      to(260);
+      byline.removeAttribute(INBOX_OPEN_NAMING_ATTRIBUTE);
+      renewals.push({
+        at: 260,
+        identifier: "inbox-open:row-1:root",
+        outcome: INBOX_RENEWAL_OUTCOME.retained,
+        reason: "rescan",
+      });
+      to(310);
+      screen.emit([elementPaint(content, 300)]);
+      frame(316);
+      expect(completed).toEqual([{ at: 300, context: { render_source: "element" } }]);
+    } finally {
+      stop();
     }
   });
 });

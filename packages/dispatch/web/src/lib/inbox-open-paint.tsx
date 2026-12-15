@@ -100,10 +100,9 @@ function renewRenamed(result: Element): void {
  * An answer always changes the state mark, from the dashed unknown to a known state, so a session
  * the registry answers for repaints a byline in view even where its name stays.
  *
- * Two renewals leave a body's earlier paint standing: one that keeps its element (a block holding
- * the selection or the focus) gets no later paint the watch counts, since it keeps an element's
- * earliest; and the holders of a body that renewed them already in this open's wait are not
- * renewed again (`queueHolders`). The open then ends at that earlier paint.
+ * The holders of a body that renewed them already in this open's wait are not renewed again
+ * (`queueHolders`), so where every visible target is such a holder, the open ends at their
+ * earlier paint.
  */
 export function useInboxOpenByline<T extends HTMLElement>(
   bylines: InboxOpenBylines | undefined,
