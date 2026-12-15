@@ -166,7 +166,12 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
 	}
 	// The walk binds no viewer; what the caller sees holds it too, so no term of an issue of a
-	// project the caller does not see, or below one, is read, named or refused by (seenDescendants).
+	// project the caller does not see, or below one, is read, named or refused by
+	// (seenDescendants). This holds the answer by holding the judgment, so the judgment a request
+	// meets depends on who reads it, and the root's own terms.md is held by neither: the fifth
+	// deep audit's N1 and N3 (local://deep-e1-r5.md), whose fix is to judge the whole tree here
+	// and hold the answered and stored words instead. Both reach a caller only where
+	// DISPATCH_SPEC_ROOTS names a root over a tree that spans projects.
 	if issues, err = seenDescendants(ctx, q, root, issues); err != nil {
 		return approvedSpec{}, err
 	}
