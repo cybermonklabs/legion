@@ -1,5 +1,19 @@
 import Cores.Daemon.Workflow
 
+/-!
+# The start's work point through the composed step, and two faulted routes
+
+`daemon/workflow_start_workpoint_test.go`'s runs: task `b` runs its testing step with the agent
+`shared-tester`, and task `a`'s implementer report moves `a` into a testing step of the same agent,
+which waits for it and opens the start through the table. In the busy run the start's work point
+comes next; in the free run `b`'s tester passes first. At the point the core acts before the owner
+check: a busy agent leaves the start open and its architect told, a free one closes it as started,
+owes the step from the wait and opens its obligation, and nobody is told.
+
+`ownerFirst` asks the owner check of a start's point before the core, and `dropOwe` answers the
+point without the owe: `startCases` holds of `stepWorkflow` and of neither fault.
+-/
+
 namespace Daemon.Faults.WorkflowStart
 
 open Core Workflow
@@ -7,41 +21,83 @@ open Core Workflow
 set_option maxRecDepth 8192
 set_option maxHeartbeats 0
 
-def ref : ID := ⟨"start", "LEG-7/a/1/reviewer/agent-wait", 1⟩
-def claim : String := "LEG-7/reviewer"
+def issueKey : String := "LEG-7"
 def owner : String := "LEG-1/architect"
-def start : Owe := { (default : Owe) with claim, role := Reviewer, task := "a", place := 1, phase := Reviewing }
-def waiter : AgentWaiter := { (default : AgentWaiter) with generation := 3, task := "a", place := 1,
-  role := Reviewer, claim, claimAgent := claim, since := 100, episode := 1, start }
-def issue (busy : Bool) : State := { (default : State) with
-  issue := "LEG-7", generation := 3, owner, lastEffect := 2,
-  tasks := [{ (default : Task) with id := "a", «at» := 1, state := TaskRunning, wait := WaitAgent,
-    line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, claim }] }],
-  agentWaiters := [waiter], runningAgentsKnown := true,
-  runningAgents := if busy then [{ (default : AgentOccupant) with task := "b", claimAgent := claim }] else [] }
-def initial (busy : Bool) : WorkflowState :=
-  ⟨(stepTable defaultLimits Table.empty
-    (openEvent 100 ⟨ref.kind, ref.subject, ref.episode, owner, StartBound, 0⟩)).1, [issue busy]⟩
-def point : WorkflowEvent := workflowTableEvent (pointEvent 900100 ref pointWork)
+def shared : String := "shared-tester"
+
+def tester : LineStep := { (default : LineStep) with
+  phase := Testing, role := Tester, claim := "LEG-7/tester", claimAgent := shared }
+def implementer : LineStep := { (default : LineStep) with
+  phase := Implementing, role := Implementer, claim := "LEG-7/implementer", implements := true }
+
+def issue : State := { (default : State) with
+  issue := issueKey, tree := "LEG-1", generation := 3, owner,
+  pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" },
+  tasks := [{ (default : Task) with id := "a", line := [implementer, tester], «at» := 1, state := TaskRunning },
+            { (default : Task) with id := "b", line := [tester], «at» := 1, state := TaskRunning }],
+  runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "LEG-7/implementer", entry := 1, given := true },
+           { (default : Run) with task := "b", place := 1, role := Tester, claim := "LEG-7/tester", entry := 1, given := true }],
+  owed := [{ (default : Owed) with effect := 2, claim := "LEG-7/implementer", task := "a", place := 1, role := Implementer, entry := 1 },
+           { (default : Owed) with effect := 1, claim := "LEG-7/tester", task := "b", place := 1, role := Tester, entry := 1 }],
+  lastEffect := 2, runningAgentsKnown := true,
+  runningAgents := [{ (default : AgentOccupant) with task := "a", claimAgent := "LEG-7/implementer" },
+                    { (default : AgentOccupant) with task := "b", claimAgent := shared }] }
+
+/-- The table with the obligation of each task `issue` owes, opened at 900, as `wfOpened` leaves it. -/
+def initial : WorkflowState :=
+  let t := (stepTable defaultLimits Table.empty
+    (openEvent 900 ⟨ObligationStep, "LEG-7/a/1/implementer/1", 2, owner, DeliverBound, 0⟩)).1
+  ⟨(stepTable defaultLimits t
+    (openEvent 900 ⟨ObligationStep, "LEG-7/b/1/tester/1", 1, owner, DeliverBound, 0⟩)).1, [issue]⟩
+
+def report (key role task claim verdict body : String) : Report := { (default : Report) with
+  key, claim, role, task, generation := 3, serving := 3, entry := 1, commit := "h2", verdict, body,
+  write := WriteWritten, record := "rec-" ++ key, version := 1, session := "s-" ++ role }
+
+def implemented : WorkflowEvent := workflowCoreEvent issueKey
+  (NewReport 5000 (report "implementer-" Implementer "a" "LEG-7/implementer" "" "{\"head\":\"h2\"}"))
+def testedB : WorkflowEvent := workflowCoreEvent issueKey
+  (NewReport 6000 (report "tester-pass" Tester "b" "LEG-7/tester" VerdictPass "{\"verdict\":\"pass\"}"))
+
+/-- The start `a`'s wait opens: its `await_agent` is the issue's fourth effect. -/
+def ref : ID := ⟨"start", "LEG-7/a/2/tester/agent-wait", 4⟩
+def point : WorkflowEvent := workflowTableEvent (pointEvent (5000 + defaultLimits.workStart) ref pointWork)
+
+def events (free : Bool) : List WorkflowEvent :=
+  if free then [implemented, testedB, point] else [implemented, point]
 
 abbrev Route := Limits → WorkflowState → WorkflowEvent → WorkflowState × List WorkflowEffect
+
+/-- The route's states and answers after each event of `evs`, last first. -/
+def run (route : Route) (evs : List WorkflowEvent) : List (WorkflowState × List WorkflowEffect) :=
+  evs.foldl (fun acc e => route defaultLimits (acc.headD (initial, [])).1 e :: acc) []
 
 def ownerNotice (f : WorkflowEffect) : Bool :=
   f.part == partTable && f.table.kind == "owner_notice" && f.table.ref == ref && f.table.to == owner
 
-def taskOwe (f : WorkflowEffect) : Bool :=
+def startOwe (f : WorkflowEffect) : Bool :=
   f.part == partWorkflow && f.workflow.kind == EffectOweTask && f.workflow.owe.task == "a" &&
-    f.workflow.owe.fromAgentWait
+    f.workflow.owe.place == 2 && f.workflow.owe.fromAgentWait
 
-def startCases (route : Route) : Prop :=
-  let busy := route defaultLimits (initial true) point
-  let free := route defaultLimits (initial false) point
-  (find? ref busy.1.table.entries).map (fun x => x.workDue && x.ownerTold) = some true ∧
-  busy.2.any ownerNotice = true ∧ busy.2.any taskOwe = false ∧
-  find? ref free.1.table.entries = none ∧ free.2.any ownerNotice = false ∧
-  free.2.any taskOwe = true ∧
-  (free.1.table.entries.any fun x => x.id.kind == ObligationStep &&
-    x.id.subject == "LEG-7/a/1/reviewer/1") = true
+def awaited (f : WorkflowEffect) : Bool :=
+  f.part == partWorkflow && f.workflow.kind == EffectAwaitAgent && f.workflow.id == 4
+
+/-- What both runs do with the start: the report opens it through the core with the start bound, and
+at its point a busy agent leaves it open and its owner told, a free one closes it, owes the step from
+the wait and opens the step's obligation, telling nobody. -/
+def startChecks (route : Route) : Bool :=
+  let busy := (run route (events false)).headD (initial, [])
+  let free := (run route (events true)).headD (initial, [])
+  let opened := (run route [implemented]).headD (initial, [])
+  opened.2.any awaited &&
+  (find? ref opened.1.table.entries).map (fun x => (x.owner, x.created, x.workPoint)) ==
+    some (owner, 5000, 5000 + defaultLimits.workStart) &&
+  (find? ref busy.1.table.entries).map (fun x => x.workDue && x.ownerTold) == some true &&
+  busy.2.any ownerNotice && !busy.2.any startOwe &&
+  (find? ref free.1.table.entries).isNone && !free.2.any ownerNotice && free.2.any startOwe &&
+  free.1.table.entries.any fun x => x.id.kind == ObligationStep && x.id.subject == "LEG-7/a/2/tester/2"
+
+abbrev startCases (route : Route) : Prop := startChecks route = true
 
 def ownerFirstWorkPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (id : ID) : WorkflowRouting :=
   let st := give l st (ownerCheckEvent at_ id)
@@ -65,18 +121,32 @@ def ownerFirst (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowSt
 
 def dropOwe (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
   let r := stepWorkflow l s e
-  (r.1, r.2.filter fun f => !taskOwe f)
+  if e.part = partTable then (r.1, r.2.filter fun f => !startOwe f) else r
 
-theorem start_cases : startCases stepWorkflow := by decide
+theorem start_cases : startCases stepWorkflow := by decide +kernel
 
 theorem free_core_closes_started_then_owes_and_opens :
-    ((Workflow.step (issue false) (NewWorkPoint 900100 ref.kind ref.subject ref.episode)).2.map
+    ((Workflow.step (((run stepWorkflow [implemented, testedB]).headD (initial, [])).1.issues.headD default)
+        (NewWorkPoint (5000 + defaultLimits.workStart) ref.kind ref.subject ref.episode)).2.map
       (fun f => (f.kind, f.close.outcome, f.owe.fromAgentWait, f.«open».kind))) =
       [(EffectClose, Started, false, ""), (EffectOweTask, default, true, ""),
-       (EffectOpen, default, false, ObligationStep)] := by decide
+       (EffectOpen, default, false, ObligationStep)] := by decide +kernel
 
-theorem owner_first_refuted : ¬ startCases ownerFirst := by decide
+theorem owner_first_refuted : ¬ startCases ownerFirst := by decide +kernel
 
-theorem close_without_owe_refuted : ¬ startCases dropOwe := by decide
+theorem close_without_owe_refuted : ¬ startCases dropOwe := by decide +kernel
+
+/-- info: 'Daemon.Faults.WorkflowStart.start_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms start_cases
+/--
+info: 'Daemon.Faults.WorkflowStart.free_core_closes_started_then_owes_and_opens' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms free_core_closes_started_then_owes_and_opens
+/-- info: 'Daemon.Faults.WorkflowStart.owner_first_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owner_first_refuted
+/-- info: 'Daemon.Faults.WorkflowStart.close_without_owe_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms close_without_owe_refuted
 
 end Daemon.Faults.WorkflowStart

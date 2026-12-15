@@ -1,6 +1,8 @@
 package daemon_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -8,74 +10,123 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-func wfStartPointRun(busy bool) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+const wfSharedAgent = "shared-tester"
+
+// wfStartPointRun reaches a start obligation through the core: task b runs its testing step with
+// the agent wfSharedAgent, and task a's implementer report moves a into a testing step of the same
+// agent, which waits for it and opens the start. With free, b's tester passes before the start's
+// work point. The last event is the start's work point.
+func wfStartPointRun(free bool) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	l := daemon.DefaultLimits()
-	claim := wfClaim(workflow.Reviewer)
-	step := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: claim}
-	start := workflow.Owe{Claim: claim, Role: workflow.Reviewer, Task: "a", Place: 1, Phase: workflow.Reviewing}
-	issue := workflow.State{Issue: wfIssue, Generation: 3, Owner: wfOwner, LastEffect: 2,
-		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAgent, Line: []workflow.LineStep{step}}},
-		AgentWaiters: []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 1, Role: workflow.Reviewer,
-			Claim: claim, ClaimAgent: claim, Since: 100, Episode: 1, Start: start}},
-		RunningAgentsKnown: true}
-	if busy {
-		issue.RunningAgents = []workflow.AgentOccupant{{Task: "b", ClaimAgent: claim}}
+	tester := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: wfClaim(workflow.Tester),
+		ClaimAgent: wfSharedAgent}
+	issue := wfAt(1, []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer,
+		Claim: wfClaim(workflow.Implementer), Implements: true}, tester})
+	issue.Tasks = append(issue.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{tester}})
+	issue.Runs = append(issue.Runs, workflow.Run{Task: "b", Place: 1, Role: workflow.Tester,
+		Claim: wfClaim(workflow.Tester), Entry: 1, Given: true})
+	issue.Owed = append(issue.Owed, workflow.Owed{Effect: 1, Claim: wfClaim(workflow.Tester), Task: "b", Place: 1,
+		Role: workflow.Tester, Entry: 1})
+	issue.RunningAgentsKnown = true
+	issue.RunningAgents = []workflow.AgentOccupant{{Task: "a", ClaimAgent: wfClaim(workflow.Implementer)},
+		{Task: "b", ClaimAgent: wfSharedAgent}}
+	start := wfOpened(l, issue)
+
+	events := []daemon.WorkflowEvent{daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
+		wfReport(workflow.Implementer, "", `{"head":"h2"}`)))}
+	if free {
+		pass := wfReport(workflow.Tester, workflow.VerdictPass, `{"verdict":"pass"}`)
+		pass.Task = "b"
+		events = append(events, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(6_000, pass)))
 	}
-	ref := daemon.ID{Kind: "start", Subject: "LEG-7/a/1/reviewer/agent-wait", Episode: 1}
-	table, _ := daemon.StepTable(l, daemon.Table{}, daemon.OpenEvent(100, core.Open{
-		Kind: ref.Kind, Subject: ref.Subject, Episode: ref.Episode, Owner: wfOwner, WorkLimit: core.StartBound,
-	}))
-	return l, daemon.WorkflowState{Table: table, Issues: []workflow.State{issue}},
-		[]daemon.WorkflowEvent{daemon.WorkflowTableEvent(daemon.PointEvent(100+l.WorkStart, ref, daemon.PointWork))}
+	ref := wfStartRef()
+	events = append(events, daemon.WorkflowTableEvent(daemon.PointEvent(5_000+l.WorkStart, ref, daemon.PointWork)))
+	return l, start, events
+}
+
+// wfStartRef is the start obligation task a's wait opens: the await_agent effect is the issue's
+// fourth, after the close of the implementer's wait.
+func wfStartRef() daemon.ID {
+	return daemon.ID{Kind: "start", Subject: fmt.Sprintf("%s/a/2/%s/agent-wait", wfIssue, workflow.Tester), Episode: 4}
+}
+
+// wfCheckStartRun runs events through step and checks what the composed step does with the start:
+// the report opens it with the start bound and keeps the waiter; at its work point the core acts
+// before the owner check. A busy agent leaves the start open and its architect told; a free one
+// closes it as started, owes the step from the wait and opens the step's obligation, and tells
+// nobody.
+func wfCheckStartRun(step wfStepFunc, l daemon.Limits, start daemon.WorkflowState, events []daemon.WorkflowEvent, free bool) error {
+	ref := wfStartRef()
+	s, before := start, start
+	var effects [][]daemon.WorkflowEffect
+	for _, e := range events {
+		var out []daemon.WorkflowEffect
+		before = s
+		s, out = step(l, s, e)
+		effects = append(effects, out)
+		if len(effects) == 1 {
+			awaited := slices.IndexFunc(out, func(f daemon.WorkflowEffect) bool {
+				return f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectAwaitAgent && f.Workflow.ID == core.EffectID(ref.Episode)
+			})
+			opened, held := wfFind(s.Table, ref)
+			if awaited < 0 || !held || opened.Owner != wfOwner || opened.Created != 5_000 || opened.WorkPoint != 5_000+l.WorkStart {
+				return fmt.Errorf("the report did not open the start %+v through the core: entry %+v (held %v), effects %v",
+					ref, opened, held, wfKinds(out))
+			}
+			waiters := s.Issues[0].AgentWaiters
+			if len(waiters) != 1 || waiters[0].Episode != core.EffectID(ref.Episode) || waiters[0].Generation != 3 ||
+				waiters[0].Since != 5_000 || waiters[0].ClaimAgent != wfSharedAgent {
+				return fmt.Errorf("the report kept the waiters %+v, want one of episode %d, generation 3, since 5000", waiters, ref.Episode)
+			}
+		}
+	}
+	point := effects[len(effects)-1]
+	notified := slices.ContainsFunc(point, func(f daemon.WorkflowEffect) bool {
+		return f.Part == daemon.PartTable && f.Table.Kind == daemon.OwnerNotice && f.Table.Ref == ref && f.Table.To == wfOwner
+	})
+	entry, held := wfFind(s.Table, ref)
+	if !free {
+		if !held || !entry.WorkDue || !entry.OwnerTold || !notified || len(s.Issues[0].AgentWaiters) != 1 ||
+			slices.ContainsFunc(point, func(f daemon.WorkflowEffect) bool { return f.Part == daemon.PartWorkflow }) {
+			return fmt.Errorf("the busy start's point: entry %+v (held %v), told %v, waiters %+v, effects %v",
+				entry, held, notified, s.Issues[0].AgentWaiters, wfKinds(point))
+		}
+		return nil
+	}
+	// The core's own answer at the point: the route gives its close and its open to the table and
+	// passes the owe.
+	_, answers := workflow.Step(before.Issues[0], workflow.NewWorkPoint(5_000+l.WorkStart, ref.Kind, ref.Subject, ref.Episode))
+	if len(answers) != 3 || answers[0].Kind != workflow.EffectClose || answers[0].Close.Kind != ref.Kind ||
+		answers[0].Close.Subject != ref.Subject || answers[0].Close.Episode != ref.Episode || answers[0].Close.Outcome != core.Started ||
+		answers[1].Kind != workflow.EffectOweTask || !answers[1].Owe.FromAgentWait || answers[1].Owe.Task != "a" ||
+		answers[1].Owe.Place != 2 || answers[2].Kind != workflow.EffectOpen || answers[2].Open.Kind != workflow.ObligationStep {
+		return fmt.Errorf("the free start's point: the core answered %+v, want the start closed as started, the step owed from the wait and opened", answers)
+	}
+	passed := slices.IndexFunc(point, func(f daemon.WorkflowEffect) bool {
+		return f.Part == daemon.PartWorkflow && f.Workflow == answers[1]
+	})
+	stepID := daemon.ID{Kind: workflow.ObligationStep, Subject: answers[2].Open.Subject, Episode: answers[2].Open.Episode}
+	if _, opened := wfFind(s.Table, stepID); held || !opened || notified || passed < 0 || len(s.Issues[0].AgentWaiters) != 0 {
+		return fmt.Errorf("the free start's point: start held %v, step %+v opened %v, told %v, owe passed at %d, waiters %+v, effects %v",
+			held, stepID, opened, notified, passed, s.Issues[0].AgentWaiters, wfKinds(point))
+	}
+	return nil
 }
 
 func TestWorkflowStartWorkPoint(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		busy bool
-	}{
-		{"still busy", true},
-		{"free", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			l, start, events := wfStartPointRun(tc.busy)
-			ref := events[0].Table.Ref
-			_, coreEffects := workflow.Step(start.Issues[0], workflow.NewWorkPoint(events[0].Table.At, ref.Kind, ref.Subject, ref.Episode))
-			next, effects := daemon.StepWorkflow(l, start, events[0])
-			entry, held := wfFind(next.Table, ref)
-			var notices, owes int
-			for _, f := range effects {
-				if f.Part == daemon.PartTable && f.Table.Kind == daemon.OwnerNotice && f.Table.Ref == ref && f.Table.To == wfOwner {
-					notices++
-				}
-				if f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectOweTask && f.Workflow.Owe.FromAgentWait && f.Workflow.Owe.Task == "a" {
-					owes++
-				}
-			}
-			if tc.busy {
-				if !held || !entry.WorkDue || !entry.OwnerTold || notices != 1 || owes != 0 || len(next.Issues[0].AgentWaiters) != 1 {
-					t.Fatalf("busy point: entry=%+v held=%v notices=%d owes=%d state=%+v effects=%+v", entry, held, notices, owes, next.Issues[0], effects)
-				}
-				return
-			}
-			if len(coreEffects) != 3 || coreEffects[0].Kind != workflow.EffectClose || coreEffects[0].Close.Outcome != core.Started ||
-				coreEffects[0].Close.Kind != ref.Kind || coreEffects[0].Close.Subject != ref.Subject || coreEffects[0].Close.Episode != ref.Episode ||
-				coreEffects[1].Kind != workflow.EffectOweTask || !coreEffects[1].Owe.FromAgentWait ||
-				coreEffects[2].Kind != workflow.EffectOpen {
-				t.Fatalf("core did not close as started, owe and open in order: %+v", coreEffects)
-			}
-			if held || notices != 0 || owes != 1 || len(next.Issues[0].AgentWaiters) != 0 || len(next.Issues[0].Owed) != 1 {
-				t.Fatalf("free point: held=%v notices=%d owes=%d state=%+v effects=%+v", held, notices, owes, next.Issues[0], effects)
-			}
-			owed := next.Issues[0].Owed[0]
-			stepID := daemon.ID{Kind: workflow.ObligationStep, Subject: "LEG-7/a/1/reviewer/1", Episode: int64(owed.Effect)}
-			if _, ok := wfFind(next.Table, stepID); !ok {
-				t.Fatalf("missing step obligation %v: %+v", stepID, next.Table)
+	for _, free := range []bool{false, true} {
+		t.Run(fmt.Sprintf("free %v", free), func(t *testing.T) {
+			l, start, events := wfStartPointRun(free)
+			if err := wfCheckStartRun(daemon.StepWorkflow, l, start, events, free); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
 }
 
+// wfStartOwnerFirst is the composed step with the owner check of a start's work point before the
+// core's.
 func wfStartOwnerFirst(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
 	if e.Part != daemon.PartTable || e.Table.Kind != daemon.TablePoint || e.Table.Point != daemon.PointWork || e.Table.Ref.Kind != "start" {
 		return daemon.StepWorkflow(l, s, e)
@@ -100,41 +151,31 @@ func wfStartOwnerFirst(l daemon.Limits, s daemon.WorkflowState, e daemon.Workflo
 	return s, effects
 }
 
+// wfStartDropOwe is the composed step that answers a start's close without the owe of its step.
 func wfStartDropOwe(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
 	next, effects := daemon.StepWorkflow(l, s, e)
-	out := make([]daemon.WorkflowEffect, 0, len(effects))
-	for _, f := range effects {
-		if f.Part != daemon.PartWorkflow || f.Workflow.Kind != workflow.EffectOweTask {
-			out = append(out, f)
-		}
+	if e.Part != daemon.PartTable {
+		return next, effects
 	}
-	return next, out
+	return next, slices.DeleteFunc(slices.Clone(effects), func(f daemon.WorkflowEffect) bool {
+		return f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectOweTask
+	})
 }
 
 func TestWorkflowStartWorkPointFaultControls(t *testing.T) {
-	l, start, events := wfStartPointRun(false)
+	l, start, events := wfStartPointRun(true)
 	for _, tc := range []struct {
-		name       string
-		step       func(daemon.Limits, daemon.WorkflowState, daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect)
-		wantNotice bool
-		wantOwe    bool
+		name string
+		step wfStepFunc
 	}{
-		{"unchanged route", daemon.StepWorkflow, false, true},
-		{"owner before core", wfStartOwnerFirst, true, true},
-		{"close without owe", wfStartDropOwe, false, false},
+		{"owner before core", wfStartOwnerFirst},
+		{"close without owe", wfStartDropOwe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			next, effects := tc.step(l, start, events[0])
-			if _, held := wfFind(next.Table, events[0].Table.Ref); held {
-				t.Fatal("start obligation still open")
-			}
-			notice, owe := false, false
-			for _, f := range effects {
-				notice = notice || f.Part == daemon.PartTable && f.Table.Kind == daemon.OwnerNotice && f.Table.Ref == events[0].Table.Ref
-				owe = owe || f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectOweTask && f.Workflow.Owe.FromAgentWait
-			}
-			if notice != tc.wantNotice || owe != tc.wantOwe {
-				t.Fatalf("notice=%v owe=%v; want notice=%v owe=%v", notice, owe, tc.wantNotice, tc.wantOwe)
+			if err := wfCheckStartRun(tc.step, l, start, events, true); err == nil {
+				t.Fatal("the check passed the planted fault")
+			} else {
+				t.Logf("the check failed as planted: %v", err)
 			}
 		})
 	}

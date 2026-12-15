@@ -99,6 +99,9 @@ theorem workPoint_start_order (l : Limits) (st : WorkflowRouting) (at_ : Time) (
         (ownerCheckEvent at_ ref) := by
   simp [workPoint, hk, hc, Workflow.ObligationStep, Workflow.ObligationNotice]
 
+/-- info: 'Daemon.workPoint_start_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workPoint_start_order
+
 example : cut (("workflow:LEG-7/a" : String).dropPrefix ("workflow:" : String)).toString = ("LEG-7", true) := by
   decide +kernel
 

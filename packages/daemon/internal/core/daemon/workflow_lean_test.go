@@ -689,8 +689,8 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
 		"the planted faults' run": wfFaultRun, "a fail that stops its task": wfStopRun,
-		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
-		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
+		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
+		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 	} {
 		l, start, evs := run()
 		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
@@ -857,7 +857,7 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 		})
 	}
 	t.Run("start work point faults", func(t *testing.T) {
-		l, start, evs := wfStartPointRun(false)
+		l, start, evs := wfStartPointRun(true)
 		if d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, nil); err != nil || d != nil {
 			t.Fatalf("unchanged route: %v %v", d, err)
 		}
@@ -870,8 +870,8 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				d, err := wfCompare(leancopy.Workflow, tc.step, l, start, evs, nil)
-				if err != nil || d == nil || d.event != 0 {
-					t.Fatalf("comparison did not reject fault at point: %v %v", d, err)
+				if err != nil || d == nil || d.event != len(evs)-1 {
+					t.Fatalf("the comparison of %s answered %v, %v; want a disagreement at the start's work point, events[%d]", tc.name, d, err, len(evs)-1)
 				}
 			})
 		}
