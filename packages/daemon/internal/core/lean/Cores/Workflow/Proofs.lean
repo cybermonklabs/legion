@@ -5228,6 +5228,16 @@ theorem Al.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' al_step
 
+theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {counts : Bool}
+    {c : Handoff} {reason : String} (h : Al L st) : Al L (returnInput st id place why counts c reason) := by
+  ok_unfold [Workflow.returnInput]
+  repeat' al_step
+
+theorem Al.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {round : Bool} {c : Handoff}
+    {reason : String} (h : Al L st) : Al L (returnInputs st ids base round c reason) := by
+  ok_unfold [Workflow.returnInputs]
+  repeat' al_step
+
 theorem Al.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {round : Bool} (h : Al L st) :
     Al L (returnAttested st ti c round).2 := by
   show AlP L _
@@ -6380,7 +6390,9 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (ro
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row c round id hc]
     refine ⟨⟨fun _ => ⟨rfl, rfl⟩, fun hp hl => ?_⟩, rfl⟩
-    simp [hp, hl] at hc
+    rw [hp] at hc
+    simp only [Bool.not_true, Bool.false_or, beq_iff_eq] at hc
+    exact absurd hc hl
   · have hmove : (!returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
         lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = false := by simpa using hc
     have hgoes : returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = true ∧
