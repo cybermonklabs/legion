@@ -226,6 +226,19 @@ The report records every input path, SHA-256, dimensions, witness result and err
 `native-paint-stages.json` records each setup stage, the first frame, any failed frame and cleanup.
 A failure names the stages still waiting and the last protocol answer.
 A setup frame that gets no answer within its bound ends the setup frame pump, and every later setup step of that row fails at once with `comparative proof unavailable: <side> beginFrame-<N> no answer`: a page waiting for animation frames cannot pass while no frame is commanded, and the row is a failure, never a pass.
+When either side's frame command gets no answer within its bound, the harness also records the stall while that frame is still held, before the pair's sessions close: `native-paint-stages-stall-<n>-frame-<N>.json` beside `native-paint-stages.json`, whose `stall/frame-<N>` entry names it.
+The record changes no verdict, and the row fails with the same message.
+It holds:
+
+- each side's command time, whether it answered within the bound, the answer that came later while the record was read (`lateAnswer`), and the last frame that side answered;
+- the pair's CDP commands still waiting, with when each was sent;
+- two readings one second apart of `/proc/loadavg`, the pod's pressure stall files (`/proc/pressure/*` and the cgroup's `cpu.pressure`, `memory.pressure` and `io.pressure`) and the cgroup's `cpu.stat`, `memory.current`, `memory.max` and `memory.events`;
+- in each reading, each browser's processes (`SystemInfo.getProcessInfo`) with each one's start time and each thread's name, state, CPU time and kernel wait channel from `/proc`, and each page's state (URL, `readyState`, `visibilityState`, focus, active element, scroll, running animations, whether an animation frame ran since the reading before) and its `Performance.getMetrics`;
+- the answer to a second frame command sent to each unanswered side: Chromium refuses it with `Another frame is pending` while it still holds the first (`HeadlessWebContentsImpl::BeginFrame`);
+- a trace of each browser over that second, `…-selected.json.gz` and `…-control.json.gz`, unless the row's own `DISPATCH_E2E_THREAD_PAINT_TRACE` trace is running, which then covers it.
+
+No screenshot is taken: a controlled page draws only inside a frame command, and the stall holds that command.
+
 CDP calls have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also have named bounds.
 These limits stop an unavailable instrument; they are not product update deadlines.
 A crashed comparison is unavailable evidence, not a product latency result.
@@ -408,6 +421,17 @@ DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 \
     --grep 'identical-build native-paint calibration' --output /work/out/calibration
+```
+
+The stall record has its own row, `native paint: a frame no browser answers leaves a stall record`, which needs no frozen build.
+It pairs two blank pages, keeps each page's main thread busy right after it asks for a paint (the selected page for 6 seconds, the control page for the rest of the row), and checks the record of the frame they hold.
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_THREAD_PAINT_STALL=1 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --project=chromium --workers=1 --retries=0 \
+    --grep 'leaves a stall record' --output /work/out/stall
 ```
 
 With `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, each selected-conversation update and each reply-pair update also attaches `<update>-element-timing-census.json`.

@@ -1,7 +1,8 @@
 /** @stack real the base web bundle must open every Inbox thread kind against the candidate server, including its live socket and authenticated reads. */
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type { Browser, BrowserContext, Page, Request, Response, TestInfo } from "@playwright/test";
@@ -93,6 +94,7 @@ import {
 } from "./inbox-thread-parity-snapshot";
 import { calibrateReplyPairs, recordReplyPairs } from "./inbox-thread-reply-pairs";
 import { sessionActor, THREAD_SESSION } from "./inbox-threads";
+import type { StallSideRecord } from "./native-paint-stall";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { sqlLiteral } from "./seed";
@@ -1976,6 +1978,109 @@ test("selected conversation: identical-build native-paint calibration", async ({
   );
   test.setTimeout(600_000);
   await runNativeCalibration(browser, info, 5, ["refresh", "withdrawal", "registry-rename"]);
+});
+
+// SLOW(>=2s): both paired pages keep their main thread busy after asking for a paint, so a controlled frame stays unanswered past its 5-second bound, as frame 132 of the two-build run did in both browsers; the row reads what the harness records about it.
+// biome-ignore lint/correctness/noEmptyPattern: the row launches its own paired browsers.
+test("native paint: a frame no browser answers leaves a stall record", async ({}, info) => {
+  test.skip(
+    process.env.DISPATCH_E2E_THREAD_PAINT_STALL !== "1",
+    "opt-in forced stall of the native-paint instrument"
+  );
+  const stages = paintStages(info, "native-paint-stages", 60_000);
+  const native = await launchPaintBrowsers(stages);
+  try {
+    const contexts = await Promise.all(native.map((owner) => owner.newContext()));
+    const pair = await controlledPaintPair([contexts[0], contexts[1]], stages);
+    // The selected page frees its thread a second after the bound, inside the record's window, and
+    // the control page never does; both start at one instant, so one frame command finds both busy.
+    const startAt = Date.now() + 500;
+    const held = await pair
+      .whilePumping(async () => {
+        await Promise.all(
+          pair.pages.map((page, side) =>
+            page.evaluate(
+              ({ startAt, busyMs }) => {
+                setTimeout(() => {
+                  document.body.style.background = "red";
+                  const end = performance.now() + busyMs;
+                  while (performance.now() < end);
+                }, startAt - Date.now());
+              },
+              { startAt, busyMs: side === 0 ? 6_000 : 60_000 }
+            )
+          )
+        );
+        // The pump ends this wait when the held frame passes its bound; four bounds is far past it.
+        await sleep(20_000);
+      })
+      .then(
+        () => "the pump went on answering",
+        (error: unknown) => String(error)
+      );
+    const failed = /(selected|control) beginFrame-(\d+) no answer/.exec(held);
+    expect(failed, held).not.toBeNull();
+    const index = Number(failed?.[2]);
+    await pair.stop().catch(() => undefined);
+    const files = (await readdir(info.outputDir)).filter((file) =>
+      /^native-paint-stages-stall-\d+-frame-\d+\.json$/.test(file)
+    );
+    expect(files).toHaveLength(1);
+    const record = JSON.parse(await readFile(join(info.outputDir, files[0]), "utf8"));
+    expect(record.frame.index).toBe(index);
+    const sides = new Map<string, StallSideRecord>(
+      record.sides.map((side: StallSideRecord) => [side.side, side])
+    );
+    expect(sides.get(failed?.[1] ?? "")?.answered).toBe(false);
+    const probe = (side: string) =>
+      record.probes.find((entry: { side: string }) => entry.side === side)?.beginFrame;
+    for (const side of sides.values()) {
+      expect(side.lastAnswered?.index).toBe(side.answered ? index : index - 1);
+      if (side.answered) continue;
+      expect(record.pending).toContainEqual(
+        expect.objectContaining({
+          side: side.side,
+          method: `HeadlessExperimental.beginFrame-${index}`,
+        })
+      );
+    }
+    const control = sides.get("control");
+    if (control?.answered === false) {
+      expect(control.lateAnswer).toBeNull();
+      expect(probe("control")).toMatchObject({
+        error: expect.stringContaining("Another frame is pending"),
+      });
+      const [before] = record.samples;
+      expect(
+        before.pages.find((page: { side: string }) => page.side === "control").state
+      ).toMatchObject({ noAnswer: true });
+      const processes = before.browsers.find(
+        (browser: { side: string }) => browser.side === "control"
+      ).processes.answer;
+      expect(
+        processes.some(
+          (process: { type: string; id: number; threads: { tid: number; state: string }[] }) =>
+            process.type === "renderer" &&
+            process.threads.some((thread) => thread.tid === process.id && thread.state === "R")
+        )
+      ).toBe(true);
+    }
+    const selected = sides.get("selected");
+    if (selected?.answered === false)
+      expect(selected.lateAnswer).toMatchObject({ hasDamage: expect.any(Boolean) });
+    const trace = (side: string) =>
+      record.traces.find((entry: { side: string }) => entry.side === side);
+    // The selected page's thread is free again by the window, so its browser traces it; the
+    // control page's held thread may keep the trace's start unanswered, which the record keeps.
+    expect(trace("selected").end?.answer?.bytes, JSON.stringify(trace("selected"))).toBeGreaterThan(
+      0
+    );
+    expect(trace("control")).toHaveProperty("end");
+    expect(record.samples[0].host["/proc/loadavg"]).not.toMatch(/^unreadable/);
+  } finally {
+    await Promise.all(native.map((owner) => owner.close()));
+    await stages.save();
+  }
 });
 
 for (const kind of REPLY_PAIR_KINDS) {
