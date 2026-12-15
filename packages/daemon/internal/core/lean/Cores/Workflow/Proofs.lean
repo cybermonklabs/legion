@@ -506,7 +506,7 @@ def enterRest (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) 
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step claim movedBack carried reason
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
@@ -1525,7 +1525,8 @@ theorem enterRest_busy (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (rea
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } t step (claimOf st.s t t.«at») mb c reason) n := by
+          «at» := st.«at» } t step
+        { (default : Owe) with claim := claimOf st.s t t.«at», movedBack := mb, report := c, reason } st.«at») n := by
   intro step er m
   unfold enterRest
   simp only [ha, hb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
@@ -1545,24 +1546,23 @@ theorem enterRest_ready (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (re
 
 /-- `waitAgent` withdraws the task's held starts, then holds its start: `await_agent`, the task waiting for its
 agent, and the start's `open`. The waits it leaves are named by the call itself, so the equation rewrites. -/
-theorem waitAgent_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) :
+theorem waitAgent_eq (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     let ms := startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters
     let L := q.s.lastEffect + Int64.ofNat ms.length
-    let a := agentOfStep step claim
+    let a := agentOfStep step start.claim
     let w : AgentWaiter := { (default : AgentWaiter) with task := t.id, place := t.«at», role := step.role }
-    waitAgent q t step claim mb c reason =
+    waitAgent q t step start since =
       { s := { q.s with
-          agentWaiters := (waitAgent q t step claim mb c reason).s.agentWaiters,
+          agentWaiters := (waitAgent q t step start since).s.agentWaiters,
           tasks := putTask q.s.tasks (taskIndex q.s.tasks t.id).1 { t with wait := WaitAgent },
           lastEffect := L + 1 + 1 },
         effects := q.effects ++ ms ++
           [{ (default : Effect) with
               id := L + 1, kind := EffectAwaitAgent
               owe := { (default : Owe) with
-                claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack := mb,
-                report := c, reason }
-              agentWait := { generation := q.s.generation, since := q.«at», agent := a.planned, claimAgent := a.claim } },
+                claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+                movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed }
+              agentWait := { generation := q.s.generation, since, agent := a.planned, claimAgent := a.claim } },
            { (default : Effect) with
               id := L + 1 + 1, kind := EffectOpen
               «open» := { kind := "start", subject := agentWaitSubject q.s.issue w, episode := L + 1,
@@ -4662,11 +4662,12 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {childrenWaitedAt : Core.Time} {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {roundCap : Int64} {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
+    {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {at' : Core.Time} (h : Al L x) :
     Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
       x.effects, at'⟩ :=
   h
 
@@ -4928,8 +4929,8 @@ theorem Al.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' al_step
 
-theorem Al.waitAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} {mb : Bool} {c : Handoff}
-    {reason : String} (h : Al L st) : Al L (waitAgent st t step claim mb c reason) := by
+theorem Al.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Al L st) :
+    Al L (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
   repeat' al_step
 
@@ -7997,9 +7998,12 @@ theorem step_start_point {s : State} {e : Event} (hk : e.kind = EventWorkPoint) 
   have h3 : (e.kind == EventPullRequest) = false := by rw [hk]; decide
   have h4 : (e.kind == EventAgentAvailable) = false := by rw [hk]; decide
   have h5 : (e.kind == EventAgentWaitsWithdrawn) = false := by rw [hk]; decide
-  have h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true := by rw [hk, hp]; decide
+  have h6 : (e.kind == EventAwaitAgent) = false := by rw [hk]; decide
+  have h7 : (e.kind == EventSettle) = false := by rw [hk]; decide
+  have h8 : (e.kind == EventSettleStart) = false := by rw [hk]; decide
+  have h9 : (e.kind == EventWorkPoint && e.point.kind == "start") = true := by rw [hk, hp]; decide
   unfold step
-  simp only [h1, h2, h3, h4, h5, h6, Bool.false_eq_true, ↓reduceIte]
+  simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
 
 theorem step_agent_available {s : State} {e : Event} (hk : e.kind = EventAgentAvailable) :
     step s e = agentAvailable s e.«at» e.agentGeneration none := by
