@@ -75,12 +75,15 @@ import {
   notApplicableAtBase,
   type OwnerSource,
   observationHealth,
+  type ParkedRead,
+  parkedState,
   pickProtectedRead,
   postgresScramVerifier,
   postWindowBounds,
   postWindowLoadStopped,
   postWindowStorage,
   prepareQuietOwners,
+  probeSend,
   productionPathTableProblems,
   type ReadWitness,
   type RecoverySnapshot,
@@ -959,7 +962,11 @@ function wait(
   pairing: "separate" | "shared" = "separate",
   mode: "hold" | "contention" = "hold"
 ) {
-  const competitor = SITES.find((candidate) => candidate.id === site.id)?.competitor;
+  const declared = SITES.find((candidate) => candidate.id === site.id);
+  const competitor = declared?.competitor;
+  const parked = declared?.setup.some(
+    (step) => step === "parked-mention" || step === "owed-keyed-mention"
+  );
   const first = waiters[0];
   const sent =
     site.expected_answer === undefined || mode === "contention"
@@ -1041,6 +1048,18 @@ function wait(
     ...(competitor === undefined
       ? {}
       : { owed_attempt: { created_us: LOAD_END, lapse_s: 60, lapse_from: "default" } }),
+    // A parked lane's probe was seen parked before the drive was set up, with no other attempt.
+    ...(parked
+      ? {
+          parked: {
+            settled: 0,
+            calls_before: 10,
+            calls_at_witness: 13,
+            witness_us: LOAD_END + 0.3 * S,
+            others_at_hold: 0,
+          },
+        }
+      : {}),
     contention_drive: null as unknown,
     read_witness: read,
     ...(site.id === "counts-reconcile" ? { reconcile: reconcileOf(mode) } : {}),
@@ -15686,13 +15705,17 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     verdict: null,
     problems: ["the advisory request of pid 901 (9/1) has no write of its delivery"],
   });
-  // The intended writer the drive saw reach the site must be among the paired calls.
+  // The intended writer the drive saw reach the site must be among the paired calls; one no poll
+  // saw cannot be placed after its probe's park either (parkedProblems).
   const elsewhere = record([w1], "separate");
   if (elsewhere.reached)
     elsewhere.reached.by = { pid: 950, backend_start_us: BACKEND_START, vxid: "95/1", query: "x" };
   expect(verdict(elsewhere)).toMatchObject({
     verdict: null,
-    problems: ["the intended writer that reached the site, pid 950, has no protected write paired"],
+    problems: [
+      "its intended writer, pid 950, is among no waiters seen, so whether it came after its probe's send parked is unknown",
+      "the intended writer that reached the site, pid 950, has no protected write paired",
+    ],
   });
 });
 
@@ -15840,6 +15863,139 @@ test("R10-3: the keyed repeat's wait has a verdict only where its writer reached
     problems: [
       `the advisory request of pid 901 (9/1) wrote none of its delivery, and ${sweep} can write it too, so another backend's write is not known to be its call's`,
       "the intended writer that reached the site, pid 901, has no protected write paired",
+    ],
+  });
+});
+
+test("R11a-1: a parked mention's tripwire takes only its probe's own send, by its session and the mention's idempotency key, and forwards every other send untouched", async () => {
+  const forwarded: string[] = [];
+  const listener = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      forwarded.push(await request.text());
+      return Response.json({ id: "env-1" });
+    },
+  });
+  const gate = startListenerGate(`http://127.0.0.1:${listener.port}`);
+  try {
+    const tripwire = gate.arm("POST", "/v1/messages/send", undefined, (body) =>
+      probeSend(body, "c-probe", "s-probe")
+    );
+    let tripped = false;
+    void tripwire.arrived.then(() => {
+      tripped = true;
+      void tripwire.open();
+    });
+    // Both builds' send body: the target session and the mention's key, comment:target:mode.
+    const sendBody = (session: string, comment: string) =>
+      JSON.stringify({
+        source: "dispatch",
+        message: "a mention",
+        idempotency_key: `${comment}:session:${session}:btw`,
+        target_session: session,
+      });
+    const post = (body: string) =>
+      fetch(`${gate.url}/v1/messages/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+    // A sweep's send of an earlier site's attempt, and of an earlier probe of the same site's
+    // session, reach the listener as if no gate were armed.
+    for (const unrelated of [sendBody("s-old", "c-old"), sendBody("s-probe", "c-earlier")]) {
+      const answer = await post(unrelated);
+      expect(answer.status).toBe(200);
+      expect(tripped).toBe(false);
+    }
+    expect(forwarded).toHaveLength(2);
+    // The probe's own send trips it, and still goes on to the listener once opened.
+    const probe = await post(sendBody("s-probe", "c-probe"));
+    expect(probe.status).toBe(200);
+    expect(tripped).toBe(true);
+    expect(forwarded).toHaveLength(3);
+  } finally {
+    gate.stop();
+    listener.stop(true);
+  }
+  // A body that names the probe's comment for another session, or is no JSON, is not its send.
+  expect(
+    probeSend(
+      JSON.stringify({ target_session: "s-other", idempotency_key: "c-probe:session:s-other:btw" }),
+      "c-probe",
+      "s-probe"
+    )
+  ).toBe(false);
+  expect(probeSend("not json", "c-probe", "s-probe")).toBe(false);
+});
+
+test("R11a-2: a parked probe is witnessed only by three copy-rule reads with no other pending attempt to read it, its attempt pending and claimed", () => {
+  const read = (change: Partial<ParkedRead> = {}): ParkedRead => ({
+    others: 0,
+    calls: 13,
+    pending: true,
+    claimed: true,
+    ...change,
+  });
+  expect(parkedState(read(), 10)).toBe("parked");
+  expect(parkedState(read({ calls: 12 }), 10)).toBe("waiting");
+  expect(parkedState(read({ claimed: false }), 10)).toBe("waiting");
+  // A second parked copy reads the same copy rule, so the calls are not the probe's.
+  expect(parkedState(read({ others: 1 }), 10)).toEqual({
+    problem:
+      "1 other pending mention attempt could read the copy rule, so its calls are not the probe's alone",
+  });
+  expect(parkedState(read({ pending: false }), 10)).toEqual({
+    problem: "the probe's attempt is no longer pending",
+  });
+});
+
+test("R11a-3: a parked-lane drive has a verdict only where its intended writer came after its probe's send was seen parked, with no other pending attempt at the hold", () => {
+  const planned = site("mention-claim-refresh");
+  const w1: Tx = {
+    pid: 901,
+    vxid: "9/1",
+    from: LOAD_END + 1.5 * S,
+    to: LOAD_END + 10.5 * S,
+    query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+  };
+  const record = () => {
+    const one = structuredClone(
+      wait(planned, [w1], "blocked waiter", "separate")
+    ) as unknown as WaitRecord;
+    if (one.reached)
+      one.reached.by = { pid: 901, backend_start_us: BACKEND_START, vxid: "9/1", query: w1.query };
+    return one;
+  };
+  const verdict = (one: WaitRecord) => {
+    const judged = contentionVerdict(one);
+    return { verdict: judged.verdict, problems: judged.problems };
+  };
+  expect(verdict(record())).toEqual({ verdict: "separate", problems: [] });
+  // The probe's first send still starting when the holder took the lock: its owner wait was
+  // seen before the park was.
+  const early = record();
+  if (early.parked) early.parked.witness_us = w1.from + 1;
+  expect(verdict(early)).toEqual({
+    verdict: null,
+    problems: [
+      `its intended writer was first seen at ${isoOf(w1.from)}, before its probe's send was seen parked at ${isoOf(w1.from + 1)}, so the reach may be that send's first try`,
+    ],
+  });
+  const crowded = record();
+  if (crowded.parked) crowded.parked.others_at_hold = 1;
+  expect(verdict(crowded)).toEqual({
+    verdict: null,
+    problems: [
+      "1 other pending mention attempts stood at the hold, so another lane could reach the site in the probe's place",
+    ],
+  });
+  const unwitnessed = record();
+  unwitnessed.parked = null;
+  expect(verdict(unwitnessed)).toEqual({
+    verdict: null,
+    problems: [
+      "its drive recorded no witness that its probe's send parked, so its reach may be that send's first try",
     ],
   });
 });
