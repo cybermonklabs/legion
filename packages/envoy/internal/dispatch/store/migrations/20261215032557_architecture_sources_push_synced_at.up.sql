@@ -14,7 +14,8 @@
 -- Adding a nullable column with no default writes the catalog alone, so it holds the table's ACCESS
 -- EXCLUSIVE lock for milliseconds and rewrites no row. The release before this one neither reads
 -- nor writes the column, so it serves beside it unchanged, and each of its writes of last_sync_at
--- ends a cover as this release's do.
+-- ends a cover as this release's do. A push it receives clears no cover itself, so one whose import
+-- it never writes, as when it stops first, leaves a cover standing until the cover's hour lapses.
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161.
