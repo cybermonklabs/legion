@@ -50,8 +50,8 @@ language sql stable as $$
    where p_kind = 'ask_part' and o.key = 'ask/' || k.id::text
      and coalesce(i.project_key, a.project_key) is not null
 $$;
-drop function public.meaning_vectors_repair_owner(text, text);
-create function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns void
+drop function public.meaning_vectors_owner_copied(text, text);
+create or replace function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns void
 language plpgsql as $$
 declare
   v_owner text := case when p_kind in ('issue', 'document_block') then p_owner else split_part(p_owner, '/', 2) end;

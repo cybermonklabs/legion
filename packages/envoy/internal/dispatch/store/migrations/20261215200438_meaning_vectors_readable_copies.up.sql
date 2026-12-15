@@ -193,14 +193,13 @@ for each row when (old.deleted_at is not null) execute function public.meaning_v
 -- windows moved into a partition with a graph does not run past the repair's statement bound
 -- (store.RepairMeaningVectorOwners) on every pass and never finish: each call locks the owner's
 -- source rows as before (a busy one refuses the call, 55P03), deletes the owner's copies that are
--- no longer readable where they stand, copies the first 100 locked windows that its current
--- partition does not yet hold with their current vector, and answers whether it copied them all.
--- The worker keeps the queue row until a call answers true, so the repair's progress is the
--- copies already made, and a partition a move left dirty stays out of search until the last call
--- commits (meaning_vectors_dirty's repair_through). The release before this one runs no owner
--- repair against a database that holds this function.
-drop function public.meaning_vectors_repair_owner(text, text);
-create function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns boolean
+-- no longer readable where they stand, and copies the first 100 locked windows that its current
+-- partition does not yet hold with their current vector. meaning_vectors_owner_copied answers
+-- whether the owner's partition then holds them all; the worker keeps the queue row until it does,
+-- so the repair's progress is the copies already made, and a partition a move left dirty stays out
+-- of search until the last call commits (meaning_vectors_dirty's repair_through). The release
+-- before this one runs no owner repair against a database that holds this function.
+create or replace function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns void
 language plpgsql as $$
 declare
   v_owner text := case when p_kind in ('issue', 'document_block') then p_owner else split_part(p_owner, '/', 2) end;
@@ -208,7 +207,6 @@ declare
   v_locked_kinds text[];
   v_locked_ids text[];
   v_metadata record;
-  v_copied bigint;
 begin
   select array_agg(locked.kind order by locked.kind, locked.id),
          array_agg(locked.id order by locked.kind, locked.id)
@@ -222,7 +220,7 @@ begin
   select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);
   if not found then
     delete from public.meaning_vectors where kind = p_kind and owner_id = v_owner;
-    return true;
+    return;
   end if;
   delete from public.meaning_vectors v
    where v.kind = p_kind and v.owner_id = v_owner
@@ -246,9 +244,25 @@ begin
          owner_id = excluded.owner_id, author_kind = excluded.author_kind
    where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from
          (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind);
-  get diagnostics v_copied = row_count;
-  return v_copied < 100;
 end;
+$$;
+
+-- meaning_vectors_owner_copied is true where the partition of the owner's current project holds
+-- every window of the owner that has a vector, with that vector, or where the owner is gone: its
+-- repair has nothing left to copy.
+create function public.meaning_vectors_owner_copied(p_kind text, p_owner text) returns boolean
+language sql stable as $$
+  select not exists (
+    select 1
+      from public.meaning_vectors_owner(p_kind, case when p_kind = 'issue' then p_owner else p_owner || '#' end) o
+      join public.embeddings e
+        on e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
+           or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+     where e.embedding is not null and e.model is not null
+       and not exists (
+         select 1 from public.meaning_vectors c
+          where c.project_key = o.project_key and c.kind = e.kind and c.id = e.id
+            and c.model = e.model and c.embedding = e.embedding::public.halfvec(1536)))
 $$;
 
 -- The copies an earlier write left unreadable: every copy whose owner is not, as it is now, of the

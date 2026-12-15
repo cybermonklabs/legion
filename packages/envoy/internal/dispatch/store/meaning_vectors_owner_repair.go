@@ -131,16 +131,19 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err != nil {
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
-	// A call copies at most 100 of the owner's windows (migration 20261215200438) and answers
-	// whether it copied the rest; the row stays queued until one does, so a large owner's repair
-	// goes on in later transactions, each within the statement bound, and the dirty partition its
-	// move left stays out of search until the last commits.
-	var finished bool
-	if err := tx.QueryRow(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner).Scan(&finished); err != nil {
+	// A call copies at most 100 of the owner's windows (migration 20261215200438); the row stays
+	// queued until the owner's partition holds them all (meaning_vectors_owner_copied), so a large
+	// owner's repair goes on in later transactions, each within the statement bound, and the dirty
+	// partition its move left stays out of search until the last commits.
+	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
 		if isLockNotAvailable(err) {
 			return false, id, nil
 		}
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
+	}
+	var finished bool
+	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
+		return false, 0, fmt.Errorf("read whether meaning vector owner %s/%s is copied: %w", kind, owner, err)
 	}
 	if finished {
 		if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_owner_repairs where id = $1`, id); err != nil {
