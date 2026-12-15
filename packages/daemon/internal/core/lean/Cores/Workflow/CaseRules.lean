@@ -13,8 +13,9 @@ read the rule rather than the copy.
   `entryRun_rule`, `roleEntryRun_rule`, `rowAt_rule`, `taskIndex_rule`, `claimOf_rule`, `reportedRun_rule`,
   `reportedPhase_rule`, `scopeTask_rule`, `ranUnreported_rule`, `leftItsPhase_rule`; and `report`'s own lines for
   `current`, `(entry, ran)`, `row` and `worker` (`current_rule`, `entry_rule`, `row_rule`, `worker_rule`).
-- Rule 14b is not the copy's: `lateReviewReport` (attest.go:561-564) does not test that the reviewer's run and row are
-  T's, and `lateReviewReport_differs` / `late_report_moves_nothing` give the kernel-checked case.
+- Rule 14b (doc.go:490-494): the late review reads T's own run and row. The copy follows it since LEGION's ruling of
+  2026-12-15 (`lateReviewReport_rule`, `other_task_never_late`); `Faults/LateReviewAnyTask.lean` plants the reading it
+  had before, which let another task's reviewer row decide a report on T.
 - Rule 12 (doc.go:471-472): no task stops, so no report is late to a stopped step. The copy has no such reading at this
   base, and the `lateRest` of `ProofsBase.lean` (its `TaskStopped` and `TASK_STOPPED`) has no counterpart to prove;
   its parts that rules 10 and 13 still read (`stoodAt`, `stepOfRole`, `isStepPlace`, `ranUnreported`) are here.
@@ -1085,15 +1086,16 @@ theorem worker_rule (s : State) (t : Task) (role : String) : copyWorker s t role
     unfold stepClaim
     cases stepOf t (rolePlaceOf t role) <;> rfl
 
-/-! ## The late review (doc.go:490-494): the copy's reading is not doc.go's
+/-! ## The late review (doc.go:490-494)
 
-Rule 14b reads "entry is the reviewer's run of T's place, ... row is of that place". The copy's `lateReviewReport`
-(attest.go:561-564) tests the run's and the row's place and role, not their task. Where T's line gives the reviewer no
-place, `report` takes `entry` from the reviewer's runs of every task (`roleEntryRun`, rule 7's place-0 case), so another
-task's reviewer run at the same place number makes a report on T a late review. `LateReview` is the rule as doc.go
-writes it; `lateReviewReport_differs` is the kernel-checked case where the two disagree, and `late_report_moves_nothing`
-shows `report` takes that report as a late review, moving nothing, where doc.go's rule 17 moves T on at testing on a
-pass. -/
+Rule 14b judges a late review on "the reviewer's run of T's place" and T's row "of that place": the run and the row are
+T's. The copy follows it since LEGION's ruling of 2026-12-15 (18:57Z): `lateReviewReport` tests the run's and the row's
+task as well as their place and role, and `lateReviewReport_rule` proves it is `LateReview`. Before that ruling the copy
+tested place and role only, and where T's line gives the reviewer no place `report` takes `entry` from the reviewer's
+runs of every task (doc.go:417-420), so another task's reviewer run and row at the same place number made a report on T
+a late review that moved nothing. `Faults/LateReviewAnyTask.lean` plants that reading and `LateCase` refutes it;
+`other_row_changes_nothing` shows, on the same case, that the copy now judges the report on T as if the other task's row
+were not there. -/
 
 /-- doc.go:490-494, rule 14b beside `current`: Attests, T implements nothing, entry is the reviewer's run of T's place,
 given, a step place, T waits for attestation, row is of that place, not completed, and its Decision is
@@ -1164,35 +1166,46 @@ def pass : Report :=
     commit := "h"
     verdict := VerdictPass }
 
+/-- The same state without `U`'s reviewer row. -/
+def stateNoRow : State := { state with rows := [] }
+
 end LateCase
 
-/-- The copy's `lateReviewReport` and doc.go's rule 14b disagree on `report`'s own run and row of `LateCase.pass`,
-which is current: its scope is `a`, its run (no place of `a` is the reviewer's) is `b`'s reviewer run, its row `b`'s
-reviewer row. -/
-theorem lateReviewReport_differs :
-    scopeTask LateCase.state LateCase.pass = "a" ∧
-      copyEntry LateCase.state LateCase.T Reviewer = (LateCase.run, true) ∧
-      copyRow LateCase.state LateCase.T Reviewer = LateCase.row ∧
-      (reportedPhase LateCase.state LateCase.pass (standing LateCase.T) == standing LateCase.T &&
-        (standing LateCase.T != StepPhase || runsAt LateCase.state.tasks StepPhase Reviewer)) = true ∧
-      lateReviewReport LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = true ∧
-      ¬ LateReview LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass := by
-  decide +kernel
+/-- doc.go rule 14b is the copy's `lateReviewReport`, for every input. -/
+theorem lateReviewReport_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
+    lateReviewReport s t row entry r = decide (LateReview s t row entry r) := by
+  have hi : implements t = false ↔ ∀ step ∈ t.line, step.implements = false := by
+    simp [implements, List.any_eq_true]
+  rw [Bool.eq_iff_iff, decide_eq_true_iff]
+  unfold lateReviewReport LateReview
+  simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq, isStepPlace_rule,
+    decide_eq_true_iff, hi, and_assoc]
 
-/-- `report` takes `LateCase.pass` as a late review: it emits nothing and `a` stays at place 1, running, where doc.go's
-rule 17 moves a current pass at testing on. -/
-theorem late_report_moves_nothing :
-    (report LateCase.state 1 LateCase.pass).2.length = 0 ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).«at» = 1 ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning := by
-  decide +kernel
+/-- A report on T is a late review only through T's own run and row. -/
+theorem late_review_reads_own {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
+    (h : lateReviewReport s t row entry r = true) : entry.task = t.id ∧ row.task = t.id := by
+  rw [lateReviewReport_rule, decide_eq_true_iff] at h
+  exact ⟨h.2.2.2.1, h.2.2.2.2.2.2.2.2.1⟩
 
-/-- So rule 14b's words, read as `LateReview`, are not the copy's `lateReviewReport` for every input. -/
-theorem lateReviewReport_not_rule :
-    ¬ ∀ s t row entry r, lateReviewReport s t row entry r = decide (LateReview s t row entry r) := by
-  intro h
-  have := h LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass
-  revert this
+/-- So another task's run or row never makes a report on T a late review: a report on T is judged by T's runs and rows
+alone, whatever runs and rows other tasks hold. -/
+theorem other_task_never_late (s : State) (t : Task) (row : Row) (entry : Run) (r : Report)
+    (h : entry.task ≠ t.id ∨ row.task ≠ t.id) : lateReviewReport s t row entry r = false := by
+  cases hl : lateReviewReport s t row entry r
+  · rfl
+  · obtain ⟨he, hr⟩ := late_review_reads_own hl
+    rcases h with h | h
+    · exact absurd he h
+    · exact absurd hr h
+
+/-- On `LateCase`, `U`'s reviewer row changes nothing in how `report` judges the reviewer's pass on `a`: the same effects
+and the same task `a`, now passed, as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow`
+of `infra-6532/late-review-test` asks the same). -/
+theorem other_row_changes_nothing :
+    (report LateCase.state 1 LateCase.pass).2 = (report LateCase.stateNoRow 1 LateCase.pass).2 ∧
+      (report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default =
+        (report LateCase.stateNoRow 1 LateCase.pass).1.tasks.getD 0 default ∧
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
   decide +kernel
 
 /-! ## Two words of doc.go 416-420 the readings above take one way
@@ -1442,12 +1455,14 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms row_rule
 /-- info: 'Workflow.CaseRules.worker_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms worker_rule
-/-- info: 'Workflow.CaseRules.lateReviewReport_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateReviewReport_differs
-/-- info: 'Workflow.CaseRules.late_report_moves_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_report_moves_nothing
-/-- info: 'Workflow.CaseRules.lateReviewReport_not_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateReviewReport_not_rule
+/-- info: 'Workflow.CaseRules.lateReviewReport_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms lateReviewReport_rule
+/-- info: 'Workflow.CaseRules.late_review_reads_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms late_review_reads_own
+/-- info: 'Workflow.CaseRules.other_task_never_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms other_task_never_late
+/-- info: 'Workflow.CaseRules.other_row_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms other_row_changes_nothing
 /-- info: 'Workflow.CaseRules.rowAt_keeps_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rowAt_keeps_key
 /-- info: 'Workflow.CaseRules.row_place0_norun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
