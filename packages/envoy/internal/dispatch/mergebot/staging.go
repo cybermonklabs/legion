@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -53,6 +54,15 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	}
 	b.stagingLogs.refused[key] = now
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
+}
+
+// stagingWriteRefused names the write a refused Contents and Workflows write mint lacked:
+// Contents write where the grant lacks it, else Workflows write.
+func stagingWriteRefused(err error) string {
+	if errors.Is(err, githubapp.ErrNoContentsWrite) {
+		return "Contents: write"
+	}
+	return "Workflows: write"
 }
 func (b *Bot) logRetryError(s Staging, err error) {
 	b.stagingLogs.mu.Lock()
@@ -191,8 +201,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
-		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
-			b.logTokenRefusal(repo, "Contents: write", err)
+		// The probe asks for Workflows write, which holds Contents write too: a push whose member's
+		// file list cannot show it changes no workflow needs it, and without it such a staging
+		// would stall rather than push.
+		if _, err := b.Tokens.WorkflowsWriteToken(ctx, repo); err != nil {
+			b.logTokenRefusal(repo, stagingWriteRefused(err), err)
 			return false, nil
 		}
 		id, err := uuid.NewV7()

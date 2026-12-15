@@ -234,14 +234,20 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	return nil
 }
 
+// stagingTokens answers every mint with err, the Actions write mint with actionsErr and the
+// Workflows write mint with workflowsErr where those are set, and counts the Actions write tokens
+// it mints.
 type stagingTokens struct {
-	err error
+	err, workflowsErr error
 }
 
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "test-token", g.err
 }
 func (g *stagingTokens) WorkflowsWriteToken(context.Context, string) (string, error) {
+	if g.workflowsErr != nil {
+		return "", g.workflowsErr
+	}
 	return "test-workflows-token", g.err
 }
 func (g *stagingTokens) FetchToken(context.Context, string) (string, error) {
@@ -488,6 +494,19 @@ func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("Contents: write")) {
 		t.Fatalf("refusal made writes or no permission log: %s", r.logs.String())
+	}
+}
+
+// The bot's App needs Workflows write in stage mode: a staging whose member's file list cannot show
+// that it changes no workflow pushes only with it. An App without it starts no staging, and says
+// why, rather than start one that stalls.
+func TestMergeBotStagingAnAppWithoutWorkflowsWriteStartsNothing(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.tokens.workflowsErr = githubapp.ErrNoWorkflowsWrite
+	r.step(t)
+	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("staging needs Workflows: write")) {
+		t.Fatalf("an App without Workflows write started a staging or logged no permission: %s", r.logs.String())
 	}
 }
 func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {
