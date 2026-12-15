@@ -118,4 +118,12 @@ def headFailedDefectWords (issue task head kind : String) : String :=
   headFailedWords issue task head kind ++
     ", and the work of each task it reads is on main, so no return takes it back."
 
+/-- Go's `rerunFreshWords`: why a step that ran again `count` times in a row starts a fresh agent. -/
+def rerunFreshWords (issue task : String) (place : Int64) (role : String) (count : Int64) : String :=
+  s!"step {place} ({role}) of task {task} of {issue} ran again {count} times in a row, so it starts a fresh agent."
+
+/-- Go's `rerunControllerWords`: what the controller is told of a step that keeps running again. -/
+def rerunControllerWords (issue task : String) (place : Int64) (role : String) (count : Int64) : String :=
+  s!"step {place} ({role}) of task {task} of {issue} ran again {count} times in a row and still fails."
+
 end Workflow

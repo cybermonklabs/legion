@@ -226,6 +226,9 @@ structure Task where
   conflictRounds : Int64
   capTold : Int64
   agentHeldByChildren : Bool := false
+  /-- The runs again of the step at `«at»` in a row (design row 4 of INFRA-3570); 0 once the task leaves
+  that place. -/
+  reruns : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -318,6 +321,9 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  /-- The start begins a new session of its claim (design row 4: a step that ran again `rerunFreshAfter`
+  times in a row). -/
+  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentOccupant where
@@ -402,6 +408,9 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  /-- The deployment's `rerun_fresh_after` (design row 4): a step that runs again this many times in a row
+  starts a fresh agent; twice this many tells the controller. 0 never. -/
+  rerunFreshAfter : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -600,6 +609,11 @@ def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
 def NoticePullRequestBlocked : String := "pr-blocked"
+/-- Design row 4: a step ran again `rerunFreshAfter` times in a row and starts a fresh agent. -/
+def NoticeRerunFresh : String := "rerun-fresh"
+/-- Design row 4: the controller is told of a step that keeps running again; the runner routes a notice
+of this kind, addressed to no one, to the project's controller. -/
+def NoticeRerunController : String := "rerun-controller"
 
 structure Notice where
   to : String

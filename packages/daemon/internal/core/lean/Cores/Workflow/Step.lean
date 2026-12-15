@@ -137,6 +137,15 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
     i := i + 1
   return st
 
+/-- Go's `setAgentWaitFresh`: the start the agent wait `episode` holds begins a new session (design row 4). -/
+def setAgentWaitFresh (st : Stepping) (episode : Core.EffectID) : Stepping := Id.run do
+  let mut i := 0
+  for w in st.s.agentWaiters do
+    if w.episode == episode then
+      return { st with s.agentWaiters := st.s.agentWaiters.set i { w with start.fresh := true } }
+    i := i + 1
+  return st
+
 def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let w := s.agentWaiters.getD index default
   let (ti, ok) := taskIndex s.tasks w.task
@@ -253,11 +262,44 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := tellEnded st ended
   else
-    t := { t with «at» := t.«at» + 1 }
+    t := { t with «at» := t.«at» + 1, reruns := 0 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := enter st t false carried "" ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+/-- Go's `oweFreshFrom`: the last `owe_task` or `await_agent` of `id` from `from` on begins a new session
+(design row 4), and its id, the episode of an agent wait that holds it. -/
+def oweFreshFrom (effects : List Effect) («from» : Nat) (id : String) : List Effect × Option Core.EffectID := Id.run do
+  let mut found : Option Nat := none
+  let mut i := 0
+  for e in effects do
+    if i >= «from» && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+      found := some i
+    i := i + 1
+  match found with
+  | none => return (effects, none)
+  | some at_ =>
+    let e := effects.getD at_ default
+    return (effects.set at_ { e with owe.fresh := true }, if e.kind == EffectAwaitAgent then some e.id else none)
+
+/-- Go's `rerunTells`, design row 4: where the step at `t`'s place ran `again`, the deployment's
+`rerunFreshAfter` H is above 0 and `t.reruns` reaches H, the run again starts a fresh agent and its owner is
+told (the controller, where the owner works the step); where it reaches 2H, the controller is told. -/
+def rerunTells (s : State) (t : Task) (again : Bool) : Bool × List Effect :=
+  let h := s.rerunFreshAfter
+  let step := (stepAt t t.«at»).1
+  let notice (to kind why : String) : Effect := { (default : Effect) with
+    kind := EffectNotice
+    notice := { (default : Notice) with to, kind, task := t.id, place := t.«at», role := step.role, why } }
+  let fresh := rerunFreshWords s.issue t.id t.«at» step.role t.reruns
+  let still := rerunControllerWords s.issue t.id t.«at» step.role t.reruns
+  if !again || h <= 0 then (false, [])
+  else if t.reruns == h then
+    if step.owner then (true, [notice "" NoticeRerunController fresh])
+    else (true, [notice s.owner NoticeRerunFresh fresh])
+  else if t.reruns == 2 * h then (false, [notice "" NoticeRerunController still])
+  else (false, [])
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
@@ -290,7 +332,7 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   let «from» := input.«at»
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1, reruns := 0 }
   let mut tells : List Effect := []
   if counts then
     let (counted, told) := countRound st.s input (ownPull input) «from»
@@ -399,15 +441,22 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   t := { t with wait := "" }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   let «from» := t.«at»
-  t := { t with «at» := target, pass := t.pass + 1 }
+  let again := target == «from»
+  t := { t with «at» := target, pass := t.pass + 1, reruns := if again then t.reruns + 1 else 0 }
   let mut tells : List Effect := []
   if round || counts then
     let (counted, told) := countRound st.s t st.s.pullRequest «from»
     t := counted
     tells := told
   st := { st with s.tasks := putTask st.s.tasks ti t }
+  let owed := st.effects.length
   st := enter st t true carried reason ended
-  for e in tells do
+  let (fresh, rerunTold) := rerunTells st.s t again
+  if fresh then
+    let (effects, waited) := oweFreshFrom st.effects owed t.id
+    st := { st with effects }
+    if let some episode := waited then st := setAgentWaitFresh st episode
+  for e in tells ++ rerunTold do
     st := (emit st e).2
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
@@ -454,7 +503,8 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
   if implements t then
     let (target, _) := returnPlace t 0
     let (counted, tells) := countRound st.s
-      { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "" } (ownPull t)
+      { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "",
+               reruns := if target == t.«at» then t.reruns else 0 } (ownPull t)
       t.«at»
     st := { st with s.tasks := putTask st.s.tasks ti counted }
     st := enter st counted true default why default
