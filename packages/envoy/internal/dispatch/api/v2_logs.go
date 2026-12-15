@@ -236,9 +236,8 @@ func sqlDirection(sort querySort) string {
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
 // safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. A caller that does
-// not see every row is answered the events it sees (eventSeenClause, in the statement, so limit
-// and offset count only those), each with the names of the rows it does not see left out
-// (leaveOutHiddenNames).
+// not see every row is answered the events it sees (readSeenEventLog, so limit and offset count
+// only those), each with the names of the rows it does not see left out (leaveOutHiddenNames).
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -264,19 +263,21 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if positions.after != nil {
 		after = *positions.after
 	}
-	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	var events []model.Event
 	if holds {
-		arguments = append(arguments, access.VisibilityArgument(viewer))
-		statement += ` and ` + eventLogSeenClause
+		events, err = s.readSeenEventLog(r.Context(), s.requestReader(r), viewer, eventLogPage{after: after, through: through,
+			before: positions.before, descending: order.Descending, limit: query.Limit, offset: query.Offset})
+	} else {
+		arguments := []any{after, through}
+		statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+		if positions.before != nil {
+			arguments = append(arguments, *positions.before)
+			statement += fmt.Sprintf(` and e.id < $%d`, len(arguments))
+		}
+		arguments = append(arguments, query.Limit, query.Offset)
+		statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+		events, err = s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
 	}
-	if positions.before != nil {
-		arguments = append(arguments, *positions.before)
-		statement += fmt.Sprintf(` and e.id < $%d`, len(arguments))
-	}
-	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
