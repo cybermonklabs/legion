@@ -1102,12 +1102,15 @@ interface SettleRecord {
 }
 
 /** A default read of each issue straight from the head's server, past the proxy, normalized
- *  (normalizeAnswer) and joined: what the settle compares one warm read with the next by. */
-async function warmRead(stack: Stack, manifest: Manifest): Promise<string> {
+ *  (normalizeAnswer) and joined: what the settle compares one warm read with the next by. It reads
+ *  with `token`, a read-only token, which owes what a writer's read owes and stores nothing: a
+ *  writer's read stores the CI results it derives at every head, which a cell's `--at` read would
+ *  then list though the baseline's never derived them. */
+async function warmRead(stack: Stack, manifest: Manifest, token: string): Promise<string> {
   const answers: JsonValue[] = [];
   for (const key of [manifest.issue, manifest.merged_only_issue]) {
     const answer = await callJson(stack.dispatch_url, "GET", issuePath(key, "/results"), {
-      Authorization: `Bearer ${agentToken}`,
+      Authorization: `Bearer ${token}`,
     });
     answers.push(normalizeAnswer(answer).value);
   }
@@ -1129,6 +1132,17 @@ async function settleHead(
 ): Promise<SettleRecord> {
   const kept = keptOwed(cell.fault, manifest);
   await fixture(stack, "PUT", "/__fixture/requests", {});
+  const minted = await callJson(
+    stack.dispatch_url,
+    "POST",
+    "/api/v1/me/agent-tokens",
+    {
+      Cookie: await devSignIn(stack.dispatch_url, person),
+      Origin: new URL(stack.dispatch_url).origin,
+    },
+    { name: "results-many-heads-settle", scopes: ["read"] }
+  );
+  const reader = textOf(minted.token);
   const started = Date.now();
   const problems: string[] = [];
   let warm = 0;
@@ -1136,7 +1150,7 @@ async function settleHead(
   const settle = async () => {
     let previous = "";
     for (;;) {
-      const answer = await warmRead(stack, manifest);
+      const answer = await warmRead(stack, manifest, reader);
       warm++;
       owed = await owedRows();
       const missing = owed.filter((row) => !kept(row));
@@ -1428,12 +1442,22 @@ function textWithBasesAsSets(text: string): string {
       index++;
       continue;
     }
-    const run: string[] = [];
+    // Each basis line moves with the lines indented deeper under it (its `Pull request line:`).
+    const run: string[][] = [];
     while (index < lines.length && basisLine.exec(lines[index] ?? "")?.[1] === indent) {
-      run.push(lines[index] ?? "");
+      const entry = [lines[index] ?? ""];
       index++;
+      while (
+        index < lines.length &&
+        (/^(\s*)/.exec(lines[index] ?? "")?.[1]?.length ?? 0) > indent.length
+      ) {
+        entry.push(lines[index] ?? "");
+        index++;
+      }
+      run.push(entry);
     }
-    out.push(...run.sort());
+    run.sort((a, b) => ((a[0] ?? "") < (b[0] ?? "") ? -1 : (a[0] ?? "") > (b[0] ?? "") ? 1 : 0));
+    out.push(...run.flat());
   }
   return out.join("\n");
 }
