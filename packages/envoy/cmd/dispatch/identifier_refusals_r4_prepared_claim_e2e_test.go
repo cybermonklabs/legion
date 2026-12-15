@@ -496,11 +496,15 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				t.Errorf("claim-title/%s/%s %s: P claim text holds a raw lone CR", kind, source, name)
 			}
 		}
-		return
+	}
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
 	}
 	bToH := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
 	for _, variant := range variants {
-		r4PreparedClaimPermitted(t, kind, source, variant, bObs, &bToH)
+		r4PreparedClaimPermitted(t, kind, source, variant, left, &bToH)
 	}
 	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }

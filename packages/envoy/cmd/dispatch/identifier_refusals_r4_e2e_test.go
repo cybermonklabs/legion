@@ -284,12 +284,10 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 // r4NativeEnsureWarningStack returns a shared isolated W stack for read/native observations
-// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding.
+// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding. Every
+// mode has one: production mode's W is the historical warning seed build, compared with P.
 func r4NativeEnsureWarningStack(t *testing.T, h *identifierRefusalsHarness) *identifierRoleStack {
 	t.Helper()
-	if h.Inputs.Mode != idRefModeComplete {
-		return nil
-	}
 	r4NativeWMu.Lock()
 	defer r4NativeWMu.Unlock()
 	if r4NativeWStack != nil && !r4NativeWStack.stopped {
@@ -391,15 +389,177 @@ func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBu
 	return ans, observed, logs
 }
 
-func r4NativeAssertCompareTriple(t *testing.T, caseID string, w *r4Observation, b, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
+// r4NativeAssertCompareTriple fails the case on each failure of the comparisons of its head
+// observation h (r4CompareWithHead): b is B's observation in complete mode and nil in production
+// mode, which runs no B and compares W's with h's.
+func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
 	t.Helper()
-	res := compareR4Triple(w, b, h, wToBCfg, bToHCfg)
-	logR4ComparisonSummary(t, caseID, res)
-	if !res.BToH.Equal {
-		t.Errorf("%s B-to-H complete comparison failed: %s", caseID, strings.Join(res.BToH.Differences, "; "))
+	c := r4CompareWithHead(w, b, h, wToBCfg, bToHCfg)
+	c.log(t, caseID)
+	for _, failure := range c.failures(caseID) {
+		t.Error(failure)
 	}
-	if res.WToB != nil && !res.WToB.Equal {
-		t.Errorf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(res.WToB.Differences, "; "))
+}
+
+// r4WToHeadConfig is how production mode, which runs no B, compares W's R4 observation with the
+// head's: wToB's compatibility list v1 rules and bToH's R4 permissions at once, each built for W
+// and the head, as complete mode lets W differ from H only as the list and R4 allow
+// (compareWToH). An answer's list rules join that answer's R4 permissions, and a path wToB binds
+// that bToH leaves unbound keeps wToB's binding.
+func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
+	cfg := bToH
+	cfg.Mode = compareWToH
+	cfg.CompatRules = slices.Concat(bToH.CompatRules, wToB.CompatRules)
+	cfg.TableCompatRules = slices.Concat(bToH.TableCompatRules, wToB.TableCompatRules)
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = wToB.IDBinder
+	}
+	if cfg.effect == nil {
+		cfg.effect = wToB.effect
+	}
+	cfg.TableIDPaths = r4MergeMissing(bToH.TableIDPaths, wToB.TableIDPaths)
+	cfg.TableTimestamps = r4MergeMissing(bToH.TableTimestamps, wToB.TableTimestamps)
+	cfg.LogIDAttrs = r4MergeMissing(bToH.LogIDAttrs, wToB.LogIDAttrs)
+	cfg.LogTimestampAttrs = r4MergeMissing(bToH.LogTimestampAttrs, wToB.LogTimestampAttrs)
+	cfg.LogRunScopedAttrs = r4MergeMissing(bToH.LogRunScopedAttrs, wToB.LogRunScopedAttrs)
+	if len(wToB.AnswerConfigs) == 0 {
+		return cfg
+	}
+	cfg.AnswerConfigs = maps.Clone(bToH.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for name, w := range wToB.AnswerConfigs {
+		a := cfg.AnswerConfigs[name]
+		a.CompatRules = slices.Concat(a.CompatRules, w.CompatRules)
+		a.IDPaths = r4MergeMissing(a.IDPaths, w.IDPaths)
+		a.TimestampPaths = r4MergeMissing(a.TimestampPaths, w.TimestampPaths)
+		if a.IDBinder == nil {
+			a.IDBinder = w.IDBinder
+		}
+		if a.DeriveETag == nil {
+			a.DeriveETag = w.DeriveETag
+		}
+		cfg.AnswerConfigs[name] = a
+	}
+	return cfg
+}
+
+// r4MergeMissing is own with each entry of other whose key own lacks.
+func r4MergeMissing[V any](own, other map[string]V) map[string]V {
+	if len(other) == 0 {
+		return own
+	}
+	out := maps.Clone(own)
+	if out == nil {
+		out = map[string]V{}
+	}
+	for key, value := range other {
+		if _, ok := out[key]; !ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// r4HeadComparison is each comparison an R4 case makes of its head observation: in complete mode B's
+// with the head's and, where W was observed, W's with B's (Triple); in production mode, which runs
+// no B, W's with the head's under list v1 and R4 at once (WToHead, r4WToHeadConfig).
+type r4HeadComparison struct {
+	Triple  *r4TripleComparisonResult
+	WToHead *identifierComparisonResult
+	head    string
+}
+
+// r4CompareWithHead compares h with b where b was observed, and otherwise with w.
+func r4CompareWithHead(w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) r4HeadComparison {
+	if b != nil {
+		res := compareR4Triple(w, *b, h, wToB, bToH)
+		return r4HeadComparison{Triple: &res, head: h.Role}
+	}
+	if w == nil {
+		return r4HeadComparison{head: h.Role}
+	}
+	res := compareR4Observations(*w, h, r4WToHeadConfig(wToB, bToH))
+	return r4HeadComparison{WToHead: &res, head: h.Role}
+}
+
+// r4NativeHeadUncompared logs a part of an R4 case whose head observation is compared with nothing
+// in production mode, which runs no B, because W predates what the part drives (why).
+func r4NativeHeadUncompared(t *testing.T, caseID, why string) {
+	t.Helper()
+	t.Logf("head-uncompared: %s: %s", caseID, why)
+}
+
+// failures is what the case fails with: each difference no rule of a comparison names, and a head
+// that neither B nor W was observed beside.
+func (c r4HeadComparison) failures(caseID string) []string {
+	switch {
+	case c.Triple != nil:
+		var out []string
+		if !c.Triple.BToH.Equal {
+			out = append(out, fmt.Sprintf("%s B-to-H complete comparison failed: %s", caseID, strings.Join(c.Triple.BToH.Differences, "; ")))
+		}
+		if c.Triple.WToB != nil && !c.Triple.WToB.Equal {
+			out = append(out, fmt.Sprintf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(c.Triple.WToB.Differences, "; ")))
+		}
+		return out
+	case c.WToHead != nil:
+		if c.WToHead.Equal {
+			return nil
+		}
+		return []string{fmt.Sprintf("%s W-to-%s comparison failed, and neither compatibility list %s nor the case's R4 permissions name these differences: %s",
+			caseID, c.head, c.WToHead.CompatList, strings.Join(c.WToHead.Differences, "; "))}
+	}
+	return []string{fmt.Sprintf("%s: the head was observed with neither B nor W beside it, so nothing compared it", caseID)}
+}
+
+func (c r4HeadComparison) log(t *testing.T, caseID string) {
+	t.Helper()
+	switch {
+	case c.Triple != nil:
+		logR4ComparisonSummary(t, caseID, *c.Triple)
+	case c.WToHead != nil:
+		identifierInventoryLabel(t, caseID)
+		t.Logf("r4-compare case=%s w_to_%s(equal=%t bindings=%d diffs=%d compat=%s)",
+			caseID, c.head, c.WToHead.Equal, len(c.WToHead.Bindings), len(c.WToHead.Differences), c.WToHead.CompatList)
+	}
+}
+
+// TestIdentifierR4ProductionComparesWWithP holds an R4 case's comparison of its head observation in
+// production mode, which runs no B, to W's observation: a difference no list v1 entry or R4
+// permission names fails it, the same difference an R4 permission names passes, an answer's list
+// rule reaches that answer beside its R4 permissions, and a head observed beside neither B nor W
+// fails.
+func TestIdentifierR4ProductionComparesWWithP(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	observe := func(role string, at time.Duration, title string) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"read": {
+			Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte(`{"title":` + title + `}`), Window: win,
+		}}}
+	}
+	w, p := observe("W", 0, `"a\rb"`), observe("P", time.Minute, `"a\nb"`)
+	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
+		t.Fatal("a W-to-P difference no list v1 entry or R4 permission names must fail")
+	}
+	permitted := r4ComparisonConfig{Permitted: []r4PermittedTransform{{
+		RuleID: "R4-control", Location: r4JSONLocation("read", "$.title"), Kind: r4TransformLoneCRToLF, Slot: "a\rb",
+	}}}
+	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, permitted).failures("control"); len(failures) != 0 {
+		t.Fatalf("the same difference an R4 permission names must pass: %v", failures)
+	}
+	listRule := identifierCompatibilityRule{ID: "WB-control", Version: wToBCompatibilityListV1Version}
+	merged := r4WToHeadConfig(
+		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {CompatRules: []identifierCompatibilityRule{listRule}}}},
+		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {R4Permissions: []identifierR4Permission{{RuleID: "R4-control", Path: "$.title"}}}}},
+	)
+	if got := merged.AnswerConfigs["read"]; merged.Mode != compareWToH || len(got.CompatRules) != 1 || len(got.R4Permissions) != 1 {
+		t.Fatalf("an answer's list rule and R4 permission must both reach a W-to-H comparison: mode=%s answer=%+v", merged.Mode, got)
+	}
+	if failures := r4CompareWithHead(nil, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
+		t.Fatal("a head observed beside neither B nor W must fail")
 	}
 }
 

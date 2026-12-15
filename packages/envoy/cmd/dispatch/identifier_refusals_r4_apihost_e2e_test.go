@@ -1367,41 +1367,24 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 	assertR4APIHostSeededClaimsPreserved(t, preStage.label+" post-write", pool, preStageSeeded)
 	preStage.stop(t)
 
+	wHost := startR4APIHostProcess(t, "W", h.Inputs.Warning, h.Rig, dbURL)
+	assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-prestage-upgrade", pool, preStageSeeded)
+	r4APIHostSeedSubset(t, wHost, pool, false, true, suiteName, variants, seeded)
+	assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-W-writes-prestage-unchanged", pool, preStageSeeded)
+	for i, sc := range seeded {
+		if sc.issueKey == "" {
+			t.Fatalf("%s: variant %s was not seeded", suiteName, variants[i].name)
+		}
+	}
+	wp := runR4APIHostPass(t, wHost, pool, suiteName, seeded)
+	verifyR4APIHostKeyLifecycle(t, wHost, pool, suiteName, seeded[0])
+	assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-lifecycle", pool, seeded)
+	wHost.stop(t)
+	wPass = &wp
+	r4APIHostRequireUnsafeControls(t, "W", suiteName, seeded, wPass)
+
+	upgradedFrom := "W"
 	if h.Inputs.Mode == idRefModeComplete {
-		wHost := startR4APIHostProcess(t, "W", h.Inputs.Warning, h.Rig, dbURL)
-		assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-prestage-upgrade", pool, preStageSeeded)
-		r4APIHostSeedSubset(t, wHost, pool, false, true, suiteName, variants, seeded)
-		assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-W-writes-prestage-unchanged", pool, preStageSeeded)
-		for i, sc := range seeded {
-			if sc.issueKey == "" {
-				t.Fatalf("%s: variant %s was not seeded", suiteName, variants[i].name)
-			}
-		}
-		wp := runR4APIHostPass(t, wHost, pool, suiteName, seeded)
-		verifyR4APIHostKeyLifecycle(t, wHost, pool, suiteName, seeded[0])
-		assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-lifecycle", pool, seeded)
-		wHost.stop(t)
-		wPass = &wp
-
-		for _, sc := range seeded {
-			v := sc.variant
-			if !v.expectTitlePrepared && !v.expectHolderWords {
-				continue
-			}
-			for _, rt := range r4APIHostClaimRoutes() {
-				for _, pf := range r4APIHostPreferModes() {
-					ansKey := fmt.Sprintf("%s/%s/%s", v.name, rt.name, pf.name)
-					ans := wPass.obs.Answers[ansKey]
-					problems := checkR4APIHostHAssertions("W-neg/"+suiteName+"/"+ansKey, v,
-						httpAnswer{status: ans.Status, header: ans.Header, body: ans.Body},
-						wPass.decoded[ansKey], wPass.reqLogs[ansKey])
-					if len(problems) == 0 {
-						t.Errorf("unsafe W control %s/%s unexpectedly passed H's fresh-output/log assertions", suiteName, ansKey)
-					}
-				}
-			}
-		}
-
 		bHost := startR4APIHostProcess(t, "B", h.Inputs.Base, h.Rig, dbURL)
 		assertR4APIHostSeededClaimsPreserved(t, bHost.label+" post-W-upgrade", pool, seeded)
 		bp := runR4APIHostPass(t, bHost, pool, suiteName, seeded)
@@ -1409,54 +1392,17 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 		assertR4APIHostSeededClaimsPreserved(t, bHost.label+" post-lifecycle", pool, seeded)
 		bHost.stop(t)
 		bPass = &bp
-
-		for _, sc := range seeded {
-			v := sc.variant
-			if !v.expectTitlePrepared && !v.expectHolderWords {
-				continue
-			}
-			for _, rt := range r4APIHostClaimRoutes() {
-				for _, pf := range r4APIHostPreferModes() {
-					ansKey := fmt.Sprintf("%s/%s/%s", v.name, rt.name, pf.name)
-					ans := bPass.obs.Answers[ansKey]
-					problems := checkR4APIHostHAssertions("B-neg/"+suiteName+"/"+ansKey, v,
-						httpAnswer{status: ans.Status, header: ans.Header, body: ans.Body},
-						bPass.decoded[ansKey], bPass.reqLogs[ansKey])
-					if len(problems) == 0 {
-						t.Errorf("unsafe B control %s/%s unexpectedly passed H's fresh-output/log assertions", suiteName, ansKey)
-					}
-				}
-			}
-		}
-
-		hHost := startR4APIHostProcess(t, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, dbURL)
-		assertR4APIHostSeededClaimsPreserved(t, hHost.label+" post-B-upgrade", pool, seeded)
-		hPass = runR4APIHostPass(t, hHost, pool, suiteName, seeded)
-		verifyR4APIHostKeyLifecycle(t, hHost, pool, suiteName, seeded[0])
-		assertR4APIHostSeededClaimsPreserved(t, hHost.label+" post-lifecycle", pool, seeded)
-		hAllLog = hHost.proc.Output.String()
-		hHost.stop(t)
-	} else {
-		wSeedLabel := fmt.Sprintf("warning-stage fixture seeder only (api-host harness against %s; isolated fixture DB writer only in production mode, not a compared role, not cmd/dispatch, not serving proof)", h.Inputs.WarningSeedAPIHost.Commit)
-		wSeeder := startR4APIHostProcessLabelled(t, "W-SEEDER", wSeedLabel, h.Inputs.WarningSeedAPIHost.Bin, h.Inputs.WarningSeedAPIHost.Commit, h.Rig, dbURL)
-		assertR4APIHostSeededClaimsPreserved(t, wSeeder.label+" post-prestage-upgrade", pool, preStageSeeded)
-		r4APIHostSeedSubset(t, wSeeder, pool, false, true, suiteName, variants, seeded)
-		assertR4APIHostSeededClaimsPreserved(t, wSeeder.label+" post-W-writes-prestage-unchanged", pool, preStageSeeded)
-		wSeeder.stop(t)
-		for i, sc := range seeded {
-			if sc.issueKey == "" {
-				t.Fatalf("%s: variant %s was not seeded", suiteName, variants[i].name)
-			}
-		}
-
-		pHost := startR4APIHostProcess(t, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, dbURL)
-		assertR4APIHostSeededClaimsPreserved(t, pHost.label+" post-seeding-upgrade", pool, seeded)
-		hPass = runR4APIHostPass(t, pHost, pool, suiteName, seeded)
-		verifyR4APIHostKeyLifecycle(t, pHost, pool, suiteName, seeded[0])
-		assertR4APIHostSeededClaimsPreserved(t, pHost.label+" post-lifecycle", pool, seeded)
-		hAllLog = pHost.proc.Output.String()
-		pHost.stop(t)
+		r4APIHostRequireUnsafeControls(t, "B", suiteName, seeded, bPass)
+		upgradedFrom = "B"
 	}
+
+	hHost := startR4APIHostProcess(t, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, dbURL)
+	assertR4APIHostSeededClaimsPreserved(t, hHost.label+" post-"+upgradedFrom+"-upgrade", pool, seeded)
+	hPass = runR4APIHostPass(t, hHost, pool, suiteName, seeded)
+	verifyR4APIHostKeyLifecycle(t, hHost, pool, suiteName, seeded[0])
+	assertR4APIHostSeededClaimsPreserved(t, hHost.label+" post-lifecycle", pool, seeded)
+	hAllLog = hHost.proc.Output.String()
+	hHost.stop(t)
 
 	for _, sc := range seeded {
 		v := sc.variant
@@ -1494,18 +1440,44 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 		}
 	}
 
-	if wPass != nil && bPass != nil {
-		wToBCfg, bToHCfg := buildR4APIHostComparisonConfigs(seeded, *bPass, hPass)
-		triple := compareR4Triple(&wPass.obs, bPass.obs, hPass.obs, wToBCfg, bToHCfg)
-		logR4ComparisonSummary(t, "claim-title/unconfigured/api-host/"+suiteName, triple)
-		if triple.WToB != nil && !triple.WToB.Equal {
-			t.Errorf("%s W-to-B complete R4 comparison failed:\n  %s", suiteName, strings.Join(triple.WToB.Differences, "\n  "))
-		}
-		if !triple.BToH.Equal {
-			t.Errorf("%s B-to-H complete R4 comparison failed:\n  %s", suiteName, strings.Join(triple.BToH.Differences, "\n  "))
-		}
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := wPass
+	var bObs *r4Observation
+	if bPass != nil {
+		left, bObs = bPass, &bPass.obs
+	}
+	wToBCfg, bToHCfg := buildR4APIHostComparisonConfigs(seeded, *left, hPass)
+	caseID := "claim-title/unconfigured/api-host/" + suiteName
+	c := r4CompareWithHead(&wPass.obs, bObs, hPass.obs, wToBCfg, bToHCfg)
+	c.log(t, caseID)
+	for _, failure := range c.failures(caseID) {
+		t.Error(failure)
+	}
 
-		safeAnsKey := fmt.Sprintf("%s/v1-post/nopref", variants[0].name)
-		verifyR4APIHostComparatorCorruptions(t, suiteName, *bPass, hPass, safeAnsKey)
+	safeAnsKey := fmt.Sprintf("%s/v1-post/nopref", variants[0].name)
+	verifyR4APIHostComparatorCorruptions(t, suiteName, *left, hPass, safeAnsKey)
+}
+
+// r4APIHostRequireUnsafeControls holds each transformed answer of a pass that is not the head's
+// (W's or B's) to fail the head's fresh-output and log assertions.
+func r4APIHostRequireUnsafeControls(t *testing.T, role, suiteName string, seeded []r4APIHostSeededClaim, pass *r4APIHostPassResult) {
+	t.Helper()
+	for _, sc := range seeded {
+		v := sc.variant
+		if !v.expectTitlePrepared && !v.expectHolderWords {
+			continue
+		}
+		for _, rt := range r4APIHostClaimRoutes() {
+			for _, pf := range r4APIHostPreferModes() {
+				ansKey := fmt.Sprintf("%s/%s/%s", v.name, rt.name, pf.name)
+				ans := pass.obs.Answers[ansKey]
+				problems := checkR4APIHostHAssertions(role+"-neg/"+suiteName+"/"+ansKey, v,
+					httpAnswer{status: ans.Status, header: ans.Header, body: ans.Body},
+					pass.decoded[ansKey], pass.reqLogs[ansKey])
+				if len(problems) == 0 {
+					t.Errorf("unsafe %s control %s/%s unexpectedly passed H's fresh-output/log assertions", role, suiteName, ansKey)
+				}
+			}
+		}
 	}
 }

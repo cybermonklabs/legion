@@ -565,7 +565,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 					t.Errorf("%s %s (%s): the cause did not keep Cause's storable replacement of NUL and invalid UTF-8 (%s)", role.Name, family, mode, r4PreparedShape(dbCause))
 				}
 			}
-			if roles.Base == nil && dbCause != r4PreparedLineFeeds(raw) {
+			if roles.Base == nil && role.Name == roles.Head.Name && dbCause != r4PreparedLineFeeds(raw) {
 				t.Errorf("%s %s (%s): the cause is not the legacy bounded text with its lone CRs written as LF (%s)", role.Name, family, mode, r4PreparedShape(dbCause))
 			}
 			r4PreparedObserveRow(obs, prefix+"github_read_attempts", key, map[string]any{
@@ -620,10 +620,16 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
 	var wToB r4ComparisonConfig
-	baseline := bObs
-	if bObs != nil {
-		baseline = r4PreparedCauseRejectedView(t, bObs, hObs, hWritten, modes)
+	if bObs == nil {
+		// Production mode runs no B: the head is compared with W, as H's contract expects W's
+		// observation.
+		if wObs != nil {
+			wObs = r4PreparedCauseRejectedView(t, wObs, hObs, hWritten, modes)
+		}
+		r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, nil, nil, hObs, wToB, bToH)
+		return
 	}
+	baseline := r4PreparedCauseRejectedView(t, bObs, hObs, hWritten, modes)
 	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, hObs, wToB, bToH)
 }
 
@@ -899,12 +905,15 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		bObs = run(*roles.Base)
 	}
 	hObs := run(roles.Head)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
+	}
 	var permitted []r4PermittedTransform
-	if bObs != nil {
-		for _, row := range bObs.Tables["github_read_attempts"] {
-			if cause, _ := row.Columns["cause"].(string); r4PreparedHoldsLoneCR(cause) {
-				permitted = append(permitted, r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", key, "cause")))
-			}
+	for _, row := range left.Tables["github_read_attempts"] {
+		if cause, _ := row.Columns["cause"].(string); r4PreparedHoldsLoneCR(cause) {
+			permitted = append(permitted, r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", key, "cause")))
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
