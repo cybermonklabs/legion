@@ -542,7 +542,7 @@ func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 	seedExec(t, tour.database, "the tour's project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = $1
 	`, key)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		seedExec(t, tour.database, "the tour's project given back its access", `
 			update projects set owner = $2, visibility = $3 where key = $1
 		`, key, owner, visibility)
