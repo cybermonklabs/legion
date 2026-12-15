@@ -20,14 +20,16 @@ body: |-
   so the issue's next change carries it and the issue does not close while it is open. A required
   check that also fails on the base is the merger's to fix in a separate pull request against the
   base, linked on no issue, which the architect takes to its merge, and no other role waits for
-  it; a `ci_check` whose job no required check covers is the implementer's. The implementer records
-  a root-cause plan agreed on Envoy on the plan task's thread. A tester's or reviewer's cleanup
-  keeps out each hunk whose neutrality is uncertain, and that uncertainty returns no work: a
-  reviewer's deletion the procedure is unsure of stays in and goes to the implementer as a smaller
-  finding, and only one it finds not neutral requests changes. The implementer's pull request body
-  names under "Proven by" only a run that has happened, its diff read before the handoff reads
-  each merge of the base as its remerge diff, and every role's brief to a subagent states as fact
-  only what it checked.
+  it; where `assign_review` refuses that pull request for every reviewer of the tree, its approval
+  comes from a person through a `dispatch ask`. A `ci_check` whose job no
+  required check covers is the implementer's. The implementer records a root-cause plan agreed on
+  Envoy on the plan task's thread. A tester's or reviewer's cleanup keeps out each hunk whose
+  neutrality is uncertain, and that uncertainty returns no work: a reviewer's deletion the
+  procedure is unsure of or finds not neutral stays in and goes to the implementer as a smaller
+  finding, unless the line shows a correctness, security or structural defect. The implementer's
+  pull request body names under "Proven by" only a run that has happened, its diff read before the
+  handoff reads each merge of the base as its remerge diff, and every role's brief to a subagent
+  states as fact only what it checked.
 time: 2026-12-12T18:05:04Z
 custom:
   Issue: pr9118
