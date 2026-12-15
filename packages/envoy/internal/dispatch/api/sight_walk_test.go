@@ -31,11 +31,13 @@ func (f *sightFixture) hiddenMarkers() []string {
 }
 
 // sightCall is one request of the mounted walk: its target, the values it sent, which an answer
-// may repeat, and whether its {id} is written as a prefix.
+// may repeat, whether its {id} is written as a prefix, and whether its document is the file of
+// HIDDEN's session's conversation.
 type sightCall struct {
 	target string
 	sent   []string
 	short  bool
+	file   bool
 }
 
 // sightQueryValue is the value of of's fixture that a query key of a row takes, and false for a
@@ -107,6 +109,19 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	for _, query := range f.rowQueries(route, of) {
 		calls = append(calls, sightCall{target: path + "?" + query, sent: sent(path)})
 	}
+	if route.ProjectOf == projectPathArtifact && of.key == sightHidden && f.hiddenFile != "" && strings.Contains(path, of.document) {
+		// Last, so each call before it pairs with EMPTY's call of its place: the file of HIDDEN's
+		// session's conversation, a document no issue or project holds, which a caller sees by
+		// the session's projects (access.DocumentClause).
+		file := strings.Replace(path, of.document, f.hiddenFile, 1)
+		values := sent(path)
+		for i, value := range values {
+			if value == of.document {
+				values[i] = f.hiddenFile
+			}
+		}
+		calls = append(calls, sightCall{target: file, sent: values, file: true})
+	}
 	return calls
 }
 
@@ -116,6 +131,9 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 // differ by that row alone.
 func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
 	held := f.value(route, sightStatements[route.ProjectOf].value, f.hidden)
+	if call.file {
+		held = f.hiddenFile
+	}
 	absent := "00000000-0000-4000-8000-0000000000ff"
 	switch route.ProjectOf {
 	case projectPathIssue:
