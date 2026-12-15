@@ -826,7 +826,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
-		bobPrivTag, _ := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
+		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
 		aliceTag, _ := requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "the owner before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
@@ -834,14 +834,27 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
+		if len(bobBefore.Questions) == 0 {
+			t.Fatalf("bob read no question while his group was listed, so his removal from it proves nothing: %+v", bobBefore)
+		}
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, aliceTag, "the owner's tag after PutGroup removes another reader")
+		// Taking bob out of the group takes STAY1 from what he sees, so this is no non-input
+		// write for him: the tag he holds is answered the map anew, and that answer carries no
+		// validator and no question, which is what the route answers for a map its reader may not
+		// see (questionMapTag seals a tag only for one it may), and the answer for a document that
+		// does not exist. The status is 200: requireFreshTag read this answer here before, and
+		// reported its empty ETag rather than its status, which it refuses first.
+		invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		requireNoETag(invalidated, http.StatusOK, "bob's tag once he is out of the group STAY1 lists")
 		gone := uuid.NewString()
-		removed, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
 		missing, _ := srv.poll(t, "bob@example.com", "artifact", gone, bobPrivTag)
 		want := strings.ReplaceAll(missing.Body.String(), gone, issueStayA.PrimaryArtifactID)
-		if removed.Code != missing.Code || removed.Body.String() != want {
+		if invalidated.Code != missing.Code || invalidated.Body.String() != want {
 			t.Fatalf("bob's tag of the private project's document after PutGroup removes him answers %d %s, want the answer for a document that does not exist, %d %s",
-				removed.Code, removed.Body.String(), missing.Code, want)
+				invalidated.Code, invalidated.Body.String(), missing.Code, want)
+		}
+		if after := decodeBody[questionMapAnswer](t, invalidated); len(after.Questions) != 0 {
+			t.Fatalf("bob reads %+v once he is out of the group STAY1 lists, want no question of a document he no longer sees", after)
 		}
 
 		// 3d. Non-primary doc of issueStayA moved to issueStayB: unrelated docs & messages of both stay 304, moved doc answers 200.

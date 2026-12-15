@@ -20,18 +20,16 @@ import (
 //     and its 304 reads one statement over the revision tables alone (requireOnlyRevisionTablesSQL).
 //     It still answers 304 after the other person's member kind is written, since nothing its own
 //     tag binds moved.
-//   - The same document polled by a restricted member and by a full member answers two tags, since
-//     one binds its caller's sight and the other binds none.
+//
+// It does not read that two callers' tags differ: a tag binds the acting credential as well
+// (questionMapAAD, through graphstore.ActingCredential, whose JSON names the person), so two
+// people's tags differ whatever either sees, and a line reading that would pass with no sight
+// bound at all.
 //
 // Controls:
 //   - the member's 304 after its own standing changed: make questionMapSightAAD answer aad
 //     unchanged (its first statement `return aad`). The tag then opens for a sight it was not
 //     sealed for and the read answers 304, failing "once the member's kind is written full".
-//   - the full member's tag: make questionMapSightAAD bind the sight of every caller (drop the
-//     `viewerSeesEveryRow` arm). The full member's tag then binds a sight line and differs from the
-//     one this route answered before, failing "a full member's tag".
-//   - two tags for two callers: the same `return aad` as the first control. Both callers then seal
-//     under one AAD and the tags compare equal, failing "the two callers' tags".
 func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 	t.Parallel()
 	const listed = "listed-member@example.com"
@@ -46,9 +44,6 @@ func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 	require304(t, srv, listed, "artifact", specID, memberTag, "the member's tag while its kind stands")
 
 	fullTag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "a full member's first read")
-	if memberTag == fullTag {
-		t.Errorf("the two callers' tags are both %s, want a tag of its own for the caller whose sight is bound", memberTag)
-	}
 	t.Run("a full member's tag binds no sight and its 304 reads one statement", func(t *testing.T) {
 		response, statements := srv.poll(t, "alice", "artifact", specID, fullTag)
 		if response.Code != http.StatusNotModified {
