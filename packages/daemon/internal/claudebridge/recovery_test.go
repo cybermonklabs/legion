@@ -2407,16 +2407,30 @@ func TestACardWhoseRecordCannotBeReadIsReadAgainBackingOffTo30s(t *testing.T) {
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
 	chain := r.dialInbox()
 	chain.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card's Send")))
+	waits := func() []string {
+		var waits []string
+		for _, line := range strings.Split(r.log.String(), "\n") {
+			if _, wait, ok := strings.Cut(line, "it is read again in "); ok {
+				waits = append(waits, wait)
+			}
+		}
+		return waits
+	}
 	var at time.Duration
 	for n := 1; n <= failures; n++ {
 		r.waitFor(fmt.Sprintf("read %d of Dispatch's record", n), func() bool { return int(reads.Load()) >= n })
 		wait := min(rereadDelay<<(n-1), unreadBound)
 		at += wait
+		// The bridge sets its wait from the clock's time once read n has ended; a raise before
+		// then could fire another timer of the rig's and move that time on.
+		r.waitFor(fmt.Sprintf("the wait before read %d", n+1), func() bool { return len(waits()) >= n })
+		if got := waits()[n-1]; got != wait.String() {
+			t.Fatalf("the bridge waits %s before read %d, want %v", got, n+1, wait)
+		}
 		clock.raise(at - time.Millisecond)
 		if testwait.Holds(200*time.Millisecond, 5*time.Millisecond, func() bool { return int(reads.Load()) > n }) {
 			t.Fatalf("read %d came before its wait of %v had passed on the bridge's clock", n+1, wait)
 		}
-		r.logged(fmt.Sprintf("it is read again in %v\n", wait))
 		chain.noAnswer()
 		if written := r.writes(heldTag(releasedCardEvent)); written != 0 {
 			t.Fatalf("the card was written %d times while Dispatch could not be read", written)
