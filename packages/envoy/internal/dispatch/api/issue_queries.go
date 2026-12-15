@@ -2353,7 +2353,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		// settings are local to this batch's implicit transaction; work_mem is per sort
 		// or hash operation, not a bound on the whole read.
 		queueBatchLocalSetting(first, "plan_cache_mode", "force_custom_plan")
-		queueBatchLocalSetting(first, "work_mem", "8MB")
 		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
