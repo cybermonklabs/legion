@@ -4190,8 +4190,8 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 // (webhook-payloads/pull_request_dequeued.json at 7ca3a755), whose names are example ones here:
 // GitHub sends `dequeued` with the reason MERGE beside the merged close. The envelope on the pull
 // request's topic carries the reason as GitHub wrote it, capped as every envelope text is, and so
-// does one of auto_merge_disabled, the other action GitHub sends a reason with; a payload with no
-// reason carries no key, not an empty one a reader would take for a reason.
+// does one of auto_merge_disabled, one of the auto-merge actions GitHub also sends a reason with; a
+// payload with no reason carries no key, not an empty one a reader would take for a reason.
 func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 	t.Parallel()
 	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
