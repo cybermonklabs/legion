@@ -1283,6 +1283,21 @@ func TestBasisGateRefusals(t *testing.T) {
 	putOutboxIssue(t, r.pool, record.NewStore(), record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
 		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
+	written := time.Now()
+	// An admission pass reads every record, P's among them, and releases a root at a running
+	// status that no live tree holds (admit's releaseUnslotted). The daemon runs passes on its own
+	// wakes, so one can land between the write and the registration; the person's edit of P owes
+	// one, and the registration waits until a pass that began after the write has ended.
+	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
+	r.quiet(parent.Key)
+	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
+		for _, line := range loggedLines(t, r.logs.String(), "admission: pass") {
+			if began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"])); err == nil && !began.Before(written) {
+				return true
+			}
+		}
+		return false
+	})
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
 }
 
