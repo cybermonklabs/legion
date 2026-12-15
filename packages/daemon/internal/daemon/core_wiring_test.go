@@ -36,11 +36,11 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 }
 
 // coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
-// the workflow core's runner over it as openWorkflow builds them, and nothing else.
+// the workflow core wired over it as openWorkflow wires it (wireCore), and nothing else.
 func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workflowRuntime {
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, handlers: []intake.Handler{engine},
 		tokens: outboxTokens{}, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(), log: quietLogger()}
-	w.runner = w.coreRunner(workflowcore.New(record.NewStore(), engine))
+	w.wireCore()
 	return w
 }
 
