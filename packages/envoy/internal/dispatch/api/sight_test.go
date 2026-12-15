@@ -668,7 +668,8 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
 	handler := f.rig.handler
-	root := createInteractionIssue(t, handler, sightSeen, "Covered", twoRequirements)
+	root := createdIssue(t, "file SEEN's covered issue", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Covered", "spec": twoRequirements}, "alice"))
 	child := createdIssue(t, "file HIDDEN's child of SEEN's covered issue", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": sightHidden, "title": "A hidden child", "parent": root.Key, "force": true}, "alice")).Key
 	uploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md",
