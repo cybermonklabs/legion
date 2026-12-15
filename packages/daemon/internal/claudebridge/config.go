@@ -211,9 +211,12 @@ type Config struct {
 	// have the journal rewrite itself between two of its records.
 	rewriteEvery int
 	// syncTranscript, where set, fsyncs a file or a directory of the native transcript in place
-	// of File.Sync, so a test can keep what a power loss would keep, or fail the sync
-	// (transcriptSyncs).
+	// of File.Sync, so a test can keep what a power loss would keep, hold the sync, or fail it
+	// (transcriptRows).
 	syncTranscript func(*os.File) error
+	// recordingSyncFailure, where set, runs before the record of each failed fsync of the
+	// transcript is appended, so a test can hold that record back (transcriptRows.record).
+	recordingSyncFailure func()
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has

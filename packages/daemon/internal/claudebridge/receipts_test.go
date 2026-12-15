@@ -652,3 +652,48 @@ func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 		t.Fatalf("the restart did not replay the frame; the bridge logged:\n%s", r.log)
 	}
 }
+
+// A take's settled line goes out only once a sync of the transcript covers the take's row: where
+// the fsync of that row fails, the journal holds the take but no settled line reaches the client,
+// which holds the Send.
+func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
+	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript = files.open, loss.sync
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,completed,result:other:1,gate:late,row,echo"))
+	r.stepEnds()
+	inbox.undecidedAnswer("send")
+	receipts := r.receiptClient("receipts")
+	receipts.noAnswer()
+	r.release("late")
+	r.waitFor("the late take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
+	receipts.noAnswer()
+	r.logged("the native transcript could not be synced at")
+	receipts.noAnswer()
+}
+
+// A person's Send whose client takes receipts is answered taken only once a sync of the transcript
+// covers its row: where the bridge's fsync of that row fails, the Send is answered
+// transcript_unread though the journal holds its take, so its client posts the cannot-tell reply.
+func TestASendWhoseRowsSyncFailsIsAnsweredTranscriptUnread(t *testing.T) {
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.syncTranscript = func(file *os.File) error {
+			if info, err := file.Stat(); err == nil && info.IsDir() {
+				return file.Sync()
+			}
+			return fmt.Errorf("input/output error")
+		}
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	var got InboxAnswer
+	inbox.readLine(&got)
+	if got.ID != "send" || got.OK || got.Code != codeTranscriptUnread {
+		t.Fatalf("the Send whose row's fsync failed got %+v, want %s", got, codeTranscriptUnread)
+	}
+	if r.journalHolds(JournalTake, dispatchUUID) == nil {
+		t.Fatal("the journal holds no take of the Send")
+	}
+}

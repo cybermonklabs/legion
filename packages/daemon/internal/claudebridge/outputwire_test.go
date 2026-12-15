@@ -630,7 +630,7 @@ func TestDurableOversizedNativeFieldsRetainTheirContent(t *testing.T) {
 			r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.JournalSink = sink }, "-p", "--resume", sessionID)
 			release := sync.OnceFunc(func() { close(sink.release) })
 			t.Cleanup(release)
-			script := "script queued,started,init,"
+			script := "script queued,started,init,row,"
 			if kind != "toolblob" {
 				script += "tool:before,"
 			}
