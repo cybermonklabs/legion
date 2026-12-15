@@ -10,11 +10,13 @@ body: |-
   A 408 answer to a create or a patch is now an answer GitHub could not give, as a 5xx is, and no
   longer a refusal: the window looks for the create's run by its `external_id` rather than make
   the same verdict again.
-  For fifteen seconds after the answer to a create of a success was lost, the window makes no new
-  success at that head, so a second success does not race GitHub's work on the first; a failure
-  still posts at once. The hold lasts through the head leaving the window and coming back, and
-  through a read of the head that another lost write brings; after it, the success waits for the
-  head's next read.
+  While a create of a success may still become a run, the window makes no new success at that
+  head, so a second success does not race GitHub's work on the first; a failure still posts at
+  once. The hold starts before the create is sent, so a pass cut off during it by a rolling update
+  or a lost lease leaves it behind, and lasts until 75 seconds after the create's attempt, or 15
+  seconds after an answer that was lost. It lasts through the head leaving the window and coming
+  back, and through a read of the head that another lost write brings; after it, the success waits
+  for the head's next read.
   A create or a patch whose answer was lost no longer has its head read again every five minutes
   for as long as the window judges it. Each write is now sent only until a minute after its
   attempt, and the first complete read of the head two minutes after the attempt settles it: a

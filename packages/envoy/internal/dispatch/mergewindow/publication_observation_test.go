@@ -804,6 +804,90 @@ func TestAReadDueAgainHoldsNoSuccess(t *testing.T) {
 	w.require(t, "P due again in 70 s", create(x.p, "success", freeTitle(1)), patch(x.q))
 }
 
+// A create of a success holds its head from before it is sent, so a pass cut off while GitHub
+// holds the create leaves the hold behind. Here GitHub holds P's success create. The old pass's send
+// then ends by its client's timeout, by the cancel of the pass that a rolling update's SIGTERM
+// makes, or with the loss of its lease; a successor pass runs five seconds later, inside
+// createLands, and GitHub takes the old create after it. The successor makes no success while the
+// create is in flight, and a read after the hold adopts the old create's run, so P has one success
+// run. A lost lease makes two all the same: the old session records GitHub's late answer as a
+// receipt, and the read after a receipt adopts no run, as before this hold. Negative control: a
+// hold written only once the answer is back lets the successor make P's success in the last two
+// rows.
+func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		runs int
+	}{{"client timeout", 1}, {"pass cancelled", 1}, {"lease lost", 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			x := newPair(t)
+			h, w := x.h, x.w
+			h.Approve(2, x.q)
+			h.Pass()
+			w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			// A client's tokens are its own, so the old pass is a replica with its own token cache.
+			old := replica(h.Evaluator)
+			if row.name == "client timeout" {
+				old.GitHub = h.GitHubClient(githubapp.WithRequestTimeout(500 * time.Millisecond))
+			} else {
+				old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+			}
+			arrived, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() {
+				close(arrived)
+				<-release
+			}})
+			h.Settle(2, x.q, "ci-ok")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() { defer close(done); old.Pass(ctx) }()
+			testwait.Receive(t, "P's success create at GitHub", arrived)
+			switch row.name {
+			case "pass cancelled":
+				cancel()
+				testwait.Receive(t, "the cancelled pass's end", done)
+			case "client timeout":
+				testwait.Receive(t, "the old pass's end", done)
+			case "lease lost":
+				var terminated bool
+				err := h.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend(pid) from pg_locks
+					where locktype='advisory' and database=(select oid from pg_database where datname=current_database())
+					and classid=$1::oid and objid=hashtext('merge-window')::oid and objsubid=2 and granted`, int64(0x4c4f4f50)).Scan(&terminated)
+				if err != nil || !terminated {
+					t.Fatalf("terminate the held merge-window session: %t %v", terminated, err)
+				}
+				publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
+			}
+			successes := func() (n int) {
+				for _, p := range h.Posted() {
+					if p.Method == http.MethodPost && p.Head == x.p && p.Conclusion == "success" {
+						n++
+					}
+				}
+				return n
+			}
+			h.Clock.Advance(5 * time.Second)
+			h.Evaluator = replica(old)
+			h.Evaluator.GitHub = h.GitHubClient()
+			h.Pass()
+			if n := successes(); n != 0 {
+				t.Fatalf("the successor made %d successes at P while GitHub held the old create, want none", n)
+			}
+			unblock()
+			testwait.Eventually(t, "GitHub takes the old pass's create", func() bool { return successes() == 1 })
+			testwait.Receive(t, "the old pass's end", done)
+			h.Clock.Advance(mergewindow.CreateHeld)
+			h.Pass()
+			if n := successes(); n != row.runs {
+				t.Fatalf("P has %d success runs, want %d", n, row.runs)
+			}
+		})
+	}
+}
+
 // post sends a write only until PostSendBy after its reservation, counted from the reservation and
 // not from the send. Here the reservation waits on the installation's lock (reservePost) while the
 // clock moves half of PostSendBy, then GitHub holds P's create unanswered: half of PostSendBy more

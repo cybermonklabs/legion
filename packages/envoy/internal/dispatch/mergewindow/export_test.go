@@ -17,8 +17,9 @@ var (
 	AdmissionLog  = admissionLog
 )
 
-// PostSendBy is postSendBy, and CreateLands createLands, for those tests.
+// PostSendBy is postSendBy, CreateLands createLands and CreateHeld createHeld, for those tests.
 const (
 	PostSendBy  = postSendBy
 	CreateLands = createLands
+	CreateHeld  = createHeld
 )

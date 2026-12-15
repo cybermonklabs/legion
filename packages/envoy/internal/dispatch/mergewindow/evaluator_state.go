@@ -254,13 +254,21 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return conn, err
 }
 
-func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool) error {
+// beginPublication journals attempt's write at head before it is sent. A hold that is not zero
+// becomes the attempt's success_held_until and its next read, so they hold even if the pass that
+// sends the write ends before its answer.
+func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool, hold time.Time) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4 where id=$1`, attempt, repo, head, create); err != nil {
+	var held *time.Time
+	if !hold.IsZero() {
+		held = &hold
+	}
+	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+		success_held_until=$5, observe_after=$5 where id=$1`, attempt, repo, head, create, held); err != nil {
 		return err
 	}
 	if create {
@@ -346,10 +354,10 @@ func (b *publicationReadBudget) take() error {
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
 // A head is held, and stays unread for the pass, while an unresolved create with no receipt has a
-// success_held_until ahead: post sets it after a lost success, and the head's absence keeps it. A
-// head that comes back is held, and its next read waits, until createHeld after the reservation of
-// each create with no receipt reserved less than that ago, the longest such a create can still
-// become a run.
+// success_held_until ahead: post sets it before it sends a create of a success and moves it after
+// a lost answer, and the head's absence keeps it. A head that comes back is held, and its next read
+// waits, until createHeld after the reservation of each create with no receipt reserved less than
+// that ago, the longest such a create can still become a run.
 func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
