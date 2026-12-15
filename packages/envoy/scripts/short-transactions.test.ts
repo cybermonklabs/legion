@@ -16,6 +16,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   unlinkSync,
@@ -29,11 +30,13 @@ import {
   admitsLaterPass,
   beginAttempt,
   blockIndexPasses,
+  bootDatabaseNamesApplication,
   bootServer,
   boundedCase,
   boundedShutdownEvidence,
   browserDeleteUpdate,
   browserParagraphUpdate,
+  COPY_RULE_APPLICATIONS,
   type CommentListBuild,
   type CommentListIO,
   type CommentListRead,
@@ -51,6 +54,7 @@ import {
   commentListRequired,
   commentListSpeedSummary,
   commentListUnwarmed,
+  confirmCohort,
   contentionVerdict,
   DECISIONS_STEP_HELD,
   type DrainPoll,
@@ -94,6 +98,7 @@ import {
   reconcileEvidence,
   reconcileProblems,
   restartAuxServer,
+  retireIntake,
   rollbackLines,
   rollbackTable,
   rowHoldStatements,
@@ -111,7 +116,7 @@ import {
   shutdownProblems,
   siteBounds,
   siteCaller,
-  type siteEndpoint,
+  siteEndpoint,
   startListenerGate,
   statementExecutions,
   statementLogWitness,
@@ -120,6 +125,7 @@ import {
   type WaitRecord,
   type WindowRow,
   type WindowState,
+  waitProblems,
   watchProtectedRead,
   windowInvocations,
   windowRowAttempts,
@@ -1049,14 +1055,18 @@ function wait(
     ...(competitor === undefined
       ? {}
       : { owed_attempt: { created_us: LOAD_END, lapse_s: 60, lapse_from: "default" } }),
-    // A parked lane's probe was seen parked before the drive was set up, with no other attempt.
+    // A parked lane's probe was seen parked before the drive was set up, with no other attempt,
+    // once every copy-rule boot's stopped backends had ended.
     ...(parked
       ? {
-          parked: {
-            cohort: [801, 802],
+          retired: COPY_RULE_APPLICATIONS.map((application, index) => ({
+            application,
+            cohort: [801 + index],
             terminated: [],
             drained: true,
             drain_ms: 120,
+          })),
+          parked: {
             settled: [],
             settle_ms: 3,
             calls_before: 10,
@@ -15486,11 +15496,15 @@ test("R9-1: a site's request goes to the auxiliary server serving when it is sen
       "",
     ].join("\n")
   );
+  // Each read of the auxiliary server's backends shows one it had not shown, so each boot
+  // confirms its pool carries the name (confirmCohort).
+  let backend = 7000;
   const phase = {
     bootScript: script,
     gate: { url: "http://127.0.0.1:1" },
     model: { url: "http://127.0.0.1:1" },
-    plan: { boot_reach_limit_s: 30 },
+    plan: { boot_reach_limit_s: 30, poll_ms: 10 },
+    watch: async () => [{ pid: backend++ }],
     aux: null,
     natsUrl: "nats://127.0.0.1:1",
     auxStarts: 0,
@@ -16053,9 +16067,244 @@ test("R11b-2: a stopped server's backend left past the drain is terminated, and 
   const record = structuredClone(
     wait(site("mention-claim-refresh"), [], "blocked waiter", "separate")
   ) as unknown as WaitRecord;
-  if (record.parked) record.parked = { ...record.parked, ...survives };
+  record.retired = (record.retired ?? []).map((one) =>
+    one.application === "short-transactions-aux" ? { ...one, ...survives } : one
+  );
   expect(contentionVerdict(record).problems).toContain(
-    `the stopped auxiliary server's backends did not all end within ${survives.drain_ms} ms, though 1 were terminated, so a copy-rule read of theirs may count among the probe's`
+    `the stopped short-transactions-aux backends did not all end within ${survives.drain_ms} ms, though 1 were terminated, so a copy-rule read of theirs may count among the probe's`
   );
   expect(contentionVerdict(record).verdict).toBeNull();
+});
+
+/**
+ * cohortStandIn is a boot script whose server starts one backend of its pool, named by the
+ * PGAPPNAME pair it is booted with: the backend outlives the server's exit by 400 ms, as a
+ * PostgreSQL backend ends a statement after its client has gone, and only then appends its
+ * application to the calls file, as pg_stat_statements counts a call when the statement ends. Its
+ * watch answers the backends still standing by name and its stage terminates one by pid, as the
+ * phase's connections read pg_stat_activity and call pg_terminate_backend.
+ */
+function cohortStandIn(dir: string) {
+  mkdirSync(join(dir, "logs"), { recursive: true });
+  const calls = join(dir, "calls.log");
+  writeFileSync(calls, "");
+  const backend = join(dir, "backend.ts");
+  writeFileSync(
+    backend,
+    [
+      'import { appendFileSync } from "node:fs";',
+      "const [server, calls, app] = process.argv.slice(2);",
+      "const timer = setInterval(() => {",
+      "  try {",
+      "    process.kill(Number(server), 0);",
+      "  } catch {",
+      "    clearInterval(timer);",
+      "    setTimeout(() => {",
+      '      appendFileSync(calls, app + "\\n");',
+      "      process.exit(0);",
+      "    }, 400);",
+      "  }",
+      "}, 20);",
+      "",
+    ].join("\n")
+  );
+  const standin = join(dir, "standin.ts");
+  writeFileSync(
+    standin,
+    [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "const [name, app, dir, backend, calls] = process.argv.slice(2);",
+      "const child = Bun.spawn([process.execPath, backend, String(process.pid), calls, app], {",
+      '  stdio: ["ignore", "ignore", "ignore"],',
+      "});",
+      "child.unref();",
+      'mkdirSync(join(dir, "backends", app), { recursive: true });',
+      'writeFileSync(join(dir, "backends", app, String(child.pid)), "");',
+      "const server = Bun.serve({",
+      '  hostname: "127.0.0.1",',
+      "  port: 0,",
+      "  fetch: () => Response.json({ id: name }, { status: 201 }),",
+      "});",
+      'console.log(["listening", server.url.origin, process.pid].join(" "));',
+      'process.on("SIGTERM", () => {',
+      "  server.stop(true);",
+      "  process.exit(0);",
+      "});",
+      "",
+    ].join("\n")
+  );
+  const script = join(dir, "boot.sh");
+  writeFileSync(
+    script,
+    [
+      'app=""',
+      'for pair in "$@"; do case "$pair" in PGAPPNAME=*) app="$(printf %s "$pair" | cut -d= -f2-)" ;; esac; done',
+      `echo 'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=2500' >"${dir}/logs/$1.log"`,
+      `echo 'time=2026-12-14T05:00:01Z level=INFO msg="dispatch: listening" addr=127.0.0.1:9' >>"${dir}/logs/$1.log"`,
+      `exec "${process.execPath}" "${standin}" "$1" "$app" "${dir}" "${backend}" "${calls}"`,
+      "",
+    ].join("\n")
+  );
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const watch = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const text = strings.join("$");
+    if (!text.includes("from pg_stat_activity")) throw new Error(`unexpected read: ${text}`);
+    const named = join(dir, "backends", String(values[0]));
+    if (!existsSync(named)) return [];
+    return readdirSync(named)
+      .map(Number)
+      .filter(alive)
+      .map((pid) => ({ pid }));
+  };
+  const stage = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    if (!strings.join("$").includes("pg_terminate_backend"))
+      throw new Error("unexpected statement");
+    process.kill(Number(values[0]), "SIGKILL");
+    return [{ pg_terminate_backend: true }];
+  };
+  return {
+    script,
+    watch,
+    stage,
+    counted: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
+  };
+}
+
+test("R11c-1: the auxiliary stop and the intake's retirement drain their stopped backends, so a copy-rule read one ends after its stop lands before the baseline", async () => {
+  const dir = join(work, `cohort-retire-${runs++}`);
+  const standIn = cohortStandIn(dir);
+  const phase = {
+    bootScript: standIn.script,
+    gate: { url: "http://127.0.0.1:1" },
+    model: { url: "http://127.0.0.1:1" },
+    plan: { boot_reach_limit_s: 30, poll_ms: 10 },
+    watch: standIn.watch,
+    stage: standIn.stage,
+    aux: null,
+    intake: null,
+    natsUrl: "nats://127.0.0.1:1",
+    auxStarts: 0,
+  } as unknown as Parameters<typeof siteEndpoint>[0];
+  const planned = SITES.find((candidate) => candidate.id === "mention-queued-claim");
+  if (planned === undefined) throw new Error("no mention-queued-claim site");
+  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: {} };
+  const record: { retired?: WaitRecord["retired"] } = {};
+  await withBootWork(dir, async () => {
+    try {
+      // The intake runs with its own name; the parked setup stops it first.
+      const booted = bootServer(
+        standIn.script,
+        "boot-intake-0",
+        { PGAPPNAME: "short-transactions-intake" },
+        30
+      );
+      expect((await booted.answer).status).toBe(200);
+      phase.intake = {
+        booted,
+        stopGitHub: () => {},
+        restoreSettings: async () => {},
+      } as unknown as typeof phase.intake;
+      await retireIntake(phase, record);
+      expect(standIn.counted()).toEqual(["short-transactions-intake"]);
+      // The auxiliary server, booted with NATS, is stopped and drained before whileStopped,
+      // where the parked setup settles and then takes its baseline.
+      await siteEndpoint(phase, planned, c);
+      let atBaseline: string[] = [];
+      await restartAuxServer(
+        phase,
+        async () => {
+          atBaseline = standIn.counted();
+        },
+        record
+      );
+      expect(atBaseline).toEqual(["short-transactions-intake", "short-transactions-aux"]);
+    } finally {
+      await phase.aux?.booted.stop();
+    }
+  });
+  expect(
+    record.retired?.map((one) => [one.application, one.cohort.length, one.terminated, one.drained])
+  ).toEqual([
+    ["short-transactions-intake", 1, [], true],
+    ["short-transactions-abandoned", 0, [], true],
+    ["short-transactions-window", 0, [], true],
+    ["short-transactions-aux", 1, [], true],
+  ]);
+}, 60_000);
+
+test("R11c-2: a drain that does not finish ends the setup at once with its evidence, and a parked hold whose contention drive passed still answers for it", async () => {
+  // A backend that neither ends nor goes when terminated; the drain runs its real bounds, 10 s
+  // and then 5 s after the termination.
+  const phase = {
+    plan: { poll_ms: 10 },
+    watch: async () => [{ pid: 91 }],
+    stage: async () => [{ pg_terminate_backend: true }],
+    aux: { booted: { stop: async () => {} }, nats: true, specRoots: "" },
+  } as unknown as Parameters<typeof restartAuxServer>[0];
+  const record: { retired?: WaitRecord["retired"] } = {};
+  let stoppedStepRan = false;
+  const failed = await restartAuxServer(
+    phase,
+    async () => {
+      stoppedStepRan = true;
+    },
+    record
+  ).then(
+    () => "restarted",
+    (error: Error) => error.message
+  );
+  expect(failed).toMatch(
+    /^the stopped short-transactions-aux backends did not all end within \d+ ms, though 1 were terminated, so a copy-rule read of theirs could count after the baseline$/
+  );
+  expect(stoppedStepRan).toBe(false);
+  expect(record.retired).toMatchObject([
+    { application: "short-transactions-aux", cohort: [91], terminated: [91], drained: false },
+  ]);
+  // mention-claim-release's hold carries a contention drive, whose verdict stands for the hold's:
+  // its hold's failed drain is still refused.
+  const hold = structuredClone(
+    wait(site("mention-claim-release"), [], "blocked waiter", "separate")
+  ) as unknown as WaitRecord;
+  expect(hold.contention_drive).not.toBeNull();
+  const plan = inputs.lock_waits as unknown as Parameters<typeof waitProblems>[1];
+  const before = waitProblems(hold, plan);
+  hold.retired = (hold.retired ?? []).map((one) =>
+    one.application === "short-transactions-aux"
+      ? { ...one, terminated: [91], drained: false, drain_ms: 15000 }
+      : one
+  );
+  expect(waitProblems(hold, plan)).toEqual([
+    ...before,
+    "the stopped short-transactions-aux backends did not all end within 15000 ms, though 1 were terminated, so a copy-rule read of theirs may count among the probe's",
+  ]);
+}, 30_000);
+
+test("R11c-3: a boot database URL that names an application is refused, and a boot whose pool shows no backend of its own by its name fails", async () => {
+  for (const named of [
+    "postgres://u@127.0.0.1:5432/run?application_name=other",
+    "postgres://u@127.0.0.1:5432/run?options=-c%20application_name%3Dother",
+    "host=127.0.0.1 dbname=run application_name=other",
+  ])
+    expect(bootDatabaseNamesApplication(named)).toBe(true);
+  expect(bootDatabaseNamesApplication("postgres://u@127.0.0.1:5432/run?sslmode=disable")).toBe(
+    false
+  );
+  // A pool that took another name shows only the stopped server's backend, or none.
+  const watch = (async () => [{ pid: 41 }]) as unknown as Parameters<typeof confirmCohort>[0];
+  const failed = await confirmCohort(watch, "short-transactions-aux", 10, [41], 50).then(
+    () => "confirmed",
+    (error: Error) => error.message
+  );
+  expect(failed).toBe(
+    "the boot listened with no backend of its own named short-transactions-aux within 50 ms, so its pool did not take that name and a drain could not see it"
+  );
+  expect(await confirmCohort(watch, "short-transactions-aux", 10, [], 50)).toEqual([41]);
 });
