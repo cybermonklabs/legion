@@ -44,6 +44,8 @@ type rig struct {
 	clock *clocktest.Fake
 	// reads is each pull request whose merge state the rig's engines asked GitHub for.
 	reads chan engine.PullRequestKey
+	// log is the logger of the rig's engines, which logs nothing where it is nil.
+	log *slog.Logger
 }
 
 // newRig seeds the issue standing at at, held by hold where at is held, on a migrated database of
@@ -97,13 +99,18 @@ func (r *rig) write(write func(ctx context.Context, tx pgx.Tx) error) {
 	}
 }
 
-// adapter is a new adapter over a new store and engine, as a daemon started again builds them.
+// adapter is a new adapter over a new store and engine, as a daemon started again builds them,
+// the engine logging to the rig's log.
 func (r *rig) adapter() workflowcore.Core {
 	records := record.NewStore()
+	log := r.log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
 		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr },
 		Hooks: []engine.Hook{{Name: "back", On: engine.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
-			Prompt: "Read the failing check first."}}}, slog.New(slog.DiscardHandler)))
+			Prompt: "Read the failing check first."}}}, log))
 }
 
 // runner is a new runner of a new adapter on the rig's clock.
