@@ -75,11 +75,12 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 // nats.ErrConnectionClosed) in the same hold of its connection lock in which it reports the event.
 // Such an answer is the request's loss once the listener has the report, or once conn is closed
 // already, as it is when a close came before the listener was registered; that is how the bounded
-// wait of every other watched call names it (boundedBeside), and it lasts only on a stopped client
-// (streamReadAnswer). An answer already ready when the wait begins is read before the report, so
-// which of the two the wait takes first is no draw of select's: the report wins only when it comes
-// while the wait blocks. The listener is removed on a goroutine of its own: the removal takes
-// nats.go's connection lock too, and a read that answered waits for no lock.
+// wait of every other watched call names it (boundedBeside) while the client still owns the closed
+// connection, and it lasts only on a stopped client (streamReadAnswer). An answer ready when the
+// wait begins is read first; otherwise the wait takes whichever is ready first, at random when both
+// are. Each arm answers through streamReadAnswer, so the answer is the same either way. The
+// listener is removed on a goroutine of its own: the removal takes nats.go's connection lock too,
+// and a read that answered waits for no lock.
 func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) error {
 	read := func(ctx context.Context) error {
 		// The client's context reads its own publish refusals (readsOwnRefusals).
