@@ -245,11 +245,11 @@ function exeHash(pid: number): string {
 function summary(pid: number, exe: string, words: string[], env: Map<string, string>, legions: Set<string>, claude: string) {
   const common = { issue: env.get("LEGION_ISSUE"), generation: env.get("LEGION_GENERATION"), role: env.get("LEGION_ROLE") };
   if (legions.has(exe.replace(/ \(deleted\)$/, ""))) {
-    return { kind: "legion", subcommand: words.slice(1, 3).join(" "), sha256: exeHash(pid), ...common };
+    return { program: "legion", subcommand: words.slice(1, 3).join(" "), sha256: exeHash(pid), ...common };
   }
   if (exe.replace(/ \(deleted\)$/, "") === claude) {
     return {
-      kind: "claude", session: after(words, "--session-id") ?? after(words, "--resume"), resume: words.includes("--resume"),
+      program: "claude", session: after(words, "--session-id") ?? after(words, "--resume"), resume: words.includes("--resume"),
       pluginDirs: words.flatMap((word, at) => (word === "--plugin-dir" ? [words[at + 1]] : [])), ...common,
       anthropicBaseUrl: env.get("ANTHROPIC_BASE_URL"), dispatchUrl: env.has("DISPATCH_URL"), dispatchTokenFile: env.has("DISPATCH_TOKEN_FILE"),
     };
@@ -264,7 +264,7 @@ function summary(pid: number, exe: string, words: string[], env: Map<string, str
     } catch (error) {
       manifest = { unread: String(error) };
     }
-    return { kind: "plugin", channel, manifestAtStart: manifest, ...common };
+    return { program: "plugin", channel, manifestAtStart: manifest, ...common };
   }
   return undefined;
 }
