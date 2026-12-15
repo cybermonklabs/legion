@@ -18,13 +18,12 @@ import (
 )
 
 // planSteps writes the plan the owner gave key for generation 1: one task, a, whose steps are
-// words, each `role` or `role:key`, standing at its step position.
+// words, each `role` or `role:key`, given waiting and moved to its step position.
 func (r *newsReconcileRig) planSteps(key string, position int, words ...string) {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := planwords.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
@@ -32,7 +31,13 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: role, AgentKey: agent,
 			Type: roles[role].Type})
 	}
-	r.inTx(func(tx pgx.Tx) error { return r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps) })
+	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return r.records.MoveTask(r.ctx, tx, storedTaskID(r.t, tx, r.records, key, 1, "a"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
+	})
 }
 
 // The answer to the news of an issue in accepting names the phases a move back of it reaches,
