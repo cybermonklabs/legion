@@ -51,6 +51,10 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 	const (
 		leftTok  = "LBLCRLEFTA"
 		rightTok = "LBLCRRIGHTB"
+		// The ordinary, LF and CRLF labels carry tokens no lone-CR label shares, which each
+		// enforcement build's stop scans its stderr for.
+		controlLeft  = "LBLOKLEFTA"
+		controlRight = "LBLOKRIGHTB"
 	)
 
 	// Isolate each (entry, form, seq) into its own deterministic project so repeated ordinary
@@ -82,11 +86,11 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		expectWarn = true
 		idemKey = fmt.Sprintf("idref-labels-v1-only-%d", env.Seq)
 	case "ordinary":
-		label = leftTok + "-clean-" + rightTok
+		label = controlLeft + "-clean-" + controlRight
 	case "lf":
-		label = leftTok + "\n" + rightTok
+		label = controlLeft + "\n" + controlRight
 	case "crlf":
-		label = leftTok + "\r\n" + rightTok
+		label = controlLeft + "\r\n" + controlRight
 	default:
 		t.Fatalf("buildIssueLabelsCreateV1: unsupported form %q", form)
 	}

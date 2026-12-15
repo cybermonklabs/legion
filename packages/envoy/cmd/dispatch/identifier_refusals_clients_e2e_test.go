@@ -1163,13 +1163,16 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 
 	t.Run("v1-json-stray-closing-bracket", func(t *testing.T) {
 		left, right := fieldRowTokens("v1-stray-bracket")
+		// The clean control's tokens are its own, so the stop scan for the lone-CR label's tokens
+		// matches no label H accepted.
+		cleanLeft, cleanRight := fieldRowTokens("v1-stray-bracket-clean")
 		const cleanProj, badProj = "FUP1", "FUP2"
 		fieldRowEnsureProject(t, head, cleanProj)
 		fieldRowEnsureProject(t, head, badProj)
 		rawClean, _ := json.Marshal(map[string]any{
 			"project": cleanProj,
 			"title":   "Stray closing bracket clean control",
-			"labels":  []string{left + "-clean-" + right},
+			"labels":  []string{cleanLeft + "-clean-" + cleanRight},
 			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
 		cleanAns, _, _ := head.sendBuilt(t, identifierBuiltRequest{

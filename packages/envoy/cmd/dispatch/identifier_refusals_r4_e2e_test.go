@@ -924,6 +924,9 @@ func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
+	}
 	s.Process = proc
 	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
 	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
