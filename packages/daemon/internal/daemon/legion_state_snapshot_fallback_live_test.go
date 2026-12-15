@@ -32,6 +32,8 @@ const (
 // moves. The listener comes back, the lane publishes the three moves, and every move is recorded,
 // each as its own change.
 func TestLegionStateSnapshotAddressFallbackListenerCutLive(t *testing.T) {
+	// Not parallel: a live proof whose Dispatch, listeners and daemons run on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes its evidence beside LEGION_E2E_DAEMON_LOG.
 	snapshotAddressFallback(t, true)
 }
 
@@ -39,6 +41,8 @@ func TestLegionStateSnapshotAddressFallbackListenerCutLive(t *testing.T) {
 // steps with the listener reachable, where the read takes the daemon's snapshot over the bus and
 // every move is recorded.
 func TestLegionStateSnapshotAddressFallbackListenerUpLive(t *testing.T) {
+	// Not parallel: a live proof whose Dispatch, listeners and daemons run on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes its evidence beside LEGION_E2E_DAEMON_LOG.
 	snapshotAddressFallback(t, false)
 }
 
