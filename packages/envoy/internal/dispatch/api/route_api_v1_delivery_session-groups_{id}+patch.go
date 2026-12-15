@@ -12,7 +12,8 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Sight:   sightOpenOnly,
 	Description: "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty." +
-		" A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
+		" A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND. " +
+		sessionGroupSightText,
 	Handler:    (*server).updateDeliverySessionGroup,
 	Successor:  successorIs(http.MethodPatch, "/session-groups/{id}"),
 	WriteClass: scopeDeployment,

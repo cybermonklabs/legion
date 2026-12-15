@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -127,17 +128,33 @@ const (
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
 // once for the whole read.
-var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
-		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
+var priorityMemberTerms = priorityMemberTermsSeenBy("")
+
+// priorityMemberTermsSeenBy are priorityMemberTerms walked through the issues the viewer bound at
+// viewerParam sees alone, and with viewerParam "" priorityMemberTerms themselves: a relation is
+// seeded only where its stating issue is of a project the viewer sees (access.IssueProjectClause),
+// and the descent steps only to a child of such a project (access.ProjectClause), so it stops at
+// an issue the viewer does not see as at a root. An issue below one the viewer does not see is so
+// a member of no priority it takes through that issue, which answers as an issue that does not
+// exist: one above which the chain ends.
+func priorityMemberTermsSeenBy(viewerParam string) string {
+	children, seeds := "", ""
+	if viewerParam != "" {
+		children = ` and ` + access.ProjectClause("project_key", viewerParam)
+		seeds = ` and ` + access.IssueProjectClause("newest.from_id", viewerParam)
+	}
+	return priorityMemberChildrenTerm + ` as materialized (
+		select parent_key collate "C" as parent_key, key from issues where parent_key is not null` + children + `
 	), members_seed as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
 			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
 		) newest
-		where newest.asserted
+		where newest.asserted` + seeds + `
 	), ` + priorityMemberWalk + `, members as materialized (
 		select distinct key, priority from members_spread
 	)`
+}
 
 // priorityMemberWalk is that descent on its own, the recursive term `members_spread` the terms
 // above splice: one value, which both walking statements send. It is
@@ -205,7 +222,15 @@ func priorityProjectFilterOn(issue string) string {
 // `backlog_stated`. `backlog_stated` is read once, in `backlog_origins`, so without
 // `materialized` Postgres would fold it into that join; the fence keeps it a set of its own,
 // narrowed to `backlog_keys` before the anti-join reads it.
-func priorityBacklogTerms(stated string) string {
+//
+// viewerParam, where it is not "", binds the viewer the read holds to (priorityMemberTermsSeenBy):
+// the climb then stops at an issue of a project that viewer does not see, so no issue above that
+// one carries a priority for the fault, as no issue above a root does.
+func priorityBacklogTerms(stated, viewerParam string) string {
+	climb := ""
+	if viewerParam != "" {
+		climb = ` and ` + access.ProjectClause("p.project_key", viewerParam)
+	}
 	return `backlog_keys as (
 		select distinct s.key
 		from ` + stated + `
@@ -222,7 +247,7 @@ func priorityBacklogTerms(stated string) string {
 		union all
 		select a.key, p.parent_key, a.depth + 1
 		from backlog_above a join issues p on p.key = a.above
-		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
+		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + climb + `
 	), backlog_carried as (
 		select distinct a.key, up.priority
 		from backlog_above a
@@ -498,7 +523,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 			         join issues i on i.key = listed.key`,
 	`listed`,
 	`backlog_listed listed
-			         join issues i on i.key = listed.key`)
+			         join issues i on i.key = listed.key`, issueAdvancesColumns)
 
 // priorityReadWalkQuery is the same full read over the walk (priorityMemberTerms), which
 // readPriorities sends until the fill of priority_members has recorded itself done and at a cut.
@@ -508,7 +533,24 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 // from the keys it is given. Its `unplaced` reads issues in a scan of its own, of the open issues
 // in flight, each tested against `members` in an anti-join. Every other term is
 // priorityReadIssuesQuery's (priorityReadParts).
-var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
+var priorityReadWalkQuery = priorityReadWalkQuerySeenBy("")
+
+// priorityReadSeenQuery and prioritySummarySeenQuery are the full read and the summary over the
+// walk through the issues the viewer bound at $3 sees alone (priorityMemberTermsSeenBy), which
+// readPriorities sends for a viewer that does not see every row, whatever the fills have recorded:
+// priority_members holds each issue's membership through every issue above it, the issues such a
+// viewer does not see among them, and no column of it says through which. Each costs what the walk
+// the read sent before priority_members was filled costs (priorityMemberTerms).
+var (
+	priorityReadSeenQuery    = priorityReadWalkQuerySeenBy("$3")
+	prioritySummarySeenQuery = prioritySummaryWalkQuerySeenBy("$3")
+)
+
+// priorityReadWalkQuerySeenBy is priorityReadWalkQuery, its walk and its second fault's climb held
+// to the viewer bound at viewerParam where it is not "" (priorityMemberTermsSeenBy,
+// priorityReadPartsSeenBy).
+func priorityReadWalkQuerySeenBy(viewerParam string) string {
+	return `with recursive ` + priorityMemberTermsSeenBy(viewerParam) + `, ` + priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
 		from (select distinct key collate "C" as key from members) m
@@ -516,7 +558,8 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		where ` + priorityProjectFilter + `
 	), ` + priorityNewestEventTerms(``) + `, unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
-	), ` + priorityReadParts
+	), ` + priorityReadPartsSeenBy(viewerParam)
+}
 
 // priorityUnplacedFrom is the from and where of `unplaced` in priorityReadWalkQuery and
 // priorityReadQuery: the open issues in flight that the project filter keeps and that no member
@@ -554,7 +597,13 @@ func priorityNewestEventTerms(member string) string {
 // every key of member_issue, and the counts join its rows to `members`, so in
 // priorityReadIssuesQuery the asks of an open in-flight issue under no priority are read too, and
 // joined to nothing.
-var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
+var priorityReadParts = priorityReadPartsSeenBy("")
+
+// priorityReadPartsSeenBy are priorityReadParts with the second fault's climb held to the viewer
+// bound at viewerParam where it is not "" (priorityBacklogTerms), and each second-fault row's
+// inherited priorities those its walk reaches it by (priorityAdvancesColumns).
+func priorityReadPartsSeenBy(viewerParam string) string {
+	return priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`, viewerParam) + `, in_backlog as (
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
 		from member_issue p
 		where p.key in (select key from backlog_origins)
@@ -567,7 +616,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 	), subjects as (
 		select key from backlog_listed
 	), ` + issueAdvancesTerms + priorityReadSelect(
-	`(
+		`(
 			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
@@ -583,28 +632,48 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 			) open_asks on open_asks.issue_key = i.key
 			group by m.priority, i.status
 		 ) counted`,
-	`
+		`
 			select m.priority, max(member_event.created_at) as newest_at
 			from members m
 			join member_event on member_event.key = m.key
 			group by m.priority`,
-	`(
+		`(
 			           select * from unplaced
 			           order by updated_at desc, key collate "C" asc
 			           limit `+strconv.Itoa(priorityFaultRows)+`
 			         ) i`,
-	`i`,
-	`backlog_listed i`)
+		`i`,
+		`backlog_listed i`, priorityAdvancesColumns(viewerParam))
+}
+
+// priorityAdvancesColumns are issueAdvancesColumns of a second-fault row aliased `i`, and, for a
+// read held to a viewer (viewerParam not ""), the same with the inherited priorities cut to those
+// the row's parent carries in the statement's walk (`members`, priorityMemberTermsSeenBy), which
+// reaches only issues that viewer sees: issueAdvancesTerms climbs every issue above the row, so a
+// priority it takes through an issue the viewer does not see is one only that walk leaves out. The
+// test is on the parent and not on the row, since the walk also holds the row for each priority it
+// states itself.
+func priorityAdvancesColumns(viewerParam string) string {
+	if viewerParam == "" {
+		return issueAdvancesColumns
+	}
+	return `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(array(
+			           select inherited.id from unnest(advances.inherited) as inherited (id)
+			           where exists (
+			             select 1 from issues listed_issue join members reached on reached.key = listed_issue.parent_key
+			             where listed_issue.key = i.key and reached.priority = inherited.id)), '{}')`
+}
 
 // priorityReadSelect is the one select of the full reads (priorityReadQuery, priorityReadParts):
 // the four jsonb columns priorityReadAnswer decodes, in its order, over the parts each read writes
 // its own way. counts is the from of the counts, a relation `counted` of one row per (priority,
 // status) with its open, claimed, asks and closed; newest is the select of the newest event under
 // each priority that has one, as (priority, newest_at); unplaced is the from of the first fault's
-// rows, its newest priorityFaultRows of `unplaced`, with each issue's columns under `i`; and parked
+// rows, its newest priorityFaultRows of `unplaced`, with each issue's columns under `i`; parked
 // is the from of the second fault's rows, the rows of backlog_listed under the name moved, which
-// carry the move's two cells, with each issue's columns under `i`.
-func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
+// carry the move's two cells, with each issue's columns under `i`; and advances is the columns of
+// each of those rows' `advances` (priorityAdvancesColumns).
+func priorityReadSelect(counts, newest, unplaced, moved, parked, advances string) string {
 	return `
 	select
 		(select coalesce(jsonb_agg(jsonb_build_object(
@@ -629,7 +698,7 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 			             group by o.priority
 			           ) counted),
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `,
-			           'advances', jsonb_build_array(` + issueAdvancesColumns + `),
+			           'advances', jsonb_build_array(` + advances + `),
 			           'moved_at', ` + moved + `.moved_at, 'moved_by', ` + moved + `.moved_by)), '[]'::jsonb)
 			         from ` + parked + `
 			         ` + issueAdvancesJoin + `)) as parked`
@@ -642,8 +711,14 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 // distinct before the join, so an issue that advances several priorities counts once. The second
 // is the issues of the second fault's climb (priorityBacklogTerms), from the relations' own issues
 // that the project filter keeps, each counted once however many priorities it originates.
-var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
+var prioritySummaryWalkQuery = prioritySummaryWalkQuerySeenBy("")
+
+// prioritySummaryWalkQuerySeenBy is prioritySummaryWalkQuery, its walk and its climb held to the
+// viewer bound at viewerParam where it is not "" (priorityMemberTermsSeenBy, priorityBacklogTerms).
+func prioritySummaryWalkQuerySeenBy(viewerParam string) string {
+	return `with recursive ` + priorityMemberTermsSeenBy(viewerParam) + `, ` +
+		priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter, viewerParam) + prioritySummaryCounts
+}
 
 // prioritySummaryCounts is the two counts of prioritySummaryWalkQuery and prioritySummaryQuery,
 // from one scan of the open issues in flight that the project filter keeps, each joined to the
@@ -674,7 +749,7 @@ var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms +
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(slices.Concat(priorityInFlightStatuses, priorityBacklogStatuses)) + `)
 			and ` + priorityProjectFilter + `
-	), ` + priorityBacklogTerms(`members_seed s join open_issue i on i.key = s.key`) + `
+	), ` + priorityBacklogTerms(`members_seed s join open_issue i on i.key = s.key`, "") + `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins)
 	from open_issue i
@@ -779,8 +854,10 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 // it sends. A summary reads no issue of a priority that has no fault under it beyond the member
 // issues, and fills no priority's row. A deployment that has written no priority sends an empty
 // list of ids, so the statement reads no member issue and every open issue in flight is work under
-// no priority. A caller who sees none of the projects the read would count sends no statement:
-// every count is 0 and both faults are empty, as they are over projects that hold no issue.
+// no priority. For a caller who does not see every row it sends the walk held to that caller
+// instead (priorityReadSeenQuery, prioritySummarySeenQuery), whatever the fills recorded, and a
+// caller who sees none of the projects the read would count sends no statement: every count is 0
+// and both faults are empty, as they are over projects that hold no issue.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
 	switch {
@@ -805,13 +882,18 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	for _, node := range nodes {
 		ids = append(ids, node.ID)
 	}
-	projects, counts := priorityProjectsSeen(ctx, projects)
+	projects, counts, sight := priorityProjectsSeen(ctx, projects)
+	arguments := []any{ids, projects}
+	if sight != nil {
+		read, summarize = priorityReadSeenQuery, prioritySummarySeenQuery
+		arguments = append(arguments, sight)
+	}
 
 	if summary {
 		if !counts {
 			return body, len(nodes), nil
 		}
-		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects).
+		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, arguments...).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
@@ -831,7 +913,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, read, arguments...).Scan(answer.targets()...); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	answer.fill(&body, at)
@@ -843,17 +925,19 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 // which the sight gate carried), by the access package's rule as Go reads it (model.Viewer.Sees,
 // as mergeBotSees reads it): the named projects it sees, or every project it sees where none is
 // named. counts is false where that leaves none, for which the read sends no statement, since the
-// statement reads every project where it is given none. A viewer that sees every row, and a
-// context that carries no viewer, which is the server's own read and no route's, count the
-// projects as named, so their answer is the one every caller had before a project could be
+// statement reads every project where it is given none. sight is that viewer as the walk held to
+// it binds it (access.VisibilityArgument). A viewer that sees every row, and a context that
+// carries no viewer, which is the server's own read and no route's, count the projects as named
+// and answer no sight, so their answer is the one every caller had before a project could be
 // private.
-func priorityProjectsSeen(ctx context.Context, projects []string) (seen []string, counts bool) {
+func priorityProjectsSeen(ctx context.Context, projects []string) (seen []string, counts bool, sight []byte) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
-		return projects, true
+		return projects, true, nil
 	}
+	sight = access.VisibilityArgument(viewer)
 	if len(projects) == 0 {
-		return viewer.Sees, len(viewer.Sees) > 0
+		return viewer.Sees, len(viewer.Sees) > 0, sight
 	}
 	seen = make([]string, 0, len(projects))
 	for _, project := range projects {
@@ -861,7 +945,7 @@ func priorityProjectsSeen(ctx context.Context, projects []string) (seen []string
 			seen = append(seen, project)
 		}
 	}
-	return seen, len(seen) > 0
+	return seen, len(seen) > 0, sight
 }
 
 // zeroPriorityStatusCounts is a priority's status counts before any row is read: every status of

@@ -10,7 +10,8 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Sight:   sightOpenOnly,
 	Description: "Delete a Delivery session group; its sessions show as themselves again." +
-		" A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
+		" A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND. " +
+		sessionGroupSightText,
 	Handler:    (*server).deleteDeliverySessionGroup,
 	Successor:  successorIs(http.MethodDelete, "/session-groups/{id}"),
 	WriteClass: scopeDeployment,

@@ -4502,10 +4502,10 @@ It logs `dispatch: the priority_members fill began` with its cursor and batch si
 A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
-Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Stored membership requires a reader that may read every row of `priority_members`.
-The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
-For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`) for a caller who sees every row.
+The reads use the walking statements before the fill finishes and at a cut (`as_of`).
+A caller who does not see every row reads the walk held to what it sees (`priorityReadSeenQuery`, `prioritySummarySeenQuery`) whatever the fill's record reads: the walk starts only from relations stated by issues of projects the caller sees and steps only to such issues, and the second fault's climb stops at an issue of a project the caller does not see, because `priority_members` does not record which issues above a member it is reached through.
+For a caller who sees every row, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
