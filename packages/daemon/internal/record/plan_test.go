@@ -1688,9 +1688,9 @@ func TestOwnerJoinFencesRequiredAttestationHeads(t *testing.T) {
 		for i := range tasks {
 			tasks[i].StepsByDefault = true
 		}
-		putPlan(t, tx, v, tasks, map[string][]PlanStep{
-			"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
-			"t": {{Position: 1, Role: "reviewer", Type: "testing"}},
+		putPlan(t, tx, v, tasks, []PlanStep{
+			{Issue: planIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: planIssue, Generation: 1, Task: "t", Position: 1, Role: "reviewer", Type: "testing"},
 		})
 		must(t, records.SetPassedHead(ctx, tx, planIssue, 1, "a", "head-a"))
 		attest(tx, "t", "t-read", 1)

@@ -44,20 +44,20 @@ func TestSubOwnerCompletionChecksJoinEpochClaimAndRetry(t *testing.T) {
 		}
 		var made bool
 		var err error
-		first, made, err = records.BeginOwnerJoin(ctx, tx, fRun.ID, f.token, "legion/f")
+		first, made, err = records.BeginOwnerJoin(ctx, tx, fRun.ID, f.token, "legion/f", record.OwnerJoinConfig{})
 		if err != nil || !made {
 			t.Fatalf("begin first join: made=%v err=%v", made, err)
 		}
 		first.Head = head
-		if applied, err := records.ApplyOwnerJoin(ctx, tx, first); err != nil || !applied {
+		if applied, err := records.ApplyOwnerJoin(ctx, tx, first, record.OwnerJoinConfig{}); err != nil || !applied {
 			t.Fatalf("apply first join: applied=%v err=%v", applied, err)
 		}
-		current, made, err = records.BeginOwnerJoin(ctx, tx, fRun.ID, f.token, "legion/f-new")
+		current, made, err = records.BeginOwnerJoin(ctx, tx, fRun.ID, f.token, "legion/f-new", record.OwnerJoinConfig{})
 		if err != nil || !made {
 			t.Fatalf("begin next join: made=%v err=%v", made, err)
 		}
 		current.Head = head
-		if applied, err := records.ApplyOwnerJoin(ctx, tx, current); err != nil || !applied {
+		if applied, err := records.ApplyOwnerJoin(ctx, tx, current, record.OwnerJoinConfig{}); err != nil || !applied {
 			t.Fatalf("apply next join: applied=%v err=%v", applied, err)
 		}
 		return nil

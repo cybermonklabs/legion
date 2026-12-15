@@ -140,7 +140,8 @@ func TestProjectReportedOwnerCarriesBoundClaim(t *testing.T) {
 		mustTaskWrite(t, records.PutPlan(ctx, tx, version, []record.PlanTask{task}, nil))
 		stored, err := records.Plan(ctx, tx, key, 1)
 		mustTaskWrite(t, err)
-		id := stored.TaskOf("f").ID
+		fTask, _ := stored.TaskOf("f")
+		id := fTask.ID
 		run, err := records.StartOwnerRun(ctx, tx, id, claimToken, "architect", now)
 		mustTaskWrite(t, err)
 		snapshot, created, err := records.BeginOwnerJoin(ctx, tx, run.ID, claimToken, "branch", record.OwnerJoinConfig{})
