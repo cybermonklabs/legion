@@ -724,7 +724,45 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
     },
     refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
+    unread: (hold) => answerUnreadLine(hold),
   })
+
+  /** Takes the bridge's `transcript_unread` receipts line of the reserved attempt `hold` names, as
+   *  that answer of its line is taken: its write is held unknown, a recorded one too
+   *  (`UserTurnState.rowUnsyncedAtBridge`), the cannot-tell reply posts once, and the Send is
+   *  watched for the bridge's `settled` line a later sync of its row sends (`LateWatch`), which
+   *  posts the write receipt once its own row is in as well. It resolves once the reply is
+   *  recorded, so the inbox acknowledges the line only then; a reply not recorded rejects, and
+   *  the line comes again. */
+  const answerUnreadLine = async (hold: InboxHold): Promise<void> => {
+    const key = heldAttempt(hold)
+    const attempt = key === undefined ? undefined : parseAttemptKey(key)
+    if (key === undefined || attempt === undefined) return
+    const row = state.nativeWritten(key)
+    await state.rowUnsyncedAtBridge(key)
+    rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
+    if (lateWrite(hold) === undefined) {
+      lateWrites.set(hold[1], {
+        key,
+        messageId: attempt.messageId,
+        confirm: () =>
+          confirmWrite(
+            () => options.dispatch(ACCEPT_TIMEOUT_MS),
+            options.sessionId(),
+            attempt.messageId,
+            attempt.attempt,
+          ),
+        restored: false,
+        row,
+        take: false,
+      })
+      await persistLateWrites()
+    }
+    await recoverUnknownWrites(options.sessionId())
+    if (state.receiptAttempts().includes(key)) {
+      throw new Error(`the cannot-tell reply of attempt ${key} is not recorded yet`)
+    }
+  }
 
   /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
    *  message whose line the inbox writes under the hold's row id (`inboxLineUUID`). */
@@ -1308,6 +1346,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               return "taken" as const
             },
             (error: unknown) => {
+              // The bridge's transcript_unread line ended the hold: as that answer of the line
+              // does, it leaves the Send unknown before any frame of it can come back.
+              if (error instanceof InboxLegacyConflictError) {
+                state.legacyConflict(key)
+                rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
+              }
               forgetRow(started.expected)
               throw error
             },

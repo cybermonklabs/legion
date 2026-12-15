@@ -181,6 +181,11 @@ export interface InboxReceiptsHost {
    *  `reason` is then the Stop's words. It resolves once what the refusal changes is saved: a
    *  watched Send's reply posted and recorded. */
   refused(hold: InboxHold, reason: string, withdrawn: boolean): Promise<void>
+  /** Takes the bridge's `transcript_unread` line of any hold, with its reason: the bridge's take
+   *  of the line is durable, and no sync has covered the Send's row, so whether its record
+   *  survives a machine crash cannot be told. It resolves once the cannot-tell reply is recorded
+   *  and the Send watched for the `settled` line the bridge sends once a sync covers the row. */
+  unread(hold: InboxHold, reason: string): Promise<void>
 }
 
 export interface InboxReceipts {
@@ -230,6 +235,10 @@ const GIVE_UP_REFUSAL = 3
  *  holds far fewer than a thousand. */
 const REFUSALS_REMEMBERED = 3_000
 
+/** What the plugin reads on its receipts connection beyond `settled` and `refused`, which its
+ *  opening line lists, so the bridge sends nothing else to a plugin that lists nothing. */
+const RECEIPTS_READS = ["transcript_unread"] as const
+
 const ReceiptLineSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("settled"), id: z.string().min(1), uuid: z.string().min(1) }),
   z.object({
@@ -239,6 +248,12 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     count: z.number().int().positive(),
     error: z.string().optional(),
     withdrawn: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("transcript_unread"),
+    id: z.string().min(1),
+    uuid: z.string().min(1),
+    error: z.string().optional(),
   }),
 ])
 type ReceiptLine = z.infer<typeof ReceiptLineSchema>
@@ -355,6 +370,9 @@ export function createInboxNotifier(
     /** The exact line of a `frame_unrecorded` frame, which `resubmit` writes again. */
     line: string | undefined
     readonly decisions: PromiseWithResolvers<"taken">[]
+    /** The save of the bridge's `transcript_unread` line of this hold, which its `settled` line
+     *  waits for (`unread`). */
+    unread: Promise<void> | undefined
   }
   let current: Connection | undefined
   const holds = new Map<string, Hold>()
@@ -501,13 +519,32 @@ export function createInboxNotifier(
       })
   }
 
-  /** Saves what the bridge's `settled` line of `hold` changes: the take, then the hold's end. */
+  /** Saves what the bridge's `settled` line of `hold` changes: the take, then the hold's end. A
+   *  `transcript_unread` line of the hold read before is saved first. */
   const settle = async (hold: Hold): Promise<void> => {
+    await hold.unread
     const id: InboxHold = [hold.id, hold.uuid]
     await host?.saveTake(id)
     if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
     await end(hold)
     if (hold.code === undefined) host?.settled(id)
+  }
+
+  /** Saves what the bridge's `transcript_unread` line of `hold` changes. A frame's hold first
+   *  rejects its frame, as that answer of its line would have, which counts toward no give-up and
+   *  hands the frame over no more, and so ends the frame's step before the host's cannot-tell
+   *  reply (`InboxReceiptsHost.unread`), which waits for that step. The hold then stays as the
+   *  host's watch of the Send, for the `settled` line a sync of the row sends later. */
+  const unread = async (
+    hold: Hold,
+    line: Extract<ReceiptLine, { kind: "transcript_unread" }>,
+  ): Promise<void> => {
+    const reason = line.error ?? "the bridge gave no reason"
+    const error = new InboxLegacyConflictError(hold.id, "transcript_unread", reason)
+    for (const decision of hold.decisions.splice(0)) decision.reject(error)
+    hold.code = undefined
+    hold.line = undefined
+    await host?.unread([hold.id, hold.uuid], reason)
   }
 
   /** Saves what the bridge's `refused` line of `hold` changes. A hold no frame holds ends once its
@@ -533,6 +570,20 @@ export function createInboxNotifier(
     if (line.kind === "settled") {
       if (hold === undefined) acknowledge(socket, line)
       else acknowledgeAfter(socket, line, settle(hold))
+      return
+    }
+    if (line.kind === "transcript_unread") {
+      if (hold === undefined) {
+        acknowledge(socket, line)
+        return
+      }
+      if (hold.unread === undefined) {
+        hold.unread = unread(hold, line).catch((error: unknown) => {
+          hold.unread = undefined
+          throw error
+        })
+      }
+      acknowledgeAfter(socket, line, hold.unread)
       return
     }
     const counted = `${key}\n${line.count}`
@@ -585,7 +636,9 @@ export function createInboxNotifier(
         if (hold.code === "frame_unrecorded" && hold.line !== undefined) resubmit(hold, hold.line)
       }
     })
-    socket.write(`${JSON.stringify({ kind: "receipts", id: randomUUID() })}\n`)
+    socket.write(
+      `${JSON.stringify({ kind: "receipts", id: randomUUID(), reads: RECEIPTS_READS })}\n`,
+    )
   }
 
   signal?.addEventListener("abort", () => {
@@ -600,7 +653,7 @@ export function createInboxNotifier(
     const key = holdKey(id, uuid)
     let held = holds.get(key)
     if (held === undefined) {
-      held = { id, uuid, code, line: undefined, decisions: [] }
+      held = { id, uuid, code, line: undefined, decisions: [], unread: undefined }
       holds.set(key, held)
       saveUnawaited()
     }
@@ -617,7 +670,7 @@ export function createInboxNotifier(
   const watch = (id: string, uuid: string): void => {
     const key = holdKey(id, uuid)
     if (holds.has(key)) return
-    holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [] })
+    holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [], unread: undefined })
     saveUnawaited()
     openReceipts()
   }
@@ -672,7 +725,14 @@ export function createInboxNotifier(
             for (const [id, uuid] of next.saved) {
               const key = holdKey(id, uuid)
               if (holds.has(key)) continue
-              holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [] })
+              holds.set(key, {
+                id,
+                uuid,
+                code: undefined,
+                line: undefined,
+                decisions: [],
+                unread: undefined,
+              })
             }
             if (holds.size !== next.saved.length) saveUnawaited()
             openReceipts()

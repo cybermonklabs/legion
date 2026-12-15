@@ -75,6 +75,7 @@ interface Line {
   readonly content?: string
   readonly of?: string
   readonly legacy_uuid?: string
+  readonly reads?: readonly string[]
 }
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
@@ -167,6 +168,9 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
     /** A refused line that says a Stop withdrew the Send, with the Stop's words. */
     withdraw: (count: number, error: string) =>
       receipt({ kind: "refused", count, error, withdrawn: true }),
+    /** A transcript_unread line: the take is durable, and no sync has covered the Send's row. */
+    unread: (error = "no sync of the transcript has covered its row") =>
+      receipt({ kind: "transcript_unread", error }),
   }
 }
 
@@ -701,6 +705,70 @@ test("a late refused line of a Send answered transcript_unread posts the refusal
     await session.close()
   }
 })
+
+// The bridge sends a held Send's line coded transcript_unread in place of its settled line where
+// the take is durable and no sync has covered the row, and only on a receipts connection whose
+// opening line reads it. The plugin answers the Send with the cannot-tell reply once, counts no
+// refusal, hands the Send over no more, and acknowledges the line with no count.
+test("a held person's Send the bridge's transcript_unread line names gets the cannot-tell reply once, no failure notice and no second hand-over, and the line is acknowledged with no count", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const session = await pane(directory)
+  try {
+    const sent = await unreadAtBridge(session, inbox)
+    expect(inbox.lines.filter((line) => line.kind === "ack")).toEqual([
+      { kind: "ack", id: sent.id, uuid: sent.uuid, of: "transcript_unread" },
+    ])
+    await session.router().recover()
+    expect(session.replies).toEqual([CANNOT_TELL])
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    expect(inbox.sends()).toHaveLength(1)
+    expect(inbox.notices()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// The bridge sends that line also where a sync has not covered the row within its bound yet, and
+// keeps the take owed: once a sync covers the row it sends the settled line too. The plugin takes
+// that settled line as the take of the Send it watches after the cannot-tell reply, and posts the
+// write receipt once, beside the Send's own row.
+test("a Send the bridge's transcript_unread line names gets one write receipt at the bridge's later settled line once its own row is in, after the cannot-tell reply", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const session = await pane(directory)
+  try {
+    const sent = await unreadAtBridge(session, inbox)
+    session.router().observe(liveRow(sent.uuid))
+    await inbox.settle()
+    await until("the write receipt", () =>
+      session.dispatchCalls.some(([call]) => call === "written"),
+    )
+    await attemptQuiet(inbox, 2)
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([CANNOT_TELL])
+  } finally {
+    await session.close()
+  }
+})
+
+/** Sends the person's Send, which the bridge holds undecided, then the bridge's transcript_unread
+ *  line of it, on a receipts connection whose opening line reads that line, and waits for its
+ *  acknowledgement, by which the cannot-tell reply is recorded; answers the Send's line. */
+async function unreadAtBridge(session: Pane, inbox: Bridge): Promise<Line> {
+  session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+  await until("the receipts connection", () => inbox.receipts[0])
+  expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual(["transcript_unread"])
+  const sent = inbox.send()
+  if (sent === undefined) throw new Error("the bridge has no line of the Send")
+  await inbox.unread()
+  await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+  expect(session.replies).toEqual([CANNOT_TELL])
+  return sent
+}
 
 // The bridge's refused line of a watched Send says whether a Stop withdrew it (`withdrawn`): a
 // Stop's cancel that Claude Code dropped it at, or a restart's withdrawal of a Send a Stop
