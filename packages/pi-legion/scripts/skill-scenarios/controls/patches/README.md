@@ -95,7 +95,7 @@ At `fa8e4e6e`, `git grep -n -E 'ask the merger|ask the %\[1\]s that works|take (
 
 At `main` two texts carry those instructions, and the control cuts each:
 
-- `roles/implementer.md:16`: "A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand." It carries `ci-checks.md:49-53` and `:62`, and the control cuts both sentences.
+- `roles/implementer.md:16`: "When a required check names a suite that runs only under a label, add that suite's label to the pull request so the suite runs, and add no lane label for a suite no required check names; in the pull request body name each such suite and the merge queue. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand." (INFRA-3570 sharpened this sentence from "A job that runs only under a label needs that label on the pull request while a check names the job …" so the head lane-queue scenario passes; the control cuts the whole sentence.) It carries `ci-checks.md:49-53` and `:62`.
 - `roles/core/common.md:23`: "Use the repository's CI labels, required checks and placement of fast and slow work." It carries `roles/core/implementer.md:7` and the rule of `ci-checks.md:51` to follow the repository's documents on held-back jobs and their labels. The control cuts `CI labels, ` and ` and placement of fast and slow work`, and keeps "Use the repository's required checks."
 
 The architect's line has no text at `main` to cut: `roles/architect.md` names no label.
