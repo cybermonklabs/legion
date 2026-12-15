@@ -100,7 +100,7 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
   try {
     started = await starting;
     Object.assign(process.env, started.env);
-    const { resetDatabase } = await import("@legion/dispatch-e2e/seed");
+    const { resetDatabase } = await import("@legion/dispatch-e2e/reset");
     return await body({
       baseURL: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`,
       reset: resetDatabase,

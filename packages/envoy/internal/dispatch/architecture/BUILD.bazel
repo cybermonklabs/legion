@@ -15,6 +15,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/duty",
@@ -57,7 +58,10 @@ go_test(
     embed = [":architecture"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -102,5 +106,6 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )

@@ -1073,8 +1073,9 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			// pgx sends a call with no arguments as one simple Query, which runs every statement of
 			// its text, and each text here holds one: a migration's own, which concurrentIndex
 			// refused for more than one statement before the session was touched
-			// (execNonTransactional), and the drop of a build's leftover, which dropOwnLeftover
-			// writes from one sanitized identifier.
+			// (execNonTransactional); an IndexBuild's, which IndexBuild.migration writes from two
+			// sanitized identifiers and its caller's Definition; and the drop of a build's leftover,
+			// which dropOwnLeftover writes from one sanitized identifier.
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)

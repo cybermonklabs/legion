@@ -5,7 +5,7 @@ The citations that point here name the sections below.
 
 ## Why no step of the job runs in the harness pool
 
-The job's checks are the Go tests of its one Bazel unit, `text-checks/text-checks`, and `.github/actions/bazel-test` runs the reached ones in one `bazel test`.
+The text-checks job's checks are the Go tests of its one Bazel unit, `text-checks/text-checks`, and `.github/actions/bazel-test` runs the reached ones in one `bazel test`.
 Bazel runs those targets beside each other, no more at once than the runner has cores, as the harness pool runs the independent checks of lint and envoy-go-build.
 So the job's six groups of checks run at the same time with no step that queues a command through the pool.
 Each target compiles its own test binary and reads its own files, and none writes what another reads.
@@ -14,6 +14,19 @@ The jj install and Bun's setup stay plain steps before the Bazel run too: legion
 So does the step that downloads the Go workspace's modules: legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls builds the command with the host go and GOPROXY=off, from the module cache that step fills, which `.bazelrc` passes to the tests (`test:ci --test_env=GOMODCACHE`).
 `//.github/ci/jobs:text-checks_steps` holds the setup-bun action in its data, and the bridge's script, its manifest and its lockfile are embedded sources of `//tools/moves/internal/tsbridge`, which each test that starts a bridge depends on, so a change to either reaches the job.
 Bazel keeps each target's log, with its own start and end, in the unit's `bazel-bep-text-checks-text-checks-<leg>` artifact, so the job needs no record of the pool's.
+The text-checks-daemon-textcheck job runs one target, the unit `text-checks/daemon-textcheck`, and none of the steps above.
+
+## Why the daemon's textcheck_test runs in a job of its own
+
+`//packages/daemon/internal/textcheck:textcheck_test` is the target of this file that failed merge groups on defects of their members' own, and it is fast.
+In the merge-train groups of 2026-12-12 to 2026-12-14 it failed on the defects of three members (#9241, #9335 and #9387) whose own pull-request runs never ran it, among them a test file written without the fork lock that `TestEveryProgramFileIsWrittenUnderTheForkLock` requires (#9387, group 74, run 49288858190).
+Over the same runs it took 50 s at the median and 108 s at the 90th percentile, and 46% of pull requests reach it.
+The `text-checks` job as a whole took 11.2 min at the median and 12.6 min at the 90th percentile over 63 merge-group runs, above the ten minutes a pull-request job may take at its 90th percentile.
+So `text-checks-daemon-textcheck` runs that one target on every pull request that reaches it, in the merge group, on the daily run and on a manual run, and `text-checks` runs the other targets and is held on a pull request (`.github/ci/pull-request-held-back.json`).
+A merge group still runs each target once.
+
+The job installs host Go because `bazel-test` converts executed Go test logs with `go tool test2json`.
+The target's source checks do not invoke host Go.
 
 ## The infra import checks read sources, not compiled providers
 

@@ -15,7 +15,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # send before it calls the listener.
 #
 # DATABASE_URL is the one required caller input. The harness has no fake
-# Postgres and e2e/seed.ts truncates the named database before every scenario,
+# Postgres and e2e/reset.ts truncates the named database before every scenario,
 # so silently selecting a shared default would make the destructive write
 # target ambiguous. FAKE_ENVOY_PORT and FAKE_GITHUB_PORT (and FAKE_BROKER_PORT
 # for the default broker switch below) name the fakes the caller started, whose
@@ -368,6 +368,15 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 # above.
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
+# How often the task progress reconciliation runs a round, read before the sweep below and passed
+# under the same DISPATCH_TEST_HOOKS=1. 5s in place of the server's own minute
+# (taskProgressMaintenance, internal/dispatch/docs/task_progress.go): the loop runs only at start
+# and on that tick, so a row that writes a count no writer of this build stamped (e2e/reset.e2e.ts)
+# finds it counted again within the suite's expect timeout. A server of an earlier build reads no
+# such setting. A caller that set the variable itself keeps its own value, as it does for the
+# settle delay above.
+task_progress_maintenance="${DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE:-5s}"
+
 # How long an idle Postgres connection stays open in the server's pools before pgxpool closes it,
 # read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 15s in place of
 # DATABASE_URL's idle time, else pgxpool's 30 minutes, retires idle backends across a long browser
@@ -563,6 +572,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
+  DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE="$task_progress_maintenance" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \

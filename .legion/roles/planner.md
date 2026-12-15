@@ -9,7 +9,8 @@
   Name the owning component of each new responsibility from them.
 
 - **The architecture records.**
-  When a task changes a component's responsibilities or dependencies, the same task updates its package's `ARCHITECTURE.md`.
+  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+  When a task alters one of those, the same task updates its package's `ARCHITECTURE.md`; a task that only adds a file or function updates none.
   When it changes the component's code layout or dependencies, the same task updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
 
 - **A change to the daemon API** has a task that adds a contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
@@ -20,7 +21,7 @@
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
 - **CI lanes.**
-  A step that needs a slow suite on the pull request names its `lane:<output>` label.
-  Otherwise the merge queue runs that suite.
+  A step that needs a suite the pull request holds back names that suite's own commands for what the change reaches, as `CONTRIBUTING.md` says.
+  The merge group runs the suite, and no label runs it on the pull request.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

@@ -2641,7 +2641,7 @@ echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
 # The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
 # whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; lint's notices step writes them on every pull request
+# notices themselves need Go and the modules; lint's notices step writes them in each merge group
 # the filter selects.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
@@ -3377,7 +3377,7 @@ fi
 
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# ci.yaml's lint job runs it over .github/changelog-packages on every pull request, inside a
+# ci.yaml's lint-fast job runs it over .github/changelog-packages on every pull request, inside a
 # required check, so a fragment no release renders is caught before it reaches main.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
