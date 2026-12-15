@@ -208,6 +208,13 @@ Missing, unreadable, incomplete or inconsistent job artifacts and changed-file r
 unknown evidence, not success. The cause reader excludes the aggregate `ci-ok (dispatch)` job from failed
 targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
 
+The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
+holds `failed-targets.json`. `ci.yaml` does not upload one yet, so today every red run's cause is
+unknown: the group splits, and a one-unit group ends `unknown`. `leaves` and `lands` start only
+when `ci.yaml`'s legs upload that file (#9728). Flaky-test retries need each failed target's input
+keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
+and setup-only work runs again without the file, since the job listing alone shows those.
+
 The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed
 target needs at least one failed input key, every key must be confirmed, and no such target may
