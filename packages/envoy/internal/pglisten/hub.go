@@ -32,10 +32,10 @@ import (
 // gate its own start on the hub - a loop runs its boot pass whether or not the hub has connected
 // yet, and the signal after the first LISTEN costs it one more pass at most.
 //
-// Every registration - Handle, Wake, OnConnected, OnDisconnected - happens before Run is called.
-// One made after Run has started panics: the channels a Listener names are fixed when it dials,
-// so a channel registered late would never be listened on, and a handler registered late would
-// race the goroutine that reads the registrations without a lock. A misordered start is a
+// Every registration - Handle, Wake, OnConnected, OnDisconnected, OnProven - happens before Run is
+// called. One made after Run has started panics: the channels a Listener names are fixed when it
+// dials, so a channel registered late would never be listened on, and a handler registered late
+// would race the goroutine that reads the registrations without a lock. A misordered start is a
 // programming error, the kind that should fail the first time it runs rather than drop
 // notifications without a word.
 //
@@ -62,6 +62,10 @@ type Hub struct {
 	wakes        map[string][]chan struct{}
 	connected    []func()
 	disconnected []func()
+	proven       []func(at time.Time)
+	// provenWithin is the shortest quiet any OnProven registration lets the connection keep
+	// before the hub pings it, and zero where none asks for less than the Listener's own idle.
+	provenWithin time.Duration
 	// established is whether a LISTEN stands on the current connection. Only Run's goroutine
 	// touches it.
 	established bool
@@ -162,11 +166,12 @@ func (h *Hub) Run(ctx context.Context) {
 		Owner:       h.Owner,
 		Dial:        h.Dial,
 		Channels:    h.channels,
-		ListenIdle:  h.listenIdle,
+		ListenIdle:  h.idle(),
 		PingTimeout: h.pingTimeout,
 		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
+		OnProven:    h.onProven,
 		// Listener asks for the backoff once per failure, on this goroutine, right after it has
 		// closed the connection that failed and before it waits to redial - which is the moment
 		// an established connection is lost.
@@ -182,6 +187,20 @@ func (h *Hub) Run(ctx context.Context) {
 	h.lost()
 }
 
+// idle is the quiet the hub's connection keeps before it is pinged: the Listener's (a test's
+// listenIdle, else DefaultListenIdle), shortened to the shortest any OnProven registration asks
+// for.
+func (h *Hub) idle() time.Duration {
+	idle := h.listenIdle
+	if idle == 0 {
+		idle = DefaultListenIdle
+	}
+	if h.provenWithin > 0 && h.provenWithin < idle {
+		idle = h.provenWithin
+	}
+	return idle
+}
+
 func (h *Hub) onConnected() {
 	h.established = true
 	for _, callback := range h.connected {
@@ -191,6 +210,33 @@ func (h *Hub) onConnected() {
 		for _, wake := range wakes {
 			signal(wake)
 		}
+	}
+}
+
+// onProven reports a round trip of the connection to every callback OnProven registered, on Run's
+// goroutine.
+func (h *Hub) onProven(at time.Time) {
+	for _, callback := range h.proven {
+		callback(at)
+	}
+}
+
+// OnProven registers a callback for each round trip the hub's connection proves: its LISTEN, each
+// notification it carries, each idle ping it answers (Listener.OnProven). A subscriber that keeps
+// what a notification would move reads it to know how long its connection has been silent, since
+// a half-open one delivers nothing until a ping finds it, and within is the longest silence it
+// can afford: the hub pings its connection once it has been quiet that long, where that is
+// shorter than its own idle period (DefaultListenIdle), so a healthy connection proves a round
+// trip at least every within and the ping's timeout (DefaultPingTimeout). Zero asks for no
+// shorter quiet. The callback runs on Run's goroutine and must not block. It panics once Run has
+// started.
+func (h *Hub) OnProven(within time.Duration, callback func(at time.Time)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refuseStarted("OnProven")
+	h.proven = append(h.proven, callback)
+	if within > 0 && (h.provenWithin == 0 || within < h.provenWithin) {
+		h.provenWithin = within
 	}
 }
 

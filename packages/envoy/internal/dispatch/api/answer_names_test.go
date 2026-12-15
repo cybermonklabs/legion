@@ -1,13 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryWriteThatMovesAnAnswerNameAnnouncesIt drives the triggers of migration
@@ -251,4 +257,312 @@ func answerNamingSession(t *testing.T, session string) []byte {
 		"title":      "A row of the answer",
 	}})
 	return recorder.Body.Bytes()
+}
+
+// provenAnswerNames is an AnswerNames registered on no hub, standing as one does just after its
+// hub's LISTEN: listening, a round trip proven at at, and its clock standing at at until the test
+// moves it (the setter returned). Nothing but the test moves it.
+func provenAnswerNames(at time.Time) (*AnswerNames, func(time.Time)) {
+	names := NewAnswerNames()
+	names.proven(at)
+	names.connected()
+	var now atomic.Int64
+	now.Store(at.UnixNano())
+	names.clock = func() time.Time { return time.Unix(0, now.Load()) }
+	return names, func(to time.Time) { now.Store(to.UnixNano()) }
+}
+
+// knownSetLoads is a tracer that counts the reads of the known session set
+// (everyKnownSessionStatement) and holds the first one from starting until free is called, so a
+// test can meet a load in flight.
+type knownSetLoads struct {
+	reads   atomic.Int32
+	reached chan struct{}
+	release chan struct{}
+	free    func()
+}
+
+func newKnownSetLoads() *knownSetLoads {
+	loads := &knownSetLoads{reached: make(chan struct{}), release: make(chan struct{})}
+	loads.free = sync.OnceFunc(func() { close(loads.release) })
+	return loads
+}
+
+func (l *knownSetLoads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == everyKnownSessionStatement && l.reads.Add(1) == 1 {
+		close(l.reached)
+		<-l.release
+	}
+	return ctx
+}
+
+func (l *knownSetLoads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestTheKnownSetIsScannedWhileNotificationsGrowIt drives the known session set as a serving
+// process uses it: scans read it with no lock (scanAnswerCandidates) while notifications of new
+// sessions grow it (changedName) - on the hub's goroutine in a process, on one of the test's here.
+// Four scanners each take the set and scan an answer naming a session of it, 200 times, while a
+// notifier announces 300 new sessions; the set read at the end holds each of them. CI's race legs
+// run this package under -race (test_groups.bzl's GROUPS), which reports a write to a map a scan
+// may be reading; a build without -race may stop instead on the runtime's "concurrent map read
+// and map write".
+//
+// The memory stands with no hub (provenAnswerNames), so nothing but the test's own notifications
+// moves it.
+//
+// Controls, each a scratch change that fails the test:
+//   - make addKnownLocked add the id to the map it holds in place (`(*held)[id] = true` in place
+//     of the clone and the Store): the race build reports a data race between that write and a
+//     scan's read, and the test fails;
+//   - make addKnownLocked publish nothing (return before the clone): "the set after the
+//     notifications" fails with every notified session missing.
+func TestTheKnownSetIsScannedWhileNotificationsGrowIt(t *testing.T) {
+	t.Parallel()
+	const seeded, notified, scanners, scans = "ses_race_seeded", 300, 4, 200
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedExec(t, database, "place a session in a project", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, seeded)
+	names, _ := provenAnswerNames(time.Now())
+	if known, trusted, err := names.knownSessions(ctx, database.Pool); err != nil || !trusted || !known[seeded] {
+		t.Fatalf("the first read of the known set answered %v, trusted=%t, %v; want the seeded session, trusted", known, trusted, err)
+	}
+	body := []byte(`{"recorder":"` + seeded + `","listed":["` + seeded + `","ses_race_0001","ses_race_0150"]}`)
+	var group sync.WaitGroup
+	for range scanners {
+		group.Go(func() {
+			for range scans {
+				known, trusted, err := names.knownSessions(ctx, database.Pool)
+				if err != nil || !trusted {
+					t.Errorf("a read of the known set answered trusted=%t, %v; want the set, trusted", trusted, err)
+					return
+				}
+				found, err := scanAnswerCandidates(body, known)
+				if err != nil || !found.sessions[seeded] {
+					t.Errorf("a scan of the answer found %v, %v; want the seeded session", found.sessions, err)
+					return
+				}
+			}
+		})
+	}
+	group.Go(func() {
+		for index := range notified {
+			names.changedName(fmt.Sprintf("s:ses_race_%04d", index))
+		}
+	})
+	group.Wait()
+	known, _, err := names.knownSessions(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the known set after the notifications: %v", err)
+	}
+	var missing []string
+	for index := range notified {
+		if id := fmt.Sprintf("ses_race_%04d", index); !known[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("the set after the notifications lacks %d of the %d sessions notified: %v", len(missing), notified, missing)
+	}
+}
+
+// TestTheAnswerHoldReadsItsMemoryOnlyWithinTheTrustWindow drives the memory against its own clock
+// (AnswerNames.clock), with no hub: a round trip is proven at one moment, and the clock is moved.
+// Within answerNamesTrustWindow of the round trip the memory is read: a second answer naming a
+// session sends no statement, and a viewer kept for a credential is answered. Past the window it
+// is not: the same answer reads its name again, and the viewer is not answered. Once a round trip
+// is proven again, the decision and the viewer kept before are read once more.
+//
+// The answer names the session as an array entry alone, so the session is its one session-shaped
+// string: the slow path, which takes every such string for a candidate, asks about it and nothing
+// else, and a count past the window that is not zero is that name read again.
+//
+// Controls, each a scratch change that fails the test:
+//   - make trustedLocked answer a.listening alone (drop its test of provenAt): the answer past the
+//     window reads the memory and sends nothing, and "past the window" fails;
+//   - make decided read a sight's decisions where a.listening alone holds, as the previous draft
+//     did: the same line fails;
+//   - make rememberedViewer answer where a.listening alone holds: "the viewer past the window"
+//     fails.
+func TestTheAnswerHoldReadsItsMemoryOnlyWithinTheTrustWindow(t *testing.T) {
+	t.Parallel()
+	const session, credential = "ses_trust_window", "a caller's credential"
+	database := storetest.Open(t)
+	seedExec(t, database, "place a session in a project", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, session)
+	proven := time.Now()
+	names, setClock := provenAnswerNames(proven)
+	counter := &storetest.StatementCounter{}
+	served := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}, AnswerNames: names}}
+	body := []byte(`["` + session + `"]`)
+	sent := func(what string) int64 {
+		t.Helper()
+		at := counter.Count()
+		if _, _, err := served.holdAnswer(context.Background(), model.Viewer{}, false, "", body); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return counter.Count() - at
+	}
+	remembered := func() bool {
+		_, held := names.rememberedViewer(credential)
+		return held
+	}
+
+	if first := sent("the first answer"); first == 0 {
+		t.Fatalf("the first answer sent no statement, want the known set and the session's decision read")
+	}
+	names.rememberViewer(credential, model.Viewer{Person: "remembered@example.com"})
+	setClock(proven.Add(answerNamesTrustWindow - time.Second))
+	if again := sent("the answer within the window"); again != 0 {
+		t.Errorf("within the window the answer sent %d statements, want none: the session was decided already", again)
+	}
+	if !remembered() {
+		t.Errorf("the viewer within the window is not remembered, want it answered")
+	}
+
+	past := proven.Add(answerNamesTrustWindow + time.Second)
+	setClock(past)
+	if fresh := sent("the answer past the window"); fresh == 0 {
+		t.Errorf("past the window the answer sent no statement, want its name read again")
+	}
+	if remembered() {
+		t.Errorf("the viewer past the window is remembered, want it resolved again")
+	}
+
+	names.proven(past)
+	if again := sent("the answer once a round trip is proven again"); again != 0 {
+		t.Errorf("once a round trip is proven again the answer sent %d statements, want none", again)
+	}
+	if !remembered() {
+		t.Errorf("the viewer once a round trip is proven again is not remembered, want it answered")
+	}
+}
+
+// TestOneLoadOfTheKnownSetServesTheAnswersThatMeetIt drives the load of the known set that a drop
+// of everything leaves to the next answer. A first answer starts the load and is held inside it,
+// at the union's statement (knownSetLoads). A second answer meets the load in flight and is
+// answered on the slow path without reading the union itself. A session notified while the load
+// runs is in the set the load publishes, which the read after it takes with no statement.
+//
+// Controls, each a scratch change that fails the test:
+//   - in knownSessions, drop the `a.loading` arm, so a read that meets a load starts its own: the
+//     second answer reads the union too, and "the union was read %d times, want once" fails;
+//   - drop the merge (`maps.Copy(loaded, a.loadAdded)`): the published set lacks the session
+//     notified during the load, and "the set the load published" fails.
+func TestOneLoadOfTheKnownSetServesTheAnswersThatMeetIt(t *testing.T) {
+	t.Parallel()
+	const loadedSession, notifiedSession = "ses_flight_loaded", "ses_flight_notified"
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedExec(t, database, "place a session in a project", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, loadedSession)
+	names, _ := provenAnswerNames(time.Now())
+	loads := newKnownSetLoads()
+	served := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, loads, nil)}, AnswerNames: names}}
+	// Registered after the traced pool, so it runs first: a load still held is let go before the
+	// pool it holds a connection of is closed.
+	testcleanup.Add(t, loads.free)
+	body := []byte(`["` + loadedSession + `"]`)
+	hold := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := served.holdAnswer(ctx, model.Viewer{}, false, "", body)
+			done <- err
+		}()
+		return done
+	}
+
+	first := hold()
+	testwait.Receive(t, "the first answer's read of the known set", loads.reached)
+	if err := testwait.Receive(t, "the second answer, while the first's load runs", hold()); err != nil {
+		t.Fatalf("the second answer: %v", err)
+	}
+	if reads := loads.reads.Load(); reads != 1 {
+		t.Errorf("once a second answer met the load in flight, the union was read %d times, want once", reads)
+	}
+	names.changedName("s:" + notifiedSession)
+	loads.free()
+	if err := testwait.Receive(t, "the first answer, once its load is let go", first); err != nil {
+		t.Fatalf("the first answer: %v", err)
+	}
+	known, trusted, err := names.knownSessions(ctx, served.deps.Store.Pool)
+	if err != nil || !trusted || !known[loadedSession] || !known[notifiedSession] {
+		t.Errorf("the set the load published is %v, trusted=%t, %v; want %s, which it read, and %s, notified while it ran",
+			known, trusted, err, loadedSession, notifiedSession)
+	}
+	if reads := loads.reads.Load(); reads != 1 {
+		t.Errorf("the union was read %d times in all, want once: the read after the load takes what it published", reads)
+	}
+}
+
+// TestTwoCredentialsOfOnePersonBindTwoQuestionMapSights drives the key of the viewer memory
+// (callerCredential) that a question-map validator binds its caller's sight from
+// (questionMapSightAAD), in a process whose memory is live. For each pair of credentials of one
+// person that access.Resolve reads apart, the first is resolved and remembered, and the second
+// must bind a sight of its own rather than read the first's, so a tag sealed for the first does
+// not open for the second. The pairs: two broker tokens of one session of sightControl's whose
+// lists differ, one naming HIDDEN (private, and on sightControl's list) and one not;
+// sightControl's browser and a token acting for sightControl that names no list; and a broker
+// token of a session whose person no people row holds, beside a credential of that session no
+// broker proved.
+//
+// Controls, each a scratch change that fails its row:
+//   - drop the project list from callerCredential: "two project lists" fails, the second token's
+//     tag binding the first's sight;
+//   - drop the broker flag from it: "a broker's proof" fails the same way;
+//   - drop the agent flag from it: "a browser and an acting token" fails the same way.
+func TestTwoCredentialsOfOnePersonBindTwoQuestionMapSights(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	served := &server{deps: Deps{Store: database, AnswerNames: names}}
+	seal := newQuestionMapETagSeal([][]byte{bytes.Repeat([]byte{7}, 32)})
+	control, unfiled := sightControl, "unfiled-owner@example.com"
+	listing := func(projects ...string) model.Actor {
+		return model.Actor{Kind: "session", ID: "ses-etag-lists", Owner: &control, Proven: true,
+			Credential: &model.Credential{Session: "ses-etag-lists", Projects: projects}}
+	}
+	for _, pair := range []struct {
+		what          string
+		first, second model.Actor
+	}{
+		{"two project lists", listing(sightSeen), listing(sightHidden, sightSeen)},
+		{"a broker's proof",
+			model.Actor{Kind: "session", ID: "ses-etag-broker", Owner: &unfiled, Proven: true, Credential: &model.Credential{Session: "ses-etag-broker"}},
+			model.Actor{Kind: "session", ID: "ses-etag-broker", Owner: &unfiled, Credential: &model.Credential{TokenID: "token-of-the-session"}}},
+		{"a browser and an acting token", model.BrowserActor(sightControl),
+			model.Actor{Kind: "user", ID: sightControl, Act: &model.ActorAct{TokenID: "token-of-control"}, Credential: &model.Credential{TokenID: "token-of-control"}}},
+	} {
+		var sights [2][]byte
+		for index, who := range []model.Actor{pair.first, pair.second} {
+			viewer, err := access.Resolve(context.Background(), database.Pool, who)
+			if err != nil {
+				t.Fatalf("%s: resolve credential %d: %v", pair.what, index+1, err)
+			}
+			if viewerSeesEveryRow(viewer) {
+				t.Fatalf("%s: credential %d sees every row, so its tag binds no sight and this row states nothing", pair.what, index+1)
+			}
+			sights[index] = access.VisibilityArgument(viewer)
+		}
+		if bytes.Equal(sights[0], sights[1]) {
+			t.Fatalf("%s: the two credentials resolve to one sight %s, so this row states nothing", pair.what, sights[0])
+		}
+		bound := func(who model.Actor) []byte {
+			request := httptest.NewRequest(http.MethodGet, questionMapRoute, nil).
+				WithContext(context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: who}))
+			return served.questionMapSightAAD(request, who, []byte("a question map's tag\n"))
+		}
+		first, second := bound(pair.first), bound(pair.second)
+		tag, err := seal.seal(first, questionMapTagState{DocID: "a document"})
+		if err != nil {
+			t.Fatalf("%s: seal a tag for the first credential: %v", pair.what, err)
+		}
+		opaque := strings.Trim(tag, `"`)
+		if _, err := seal.openOpaque(first, opaque); err != nil {
+			t.Fatalf("%s: the tag sealed for the first credential does not open for it: %v", pair.what, err)
+		}
+		if _, err := seal.openOpaque(second, opaque); err == nil {
+			t.Errorf("%s: the first credential's tag opens for the second, which binds %q; want a sight of its own", pair.what, second)
+		}
+	}
 }

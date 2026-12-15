@@ -77,6 +77,12 @@ type Listener struct {
 	// one caller's takes every listener in the process with it - the delivery hub's and the
 	// event stream relay's included, since they run in it.
 	OnNotify func(channel, payload string)
+	// OnProven runs at each round trip the connection proves: the LISTEN that opened it, each
+	// notification it carries and each idle ping it answers. A caller that keeps what a
+	// notification would move reads it to know how old its connection's silence is, since a
+	// half-open connection delivers nothing and reports nothing until the ping finds it. It runs
+	// on the listener's goroutine, before OnConnected and OnNotify, and must not block.
+	OnProven func(at time.Time)
 	// Backoff is the wait before the attempt-th redial in a row; nil is RedialBackoff.
 	Backoff func(attempt int) time.Duration
 	// Clock is the clock each of Run's waits runs on: the deadlines of the LISTEN, of the ping and
@@ -137,7 +143,7 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	// The last round trip this connection proved it could make: the LISTEN above, a notification
 	// it carried, a ping it answered. The ping in the loop below falls due one idle period after
 	// this stamp, so each wait runs only what is left of that period.
-	proven := c.Now()
+	proven := l.prove(c.Now())
 	if l.OnConnected != nil {
 		l.OnConnected()
 	}
@@ -149,7 +155,7 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		if notification != nil {
 			// The connection carried it, which is a round trip of its own; stamped before
 			// OnNotify, whose work is the caller's and proves nothing further.
-			proven = c.Now()
+			proven = l.prove(c.Now())
 			if l.OnNotify != nil {
 				l.OnNotify(notification.Channel, notification.Payload)
 			}
@@ -175,8 +181,17 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 			}
 			return true, fmt.Errorf("ping an idle connection: %w", err)
 		}
-		proven = c.Now()
+		proven = l.prove(c.Now())
 	}
+}
+
+// prove reports the round trip at (OnProven) and answers it, so each site that stamps one
+// reports it.
+func (l *Listener) prove(at time.Time) time.Time {
+	if l.OnProven != nil {
+		l.OnProven(at)
+	}
+	return at
 }
 
 // statement listens on every channel in one round trip: with no arguments pgx sends it over the

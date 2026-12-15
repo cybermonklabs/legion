@@ -130,11 +130,22 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 }
 
 // callerCredential names one caller among the viewers this process remembers
-// (AnswerNames.rememberViewer): the acting credential, which is the identity access.Resolve reads
-// a viewer for, and "" for a caller that proved none.
+// (AnswerNames.rememberViewer): everything of the caller access.Resolve reads a viewer from - the
+// acting credential, which names the person and the session, and then, in the order Resolve
+// reads them, the credential's project list, whether a broker proved it and whether an agent acts
+// for the person - so two credentials of one person that Resolve can read apart never share a
+// slot. It is "" for a caller that proved none.
 func callerCredential(who model.Actor) string {
 	credential, _ := graphstore.ActingCredential(who).([]byte)
-	return string(credential)
+	if credential == nil {
+		return ""
+	}
+	var projects []string
+	broker := false
+	if who.Credential != nil {
+		projects, broker = who.Credential.Projects, who.Credential.Session != ""
+	}
+	return fmt.Sprintf("%s\nprojects=%q\nbroker=%t\nagent=%t", credential, projects, broker, who.Kind != "user" || who.Act != nil)
 }
 
 // questionMapSightAAD is aad bound as well to what the caller whose request r carries sees, where

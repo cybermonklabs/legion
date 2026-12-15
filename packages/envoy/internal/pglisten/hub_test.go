@@ -417,6 +417,51 @@ func TestAHubThatNeverListenedReportsNoDisconnection(t *testing.T) {
 	wantNoSignal(t, probe.disconnected, "OnDisconnected with no connection")
 }
 
+// A hub one of whose subscribers registered OnProven reports to it each round trip its connection
+// proves - the LISTEN, each ping, each notification - and pings that connection once it has been
+// quiet for the shortest within any registration asked for, well short of the listener's own
+// DefaultListenIdle; a registration asking for longer shortens nothing. The hub runs on a fake
+// (onFake), so its idle wait is a timer on the fake: seen armed within after the LISTEN's round
+// trip, it is the read that the hub kept the quiet asked for, and once the row moves the fake
+// there the ping's answer is the next round trip reported, at the moment the fake stands. The
+// idle wait armed within after that ping says the hub kept the connection, and a notification
+// is one more round trip reported.
+//
+// Controls, each a scratch change that fails the test:
+//   - make OnProven keep no within (drop its last if): the idle wait is armed DefaultListenIdle
+//     after the LISTEN, and "the idle wait within after the LISTEN" fails;
+//   - make it keep the last within registered rather than the shortest: the idle wait is armed a
+//     minute after the LISTEN, and the same line fails;
+//   - drop `OnProven: h.onProven` from the Listener Run builds: "the round trip of the LISTEN"
+//     fails.
+func TestAHubPingsAsOftenAsItsOnProvenRegistrationsAsk(t *testing.T) {
+	t.Parallel()
+	const within = 2 * time.Second
+	database := emptyStore(t)
+	probe := newHubProbe()
+	hub := probe.hub(database.Pool.Listener)
+	fake := onFake(hub)
+	proofs := make(chan time.Time, 16)
+	hub.OnProven(within, func(at time.Time) { proofs <- at })
+	hub.OnProven(time.Minute, func(time.Time) {})
+	hub.Handle("hub_test_a", func(string) {})
+	runHub(t, hub)
+
+	listened := testwait.Receive(t, "the round trip of the LISTEN", proofs)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	idleDue := listened.Add(within)
+	fake.AwaitArmedAt(t, "the idle wait within after the LISTEN", idleDue)
+	fake.Set(idleDue)
+	if pinged := testwait.Receive(t, "the round trip of the ping", proofs); !pinged.Equal(idleDue) {
+		t.Errorf("the ping's round trip is reported at %s, want %s, where the fake stood", pinged, idleDue)
+	}
+	fake.AwaitArmedAt(t, "the idle wait within after the ping", idleDue.Add(within))
+	notifyChannel(t, database, "hub_test_a", "")
+	if notified := testwait.Receive(t, "the round trip of the notification", proofs); !notified.Equal(idleDue) {
+		t.Errorf("the notification's round trip is reported at %s, want %s, where the fake stood", notified, idleDue)
+	}
+}
+
 // Registration is closed once Run starts: a channel registered late would never be listened on,
 // so it panics rather than drop that channel's notifications without a word. Run twice panics too.
 func TestARegistrationAfterRunStartsPanics(t *testing.T) {
@@ -439,6 +484,7 @@ func TestARegistrationAfterRunStartsPanics(t *testing.T) {
 		"Wake":           func() { hub.Wake("hub_test_b") },
 		"OnConnected":    func() { hub.OnConnected(func() {}) },
 		"OnDisconnected": func() { hub.OnDisconnected(func() {}) },
+		"OnProven":       func() { hub.OnProven(0, func(time.Time) {}) },
 		"Run":            func() { hub.Run(context.Background()) },
 	} {
 		t.Run(name, func(t *testing.T) {
