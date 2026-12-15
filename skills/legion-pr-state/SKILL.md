@@ -32,7 +32,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
    - the classic branch protection, `repos/<o>/<r>/branches/<base>`: `protection.enabled` and `protection.required_status_checks.checks`
 
    URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
-   Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds, and answers others with 403 or `FORBIDDEN`.
+   Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds. Other tokens get 403 or `FORBIDDEN`, or `null` from `Ref.branchProtectionRule` where the base has no classic rule.
 2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
 
    For `merge-window`, select the newest run in this order:
@@ -45,9 +45,10 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
-   The base's review rules are the `pull_request` entries of the rulesets read in step 1: `required_approving_review_count`, `require_code_owner_review`, `require_last_push_approval` and `required_review_thread_resolution`.
-   For classic protection, read in GraphQL `repository(owner: $owner, name: $repo) { ref(qualifiedName: "refs/heads/<base>") { refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiresConversationResolution requiredStatusCheckContexts } } }`.
+   The base's review rules are the `pull_request` entries of the rulesets read in step 1: `required_approving_review_count`, `require_code_owner_review`, `require_last_push_approval`, `dismiss_stale_reviews_on_push`, `required_reviewers` and `required_review_thread_resolution`.
+   For classic protection, read in GraphQL `repository(owner: $owner, name: $repo) { ref(qualifiedName: "refs/heads/<base>") { refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiresConversationResolution requiresLinearHistory } } }`.
    A `null` `refUpdateRule` means the base has no classic rule.
+   When GitHub refuses this read, the classic rules are unknown: tell the architect.
 
 ## 3. A refused merge or a queue entry
 
