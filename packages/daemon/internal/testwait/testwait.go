@@ -63,6 +63,9 @@ import (
 // value, so the package's waits and those loops cannot come to ask at two paces.
 const Poll = pace
 
+// Margin is margin, for a caller whose failure says when its wait under Context gave up.
+const Margin = margin
+
 // margin is how long before the test binary's deadline a wait gives up: the time the failing
 // test's cleanups and the failure itself have to run in before Go's alarm panics the binary.
 const margin = 30 * time.Second

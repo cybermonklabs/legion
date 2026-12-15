@@ -1,12 +1,18 @@
 package testnats
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // lockChildEnv names, for TestTheExternalLockChild, the server URL whose lock it tries.
@@ -30,10 +36,11 @@ func TestTheExternalLockChild(t *testing.T) {
 }
 
 // While a test holds the external server, another test binary run with a TMPDIR of its own cannot
-// take the server's lock; once the test ends, it can.
+// take the server's lock; once the test ends, it can. The URL is random, not the PID: the roles of
+// an issue pod have PID namespaces of their own and share one network namespace.
 func TestATakenExternalServerIsLockedForABinaryWithAnotherTMPDIR(t *testing.T) {
 	t.Parallel()
-	url := fmt.Sprintf("nats://lock-test.invalid/%d", os.Getpid())
+	url := "nats://lock-test.invalid/" + rand.Text()
 	if name := externalLockName(url); !strings.HasPrefix(name, "@") {
 		t.Cleanup(func() { _ = os.Remove(name) })
 	}
@@ -69,12 +76,15 @@ func TestATakenExternalServerIsLockedForABinaryWithAnotherTMPDIR(t *testing.T) {
 // first user made, can still lock it, and holds out a second open while it does.
 func TestALockFileItsOpenerCannotWriteCanBeLocked(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root writes every file, so it cannot be a user who cannot write the lock file")
-	}
 	path := filepath.Join(t.TempDir(), "server.lock")
 	if err := os.WriteFile(path, nil, 0o444); err != nil {
 		t.Fatal(err)
+	}
+	if f, err := os.OpenFile(path, os.O_RDWR, 0); !errors.Is(err, fs.ErrPermission) {
+		if err == nil {
+			_ = f.Close()
+		}
+		t.Skipf("this process can open a file of mode 0444 for writing (%v), as root or a holder of CAP_DAC_OVERRIDE can, so it cannot stand for a user who cannot", err)
 	}
 	release, held, err := tryFlock(path)
 	if err != nil || held {
@@ -83,6 +93,46 @@ func TestALockFileItsOpenerCannotWriteCanBeLocked(t *testing.T) {
 	defer release()
 	if _, held, err := tryFlock(path); err != nil || !held {
 		t.Fatalf("a second open of the locked file: held %v, %v; want held", held, err)
+	}
+}
+
+// A lock file made under a strict umask still gets mode 0644, so another user can open it. Not
+// parallel: the umask is the process's.
+func TestALockFileMadeUnderAStrictUmaskIsOpenToEveryUser(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	path := filepath.Join(t.TempDir(), "server.lock")
+	release, held, err := tryFlock(path)
+	if err != nil || held {
+		t.Fatalf("lock a new file: held %v, %v; want the lock", held, err)
+	}
+	release()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o644 {
+		t.Fatalf("a lock file made under umask 077 has mode %v, want -rw-r--r--", mode)
+	}
+}
+
+// A FIFO at the lock path is refused at once, rather than holding the open until a writer comes.
+func TestALockPathThatIsNoRegularFileIsRefused(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "server.lock")
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tried := make(chan error, 1)
+	go func() {
+		release, _, err := tryFlock(path)
+		if release != nil {
+			release()
+		}
+		tried <- err
+	}()
+	if err := testwait.Receive(t, "the try of a lock path that is a FIFO", tried); err == nil {
+		t.Fatal("a lock path that is a FIFO was locked; want it refused")
 	}
 }
 
