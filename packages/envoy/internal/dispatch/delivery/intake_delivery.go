@@ -537,9 +537,9 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 }
 
 // handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded, errPushNotRecorded and
-// errCheckStatesNotMarked cases, and legion.Intake's owed read through HeldMessage.HandBackAfter):
-// only while this delivery may answer the durable
+// (Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and errCheckStatesNotMarked cases,
+// and legion.Intake's owed read through HeldMessage.HandBackAfter): only while this delivery may
+// answer the durable
 // (mayAnswer), which needs !stopping. So the connected read in mayHandBack can withhold only
 // when a stop begins between the two checks. A handler makes it before or after any stop
 // begins, and the stop waits for that handler.
@@ -759,9 +759,8 @@ func (d *intakeDelivery) holdCovers() bool {
 
 // mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
 // which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded,
-// errPushNotRecorded and errCheckStatesNotMarked cases). Two things have to hold, and both are the
-// hold's:
+// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and
+// errCheckStatesNotMarked cases). Two things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;
@@ -831,12 +830,10 @@ func (d *intakeDelivery) mayAnswer() bool {
 // same payload string again for its kind and its fields -- so a pull request's or a push's message
 // pays one extra JSON parse, which is what the copy rule costs. A pull request is keyed by its
 // subject's repository and number. A push of a branch is keyed by its subject's repository alone,
-// `push <owner>/<repo>`: its handler is the importer's one locked write of that repository's
-// sources (Importer.Pushed), which can wait for an import transaction that holds those rows and
-// returns without waiting for the import the push starts (PushImports); a write that fails hands the
-// push back, up to headWriteMaxDeliveries times. So the pushes of one repository, handled in
-// delivery order, wait for one another for that write alone. A workflow run's subject names its
-// file and not its run, so its key is its payload's repo and run_id.
+// `push <owner>/<repo>`: its handler is the importer's one read of that repository's sources,
+// which returns without waiting for an import (PushImports), so the pushes of one repository,
+// handled in delivery order, wait for one another for that read alone. A workflow run's subject
+// names its file and not its run, so its key is its payload's repo and run_id.
 //
 // A message this cannot judge is wanted rather than dropped on a comparison that could not be
 // made, and a pull request or a workflow run keeps the key it had before the rule. The canonical

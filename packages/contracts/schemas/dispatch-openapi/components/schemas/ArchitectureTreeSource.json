@@ -24,13 +24,6 @@
     },
     "repo": {
       "type": "string"
-    },
-    "trusted_at": {
-      "format": "date-time",
-      "type": [
-        "null",
-        "string"
-      ]
     }
   },
   "required": [
@@ -38,7 +31,6 @@
     "branch",
     "last_commit",
     "last_sync_at",
-    "trusted_at",
     "last_error"
   ],
   "type": "object"

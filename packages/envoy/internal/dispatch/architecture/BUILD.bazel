@@ -36,7 +36,6 @@ go_library(
 go_test(
     name = "architecture_test",
     srcs = [
-        "cover_clock_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",

@@ -9,9 +9,7 @@ import type {
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
-/** The importer's pass runs every five minutes; a source it has not vouched for in two passes is
- *  stale. It vouches for a source by reading its branch (`last_sync_at`), and also, while a push's
- *  import covers the source, at each pass that finds the cover standing (`trusted_at`). */
+/** The importer's ticker runs every five minutes; a source unchecked for two ticks is stale. */
 export const STALE_AFTER_MS = 10 * 60_000;
 
 /**
@@ -116,9 +114,7 @@ export function sourceState(source: ArchitectureTreeSource, now: number): Source
   if (source.last_commit === null || source.last_sync_at === null) {
     return "never-synced";
   }
-  // A server of the build before `trusted_at`, which can answer while a release rolls, sends none.
-  const trusted = source.trusted_at ?? source.last_sync_at;
-  return now - new Date(trusted).getTime() > STALE_AFTER_MS ? "stale" : "fresh";
+  return now - new Date(source.last_sync_at).getTime() > STALE_AFTER_MS ? "stale" : "fresh";
 }
 
 /** The repositories whose components wear the hatched outline: the source's last import failed,

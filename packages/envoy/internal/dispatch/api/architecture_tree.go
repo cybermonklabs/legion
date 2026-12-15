@@ -8,15 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // getArchitectureTree answers the project's component model — every source's components
-// together — with the work attached to it: each source's sync bookkeeping, with the moment the
-// importer last vouched for its model (architecture.TreeSourceColumns), every component with
+// together — with the work attached to it: each source's sync bookkeeping, every component with
 // its source repository, counts and issue rows, and the issues no component counts —
 // unassigned, declared not architectural, or linked only to retired components. 404
 // SOURCE_NOT_FOUND when the project has no architecture source.
@@ -28,7 +26,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	pool := s.deps.Store.Pool
 	var tree model.ArchitectureTree
 	rows, err := pool.Query(r.Context(), `
-		select `+architecture.TreeSourceColumns+` from architecture_sources
+		select repo, branch, last_commit, last_sync_at, last_error from architecture_sources
 		where project_key = $1 order by id
 	`, project)
 	if err != nil {

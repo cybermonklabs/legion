@@ -2,16 +2,9 @@ kind: Changed
 body: |-
   Dispatch reuses a complete job listing for a finished run attempt and revalidates
   pull request commit pages. A cancellation worker keeps the run it found when another
-  worker resumes its work.
-  After a push imports an architecture source at the commit it named, the periodic pass
-  skips that source for up to an hour while Dispatch keeps receiving GitHub pull request
-  or workflow run events; a push does not count as one. When no such event has arrived for
-  five minutes, or no delivery settings are saved, the pass reads the source again. Both
-  ages are measured on the database's clock. A later push ends the skip as soon as Dispatch
-  receives it, even if its import never runs, and a push Dispatch could not record is
-  delivered again. Manual refresh still runs immediately. The Architecture page keeps such
-  a source trusted while the periodic pass runs, and marks it stale ten minutes after the
-  last pass once the pass stops.
+  worker resumes its work. The architecture import pass asks GitHub for each source's
+  branch head with the ETag of GitHub's last answer, so an unmoved head is GitHub's 304,
+  which costs no rate-limit point.
 time: 2026-12-15T03:32:36Z
 custom:
   Issue: INFRA-3663

@@ -41,10 +41,6 @@ type syncFlight struct {
 	// eventID is assigned only after the accepted attempt commits and publishes its event.
 	// Shared waiters observe this identity, never the starter's response collector.
 	eventID int64
-	// pushed is the branch a push worker named as it started the flight (syncAfter), and empty
-	// for every other starter. An attempt that imports the source at that branch stamps the
-	// push's cover with its write (push_synced_at, ListEnabled).
-	pushed string
 	// err is the error the flight ended with, which every caller it answers
 	// takes beside its source.
 	err error
@@ -133,10 +129,9 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 
 // flight is the shared sync singleflight runs for one source: one set of
 // GitHub calls and one errSuperseded retry chain, however many callers joined
-// it. ctx is whichever caller started it, and only its values are kept, and
-// pushed is the branch of the push that started it, or empty (syncAfter).
-func (i *Importer) flight(ctx context.Context, project, repo, pushed string) (*syncFlight, error) {
-	flight := &syncFlight{startedAt: time.Now(), pushed: pushed}
+// it. ctx is whichever caller started it, and only its values are kept.
+func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
+	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
 		return flight, i.owner.Err()
 	}
@@ -224,7 +219,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
-		return i.touch(ctx, source, commit, flight.pushed == source.Branch)
+		return i.touch(ctx, source, commit)
 	}
 	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
 	if importErr != nil {
@@ -232,7 +227,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
-		return i.touch(ctx, source, commit, flight.pushed == source.Branch)
+		return i.touch(ctx, source, commit)
 	}
 	files, importErr := i.github.DirFiles(ctx, token, owner, name, listing)
 	if importErr != nil {

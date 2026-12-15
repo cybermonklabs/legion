@@ -1060,24 +1060,31 @@ const revalidatedEntryBytes = 320
 // life in one process: after the token changes, the first read of each page is a 200 that costs a
 // point, and keeps the new ETag.
 //
-// Every read asks GitHub, and a kept body is answered only on GitHub's 304 to its own ETag. One
-// installation's ETag or body never serves another's read, and a token this client did not mint,
-// whose scope is empty (TokenScope), keeps nothing. A 200 without an ETag, or one charged past
-// revalidatedReadsLimit, takes the kept answer away, so the next read is whole, as without this
-// method; any other answer, and a read that failed, leaves it, since GitHub validates it again at
-// the next read. A kept body past limit is not sent as a validator, so the caller's own bound
-// holds. The answers are in this process alone, so after a restart each path's first read is
-// whole. The caller owns the body it gets, as ReadWithin's: one answered from a kept answer is a
-// copy, so no write of a caller reaches the kept bytes.
+// Every read asks GitHub, and a kept body is answered only on GitHub's 304 to its own ETag
+// (revalidate). The caller owns the body it gets, as ReadWithin's: one answered from a kept answer
+// is a copy, so no write of a caller reaches the kept bytes.
 func (c *Client) ReadRevalidatingWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
+	return c.revalidate(ctx, token, c.base+path, mediaTypeJSON, limit)
+}
+
+// revalidate sends GET target, asking for accept, with the ETag of the last answer GitHub gave
+// that read under the token's installation scope as If-None-Match, and answers GitHub's 304 with
+// that kept body, as status 200, beside the 304's own header. One installation's ETag or body never
+// serves another's read, and a token this client did not mint, whose scope is empty (TokenScope),
+// keeps nothing. A 200 without an ETag, or one charged past revalidatedReadsLimit, takes the kept
+// answer away, so the next read is whole; any other answer, and a read that failed, leaves it,
+// since GitHub validates it again at the next read. A kept body past limit is not sent as a
+// validator, so the caller's own bound holds. The answers are in this process alone, so after a
+// restart each read's first answer is whole.
+func (c *Client) revalidate(ctx context.Context, token, target, accept string, limit int64) ([]byte, int, http.Header, error) {
 	scope := c.TokenScope(token)
 	if scope == "" {
-		return c.ReadConditionalWithin(ctx, token, path, "", limit)
+		return c.request(ctx, scope, http.MethodGet, target, "Bearer "+token, accept, "", nil, limit)
 	}
-	key := scope + "\x00" + path
+	key := scope + "\x00" + accept + "\x00" + target
 	var etag string
 	var kept []byte
 	if value, held := c.revalidated.Get(key); held {
@@ -1085,7 +1092,7 @@ func (c *Client) ReadRevalidatingWithin(ctx context.Context, token, path string,
 			etag, kept = string(value[:end]), value[end+1:]
 		}
 	}
-	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, limit)
+	body, status, header, err := c.request(ctx, scope, http.MethodGet, target, "Bearer "+token, accept, etag, nil, limit)
 	switch {
 	case err != nil:
 	case status == http.StatusNotModified && etag != "":
@@ -1905,13 +1912,17 @@ func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[st
 // commit's file list, which GitHub's JSON answer carries, never counts
 // against responseLimit. An answer that is not one 40-hex SHA is an error,
 // never a SHA: a Dir read at it would answer an empty model.
+// Each read is conditional on the ETag of GitHub's last answer to it under the
+// token's installation (revalidate), so the architecture import pass, which
+// looks every enabled source's head up at each pass, gets GitHub's 304 for a
+// head that has not moved, which charges no rate-limit point.
 func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
 		"/commits/" + url.PathEscape(branch)
-	body, status, _, err := c.request(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeSHA, "", nil, responseLimit)
+	body, status, _, err := c.revalidate(ctx, token, target, mediaTypeSHA, responseLimit)
 	if err != nil {
 		return "", err
 	}

@@ -1,5 +1,0 @@
-kind: Added
-body: '`ArchitectureTreeSource` carries `trusted_at`, the newest moment Dispatch vouched for the source''s model and the moment a reader judges its staleness by: its `last_sync_at`, or later while a push''s import covers the source and the import pass keeps finding that cover standing. It is null only while `last_sync_at` is.'
-time: 2026-12-15T09:18:16Z
-custom:
-    Issue: INFRA-3663

@@ -4,7 +4,6 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssue,
-  ArchitectureTreeSource,
 } from "../../../api/types";
 import {
   componentPath,
@@ -63,7 +62,6 @@ function tree(components: ArchitectureTreeComponent[]): ArchitectureTree {
         last_error: null,
         last_sync_at: "2026-09-17T00:00:00Z",
         repo: "legion/legion",
-        trusted_at: "2026-09-17T00:00:00Z",
       },
     ],
     totals: {
@@ -116,59 +114,24 @@ describe("source state (spec item 6)", () => {
   test("never synced until a commit was imported", () => {
     expect(
       sourceState(
-        {
-          branch: "main",
-          last_commit: null,
-          last_error: null,
-          last_sync_at: null,
-          repo: "r",
-          trusted_at: null,
-        },
+        { branch: "main", last_commit: null, last_error: null, last_sync_at: null, repo: "r" },
         now
       )
     ).toBe("never-synced");
   });
-  test("fresh within two ticker intervals of the moment the importer last vouched for it, stale after", () => {
+  test("fresh within two ticker intervals, stale after", () => {
     const fresh = {
       branch: "main",
       last_commit: "abc",
       last_error: null,
       last_sync_at: "2026-09-17T11:51:00Z",
       repo: "r",
-      trusted_at: "2026-09-17T11:51:00Z",
     };
     expect(sourceState(fresh, now)).toBe("fresh");
     expect(distrustedSources([fresh], now).has("r")).toBe(false);
-    const stale = {
-      ...fresh,
-      last_sync_at: "2026-09-17T11:49:59Z",
-      trusted_at: "2026-09-17T11:49:59Z",
-    };
+    const stale = { ...fresh, last_sync_at: "2026-09-17T11:49:59Z" };
     expect(sourceState(stale, now)).toBe("stale");
     expect(distrustedSources([stale], now).has("r")).toBe(true);
-    // A push's import covers the source: checked 40 minutes ago, vouched for by the import pass
-    // a minute ago.
-    const covered = {
-      ...fresh,
-      last_sync_at: "2026-09-17T11:20:00Z",
-      trusted_at: "2026-09-17T11:59:00Z",
-    };
-    expect(sourceState(covered, now)).toBe("fresh");
-    expect(distrustedSources([covered], now).has("r")).toBe(false);
-  });
-  test("an answer of a build that sends no trusted_at is judged by its check", () => {
-    const lastChecked = (at: string): ArchitectureTreeSource => {
-      const earlier: Omit<ArchitectureTreeSource, "trusted_at"> = {
-        branch: "main",
-        last_commit: "abc",
-        last_error: null,
-        last_sync_at: at,
-        repo: "r",
-      };
-      return earlier as ArchitectureTreeSource;
-    };
-    expect(sourceState(lastChecked("2026-09-17T11:49:59Z"), now)).toBe("stale");
-    expect(sourceState(lastChecked("2026-09-17T11:51:00Z"), now)).toBe("fresh");
   });
   test("a failed import distrusts that source's model even when fresh, and no other source's", () => {
     const healthy = {
@@ -177,16 +140,9 @@ describe("source state (spec item 6)", () => {
       last_error: null,
       last_sync_at: "2026-09-17T11:59:00Z",
       repo: "legion/legion",
-      trusted_at: "2026-09-17T11:59:00Z",
     };
     const failed = { ...healthy, last_error: "duplicate component id", repo: "acme/infra" };
-    const neverSynced = {
-      ...healthy,
-      last_commit: null,
-      last_sync_at: null,
-      repo: "acme/new",
-      trusted_at: null,
-    };
+    const neverSynced = { ...healthy, last_commit: null, last_sync_at: null, repo: "acme/new" };
     expect([...distrustedSources([healthy, failed, neverSynced], now)]).toEqual(["acme/infra"]);
   });
 });

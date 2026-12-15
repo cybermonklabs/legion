@@ -479,3 +479,64 @@ func TestARevalidatingReadIsWholeOnceGitHubAnswersWithNoValidator(t *testing.T) 
 		t.Fatalf("the read after GitHub answered with no ETag sent If-None-Match %q, want none", sent.ifNoneMatch)
 	}
 }
+
+// A head lookup sends the ETag of GitHub's last answer to it, under the installation it was kept
+// for, and GitHub's 304 answers the head that answer named, as GitHub's own commits read with
+// Accept: application/vnd.github.sha does. A moved head is GitHub's 200, and the next lookup
+// sends its ETag. A token this client did not mint sends none. It fails where a lookup of an
+// unmoved head is asked whole, which charges a rate-limit point at each import pass.
+func TestAHeadLookupIsAnsweredFromGitHubs304ToItsLastAnswer(t *testing.T) {
+	const (
+		shaOne = "1111111111111111111111111111111111111111"
+		shaTwo = "2222222222222222222222222222222222222222"
+	)
+	head := &revalidatedPage{body: shaOne, etag: `"` + shaOne + `"`}
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
+			fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read"}}`, strings.TrimPrefix(r.URL.Path, "/app/installations/"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			installation := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_%s","expires_at":%q}`, installation, time.Now().Add(time.Hour).Format(time.RFC3339))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/commits/main":
+			if accept := r.Header.Get("Accept"); accept != mediaTypeSHA {
+				t.Errorf("the head lookup asked for %q, want %q", accept, mediaTypeSHA)
+			}
+			head.mu.Lock()
+			body, etag := head.body, head.etag
+			head.mu.Unlock()
+			w.Header().Set("ETag", etag)
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			fmt.Fprint(w, body)
+		default:
+			t.Errorf("GitHub was sent %s %s, which this stand-in does not answer", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	ctx := context.Background()
+	seven, err := client.Token(ctx, 7)
+	if err != nil {
+		t.Fatalf("mint installation 7's token: %v", err)
+	}
+	lookup := func(step, token, wantSHA, wantETag string) {
+		t.Helper()
+		sha, err := client.Ref(ctx, token, "acme", "web", "main")
+		if err != nil || sha != wantSHA {
+			t.Fatalf("%s: Ref = %q, %v, want %q", step, sha, err, wantSHA)
+		}
+		if sent := fake.last(t); sent.sent != (wantETag != "") || sent.ifNoneMatch != wantETag {
+			t.Fatalf("%s sent If-None-Match %q (present=%v), want %q", step, sent.ifNoneMatch, sent.sent, wantETag)
+		}
+	}
+
+	lookup("the first lookup", seven, shaOne, "")
+	lookup("the lookup of the unmoved head", seven, shaOne, `"`+shaOne+`"`)
+	head.set(shaTwo, `"`+shaTwo+`"`)
+	lookup("the lookup of the moved head", seven, shaTwo, `"`+shaOne+`"`)
+	lookup("the lookup after it", seven, shaTwo, `"`+shaTwo+`"`)
+	lookup("a lookup with a token this client did not mint", "ghs_foreign", shaTwo, "")
+}

@@ -74,16 +74,14 @@ const webIssues = [
   issue({ attached: "inherited", key: "CORE-3", parent: "CORE-2", status: "todo" }),
 ];
 
-/** The fixture's one source, legion/legion on main, checked and trusted two minutes ago. */
+/** The fixture's one source, legion/legion on main, checked two minutes ago. */
 function legionSource(overrides: Partial<ArchitectureTreeSource> = {}): ArchitectureTreeSource {
-  const checked = new Date(Date.now() - 2 * 60_000).toISOString();
   return {
     branch: "main",
     last_commit: "3be61df5be90",
     last_error: null,
-    last_sync_at: checked,
+    last_sync_at: new Date(Date.now() - 2 * 60_000).toISOString(),
     repo: "legion/legion",
-    trusted_at: checked,
     ...overrides,
   };
 }
@@ -487,7 +485,7 @@ test("never synced: the source line says so and an empty model shows the Refresh
   const pane = renderPane(
     fixture({
       components: [],
-      sources: [legionSource({ last_commit: null, last_sync_at: null, trusted_at: null })],
+      sources: [legionSource({ last_commit: null, last_sync_at: null })],
       totals: {
         components_without_work: 0,
         issues_done: 0,
@@ -580,7 +578,6 @@ test("a failed import shows the banner with the last model's commit and hatches 
         legionSource({
           last_error: "duplicate component id api",
           last_sync_at: new Date(Date.now() - 60_000).toISOString(),
-          trusted_at: new Date(Date.now() - 60_000).toISOString(),
         }),
       ],
     })
@@ -595,10 +592,9 @@ test("a failed import shows the banner with the last model's commit and hatches 
     failed.restore();
   }
 
-  const elevenMinutesAgo = new Date(Date.now() - 11 * 60_000).toISOString();
   const stale = renderPane(
     fixture({
-      sources: [legionSource({ last_sync_at: elevenMinutesAgo, trusted_at: elevenMinutesAgo })],
+      sources: [legionSource({ last_sync_at: new Date(Date.now() - 11 * 60_000).toISOString() })],
     })
   );
   try {
@@ -608,47 +604,6 @@ test("a failed import shows the banner with the last model's commit and hatches 
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {
     stale.restore();
-  }
-});
-
-test("a source a push's import covers, checked 40 minutes ago and vouched for by the import pass two minutes ago, reads as checked without (stale) and hatches nothing; vouched for 11 minutes ago, it is stale", async () => {
-  const fortyMinutesAgo = new Date(Date.now() - 40 * 60_000).toISOString();
-  const covered = renderPane(
-    fixture({
-      sources: [
-        legionSource({
-          last_sync_at: fortyMinutesAgo,
-          trusted_at: new Date(Date.now() - 2 * 60_000).toISOString(),
-        }),
-      ],
-    })
-  );
-  try {
-    const source = await screen.findByTestId("architecture-source");
-    expect(source.textContent).toBe(
-      "legion/legion/main·at 3be61df5·checked 40 minutes ago·Refresh"
-    );
-    expect(rowFor("Legion").classList.contains("border-dashed")).toBe(false);
-  } finally {
-    covered.restore();
-  }
-
-  const lapsed = renderPane(
-    fixture({
-      sources: [
-        legionSource({
-          last_sync_at: fortyMinutesAgo,
-          trusted_at: new Date(Date.now() - 11 * 60_000).toISOString(),
-        }),
-      ],
-    })
-  );
-  try {
-    const source = await screen.findByTestId("architecture-source");
-    expect(source).toHaveTextContent("checked 40 minutes ago (stale)");
-    expect(rowFor("Legion")).toHaveClass("border-dashed");
-  } finally {
-    lapsed.restore();
   }
 });
 
@@ -670,7 +625,6 @@ function twoSources(infra: Partial<ArchitectureTreeSource>): ArchitectureTree {
         last_error: null,
         last_sync_at: new Date(Date.now() - 60_000).toISOString(),
         repo: "acme/infra",
-        trusted_at: new Date(Date.now() - 60_000).toISOString(),
         ...infra,
       },
     ],
@@ -731,7 +685,7 @@ test("a failed source hatches only its own rows and names its error and commit o
 });
 
 test("a source that never synced beside one with a model: the model shows, no empty state, and that source's line says never synced", async () => {
-  const pane = renderPane(twoSources({ last_commit: null, last_sync_at: null, trusted_at: null }));
+  const pane = renderPane(twoSources({ last_commit: null, last_sync_at: null }));
   try {
     await screen.findByRole("list", { name: "Components" });
     expect(screen.queryByTestId("architecture-empty")).not.toBeInTheDocument();
