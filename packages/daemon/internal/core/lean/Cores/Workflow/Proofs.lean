@@ -8070,14 +8070,16 @@ theorem start_point_coverage :
     ¬ StartReady busyHeld 0 ∧ (step busyHeld startPointA).2 = [] := by
   decide +kernel
 
-/-- C5's `StaleBy` reads any task with the start's id, the copy and `staleWait` the first: with tasks of one id, the
-first still waiting, the start is not stale for the copy, yet `StaleBy` holds by two different words. -/
-theorem staleBy_duplicate_ids :
+/-- Why the rules read the task with the start's id as the first one: with three tasks of one id, the first still
+waiting, the start is not stale, yet one of the others is stopped and another keeps the wait no longer, so a reading
+over any task of that id would make the same start stale by two different words. -/
+theorem stale_reads_the_first_task :
     staleWait dupState dupWaiter = "" ∧ invalidAgentWait dupState dupWaiter = "" ∧
-    StaleBy dupState dupWaiter Core.TaskStopped ∧ StaleBy dupState dupWaiter Core.EntrySuperseded := by
-  refine ⟨by decide, by decide, Or.inr ⟨rfl, Or.inr ⟨dupState.tasks.getD 1 default, by decide, rfl,
-    Or.inl ⟨rfl, rfl⟩⟩⟩, Or.inr ⟨rfl, Or.inr ⟨dupState.tasks.getD 2 default, by decide, rfl,
-    Or.inr (Or.inl ⟨by decide, fun h => absurd h.1 (by decide), rfl⟩)⟩⟩⟩
+    taskWithId dupState "a" = some (dupState.tasks.getD 0 default) ∧
+    (dupState.tasks.getD 1 default).id = "a" ∧ (dupState.tasks.getD 1 default).state = TaskStopped ∧
+    (dupState.tasks.getD 2 default).id = "a" ∧ ¬ KeepsWaitAt (dupState.tasks.getD 2 default) dupWaiter.place := by
+  refine ⟨by decide, by decide, by decide, rfl, rfl, rfl, fun h => ?_⟩
+  exact absurd h.1 (by decide)
 
 end Coverage
 
@@ -8224,7 +8226,7 @@ info: 'Workflow.valid_report_advances_coverage_27' depends on axioms: [propext, 
 #guard_msgs in #print axioms agent_available
 /-- info: 'Workflow.start_point_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_point_coverage
-/-- info: 'Workflow.staleBy_duplicate_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms staleBy_duplicate_ids
+/-- info: 'Workflow.stale_reads_the_first_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms stale_reads_the_first_task
 
 end Workflow

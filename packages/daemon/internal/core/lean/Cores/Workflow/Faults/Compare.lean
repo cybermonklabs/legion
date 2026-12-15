@@ -243,7 +243,7 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step claim movedBack carried reason
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
     return tellEnded st ended
   return enterReadyMovedBack st t step claim movedBack carried reason ended false default
 

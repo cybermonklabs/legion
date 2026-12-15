@@ -144,7 +144,9 @@ type ReadInputs struct {
 
 // Join is the join of Task's needs at Attempt (record.TaskBranch) and the start it holds until the
 // join is made (record.WaitedStart): the Role, Place and Phase of the step, the phase From the move
-// left, moved back, and the Reason.
+// left, moved back, and the Reason. Carried marks the join of a wait a re-admission carried from a
+// generation the issue has left (the settle's joinCarried): the start the task's row keeps stands as
+// it is, so the join carries no From, MovedBack or Reason of its own.
 type Join struct {
 	Task    string
 	Attempt int64
@@ -153,6 +155,7 @@ type Join struct {
 	Phase   Phase
 	From    Phase
 	Reason  string
+	Carried bool
 }
 
 func implements(t Task) bool {
@@ -814,10 +817,18 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 	return waiting
 }
 
-// settleAttestations settles an attesting plan once a report wrote the issue's record: tasks whose
-// attestation is complete are done (finishAttested); a task that only attests and whose join is no
-// longer current reads its inputs again (rejoinAttester); and a task that waits for attestation at
-// a step whose work stands passes it.
+// settleAttestations settles an attesting plan once a report, or a fact of the engine (the settle,
+// EventSettle), wrote the issue's record: tasks whose attestation is complete are done
+// (finishAttested); a task that only attests and whose join is no longer current reads its inputs
+// again (rejoinAttester); and a task that waits for attestation at a step whose work stands passes
+// it.
+//
+// Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
+// (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
+// (moveOn) opens what the entry of its next place opens (the step obligation of the task it owes
+// there, or the start obligation of a busy agent's held start) and withdraws what that entry
+// supersedes, or, at a lost step, withdraws the task's owed tasks as task stopped and opens the
+// notice obligation of its stop. Making a task done opens, closes and withdraws none.
 func (st *stepping) settleAttestations() {
 	if !st.s.Attests || st.s.Lingers {
 		return

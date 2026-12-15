@@ -8,6 +8,7 @@ import Cores.Workflow.Proofs
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Witnesses.Restated
+import Cores.Workflow.Witnesses.ReturnSettle
 import Cores.Workflow.Faults.L15
 import Cores.Workflow.Faults.RefusalReceipt
 import Cores.Workflow.Faults.AttestingPass
@@ -23,6 +24,8 @@ import Cores.Workflow.Faults.CloseEarly
 import Cores.Workflow.Faults.MootAnyBy
 import Cores.Workflow.Faults.WorkPointCloses
 import Cores.Workflow.Faults.StartPointClosesOther
+import Cores.Workflow.Faults.StartMootUnwithdrawn
+import Cores.Workflow.Faults.MootUnentered
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure

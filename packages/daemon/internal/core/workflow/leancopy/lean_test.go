@@ -102,17 +102,54 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_24", "Workflow.valid_report_advances_coverage_25",
 	"Workflow.valid_report_advances_coverage_26", "Workflow.valid_report_advances_coverage_27",
 	"Workflow.enters_from", "Workflow.busy_review_entry", "Workflow.merge_entry_clears_retro_hold",
+	"Workflow.enters", "Workflow.start_point", "Workflow.agent_available",
+	"Workflow.start_point_coverage", "Workflow.stale_reads_the_first_task", "Workflow.inputReturn_step",
+	"Workflow.inputReturns_trace",
 )
+
+func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
+func TestLean_stale_reads_the_first_task(t *testing.T) {
+	proofs.Check(t, "Workflow.stale_reads_the_first_task")
+}
+func TestLean_inputReturn_step(t *testing.T)   { proofs.Check(t, "Workflow.inputReturn_step") }
+func TestLean_inputReturns_trace(t *testing.T) { proofs.Check(t, "Workflow.inputReturns_trace") }
+
+var proofsAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsAttest", "Workflow.mootAgentTask_spec")
+
+func TestLean_mootAgentTask_spec(t *testing.T) { proofsAttest.Check(t, "Workflow.mootAgentTask_spec") }
+
+var agentWaitRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AgentWaitRules",
+	"Workflow.staleWait_eq", "Workflow.agentBusy_iff", "Workflow.waitReady_iff", "Workflow.runsUnder_iff",
+	"Workflow.taskWithId_eq", "Workflow.taskWithId_any", "Workflow.sameAgent_iff")
+
+func TestLean_staleWait_eq(t *testing.T)   { agentWaitRules.Check(t, "Workflow.staleWait_eq") }
+func TestLean_agentBusy_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.agentBusy_iff") }
+func TestLean_waitReady_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.waitReady_iff") }
+func TestLean_runsUnder_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.runsUnder_iff") }
+func TestLean_taskWithId_eq(t *testing.T)  { agentWaitRules.Check(t, "Workflow.taskWithId_eq") }
+func TestLean_taskWithId_any(t *testing.T) { agentWaitRules.Check(t, "Workflow.taskWithId_any") }
+func TestLean_sameAgent_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.sameAgent_iff") }
 
 func TestLean_enters_from(t *testing.T)       { proofs.Check(t, "Workflow.enters_from") }
 func TestLean_busy_review_entry(t *testing.T) { proofs.Check(t, "Workflow.busy_review_entry") }
 func TestLean_merge_entry_clears_retro_hold(t *testing.T) {
 	proofs.Check(t, "Workflow.merge_entry_clears_retro_hold")
 }
+func TestLean_enters(t *testing.T)          { proofs.Check(t, "Workflow.enters") }
+func TestLean_start_point(t *testing.T)     { proofs.Check(t, "Workflow.start_point") }
+func TestLean_agent_available(t *testing.T) { proofs.Check(t, "Workflow.agent_available") }
 
 var restated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Restated",
 	"Workflow.Witnesses.live_hold_keeps_record_and_obligations", "Workflow.Witnesses.held_pass_ends_run",
-	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run")
+	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run",
+	"Workflow.Witnesses.busy_retro_start_empties_told_record", "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
+
+func TestLean_Witnesses_busy_retro_start_empties_told_record(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.busy_retro_start_empties_told_record")
+}
+func TestLean_Witnesses_busy_retro_start_holds_for_open_child(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
+}
 
 func TestLean_Witnesses_live_hold_keeps_record_and_obligations(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.live_hold_keeps_record_and_obligations")
@@ -462,8 +499,11 @@ var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsRe
 	"Workflow.returnInputStep_skipped", "Workflow.failedTellSegments_coverage",
 	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
 	"Workflow.oweFailedFrom_none", "Workflow.oweFailedFrom_last", "Workflow.returnInputStep_effects",
-	"Workflow.returnInputTrace_chain", "Workflow.enter_attests",
+	"Workflow.returnInputTrace_chain", "Workflow.enter_attests", "Workflow.enter_append", "Workflow.enter_shape",
 )
+
+func TestLean_enter_append(t *testing.T) { returnedInputs.Check(t, "Workflow.enter_append") }
+func TestLean_enter_shape(t *testing.T)  { returnedInputs.Check(t, "Workflow.enter_shape") }
 
 func TestLean_returnAttested_input_trace(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnAttested_input_trace")

@@ -22,7 +22,9 @@ go_test(
     name = "leancopy_test",
     srcs = [
         "c5_helpers_lean_test.go",
+        "causal_moot_lean_test.go",
         "codec_lean_test.go",
+        "core_fixes_lean_test.go",
         "lean_test.go",
         "step_lean_test.go",
     ],

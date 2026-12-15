@@ -63,7 +63,6 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(release), nil
 }
 
-
 // Sweep delivers every kept deadline due at runner time, earliest first, each in a transaction of
 // its own, and answers how many it delivered. The daemon runs it at boot and on each sweep after.
 func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {

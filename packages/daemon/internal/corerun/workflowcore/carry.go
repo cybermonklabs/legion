@@ -188,14 +188,14 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 // carrier read them, the report of the step that ended and the phase it ran, the move's reason, and
 // whether the start enters the place the move took the task to (Save's deferred move).
 type start struct {
-	subject string
-	owe     workflow.Effect
-	on      owed
-	handoff record.PhaseRow
-	from    phase.Phase
-	reason  string
+	subject  string
+	owe      workflow.Effect
+	on       owed
+	handoff  record.PhaseRow
+	from     phase.Phase
+	reason   string
 	identity owedIdentity
-	enters  bool
+	enters   bool
 }
 
 // start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), else the
@@ -464,9 +464,9 @@ type startsKey struct{}
 // opened the engine's fact it settles. Its entries are data the adapter runs by its own methods,
 // not functions, so each write they reach is a call a reader of the code can follow.
 type starts struct {
-	owns   bool
-	queued []queued
-	moves  map[string]deferred
+	owns            bool
+	queued          []queued
+	moves           map[string]deferred
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }

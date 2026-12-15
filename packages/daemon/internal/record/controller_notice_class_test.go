@@ -31,15 +31,15 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	// The core obligation controller notice wakes the controller to act on an obligation open at
 	// its controller point; the table classes it ClassWake (outbox.go controllerNoticeClasses).
 	CoreObligationControllerNotice: ClassWake,
-	UpdateStalledNotice:       ClassWake,
-	MemoryGuardKillNotice:     ClassWake,
-	ProviderErrorsNotice:      ClassWake,
-	ClosedCheckFailedNotice:   ClassWake,
-	"next-change-count":       ClassWake,
-	ClaimWriteRefusedNotice:   ClassAlert,
-	"session-store-fault":     ClassAlert,
-	"worker-stalled":          ClassAlert,
-	StallStoppedNotice:        ClassAlert,
+	UpdateStalledNotice:            ClassWake,
+	MemoryGuardKillNotice:          ClassWake,
+	ProviderErrorsNotice:           ClassWake,
+	ClosedCheckFailedNotice:        ClassWake,
+	"next-change-count":            ClassWake,
+	ClaimWriteRefusedNotice:        ClassAlert,
+	"session-store-fault":          ClassAlert,
+	"worker-stalled":               ClassAlert,
+	StallStoppedNotice:             ClassAlert,
 }
 
 // The daemon's table classes each kind as R12 does, and classes no kind it does not name: a kind
