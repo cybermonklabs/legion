@@ -40,7 +40,7 @@ import {
 } from "./block-schema";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { sql } from "./psql";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
 /** The session the fake Envoy holds live, which a mention is delivered to. */
@@ -51,7 +51,7 @@ const OUTBOX_WRITER = `'{"kind": "system", "id": "dispatch-outbox"}'::jsonb`;
 
 test.beforeEach(async () => {
   await resetDatabase();
-  // The reset keeps the schema's own nodes (`e2e/seed.ts`), so a row that moved them puts them
+  // The reset keeps the schema's own nodes (`e2e/reset.ts`), so a row that moved them puts them
   // back here as well as at its end: a row that failed before its own restore must not leave the
   // next one on another schema.
   await restoreStoreSchema();
