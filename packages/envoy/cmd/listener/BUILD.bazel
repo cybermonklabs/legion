@@ -113,10 +113,10 @@ go_binary(
 # keep
 go_binary(
     name = "listener_test_plain",
+    testonly = True,
     basename = "listener",
     embed = [":listener_lib"],
     race = "off",
-    testonly = True,
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",

@@ -26,12 +26,12 @@ go_test(
         "//packages/envoy/cmd/listener:listener_test_plain",  # keep
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
     ],
+    embed = [":testenvoy"],
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
-    embed = [":testenvoy"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/testbuild",
