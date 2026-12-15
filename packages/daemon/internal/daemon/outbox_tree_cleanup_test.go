@@ -897,8 +897,10 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 		t.Fatalf("the tree's lifecycle after the failed close = %+v, want epoch 1's cleanup reserved and unconfirmed", got)
 	}
 
-	// A person sets the root back to todo. Its re-admission's pass finds the reservation and
+	// A person confirms that the root's work never merged (D17), so its todo takes today's
+	// re-admission, and sets it back to todo. Its re-admission's pass finds the reservation and
 	// passes the root over; every pass owed by then is paid.
+	confirmOutboxNeverMerged(t, pool, root.Key)
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6,
 		Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, w.handlers...); err != nil {
 		t.Fatalf("apply the todo: %v", err)
