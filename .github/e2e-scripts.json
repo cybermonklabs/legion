@@ -824,6 +824,10 @@
       "needs": "Linux on x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; its launcher-restore case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP. It boots a pinned Debian kernel under QEMU without KVM and runs the daemon's test binary inside that kernel"
     },
     {
+      "script": "upgrade-row.sh",
+      "needs": "a legion-remote-test.sh Job of the build farm at two refs (the head and an old daemon's commit), with the claude-envoy 7.3.0 package and the tmux source as inputs, go, bun, tmux and the worker image's pinned Claude Code; it runs real Claude Code against a model stand-in and starts its own NATS, listener, Dispatch and daemons"
+    },
+    {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },
