@@ -408,13 +408,6 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 	}
 }
 
-// askBatchGenericPlan, the first statement of attachAskReadFields' batch, sets plan_cache_mode to
-// force_generic_plan until the batch's implicit transaction ends. PostgreSQL runs a batch's
-// statements in one implicit transaction but takes none of them as inside a transaction block, so
-// SET LOCAL there applies just the same and also logs a warning to the server's log on every read;
-// set_config's local form logs none.
-const askBatchGenericPlan = `select set_config('plan_cache_mode', 'force_generic_plan', true)`
-
 // attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row, in one batch:
 // its inbound graph-edge count and the part ids of its options and of its answer with its part
 // revision. A write attaches none. That read takes the ask's rewrite from the statement that reads
@@ -427,13 +420,13 @@ const askBatchGenericPlan = `select set_config('plan_cache_mode', 'force_generic
 // refs holds the count's generic plan and its custom one to the same bound of buffers read, for
 // six asks cited at most three times each under statistics taken before the store held any block
 // (backlink_count_statement_test.go), so the batch takes the generic plan from the first run, for
-// the batch's own implicit transaction alone (askBatchGenericPlan).
+// the batch's own implicit transaction alone (queueBatchLocalSetting).
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
 		return nil
 	}
 	batch := &pgx.Batch{}
-	batch.Queue(askBatchGenericPlan)
+	queueBatchLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
 	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
 	if err != nil {
 		return err

@@ -81,7 +81,7 @@ func describeBool(value *bool) string {
 }
 
 // The read of one ask runs every statement of its batch under the generic plan the batch's first
-// statement sets (askBatchGenericPlan), as auto_explain reports the planner settings each ran
+// statement sets (queueBatchLocalSetting), as auto_explain reports the planner settings each ran
 // under on the read's connection; the server sends no other notice for the read, so it logs no
 // warning; and the connection's plan_cache_mode is its own again once the batch's implicit
 // transaction has ended. SET LOCAL as that first statement logged "SET LOCAL can only be used in
@@ -131,7 +131,7 @@ func TestTheAskReadPlansItsBatchGenericAndLogsNoWarning(t *testing.T) {
 	}
 	read := 0
 	for _, plan := range plans {
-		if plan.text == askBatchGenericPlan {
+		if plan.text == batchLocalSetting {
 			continue
 		}
 		read++
