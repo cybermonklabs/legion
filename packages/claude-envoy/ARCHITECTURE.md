@@ -46,6 +46,8 @@
   A delivery the bridge answers `undecided`, `take_unrecorded` or, for an agent's message, `frame_unrecorded` stays held rather than refused, and only the bridge's settled and refused lines of it decide it: while any is held, the plugin keeps a receipts connection to the bridge open, and the session's turn state keeps the held deliveries (`inbox_holds` in `src/user-turn-state.ts`), so a restarted plugin opens it again.
   A person's Send the bridge answers `transcript_unread` is watched the same way, with no hold of the frame: its write receipt is posted once the bridge's later settled line and its own row are both in, and its refusal on a refused line.
   With such a bridge, a Send's write receipt waits for both its transcript row and the bridge's durable take.
+  A Send whose write is recorded while its receipt waits for that take, with no hold of its line, is handed to the bridge once more after a restart, and when a frame of it comes back, marked `row_seen` and with no content (`rowSeen` in `src/legion-inbox.ts`, `handSeenAgain` in `src/user-turn-router.ts`): the bridge never hands such a line to Claude Code, and a bridge that predates the mark refuses it as malformed.
+  A recovery pass asks Dispatch to recover such a Send at most `TAKE_WAIT_RECOVERS` times in one process.
 
 ## Component notes
 

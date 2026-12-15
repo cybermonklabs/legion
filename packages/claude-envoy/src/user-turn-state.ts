@@ -62,7 +62,11 @@
 //     reported its durable take of their line (`take_pending`): their native write is recorded as
 //     any other, and only its receipt waits for that take, also across a restart. A refusal or a
 //     withdrawal of the line leaves the take pending, so the receipt never posts on the write
-//     alone; the holds above tell a line the bridge still holds from one it refused.
+//     alone; the holds above tell a line the bridge still holds from one it refused. One whose
+//     write is recorded and whose line no hold names, after a restart or when a frame of it comes
+//     back, the router hands the bridge once more marked `row_seen`: the bridge answers it from
+//     its journal or a read of the transcript and never hands it to Claude Code, and its take
+//     posts the receipt (`./user-turn-router`, `handSeenAgain`).
 //   - the person's Sends whose line the Legion bridge answered `transcript_unread`, which the
 //     router watches for the Send's own row and the bridge's later `settled` line (`LateWrite`),
 //     with whether each has come, so a restarted server posts the write receipt once both have,

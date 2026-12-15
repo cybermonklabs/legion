@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
-import { open, stat, writeFile } from "node:fs/promises"
+import { open, rm, stat, writeFile } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
 import { basename, join } from "node:path"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
@@ -24,6 +24,7 @@ import {
   createUserTurnRouter,
   NATIVE_WRITE_REFUSED_REPLY,
   NATIVE_WRITE_UNKNOWN_REPLY,
+  TAKE_WAIT_RECOVERS,
   type UserTurnRouter,
 } from "../src/user-turn-router"
 import {
@@ -73,6 +74,7 @@ interface Line {
   readonly message?: string
   readonly content?: string
   readonly of?: string
+  readonly legacy_uuid?: string
 }
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
@@ -1318,6 +1320,89 @@ for (const row of ["read", "live"] as const) {
       expect(third.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
     } finally {
       await third.close()
+    }
+  })
+}
+
+/** Runs a first pane whose Send's line the bridge never answers, gives it Claude Code's row of
+ *  the Send, then kills the bridge and closes the pane, as LINUX-2471's served run did (Send
+ *  6dedc0e3): the Send's write is saved and its receipt waits for the bridge's take, with no hold
+ *  of its line and no write receipt posted. Answers the Send's line. */
+async function writtenThenKilled(directory: string): Promise<Line> {
+  const killed = await bridge(
+    join(directory, "inbox.sock"),
+    "ok",
+    new Promise<void>(() => undefined),
+  )
+  const first = await pane(directory)
+  try {
+    first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    const sent = await until("the Send's line", killed.send)
+    first.router().observe(liveRow(sent.uuid))
+    await until("the Send's native write saved", async () => {
+      const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+      return saved.receipt_states?.some(([key, receipt]) => key === KEY && receipt === "written")
+    })
+    const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+    expect(saved.take_pending).toEqual([KEY])
+    expect(saved.inbox_holds).toBeUndefined()
+    expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+    for (const server of servers.splice(0)) server.close()
+    return sent
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+}
+
+// The restarted plugin hands the resumed bridge the Send's line once more, under the same ids,
+// marked row_seen and with no content, and once more when the relay brings the Send's frame back
+// while no take has come. A bridge that knows the mark answers it taken from its journal, and the
+// write receipt posts once. A bridge that predates the mark refuses the line, which it reads as
+// malformed, and the receipt stays held. Claude Code is never handed a second copy of the Send,
+// and Dispatch is asked to recover it at most TAKE_WAIT_RECOVERS times by the recovery passes,
+// here the restore's and five heartbeats', and once by the frame.
+for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
+  test(`a Send whose row Claude Code wrote while the bridge that took its line was killed before its take is handed to a resumed bridge that ${resumedBridge} once more, marked row_seen, and Dispatch is asked to recover it a bounded number of times`, async () => {
+    const directory = scratch()
+    const path = join(directory, "inbox.sock")
+    const sent = await writtenThenKilled(directory)
+    await rm(path, { force: true })
+    const knows = resumedBridge === "knows the mark"
+    const resumed = await bridge(path, knows ? "ok" : undefined)
+    const second = await pane(directory, new Set([sent.uuid]))
+    try {
+      for (let heartbeat = 0; heartbeat < 5; heartbeat++) await second.router().recover()
+      expect(await second.deliver(2)).toBe("done")
+      const recovers = second.dispatchCalls.filter(([call]) => call === "recover")
+      expect(recovers.length).toBeLessThanOrEqual(TAKE_WAIT_RECOVERS + 1)
+      const legacy = sent.legacy_uuid
+      if (legacy === undefined) throw new Error("the Send's first line names no legacy_uuid")
+      const seen = {
+        id: MESSAGE,
+        uuid: sent.uuid,
+        legacy_uuid: legacy,
+        message: MESSAGE,
+        take_receipts: true,
+        row_seen: true,
+      }
+      await until("the bridge's answers", () => resumed.sends().length >= (knows ? 1 : 2))
+      expect(resumed.sends()).toEqual(knows ? [seen] : [seen, seen])
+      if (knows) {
+        await until("the write receipt", () =>
+          second.dispatchCalls.some(([call]) => call === "written"),
+        )
+      }
+      await second.router().recover()
+      expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual(
+        knows ? [["written", MESSAGE, 1]] : [],
+      )
+      expect(second.dispatchCalls.filter(([call]) => call === "recover")).toEqual(recovers)
+      expect(resumed.sends()).toHaveLength(knows ? 1 : 2)
+    } finally {
+      await second.close()
     }
   })
 }

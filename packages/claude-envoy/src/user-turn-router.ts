@@ -110,6 +110,13 @@ const AWAITED_ROWS_MAX = 16
  *  session's life. */
 const ANSWERED_DELIVERIES_MAX = 64
 
+/** How many recovery passes of one process ask Dispatch to recover a Send whose native write this
+ *  session recorded and whose write receipt waits only for the Legion bridge's take of its line
+ *  (`UserTurnState.takePending`). No answer of Dispatch's posts that receipt; the bridge's take
+ *  does, which the line marked `row_seen` asks for (`handSeenAgain`), so later passes ask Dispatch
+ *  nothing of the Send. A frame of the Send that comes back still recovers it once. */
+export const TAKE_WAIT_RECOVERS = 1
+
 export function commandStillRunning(command: string): string {
   return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
 }
@@ -929,6 +936,58 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return actOnAttempt(key, () => state.settleNativeWrite(key, confirm, recorded))
   }
 
+  /** The lines marked `row_seen` whose answer this process awaits, by attempt key
+   *  (`handSeenAgain`). */
+  const seenLines = new Map<string, Promise<void>>()
+
+  /** Hands the Legion bridge the line of the Send the attempt `key` names once more, marked
+   *  `row_seen` (`InboxReceipts.rowSeen`), where this session recorded its native write and its
+   *  receipt waits for the bridge's take (`UserTurnState.takePending`) with no hold of its line
+   *  waiting on a receipts line (`UserTurnState.inboxHolds`) and no Stop's withdrawal: no take of
+   *  the line reached this session, as where the bridge that took it ended before it answered. The
+   *  bridge never hands that line to Claude Code. Its take, at once or at the settled line of a
+   *  hold, posts the receipt through `confirm` (`bridgeTake`); its withdrawal is recorded as a
+   *  Stop's; its refusal, and a bridge that predates the mark, leave the receipt held, which
+   *  stderr says. Overlapping calls for one attempt share one line. */
+  const handSeenAgain = (key: string, confirm: () => Promise<void>): Promise<void> => {
+    const pending = seenLines.get(key)
+    if (pending !== undefined) return pending
+    const receipts = options.inbox?.receipts
+    const attempt = parseAttemptKey(key)
+    if (
+      receipts === undefined ||
+      inboxRows === undefined ||
+      attempt === undefined ||
+      !state.takePending(key) ||
+      !state.nativeWritten(key) ||
+      state.withdrawal(key) !== undefined
+    ) {
+      return Promise.resolve()
+    }
+    const uuid = inboxLineUUID(attempt, inboxRows)
+    if (state.inboxHolds().some(([id, held]) => id === attempt.messageId && held === uuid)) {
+      return Promise.resolve()
+    }
+    const handing = (async () => {
+      const outcome = await receipts.rowSeen(attempt)
+      if (typeof outcome === "object" && outcome.outcome === "withdrawn") {
+        await recordWithdrawal(attempt.messageId, key, outcome.reason)
+        return
+      }
+      if (typeof outcome === "object") await outcome.decided
+      options.taken({ sessionId: rowRecipient, messageId: attempt.messageId })
+      await bridgeTake(key, () => nativeWrite(key, confirm))
+    })()
+      .catch((error: unknown) => {
+        warn(
+          `the Legion bridge took no line of attempt ${key} marked row_seen, so its write receipt stays held: ${messageFor(error)}`,
+        )
+      })
+      .finally(() => seenLines.delete(key))
+    seenLines.set(key, handing)
+    return handing
+  }
+
   /** Takes the row of each watched Send that a read of Claude Code's transcript made by the
    *  restore, or again by a recovery pass, found (`UserTurnState.lateRowRead`): a row written while
    *  no process of this plugin watched the transcript, which no live event reports. */
@@ -963,6 +1022,46 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     postLateWrite(uuid, late)
   }
   takeLateRows()
+
+  /** The reservations restored with their receipt waiting for the Legion bridge's take
+   *  (`UserTurnState.takePending`), which `handRestoredTakes` hands to the bridge once more. */
+  const restoredTakes = new Set(state.receiptAttempts().filter((key) => state.takePending(key)))
+
+  /** Hands each restored reservation whose receipt still waits for the bridge's take to the bridge
+   *  once more, marked `row_seen` (`handSeenAgain`), once its native write is recorded: the
+   *  restore's read of Claude Code's transcript, a later read or a live row records it. Its receipt
+   *  posts under the session this record is for, as a restored watch's does. */
+  const handRestoredTakes = (): void => {
+    for (const key of restoredTakes) {
+      if (state.takePending(key) && !state.nativeWritten(key)) continue
+      restoredTakes.delete(key)
+      const attempt = parseAttemptKey(key)
+      if (attempt === undefined) continue
+      void handSeenAgain(key, () =>
+        confirmWrite(
+          () => options.dispatch(ACCEPT_TIMEOUT_MS),
+          restoredActor,
+          attempt.messageId,
+          attempt.attempt,
+        ),
+      )
+    }
+  }
+
+  /** How many recovery passes asked Dispatch of each Send whose receipt waits only for the
+   *  bridge's take (`TAKE_WAIT_RECOVERS`). */
+  const takeWaitRecovers = new Map<string, number>()
+
+  /** Whether this recovery pass asks Dispatch of the reservation `key` names: every one but a Send
+   *  whose native write is recorded and whose receipt waits for the bridge's take, which only the
+   *  first `TAKE_WAIT_RECOVERS` passes of this process ask of, each counted here. */
+  const passRecovers = (key: string): boolean => {
+    if (!state.takePending(key) || !state.nativeWritten(key)) return true
+    const passes = takeWaitRecovers.get(key) ?? 0
+    if (passes >= TAKE_WAIT_RECOVERS) return false
+    takeWaitRecovers.set(key, passes + 1)
+    return true
+  }
 
   const accepted = (
     rendered: RenderInboundResult,
@@ -1032,6 +1131,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       written !== undefined && inboxRows === "message"
         ? () => messageTagWrite(delivery, written)
         : written
+    /** Settles the write this session saved for the attempt (`settleSaved` "written"): its receipt
+     *  posts, or, where it waits for the Legion bridge's take that no line of this frame asks for,
+     *  the bridge is asked once more (`handSeenAgain`). */
+    const savedWritten = async (): Promise<void> => {
+      await written?.()
+      if (confirm !== undefined) void handSeenAgain(key, confirm)
+    }
     /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
      *  the attempt (`savedSendOutcome`), which the answer from Dispatch this frame acts on may
      *  predate: the Send's native write, whether Dispatch holds its write receipt or not, or this
@@ -1055,7 +1161,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const early = await actOnAttempt(key, () =>
       state.withdrawal(key) === undefined ? settleSaved() : undefined,
     )
-    if (early === "written") await written?.()
+    if (early === "written") await savedWritten()
     if (early !== undefined) return "taken"
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -1106,7 +1212,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return { expected, writing }
       })
       if (started !== "written") return started
-      await written?.()
+      await savedWritten()
       return "taken"
     }
     const write = async (): Promise<PersonWriteOutcome> => {
@@ -1855,7 +1961,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (confirmWrite !== undefined) await state.settleNativeWrite(key, confirmWrite)
       return true
     })
-    if (savedWrite) return { handoff: startHandoff }
+    if (savedWrite) {
+      if (confirmWrite !== undefined) void handSeenAgain(key, confirmWrite)
+      return { handoff: startHandoff }
+    }
     return plain(async () => {
       const outcome = await inject(
         delivery,
@@ -1898,6 +2007,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // each watched Send whose row it found takes that row.
           takeWrittenEvidence()
           takeLateRows()
+          handRestoredTakes()
           // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
           // until that time is saved they are owed nothing, so the pass saves it first.
           const saving = state.saveRestoredTimes()
@@ -1933,7 +2043,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await recoverCommandReplies(options, undefined, actorId)
           await recoverUnknownWrites(actorId)
           if (options.sessionId() !== actorId) return
-          await recoverNativeOnly(actorId, reconciled.receiptAttempts)
+          const asked = reconciled.receiptAttempts().filter(passRecovers)
+          await recoverNativeOnly(actorId, () =>
+            reconciled.receiptAttempts().filter((key) => asked.includes(key)),
+          )
           if (!recoverAgain) break
           const now = state.now()
           if (

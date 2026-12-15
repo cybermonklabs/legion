@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a Legion pane whose bridge takes receipts, a person's Send whose row Claude Code wrote while the bridge that took its line was stopped before it answered now gets its write receipt after the session resumes. The restarted plugin, and a frame of the Send that the relay brings back, hand the resumed bridge the Send's line once more, marked row_seen and with no content; the bridge answers it from its journal or its read of the transcript and never hands the Send to Claude Code again. Before, the receipt never posted, and the plugin asked Dispatch to recover the Send once a heartbeat for as long as the session ran. Now a recovery pass asks once per process, and a returning frame once. A bridge older than the mark refuses the line, and the receipt stays held.
+time: 2026-12-15T06:00:00Z
+custom:
+  Issue: pr7226

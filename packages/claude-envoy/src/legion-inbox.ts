@@ -191,6 +191,15 @@ export interface InboxReceiptsHost {
 export interface InboxReceipts {
   /** Saves through `host` from now on, and waits on the holds it saved. */
   bind(host: InboxReceiptsHost): void
+  /** Writes the line of the person's Send of `attempt` once more, under the same ids, marked
+   *  `row_seen`: this session recorded Claude Code's own row of it, and no take of its line
+   *  reached it. The bridge never hands such a line to Claude Code, and answers it as it answers
+   *  any marked line: taken from its journal or a read of the transcript that finds the row, or
+   *  held until a settled line takes it. The line carries no content, so a bridge that predates
+   *  the mark refuses it as malformed and hands nothing over. */
+  rowSeen(
+    attempt: NonNullable<ChannelNotification["nativeAttempt"]>,
+  ): Promise<ChannelNotificationOutcome>
 }
 
 /** The bridge's third refusal of a held delivery: it drops the frame, and the session is told. */
@@ -322,6 +331,7 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * watched: a hold with no `ChannelHold`, saved as any hold is, whose later `settled` or `refused`
  * line, sent once the bridge's later evidence decides its attempt, goes to the host's `settled` or
  * `refused`. A bridge that sends no such line leaves the watch, and its receipts connection, open.
+ * A line `receipts.rowSeen` writes is answered as a person's Send's line is.
  */
 export function createInboxNotifier(
   socketPath: string,
@@ -617,6 +627,47 @@ export function createInboxNotifier(
     openReceipts()
   }
 
+  /** Writes `text`, the line of delivery `id` under the row id `uuid`, and answers the bridge's
+   *  answer to it; `person` is whether it is a person's Send. */
+  const deliver = (
+    id: string,
+    uuid: string,
+    text: string,
+    person: boolean,
+  ): Promise<ChannelNotificationOutcome> => {
+    const settle = Promise.withResolvers<ChannelNotificationOutcome>()
+    const connection = connected()
+    connection.waiting.push({
+      id,
+      answered: (answer, line) => {
+        if (answer["ok"] === true) {
+          settle.resolve("taken")
+          return
+        }
+        if (answer["ok"] === false && answer["code"] === "withdrawn") {
+          const reason = answer["error"]
+          settle.resolve({
+            outcome: "withdrawn",
+            reason:
+              typeof reason === "string" && reason.trim() !== ""
+                ? reason
+                : "the bridge gave no reason",
+          })
+          return
+        }
+        const code =
+          takesReceipts && answer["ok"] === false ? holdCode(answer["code"], person) : undefined
+        if (code === undefined) {
+          if (takesReceipts && person && answer["code"] === "transcript_unread") watch(id, uuid)
+          settle.reject(refusal(id, answer, line, takesReceipts && person))
+        } else settle.resolve(hold(id, uuid, code, text))
+      },
+      failed: settle.reject,
+    })
+    connection.socket.write(text)
+    return settle.promise
+  }
+
   return {
     rows,
     receipts: takesReceipts
@@ -631,6 +682,19 @@ export function createInboxNotifier(
             if (holds.size !== next.saved.length) saveUnawaited()
             openReceipts()
           },
+          rowSeen(attempt) {
+            const id = attempt.messageId
+            const { uuid, legacy } = inboxLineRows({ nativeAttempt: attempt }, id, rows)
+            const text = `${JSON.stringify({
+              id,
+              uuid,
+              ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
+              message: attempt.messageId,
+              take_receipts: true,
+              row_seen: true,
+            })}\n`
+            return deliver(id, uuid, text, true)
+          },
         }
       : undefined,
     notification(notification) {
@@ -642,7 +706,6 @@ export function createInboxNotifier(
         return Promise.reject(error)
       }
       const { uuid, legacy } = row
-      const settle = Promise.withResolvers<ChannelNotificationOutcome>()
       // The text stays on every line. Older bridges ignore the optional blocks, message id,
       // legacy tag and receipts mark.
       const text = `${JSON.stringify({
@@ -654,37 +717,7 @@ export function createInboxNotifier(
         message: notification.messageId,
         ...(takesReceipts ? { take_receipts: true } : {}),
       })}\n`
-      const connection = connected()
-      connection.waiting.push({
-        id,
-        answered: (answer, line) => {
-          if (answer["ok"] === true) {
-            settle.resolve("taken")
-            return
-          }
-          if (answer["ok"] === false && answer["code"] === "withdrawn") {
-            const reason = answer["error"]
-            settle.resolve({
-              outcome: "withdrawn",
-              reason:
-                typeof reason === "string" && reason.trim() !== ""
-                  ? reason
-                  : "the bridge gave no reason",
-            })
-            return
-          }
-          const person = notification.messageId !== undefined
-          const code =
-            takesReceipts && answer["ok"] === false ? holdCode(answer["code"], person) : undefined
-          if (code === undefined) {
-            if (takesReceipts && person && answer["code"] === "transcript_unread") watch(id, uuid)
-            settle.reject(refusal(id, answer, line, takesReceipts && person))
-          } else settle.resolve(hold(id, uuid, code, text))
-        },
-        failed: settle.reject,
-      })
-      connection.socket.write(text)
-      return settle.promise
+      return deliver(id, uuid, text, notification.messageId !== undefined)
     },
   }
 }
