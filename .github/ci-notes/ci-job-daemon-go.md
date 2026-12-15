@@ -13,9 +13,9 @@ groups of internal/daemon's tests, which are its targets still.
 
 Every `test-x86_64` leg installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml), for internal/leakguard's recording push tests, which run in that class.
 The recorder is strace 6.8 with only the upstream `next_event` C correction, built by [install.sh](../prepush-strace/install.sh) in [the recorder's image](../prepush-strace/prepush-strace.Dockerfile), which `.github/workflows/image-publish.yaml` publishes and the `prepush-strace` row of `.github/ci-images.yaml` pins by digest.
-The action pulls that image by its digest through the pull-test-images action, the leg's one pull path, which retries a transient registry error once; it then copies `/prepush-strace` out of the image, exports the binary's absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
+The action pulls that image by its digest through the pull-test-images action, which retries a transient registry error once; it then copies `/prepush-strace` out of the image, exports the binary's absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
 The digest is the check of the bytes: Docker refuses a manifest or a layer whose content does not hash to it.
-The image's build stage takes its compiler and headers from one dated Ubuntu archive snapshot, so a rebuild that changes none of the source, the patch, the build flags or that snapshot (an edit of the build workflow, say) makes the same recorder bytes and leaves the key of every `test-x86_64` test as it was.
+The image's build stage takes its compiler and headers from one dated Ubuntu archive snapshot, so a rebuild that changes none of the source, the patch, the build flags or that snapshot (an edit of the build workflow, say) makes the same recorder bytes, and so the same `LEGION_RUNNER_TOOLS`, which is in the key of every `test-x86_64` test.
 It must precede `setup-bazel`: the runtime-input census includes `strace` and hashes that binary and its resolved shared libraries into `LEGION_RUNNER_TOOLS`.
 The explicit path and the census must identify the same recorder.
 The `test-arm64` and `test-browser` legs run no recording test and install no recorder.
