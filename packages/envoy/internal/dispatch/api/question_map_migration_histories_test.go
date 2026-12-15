@@ -69,15 +69,17 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			qmRequireMigrationIdentities(t, database, history.firstText)
 			qmRequireOtherRevisionTriggers(t, database)
 			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
-			for name, event := range map[string]string{
-				"meaning_vectors_message_changed": "AFTER UPDATE OF issue_key, deleted_at ON public.messages",
-				"meaning_vectors_message_insert":  "AFTER INSERT ON public.messages",
-				"meaning_vectors_message_deleted": "AFTER DELETE ON public.messages",
+			for name, trigger := range map[string]struct{ event, function string }{
+				"meaning_vectors_message_changed":       {"AFTER UPDATE OF issue_key, deleted_at ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_insert":        {"AFTER INSERT ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_deleted":       {"AFTER DELETE ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_hidden":        {"AFTER UPDATE OF issue_key, deleted_at ON public.messages", "meaning_vectors_owner_hidden()"},
+				"meaning_vectors_message_hidden_delete": {"AFTER DELETE ON public.messages", "meaning_vectors_owner_hidden()"},
 			} {
 				definition, exists := triggersAfter[name]
-				if !exists || !strings.Contains(definition, event) ||
-					!strings.Contains(definition, "EXECUTE FUNCTION meaning_vectors_owner_changed()") ||
-					name == "meaning_vectors_message_changed" && !strings.Contains(definition, "WHEN (") {
+				if !exists || !strings.Contains(definition, trigger.event) ||
+					!strings.Contains(definition, "EXECUTE FUNCTION "+trigger.function) ||
+					(name == "meaning_vectors_message_changed" || name == "meaning_vectors_message_hidden") && !strings.Contains(definition, "WHEN (") {
 					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
 				}
 				if _, existed := triggersBefore[name]; !existed {
