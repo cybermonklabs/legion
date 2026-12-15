@@ -638,26 +638,30 @@ cipher_no_google and cipher_no_kubernetes, mergebot under merge_bot_runtime_fast
 compiled dispatch/api and vetted it again, its compile alone 42 to 70 s each time on the devbox: a
 change below dispatch/api compiled and vetted it five times, where the two sets do it twice. The
 files the sets compile are the same 8,106 for darwin/arm64 and 8,201 for linux/amd64, and the
-race vets the same, read with both versions of the script at main 7a5969af. Measured on a shared
-devbox, each version on its own cache filled at 5284aea0 and then read at 9c05e999, two commits
-later with an envoy change between: 390 s for the eleven sets, 182 s for the two, whose second set
-was then new to its cache; and from those caches, with a line added to a store file, 373 s against
-171 s. On ubuntu-24.04, in envoy-go-build runs of a branch that ran that job alone, over the same
-added line and each version's own fill: the step took 563 s with the eleven sets (run
-49573948689) and 312 s with the two (run 49573998189), and the job 944 s and 661 s.
+race vets compile the same packages, read with both versions of the script at main 7a5969af.
 
 The first set also leaves out each tag the module names only as `!tag`, the seven `cipher_no_*`,
-where go list shows that leaving them out loses no file. Before, the first set held them, so the
-second set dropped them and compiled identity/boot with a different init (its github, google and
-kubernetes files) and every importer of boot, dispatch/api among them, again. Now the two sets
-differ only in merge_bot_runtime_fast, onepasswordlive and gcplive, and the read is one more
-go list. dispatch/api still compiles once per set: intervals.go and intervals_fast.go, chosen by
+where go list shows that leaving them out loses no file; the read is one more go list. A first
+fold kept them in the first set, so its second set dropped them and compiled identity/boot with a
+different init (its github, google and kubernetes files) and every importer of boot, dispatch/api
+among them, again. Now the two sets differ only in merge_bot_runtime_fast, onepasswordlive and
+gcplive.
+
+Measured on ubuntu-24.04, in envoy-go-build runs of branches that ran that job alone, each over
+one line added to a store file and its own version's fill: the step took 563 s with the eleven
+sets (run 49573948689) and 215 s with the two (run 49594628338), and the job 944 s and 493 s. The
+first fold's split took 312 s and 661 s (run 49573998189), an upper bound for the two sets. The
+fill of the two sets from main's eleven-set entry (ci-caches run 49593630786) took 55 s for the
+first set and 48 s for the second. Earlier, on a shared devbox, each version on its own cache
+filled at 5284aea0 and then read at 9c05e999: 390 s for the eleven sets and 182 s for the first
+fold's split; with the added store line, 373 s against 171 s.
+
+dispatch/api still compiles once per set: intervals.go and intervals_fast.go, chosen by
 merge_bot_runtime_fast, give mergebot's exported constants different values (StepInterval is a
 minute or a second, and TreeInterval is a constant made from it), and no one set compiles both
 files, so the two sets compile mergebot with different export data and every package that imports
-it again. That second pass took 78 s of the fill's darwin vet on ubuntu-24.04 (ci-caches run
-49573070324, the set new to its cache). Only a change to how mergebot gets its test intervals,
-such as a value it reads at run time in place of a build tag, removes it.
+it again: the second set's 48 s in that fill. Only a change to how mergebot gets its test
+intervals, such as a value it reads at run time in place of a build tag, removes it.
 
 ## Why the fills delete the module zips
 

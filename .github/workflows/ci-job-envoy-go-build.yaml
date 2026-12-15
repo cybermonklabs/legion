@@ -103,9 +103,10 @@ jobs:
     # The paired checks and release builds below share go-envoy's module and build stores.
     # ci-caches.yaml fills their build inputs on main. Restore once before the paired build:
     # restoring later would overwrite its work and unpack over read-only module sources.
-    # A change below envoy's Dispatch API package is the darwin vet's slowest case: one store line
-    # took the job 661 s (run 49573998189), 0.70 of the 944 s the same change took with the vet's
-    # eleven tag sets. At that share the longest of 30 passing runs with eleven sets, 1,052 s, is
+    # A change below envoy's Dispatch API package makes the darwin vet compile most of the module:
+    # one store line took the job 944 s with the vet's eleven tag sets, 493 s with its two (run
+    # 49594628338) and 661 s with a first fold that compiled more twice (run 49573998189), 0.70 of
+    # 944 s. At that share, the bound, the longest of 30 passing runs with eleven sets, 1,052 s, is
     # about 740 s. Half again rounds up to 19 minutes, leaving room for the pmdoc differential's
     # 3-minute limit.
     timeout-minutes: 19
