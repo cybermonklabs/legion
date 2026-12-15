@@ -193,9 +193,10 @@ jobs:
         if: github.event_name == 'pull_request'
         continue-on-error: true
         run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
-      # The host Go of the graph checks' `go list` (.github/scripts/go_build_tags.py), on the routes
-      # where this job runs them.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      # The host Go of the graph checks' `go list` (.github/scripts/go_build_tags.py), only on the
+      # routes where this job runs them, as their step's own condition below says.
+      - if: steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -418,8 +419,8 @@ jobs:
   # that selected nothing) skips every restore, install and setup and runs only the leg's
   # validate and verdict; the host Go caches (go-daemon, go-envoy-test, go-envoy-race) restore
   # only in a leg whose part holds a test tagged host-go (host-go=true), whose go every other leg
-  # makes refuse (ci-leg.sh hostgo), and the go-envoy-infra restore (about 1.2 GB) only in such a
-  # leg whose part also holds a test of the infra module. Where a leg's part needs nothing else a
+  # makes refuse (ci-leg.sh hostgo), and the go-envoy-infra restore (about 1.2 GB) only where one
+  # is tagged go-envoy-infra (go-envoy-infra=true). Where a leg's part needs nothing else a
   # step provides, the script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
@@ -549,7 +550,7 @@ jobs:
       # builds both vets on both architectures and the module's test binaries on x86_64; without
       # it plugin_schema compiled the SDKs from nothing and passed its 900 s timeout in run
       # 49317923722. The key is the fill's and release-envoy-infra.yaml's, and the same chmod
-      # comes first. Only a leg whose part holds a test of the infra module restores it.
+      # comes first. Only a leg whose part holds a test tagged go-envoy-infra restores it.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
@@ -587,7 +588,8 @@ jobs:
       - &install-claude-code
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-claude-code
-      - if: steps.restores.outputs.empty != 'true'
+      # why: .github/ci-notes/ci-job-targets.md#installs-that-follow-their-readers
+      - if: steps.restores.outputs.codex == 'true'
         uses: ./.github/actions/install-codex
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-elan
@@ -853,11 +855,12 @@ jobs:
         uses: ./.github/actions/install-helm
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-pulumi
+      # why: .github/ci-notes/ci-job-targets.md#installs-that-follow-their-readers
       - id: docker-plugin
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.docker-plugin == 'true'
         uses: ./.github/actions/install-docker-plugin
       - name: Hand the live tests the docker provider plugin
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.docker-plugin == 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
       # The deploy tests' URL cases run under en_US.UTF-8.
       - name: Generate en_US.UTF-8 where the runner lacks it

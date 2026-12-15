@@ -1091,6 +1091,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
         "host-go",
+        "go-envoy-infra",
     ],
 )
 
@@ -1593,6 +1594,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
         "host-go",
+        "go-envoy-infra",
     ],
 )
 

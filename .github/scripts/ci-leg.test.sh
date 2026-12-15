@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
-#     install and setup steps skip on, and empty=false otherwise; host-go, the entry's host_go
-#     fact, on which the host Go caches restore, and go-envoy-infra only with it; a malformed or
-#     missing host_go refused; the leg numbers the manifest gives accepted and one it does not
-#     hold refused by name;
+#     install and setup steps skip on, and empty=false otherwise; host-go, go-envoy-infra,
+#     dispatch-build-cache, codex and docker-plugin, each the entry's fact of that name, on which
+#     their restores and installs run; a malformed or missing fact refused; the leg numbers the
+#     manifest gives accepted and one it does not hold refused by name;
 #   - hostgo: in a leg whose part holds no host-go test, the go on PATH replaced by a refusal that
 #     a planted untagged reader meets, exiting 1 and naming its test and the tag, with the real go
 #     kept as go.host; a host-go leg's go left as it is, which a planted tagged reader runs; a go
@@ -386,9 +386,11 @@ select_leg() {
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
        ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
-                machine_watch: false, host_go: false, dispatch_build_cache: false, daily: $daily},
+                machine_watch: false, host_go: false, go_envoy_infra: false, dispatch_build_cache: false,
+                codex: false, docker_plugin: false, daily: $daily},
        "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
-             machine_watch: false, host_go: false, dispatch_build_cache: false, daily: []}}}}' |
+             machine_watch: false, host_go: false, go_envoy_infra: false, dispatch_build_cache: false,
+             codex: false, docker_plugin: false, daily: []}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
   jq -r '.[]' <<<"$labels" > "$temp/ci-targets/parts/$job-$leg.txt"
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
@@ -1479,33 +1481,45 @@ check "a failed case exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker")"
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
-new_case "restores names go-envoy-infra for a host-go part that holds a test of the infra module"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra:plugin_schema"]' '[]' '.legs["test-x86_64"]["1"].host_go = true'
+new_case "restores writes the entry's go-envoy-infra fact, which targets.py sets for a test tagged go-envoy-infra"
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra:plugin_schema"]' '[]' '.legs["test-x86_64"]["1"].host_go = true | .legs["test-x86_64"]["1"].go_envoy_infra = true'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes host-go=true, so the leg restores the host Go caches" "$(has "$(cat "$temp/output")" "host-go=true")"
 check "writes go-envoy-infra=true" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
+# The fact, not the labels, decides: an infra label in a part whose entry says false restores
+# nothing, as targets.py says for a test of the module that declares no read of its cache.
 select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]' '[]' '.legs["test-arm64"]["2"].host_go = true'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
-check "  and for a test in a package under it" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
-select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]'
-GITHUB_OUTPUT="$temp/output-plain" leg restores test-arm64 2
-check "a part with no host-go test restores neither the host Go caches" "$(has "$(cat "$temp/output-plain")" "host-go=false")"
-check "  nor the infra module's entry" "$(has "$(cat "$temp/output-plain")" "go-envoy-infra=false")"
+check "a part whose entry says go_envoy_infra false writes go-envoy-infra=false" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=false")"
+check "  and keeps its host-go=true" "$(has "$(cat "$temp/output-arm")" "host-go=true")"
 
-new_case "restores writes go-envoy-infra=false for a part with no test of the infra module"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test"]' '[]' '.legs["test-arm64"]["1"].host_go = true'
-GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+new_case "restores writes the entry's codex and docker-plugin facts, on which those installs run"
+select_leg test-arm64 1 '["//packages/claude-envoy:bun_test"]' '[]' '.legs["test-arm64"]["1"].codex = true'
+GITHUB_OUTPUT="$temp/output-codex" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "an inheritor of LEGION_TEST_CODEX installs Codex" "$(has "$(cat "$temp/output-codex")" "codex=true")"
+check "  and not the docker plugin" "$(has "$(cat "$temp/output-codex")" "docker-plugin=false")"
+select_leg test-x86_64 1 '["//packages/envoy/infra/host:host_pulumilive_test"]' '[]' '.legs["test-x86_64"]["1"].docker_plugin = true'
+GITHUB_OUTPUT="$temp/output-plugin" leg restores test-x86_64 1
+check "an inheritor of ENVOY_INFRA_DOCKER_PLUGIN installs the plugin" "$(has "$(cat "$temp/output-plugin")" "docker-plugin=true")"
+check "  and not Codex" "$(has "$(cat "$temp/output-plugin")" "codex=false")"
+select_leg test-arm64 1 '["//:pass_test"]'
+GITHUB_OUTPUT="$temp/output-none" leg restores test-arm64 1
+check "a part with neither installs no Codex" "$(has "$(cat "$temp/output-none")" "codex=false")"
+check "  and no docker plugin" "$(has "$(cat "$temp/output-none")" "docker-plugin=false")"
+check "  and restores no host Go cache" "$(has "$(cat "$temp/output-none")" "host-go=false")"
+check "  nor the infra module's" "$(has "$(cat "$temp/output-none")" "go-envoy-infra=false")"
 
-new_case "a malformed host-go fact is refused"
-select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].host_go = "yes"'
-refused "a string for host_go" "malformed entry for test-arm64 leg 1 in the selection manifest"
-select_leg test-arm64 1 '["//:pass_test"]' '[]' 'del(.legs["test-arm64"]["1"].host_go)'
-refused "an entry with no host_go" "malformed entry for test-arm64 leg 1 in the selection manifest"
+new_case "a malformed or missing restore or install fact is refused"
+for fact in host_go go_envoy_infra codex docker_plugin; do
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' ".legs[\"test-arm64\"][\"1\"].$fact = \"yes\""
+  refused "a string for $fact" "malformed entry for test-arm64 leg 1 in the selection manifest"
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' "del(.legs[\"test-arm64\"][\"1\"].$fact)"
+  refused "an entry with no $fact" "malformed entry for test-arm64 leg 1 in the selection manifest"
+done
 
 new_case "hostgo makes the host go of a leg with no host-go test refuse, naming the test and the tag"
 gohome="$temp/goroot"

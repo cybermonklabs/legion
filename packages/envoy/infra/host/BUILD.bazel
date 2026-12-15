@@ -75,6 +75,7 @@ go_test_part(
     ],
     gotags = ["pulumilive"],
     tags = [
+        "go-envoy-infra",
         "host-go",
         "no-sandbox",
         "requires-network",

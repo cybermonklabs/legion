@@ -26,7 +26,11 @@
 # of their own before the class's other tests, the two groups sharing the legs the class's tests would
 # take together, unless the split's longest leg would finish later than the class packed together, each
 # leg counted with the Go setup it pays, where the class packs together; a leg's host_go fact is
-# whether its part holds one; a browser test's tag places nothing.
+# whether its part holds one; a browser test's tag places nothing. A leg's go_envoy_infra fact is
+# whether its part holds a test tagged both go-envoy-infra and host-go, and the first tag without
+# the second refuses; its codex and docker_plugin facts whether a public test of its part inherits
+# LEGION_TEST_CODEX or ENVOY_INFRA_DOCKER_PLUGIN; each with a planted control, the reader stripped
+# of its tag or its declaration.
 # slow: every test tagged slow measures above 600 s uncached in the table, a test tagged slow with no
 # row or a row at or below it refuses by name, and no test carries both slow and
 # merge-group-placement; select places by the tags alone.
@@ -851,6 +855,93 @@ class Legs(unittest.TestCase):
                             for entry in mixed.selection()["legs"]["test-x86_64"].values()))
         for entry in mixed.selection()["legs"]["test-x86_64"].values():
             self.assertEqual(entry["dispatch_build_cache"], bool(set(entry["labels"]) & set(consumers)), entry)
+
+    def test_go_envoy_infra_follows_the_tests_tagged_to_read_the_infra_cache(self):
+        # Each test measured at LEG_SECONDS takes a leg of its own, so no fact is a neighbour's.
+        reads = ["go-envoy-infra", "host-go"]
+        readers = ["//packages/envoy/infra:go_vet_live", "//packages/envoy/infra/host:host_pulumilive_test"]
+        others = {
+            # A host-go test of the infra module whose host go builds only the envoy module's
+            # commands, so it declares no read of the infra module's cache.
+            "//packages/envoy/infra/topology:topology_test": ["host-go"],
+            # A test of the module that runs no host go reads no Go cache.
+            "//packages/envoy/infra/gcp:gcp_test": [],
+            # A tag whose name only starts as this one's declares nothing.
+            "//packages/envoy:other_test": ["go-envoy-infra-old", "host-go"],
+        }
+        fixture = {label: {"kind": "go_test", "tags": reads} for label in readers}
+        fixture.update({label: {"kind": "go_test", "tags": tags} for label, tags in others.items()})
+        alone = {"targets": {label: {"uncached_seconds": 600} for label in fixture}}
+        graph = Graph(graph=fixture, table=alone)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        for label in readers:
+            self.assertTrue(self.leg_of(graph, "test-arm64", label)["go_envoy_infra"], label)
+        for label in others:
+            self.assertFalse(self.leg_of(graph, "test-arm64", label)["go_envoy_infra"], label)
+
+        # The planted control: the same reader without the tag takes a leg that restores nothing.
+        untagged = {**fixture, readers[0]: {"kind": "go_test", "tags": ["host-go"]}}
+        graph = Graph(graph=untagged, table=alone)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertFalse(self.leg_of(graph, "test-arm64", readers[0])["go_envoy_infra"])
+        self.assertTrue(self.leg_of(graph, "test-arm64", readers[1])["go_envoy_infra"])
+
+        # The tag without host-go refuses the selection, naming the test.
+        refused = {**fixture, readers[0]: {"kind": "go_test", "tags": ["go-envoy-infra"]}}
+        graph = Graph(graph=refused, table=alone)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 1)
+        self.assertIn(f"{readers[0]} carries go-envoy-infra and not host-go", graph.stderr)
+
+        # The browser class restores no Go cache, whatever its tests carry.
+        browser = {readers[0]: {"kind": "sh_test", "tags": ["browser", "e2e-project:p", *reads]}}
+        graph = Graph(graph=browser)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertFalse(self.leg_of(graph, "test-browser", readers[0])["go_envoy_infra"])
+
+        # A leg that holds a host-go test of the module that does not read the cache beside a
+        # host-go test of another module restores the host Go caches and not the module's: 600 s
+        # of work takes one leg, which both share.
+        shared = {"//packages/envoy/infra/topology:topology_test": {"kind": "go_test", "tags": ["host-go"]},
+                  "//packages/envoy:other_host_test": {"kind": "go_test", "tags": ["host-go"]}}
+        graph = Graph(graph=shared, table={"targets": {label: {"uncached_seconds": 300} for label in shared}})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        leg = self.leg_of(graph, "test-arm64", "//packages/envoy/infra/topology:topology_test")
+        self.assertEqual(sorted(leg["labels"]), sorted(shared))
+        self.assertTrue(leg["host_go"])
+        self.assertFalse(leg["go_envoy_infra"])
+
+    def test_each_install_follows_only_selected_rules_declared_inheritance(self):
+        # INSTALL_VARIABLES: each install step runs in a leg whose part holds a public test that
+        # inherits the variable it provides, and in no other.
+        cases = (("codex", "LEGION_TEST_CODEX", "test-arm64", []),
+                 ("docker_plugin", "ENVOY_INFRA_DOCKER_PLUGIN", "test-x86_64", ["x86_64"]))
+        for fact, variable, job, tags in cases:
+            with self.subTest(fact=fact):
+                reader, near, wrapper = "//r:reader_test", "//r:near_test", "//r:wrapper_test"
+                fixture = {
+                    reader: {"kind": "sh_test", "tags": tags, "env_inherit": [variable]},
+                    # A variable whose name only starts as this one's provides nothing.
+                    near: {"kind": "sh_test", "tags": tags, "env_inherit": [variable + "_SHARED_CASE"]},
+                    # A data dependency's inheritance is not the public rule's inheritance.
+                    wrapper: {"kind": "sh_test", "tags": tags, "data": ["//r:inner"]},
+                    "//r:inner": {"kind": "sh_test", "tags": ["ci-inner"], "env_inherit": [variable]},
+                }
+                alone = {"targets": {label: {"uncached_seconds": 600} for label in (reader, near, wrapper)}}
+                graph = Graph(graph=fixture, table=alone)
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertTrue(self.leg_of(graph, job, reader)[fact])
+                self.assertFalse(self.leg_of(graph, job, near)[fact])
+                self.assertFalse(self.leg_of(graph, job, wrapper)[fact])
+                # The planted control: the reader without its declaration takes a leg that installs
+                # nothing.
+                fixture[reader] = {"kind": "sh_test", "tags": tags}
+                graph = Graph(graph=fixture, table=alone)
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertFalse(self.leg_of(graph, job, reader)[fact])
+                # An empty class installs nothing.
+                empty = "test-x86_64" if job == "test-arm64" else "test-arm64"
+                self.assertEqual(list(graph.selection()["legs"][empty]), ["1"])
+                self.assertFalse(graph.selection()["legs"][empty]["1"][fact])
 
     def test_namespace_preparation_follows_new_target_tag(self):
         label = "//new:namespace_test"

@@ -82,10 +82,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; host_go, true where an arm64 or x86_64 test has the
-     host-go tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
-     preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
-     the labels, so a target gets a preparation by declaring it.
+     host-go tag; go_envoy_infra, true where such a test also has the go-envoy-infra tag;
+     dispatch_build_cache, codex and docker_plugin, each true where a public test declares its
+     variable (DISPATCH_BUILD_CACHE, LEGION_TEST_CODEX, ENVOY_INFRA_DOCKER_PLUGIN) in env_inherit;
+     daily, its tests tagged daily-compare. The leg's preparation (.github/scripts/ci-leg.sh,
+     dispatch-e2e-prepare.sh) and its step conditions read these facts, never the labels, so a
+     target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
      pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
      LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
@@ -160,17 +162,29 @@ TIMES = Path(".github/ci/test-times.json")
 USERNS_TAG = "requires-userns"
 # The tests that start the host go command (go build, go list, go vet, go run and the rest) carry
 # this tag. Only an arm64 or x86_64 leg whose part holds one restores the host Go caches
-# (go-daemon, go-envoy-test, go-envoy-race, go-envoy-infra); in every other leg of those classes
-# the host go refuses to run (ci-leg.sh hostgo), naming the tag. So each class packs its tagged
-# tests into legs of their own, its first legs, and its other tests into the rest, where that
-# leaves its longest leg finishing no later than the class packed together. A browser leg restores
-# no Go cache, so the tag places no browser test.
+# (go-daemon, go-envoy-test, go-envoy-race, and go-envoy-infra where one carries INFRA_CACHE_TAG);
+# in every other leg of those classes the host go refuses to run (ci-leg.sh hostgo), naming the
+# tag. So each class packs its tagged tests into legs of their own, its first legs, and its other
+# tests into the rest, where that leaves its longest leg finishing no later than the class packed
+# together. A browser leg restores no Go cache, so the tag places no browser test.
 HOST_GO_TAG = "host-go"
 # The Go setup a leg without host-go saves, in seconds: setup-go, every cache restore step (the Go
 # caches, the elan restore that every test-arm64 leg makes, and the image leg's) and the chmod steps,
 # the median per leg of the host-go legs less that of the others, in runs 49546740381 (test-arm64)
 # and 49546708557 (test-x86_64).
 HOST_GO_SECONDS = {"test-arm64": 103, "test-x86_64": 78}
+# The tests whose host go reads the go-envoy-infra entry, the infra module's modules and the objects
+# its fill compiles (both vets, its test binaries, plugin_schema's provider build), carry this tag
+# beside host-go: they vet, list, build or download the module's packages or modules (the module's
+# own tests, check_go_work_sum's workspace download, go_release_notices' list of its commands). A
+# leg restores that 1.2 GB entry only where its part holds one. A test with the tag and without
+# host-go refuses the selection, since its leg's host go would refuse to run.
+INFRA_CACHE_TAG = "go-envoy-infra"
+# The leg-provided variables whose install steps run only in a leg whose part holds a test that
+# declares the variable in env_inherit, by the leg fact that says so. Each install writes only
+# $GITHUB_ENV, so a leg without it changes no other test's key, and each reader fails naming the
+# variable where it is unset (codex-real.test.ts, pulumitest.go).
+INSTALL_VARIABLES = {"codex": "LEGION_TEST_CODEX", "docker_plugin": "ENVOY_INFRA_DOCKER_PLUGIN"}
 # The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
 # pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
@@ -558,6 +572,10 @@ def select(args):
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
+        if INFRA_CACHE_TAG in tags and HOST_GO_TAG not in tags:
+            raise Refusal(f"{label} carries {INFRA_CACHE_TAG} and not {HOST_GO_TAG}, so its leg could restore the "
+                          f"infra module's Go cache and still refuse the host go that would read it: tag it "
+                          f"{HOST_GO_TAG} too, or take {INFRA_CACHE_TAG} off")
         if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
@@ -656,7 +674,11 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "host_go": job in HOST_GO_SECONDS and any(HOST_GO_TAG in tests[label]["tags"] for label in part),
+                "go_envoy_infra": job in HOST_GO_SECONDS and any(
+                    HOST_GO_TAG in tests[label]["tags"] and INFRA_CACHE_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
+                **{fact: any(variable in tests[label]["env_inherit"] for label in part)
+                   for fact, variable in INSTALL_VARIABLES.items()},
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]

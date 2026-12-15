@@ -110,12 +110,21 @@ The split stands only where its longest leg finishes no later than the longest l
 Nothing else decides it: the comparison is between the two layouts' longest legs, so a split can stand even where every leg of the together packing holds a host-go test, when the split's own legs finish no later (`test-x86_64` of run 49580625142: 1,606.6 s either way, since the class's longest test, 1,528.6 s, sets both), and a split is dropped where its host-go legs finish later (`test-arm64` of run 49580616480: 1,875.8 s split against 1,830.5 s together), or where a small host-go group would push the other tests onto one leg fewer.
 Either way `test-arm64`'s leg 1, whose graph checks run `go list`, restores the Go caches whenever the class has a host-go test.
 A leg's `host_go` fact says whether its part holds one.
-Only such a leg restores the host Go caches (go-daemon, go-envoy-test, go-envoy-race, and go-envoy-infra for the infra module's tests): 62–147 seconds a leg in #9174's run 49459588372, about 47 runner-minutes a run, which the other legs paid for a toolchain none of their tests called.
+Only such a leg restores the host Go caches (go-daemon, go-envoy-test and go-envoy-race): 62–147 seconds a leg in #9174's run 49459588372, about 47 runner-minutes a run, which the other legs paid for a toolchain none of their tests called.
+Its `go_envoy_infra` fact says whether one of those tests also carries the `go-envoy-infra` tag, which a test whose host go vets, lists, builds or downloads the infra module's packages or modules declares (`check_go_work_sum` and `go_release_notices` among them), and only then does it also restore go-envoy-infra, the module's 1.2 GB of modules and objects (39–50 s a leg on arm64 in run 49594336063). A host-go test of the module that builds only the envoy module's commands (`core_natslive_test`, `gcp_natslive_test`, `topology_test`) carries no such tag, and a test with the tag and without `host-go` refuses the selection.
 In every other leg with tests, `ci-leg.sh hostgo`, after setup-bazel, replaces the go setup-go installed with a program that fails, naming the test that started it (`$TEST_TARGET`) and the tag, so an untagged reader fails at once, by name, instead of building from nothing; the real go stays beside it as `go.host`, which `ci-leg.sh hostgo-return` puts back after the leg's ordinary run, for the evidence step's `go tool test2json` and leg 1's graph checks.
 The refusal changes no test's key: `PATH`, `GOROOT`, `GOCACHE` and `GOMODCACHE` keep their values, a tag without one of Bazel's execution-requirement prefixes reaches no action, and `LEGION_RUNNER_TOOLS` hashes `gofmt`, not `go`.
 The Postgres ceiling check, which runs `go run`, builds the connections command with Bazel in a leg that refused its go (`pg-connection-ceiling.sh --bazel`); that `bazel run` changes the build options, so Bazel analyses its 163 packages again, about 57 s on arm64 in run 49580616480, which a leg that restored the Go caches skips with `go run` in about 2 s.
 Nothing refuses a test that runs Bazel's own go without the tag: it would build from an empty `GOCACHE`, slowly but without failing, so that tag is kept by hand.
 A browser leg restores no Go cache, so the tag places no browser test.
+
+### Installs that follow their readers
+
+A leg installs Codex only where a public test of its part inherits `LEGION_TEST_CODEX` (the `codex` fact), and the docker provider plugin only where one inherits `ENVOY_INFRA_DOCKER_PLUGIN` (`docker_plugin`): `INSTALL_VARIABLES` in targets.py.
+Each of those installs writes its variable to `$GITHUB_ENV` and nothing else, so skipping it changes no key of a test that does not inherit it, and a reader that runs where it is unset fails naming it (`tests/codex-real.test.ts`, `pulumitest.go`).
+An install that puts a program on `PATH` stays in every leg with tests: the model tools, elan, pulumi, helm, crane, the strace recorder and the rest.
+`PATH` is in every test's key (`.bazelrc`'s `test --test_env=PATH`), and `LEGION_RUNNER_TOOLS` hashes programs found on it (`tools/bazelci/runtimeinputs/runner.go`'s list, `strace` among them), so a leg that skipped one would give each of its tests another key than the same test has in a leg that ran it, and a test would miss the cache whenever packing moved it.
+Such an install leaves the legs when its readers declare the tool as a Bazel input (a repository of `bazel/ci_tools.bzl`), which Bazel fetches for those readers alone.
 
 ## Slow tests and placements
 
@@ -213,7 +222,7 @@ It does not fail on a conflict already present between that pull request and mai
 The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
 Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
-`targets` retains host Go for the graph checks' `go list` on routes where it runs them.
+`targets` sets up host Go for the graph checks' `go list` only on the routes where it runs them (a release, and a dispatch that names a job other than `test-arm64`); nothing else in it runs a host go, since Bazel builds with the SDK `MODULE.bazel`'s `go_sdk.from_file` names.
 
 `targets` uses `actions: write` for queue cancellation, `pull-requests: read` for priority conflicts and `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.

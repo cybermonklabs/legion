@@ -346,14 +346,8 @@ class Routes(unittest.TestCase):
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
 
-    def graph_check_invocations(self, document, case, counts=MOST):
-        """Evaluate admitted jobs and matrix rows, using the real validator step's outputs.
-
-        Other steps succeed; only the validator runs, so the proof invokes no graph check.
-        """
-        results, _ = started(document, case, case.refusal is not None)
-        # Each test job's matrix is the legs targets wrote; by default every job at its most legs.
-        context = {**case.context(document), "needs": legs_needs(counts)}
+    def validator_outputs(self, document, case, context):
+        """The real validator step of targets, run for case: its step outputs, and whether it failed."""
         validator = next(step for step in document["jobs"]["targets"]["steps"]
                          if "ci-route.sh" in str(step.get("run", "")))
         with tempfile.TemporaryDirectory(prefix="ci-route-graph-") as directory:
@@ -363,7 +357,17 @@ class Routes(unittest.TestCase):
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", validator["run"]],
                                  cwd=REPO, env=env, capture_output=True, text=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
-        steps = {validator["id"]: {"outputs": outputs}}
+        return {validator["id"]: {"outputs": outputs}}, ran.returncode != 0
+
+    def graph_check_invocations(self, document, case, counts=MOST):
+        """Evaluate admitted jobs and matrix rows, using the real validator step's outputs.
+
+        Other steps succeed; only the validator runs, so the proof invokes no graph check.
+        """
+        results, _ = started(document, case, case.refusal is not None)
+        # Each test job's matrix is the legs targets wrote; by default every job at its most legs.
+        context = {**case.context(document), "needs": legs_needs(counts)}
+        steps, failed = self.validator_outputs(document, case, context)
         invocations = []
         for name, job in document["jobs"].items():
             if results[name] == "skipped":
@@ -372,7 +376,7 @@ class Routes(unittest.TestCase):
             self.assertEqual(unresolved, {}, name)
             for row in rows:
                 evaluator = Evaluator({**context, "matrix": row, "steps": steps if name == "targets" else {}},
-                                      failure=name == "targets" and ran.returncode != 0)
+                                      failure=name == "targets" and failed)
                 for step in job.get("steps") or []:
                     commands = [line.strip() for line in str(step.get("run", "")).splitlines()
                                 if "graph-checks.sh" in line]
@@ -396,6 +400,30 @@ class Routes(unittest.TestCase):
                 else:
                     expected = [("test-arm64", 1, GRAPH_COMMAND)]
                 self.assertEqual(self.graph_check_invocations(document, case), expected)
+
+    def test_targets_sets_up_go_only_where_it_runs_the_graph_checks(self):
+        # targets' host go serves its graph checks' `go list` alone, so its setup-go runs on the
+        # routes whose graph checks run there and on no other.
+        document = load(CI_TEXT)
+        setup = next(step for step in document["jobs"]["targets"]["steps"]
+                     if str(step.get("uses", "")).startswith("actions/setup-go@"))
+        admitted = [case for case in CASES if not case.refusal and not (case.event == "pull_request" and case.draft)]
+        self.assertTrue(any(case.route == "release" for case in admitted))
+        for case in admitted:
+            with self.subTest(case=case.name):
+                context = case.context(document)
+                steps, failed = self.validator_outputs(document, case, context)
+                self.assertFalse(failed, case.name)
+                runs_setup = runs(setup, Evaluator({**context, "steps": steps}), f"{case.name} targets setup-go")
+                checks = ("targets", None, GRAPH_COMMAND) in self.graph_check_invocations(document, case)
+                self.assertEqual(runs_setup, checks)
+        # The planted control: setup-go without its condition runs on a pull request, where targets
+        # runs no graph check.
+        case = next(case for case in CASES if case.name == "pull request")
+        steps, _ = self.validator_outputs(document, case, case.context(document))
+        unconditioned = {key: value for key, value in setup.items() if key != "if"}
+        self.assertTrue(runs(unconditioned, Evaluator({**case.context(document), "steps": steps}), "planted"))
+        self.assertFalse(runs(setup, Evaluator({**case.context(document), "steps": steps}), "pull request"))
 
     def test_missing_and_duplicate_graph_check_placements_are_caught(self):
         for job, leg, case_name in (("test-arm64", 1, "pull request"), ("targets", None, "release at a tag")):
@@ -1016,12 +1044,16 @@ class EmptyLegs(unittest.TestCase):
     restores writes empty=true for it, and every restore, install and setup step skips on that
     step output of the leg's own job."""
 
-    def ran(self, document, job, leg, empty):
-        """The steps of a leg of job that run on a pull request, where restores wrote empty."""
+    def ran(self, document, job, leg, empty, **facts):
+        """The steps of a leg of job that run on a pull request, where restores wrote empty and
+        each fact given (its output name with _ for -), every other fact false."""
         case = next(case for case in CASES if case.name == "pull request")
         steps = document["jobs"][job]["steps"]
         outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
-        outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false"}
+        written = {"host-go": "false", "go-envoy-infra": "false", "dispatch-build-cache": "false",
+                   "codex": "false", "docker-plugin": "false"}
+        written.update({name.replace("_", "-"): value for name, value in facts.items()})
+        outputs["restores"]["outputs"] = {"empty": empty, **written}
         evaluator = Evaluator({**case.context(document), "matrix": {"leg": leg}, "steps": outputs})
         return [step for index, step in enumerate(steps) if runs(step, evaluator, f"{job} step {index}")]
 
@@ -1060,6 +1092,29 @@ class EmptyLegs(unittest.TestCase):
         install.pop("if")
         ran = self.ran(document, "test-x86_64", 2, "true")
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
+
+    def test_each_gated_install_runs_only_where_its_fact_is_true(self):
+        # ci-leg.sh restores writes each fact from the selection (targets.py): the install that
+        # provides a variable runs in a leg whose part holds a reader of it, and in no other leg.
+        document = load(CI_TEXT)
+        for job, fact, uses in (("test-arm64", "codex", ["./.github/actions/install-codex"]),
+                                ("test-x86_64", "docker_plugin", ["./.github/actions/install-docker-plugin",
+                                                                  "Hand the live tests the docker provider plugin"])):
+            with self.subTest(fact=fact):
+                def named(steps):
+                    return [step.get("uses") or step.get("name") for step in steps
+                            if (step.get("uses") or step.get("name")) in uses]
+                self.assertEqual(named(self.ran(document, job, 2, "false", **{fact: "true"})), uses)
+                self.assertEqual(named(self.ran(document, job, 2, "false")), [])
+        # The infra module's entry restores only with its fact, its chmod first.
+        for job in ("test-arm64", "test-x86_64"):
+            with self.subTest(job=job):
+                def infra(steps):
+                    return [step.get("name") or step["with"]["key"].split("$")[0] for step in steps
+                            if "go-envoy-infra" in str(step.get("name", "")) + str(step.get("with", {}).get("key", ""))]
+                self.assertEqual(infra(self.ran(document, job, 2, "false", host_go="true", go_envoy_infra="true")),
+                                 ["Make the module cache writable for the go-envoy-infra restore", "go-envoy-infra-"])
+                self.assertEqual(infra(self.ran(document, job, 2, "false", host_go="true")), [])
 
 
 class MergeBotDispatch(unittest.TestCase):

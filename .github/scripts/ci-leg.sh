@@ -8,8 +8,9 @@
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          host_go, dispatch_build_cache, daily: [...]}; daily is the leg's labels
-#                          tagged daily-compare, attr(tags, '\bdaily-compare\b', part);
+#                          host_go, go_envoy_infra, dispatch_build_cache, codex, docker_plugin,
+#                          daily: [...]}; daily is the leg's labels tagged daily-compare,
+#                          attr(tags, '\bdaily-compare\b', part);
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -37,11 +38,13 @@
 #             restore, install and setup step and runs only this script's steps; host-go, the
 #             entry's host_go fact, true where the part holds a test tagged host-go (one that
 #             starts the host go command), so only such a leg restores the host Go caches (go-daemon,
-#             go-envoy-test, go-envoy-race); go-envoy-infra=true where it also holds a test of the
-#             infra module (a label under //packages/envoy/infra), else go-envoy-infra=false, so the
-#             leg restores that 1.2 GB entry only where a test reads it; and dispatch-build-cache,
-#             the entry's fact. A leg number the manifest does not hold fails here, first, as
-#             validate says. It runs no Bazel command.
+#             go-envoy-test, go-envoy-race); go-envoy-infra, the entry's go_envoy_infra fact, true
+#             where one of those tests is tagged go-envoy-infra (its host go reads the infra
+#             module's packages or modules), so the leg restores that 1.2 GB entry only for such
+#             a test; and dispatch-build-cache, codex and docker-plugin, the entry's
+#             facts of those names, each true where a test of the part inherits the variable the
+#             restore or install provides. A leg number the manifest does not hold fails here,
+#             first, as validate says. It runs no Bazel command.
 #   hostgo    After setup-bazel, in a leg whose entry says host_go false: replaces the go that
 #             setup-go put first on PATH, which is also $(go env GOROOT)/bin/go, with a program that
 #             fails, naming the test that started it ($TEST_TARGET, which Bazel sets) and the
@@ -312,8 +315,8 @@ validate_selection() {
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
     and (.daily | type == "array" and all(.[]; type == "string"))
-    and ([.bun_checkout, .playwright, .machine_watch, .host_go, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, playwright, machine_watch, host_go and dispatch_build_cache, got $entry"
+    and ([.bun_checkout, .playwright, .machine_watch, .host_go, .go_envoy_infra, .dispatch_build_cache, .codex, .docker_plugin] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, playwright, machine_watch, host_go, go_envoy_infra, dispatch_build_cache, codex and docker_plugin, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -333,7 +336,10 @@ validate_selection() {
   playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
   host_go=$(jq -r '.host_go' <<<"$entry")
+  go_envoy_infra=$(jq -r '.go_envoy_infra' <<<"$entry")
   dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
+  codex=$(jq -r '.codex' <<<"$entry")
+  docker_plugin=$(jq -r '.docker_plugin' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
   manifest_sha=${manifest_sha%% *}
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
@@ -1002,23 +1008,20 @@ cmd_verdict() {
 }
 
 cmd_restores() {
-  local empty=false infra=false label
+  local empty=false
   [ "${#labels[@]}" -gt 0 ] || empty=true
-  for label in "${labels[@]}"; do
-    case "$label" in
-      //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
-    esac
-  done
-  echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
-  # The infra module's entry serves the host go of its tests alone.
-  [ "$host_go" = true ] || infra=false
-  echo "host-go=$host_go" >> "$GITHUB_OUTPUT"
-  echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
-  echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
+  {
+    echo "empty=$empty"
+    echo "host-go=$host_go"
+    echo "go-envoy-infra=$go_envoy_infra"
+    echo "dispatch-build-cache=$dispatch_build_cache"
+    echo "codex=$codex"
+    echo "docker-plugin=$docker_plugin"
+  } >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty host-go=$host_go go-envoy-infra=$infra"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$host_go go-envoy-infra=$go_envoy_infra codex=$codex docker-plugin=$docker_plugin"
 }
 
 cmd_hostgo() {

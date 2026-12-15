@@ -615,10 +615,16 @@ module-file hash), and runs only after a fill.
 The fill keeps both host-Go vets with the live-test tags, for linux and darwin, on both legs.
 On ubuntu-24.04 it also compiles the test binaries of release-envoy-infra.yaml's plain
 `go test ./...`, without running them.
-The test legs of ci.yaml whose part holds a test of the infra module (`ci-leg.sh restores`) read it
-for the infra tests that run the host go: `go_vet_live` and
-`go_vet_darwin` in test-arm64, and in test-x86_64 `plugin_schema`, whose stamped `go build` of the
-provider links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
+The test legs of ci.yaml whose part holds a test tagged `go-envoy-infra` (targets.py's
+`go_envoy_infra` fact, which `ci-leg.sh restores` writes) read it for those tests, the ones whose
+host go vets, lists, builds or downloads the module's packages or modules: `go_vet_live` and
+`go_vet_darwin`, `textcheck_test`, `envoy-infra_test` and `heldportwrapper_test` in test-arm64,
+`check_go_work_sum` (its `go mod download all` over the workspace) and `go_release_notices` (its
+`go list` and go-licenses over the module's commands), and in test-x86_64 `host_pulumilive_test`
+and `plugin_schema`, whose stamped `go build` of the provider links what the fill's test binaries
+compiled (`-ldflags -X` changes only the link). The prepare step's `go mod download` in `tools`
+also fetches the module's modules in workspace mode; it is no test, so its leg restores the entry
+only where a tagged test is, and downloads the rest itself.
 Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing
 (7.3 GB at the leg's lowest memory) and `plugin_schema` passed its 900 s timeout.
 The moved infra race and live targets are Bazel runs under `--config=race` and `--config=natslive`.

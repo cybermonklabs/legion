@@ -103,6 +103,7 @@ step_test(
     directory = "packages/envoy/infra",
     tags = [
         "exclusive",
+        "go-envoy-infra",
         "host-go",
         "no-sandbox",
         "requires-network",
@@ -118,6 +119,7 @@ go_vet_darwin(
     deadline = 1800,
     tags = [
         "exclusive",
+        "go-envoy-infra",
         "host-go",
     ],
 )
@@ -140,6 +142,7 @@ step_test(
     ],
     directory = "packages/envoy/infra",
     tags = [
+        "go-envoy-infra",
         "host-go",
         "no-sandbox",
         "requires-network",
