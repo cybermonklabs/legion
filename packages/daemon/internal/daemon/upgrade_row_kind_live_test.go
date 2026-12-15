@@ -827,12 +827,21 @@ func (r *rowKRun) writeTable() []rowKRow {
 
 // ---- reads and acts -----------------------------------------------------------------------------
 
+// claim is the implementer as the operator's listing shows it now, or the zero claim, which no wait
+// of the driver takes as met, while the daemon lists none: the seed records the role's start, and
+// the claim is listed only once the booted daemon has run that start, after the boot serves. A
+// failed or retired implementer fails the step.
 func (r *rowKRun) claim(s *rowKStep) api.OperatorClaim {
-	c := r.d.claim(r.implementer)
-	if c.State == string(supervise.StateFailed) || c.State == string(supervise.StateRetired) {
-		s.fail("the implementer is %s (start failure %q; death %q)", c.State, c.LastStartFailure, c.LastDeathCause)
+	for _, c := range r.d.claims() {
+		if c.Token != r.implementer {
+			continue
+		}
+		if c.State == string(supervise.StateFailed) || c.State == string(supervise.StateRetired) {
+			s.fail("the implementer is %s (start failure %q; death %q)", c.State, c.LastStartFailure, c.LastDeathCause)
+		}
+		return c
 	}
-	return c
+	return api.OperatorClaim{}
 }
 
 func (r *rowKRun) atRestWith(c api.OperatorClaim) bool {
