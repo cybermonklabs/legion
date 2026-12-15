@@ -2709,7 +2709,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
-			want: "setting github_session_rest_budget changes nothing: legion gh no longer counts or refuses an agent session's REST calls to api.github.com, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},

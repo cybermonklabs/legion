@@ -4,8 +4,9 @@ package api
 // (runtime/sandbox) no longer tell any role, the project controller included,
 // LEGION_GH_SESSION_REST_BUDGET, which 20261205030037 added, and neither runtime owns the name
 // any more, so pane_env, pod.env, a launch spec and provider_keys refuse it no longer. legion gh
-// counts and refuses no agent session's REST calls to api.github.com, since Legion sets no limit
-// on an agent's GitHub calls; its ETag cache still revalidates each eligible read. A role's
+// limits and refuses no agent session's REST calls to api.github.com for their number, since
+// Legion sets no limit on an agent's GitHub calls; it still counts each call on its
+// legion_gh_calls line, and its ETag cache still revalidates each eligible read. A role's
 // environment is part of the daemon API contract (version.go), so this adds an entry although no
 // HTTP request, answer or settings shape changes.
 // A worker of an earlier release that keeps the budget, launched by this daemon, is told nothing
