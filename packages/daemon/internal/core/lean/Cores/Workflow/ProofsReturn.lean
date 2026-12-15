@@ -1112,14 +1112,16 @@ def returnedOwe (id : String) : Effect :=
 def OweAt (effects : List Effect) (from_ : Nat) (id : String) (i : Nat) : Prop :=
   from_ ≤ i ∧ ∃ e, effects[i]? = some e ∧ e.kind = EffectOweTask ∧ e.owe.task = id
 
-/-- What Go's backward search for a returned input's `owe_task` must do: with no `owe_task` of `id` at
-or after `from_` it changes nothing; otherwise the last one, and no other effect, carries `why`. -/
+/-- Only the last matching owe at or after `from_` receives the failure; if there is none,
+the effects are unchanged. -/
+def FailureMark (before after : List Effect) (from_ : Nat) (id : String) (why : FailedInput) : Prop :=
+  ((∀ i, ¬ OweAt before from_ id i) → after = before) ∧
+  (∀ i e, from_ ≤ i → before[i]? = some e → e.kind = EffectOweTask → e.owe.task = id →
+    (∀ j, i < j → ¬ OweAt before from_ id j) →
+    after = before.set i { e with owe.failed := why })
+
 def LastReturnedOwe (f : List Effect → Nat → String → FailedInput → List Effect) : Prop :=
-  ∀ effects from_ id why,
-    ((∀ i, ¬ OweAt effects from_ id i) → f effects from_ id why = effects) ∧
-    (∀ i e, from_ ≤ i → effects[i]? = some e → e.kind = EffectOweTask → e.owe.task = id →
-      (∀ j, i < j → ¬ OweAt effects from_ id j) →
-      f effects from_ id why = effects.set i { e with owe.failed := why })
+  ∀ effects from_ id why, FailureMark effects (f effects from_ id why) from_ id why
 
 theorem OweAt.lt {effects : List Effect} {from_ : Nat} {id : String} {i : Nat}
     (h : OweAt effects from_ id i) : i < effects.length := by
@@ -1259,18 +1261,17 @@ theorem emits_effects (l : List Effect) (X : Stepping) :
   · simp [emit, h1]
   · simp [h2]
 
-/-- A returned input emits `enter`'s effects for it and then its round's tells; the failure details
-are written by the search from where `enter`'s effects start, so by `LastReturnedOwe` they land on
-that input's last `owe_task` among them, or nowhere. -/
+/-- The returned input's entry effects are followed by the round tells. The failure marking
+independently specifies the last matching owe, or leaves the effects unchanged. -/
 theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried : Handoff) (round : Bool)
     (id : String)
     (hmove : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = false) :
-    ∃ entered tells,
+    ∃ entered marked tells,
       (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
         (returnedInput p.s id round).1 true carried "" default).effects = p.effects ++ entered ∧
-      (returnInputStep p t row carried round id).effects =
-        oweFailedFrom (p.effects ++ entered) p.effects.length id (returnWhy p.s t row id) ++ tells ∧
+      FailureMark (p.effects ++ entered) marked p.effects.length id (returnWhy p.s t row id) ∧
+      (returnInputStep p t row carried round id).effects = marked ++ tells ∧
       tells.map Effect.kind = (returnedInput p.s id round).2.map Effect.kind := by
   obtain ⟨-, -, -, entered, he⟩ := enter_shape
     { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
@@ -1282,7 +1283,8 @@ theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried :
         (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
           (returnedInput p.s id round).1 true carried "" default).effects
         p.effects.length id (returnWhy p.s t row id) }
-  refine ⟨entered, tells, he, ?_, h2⟩
+  refine ⟨entered, oweFailedFrom (p.effects ++ entered) p.effects.length id (returnWhy p.s t row id),
+    tells, he, oweFailedFrom_last_returned_owe _ _ _ _, ?_, h2⟩
   rw [returnInputStep_moved p t row carried round id hmove]
   refine h1.trans ?_
   simp only [he]
