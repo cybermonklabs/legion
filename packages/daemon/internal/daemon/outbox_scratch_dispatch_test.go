@@ -773,8 +773,7 @@ func (d *scratchDispatch) start() {
 // scratchAppKey is the private key of a scratch server's App, made once for the run
 // (scratchAppKeyOnce), as the base64 of its PEM (DISPATCH_APP_PEM_B64). The server signs every App
 // call with it, and a GitHub stand-in checks no signature, so every scratch server of the run holds
-// the one key rather than spending a 2048-bit key's generation, a tenth of a second and more under
-// the race detector, on each.
+// the one key.
 func scratchAppKey(t *testing.T) string {
 	t.Helper()
 	key, err := scratchAppKeyOnce()
@@ -784,8 +783,6 @@ func scratchAppKey(t *testing.T) string {
 	return key
 }
 
-// scratchAppKeyOnce makes the run's scratch App key (scratchAppKey) at its first call and answers
-// it, or the generation's error, at every call.
 var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

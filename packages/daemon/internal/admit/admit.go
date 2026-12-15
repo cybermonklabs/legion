@@ -92,21 +92,22 @@ type Admission struct {
 	// the count the last committed pass that ran past the pause saw (promoteHolds).
 	catchUpReleases, catchUpPassed uint64
 
-	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
-	// the largest owed count a committed pass read when it began (passed): a pass is owed while
-	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). owedByWrite is the owed
-	// count the last owe of a fact that wrote a record admission reads raised (owe): while it is
-	// above paid, that owe stands unpaid, and the pass that pays it judges the block even where
-	// the project's pause stops it (beginPass, Apply's block rule). lastPass is the committed pass
-	// that began last, or the bound of one whose commit's outcome the store could not say
-	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
-	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
-	// Since). unsettled is the last pass whose commit's outcome the store could not say
-	// (unsettle), the zero report for none: its report waits for the store, and the
-	// owed pass rests from it until its report, a pass that began after it, or the owed pass that
-	// bounds its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed
-	// pass (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves,
-	// is told nothing.
+	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp,
+	// TreeCleanupConfirmed), and paid is the largest owed count a committed pass read when it
+	// began (passed): a pass is owed while owed is above paid, and intake.OwedPass runs it
+	// (applyOwedPass). owedByWrite is the owed count the last owe of a fact that wrote a record
+	// admission reads, or of a tree cleanup's confirmation, which writes the tree's lifecycle,
+	// raised (owe): while it is above paid, that owe stands unpaid, and the pass that pays it
+	// judges the block even where the project's pause stops it (beginPass, Apply's block rule).
+	// lastPass is the committed pass that began last, or the bound of one whose commit's outcome
+	// the store could not say (bounded): the owed pass's rest runs from its end, and its start is
+	// what the owed pass compares with the start of the pass the timer rested from (applyOwedPass,
+	// intake.OwedPass's Since). unsettled is the last pass whose commit's outcome the store could
+	// not say (unsettle), the zero report for none: its report waits for the store, and the owed
+	// pass rests from it until its report, a pass that began after it, or the owed pass that bounds
+	// its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed pass
+	// (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves, is
+	// told nothing.
 	owed, paid  uint64
 	owedByWrite uint64
 	lastPass    PassReport

@@ -5296,10 +5296,12 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
 		return true, err
 	}
+	r.endTreePods(ctx, row.Issue, payload.Tree)
 	// The confirmation commits outside any fact, so no fact owes the admission pass a root waiting
 	// for this cleanup needs (record.PassedTreeCleanup): the handlers are told, and admission owes it.
+	// The tell comes after the old tree's pods have ended, so the pass cannot admit the root while
+	// their end (podEnded's rename and keep) still runs.
 	intake.TellCleanupConfirmed(r.handlers...)
-	r.endTreePods(ctx, row.Issue, payload.Tree)
 	return true, nil
 }
 

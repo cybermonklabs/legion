@@ -547,9 +547,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 //
 // A caller that checks the state at each turn passes read, which is handed each state the turn is
 // read from. A caller that checks nothing of it passes nil, and each turn is read from the wakes
-// the daemon's machines hold (pacedLaunches), the list the state route names its launches from:
-// a read of the whole state through the API is a snapshot of every claim and issue, 0.2 to 0.35 s
-// under the race detector, and 85 such reads were half the time of the round's-bound test's case.
+// the daemon's machines hold (pacedLaunches), the list the state route names its launches from,
+// without a read of the whole state through the API, a snapshot of every claim and issue.
 // The first turn of such a run is still read from the state too, and the two must name the same
 // wakes at the same moments, so the run fails if the memory it reads is not the state's.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
