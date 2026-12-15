@@ -666,3 +666,41 @@ func link(t *testing.T, target, path string) string {
 	}
 	return path
 }
+
+// Both renames take a free name and answer EEXIST for a taken one, a symlink there included,
+// moving nothing and following no link: RenameUnlessThere is what RenameNoReplace runs on a file
+// system without the flag, as a gVisor volume its gofer serves is.
+func TestARenameTakesOnlyAFreeName(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		rename func(dirfd int, from, to string) error
+	}{
+		{"RenameNoReplace", RenameNoReplace},
+		{"RenameUnlessThere", RenameUnlessThere},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			from := write(t, filepath.Join(dir, "from"), []byte("moved\n"))
+			taken := write(t, filepath.Join(dir, "taken"), []byte("kept\n"))
+			linked := link(t, filepath.Join(dir, "elsewhere"), filepath.Join(dir, "linked"))
+			for _, to := range []string{taken, linked} {
+				if err := c.rename(unix.AT_FDCWD, from, to); !errors.Is(err, unix.EEXIST) {
+					t.Errorf("rename onto %s = %v, want EEXIST", filepath.Base(to), err)
+				}
+			}
+			if body, err := os.ReadFile(taken); err != nil || string(body) != "kept\n" {
+				t.Errorf("the taken name holds %q, %v; want it kept", body, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the link's target was made: %v", err)
+			}
+			free := filepath.Join(dir, "free")
+			if err := c.rename(unix.AT_FDCWD, from, free); err != nil {
+				t.Fatalf("rename onto a free name = %v, want it taken", err)
+			}
+			if body, err := os.ReadFile(free); err != nil || string(body) != "moved\n" {
+				t.Errorf("the free name holds %q, %v; want the moved file", body, err)
+			}
+		})
+	}
+}

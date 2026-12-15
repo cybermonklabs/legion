@@ -438,6 +438,13 @@ func WithLimits(limits Limits) Option {
 	return func(c *Client) { c.limits = limits }
 }
 
+// WithAppIDScope holds and records every call the client signs with its App's JWT under
+// AppIDScope(id) rather than AppScope, for a client of an App other than the process's primary one,
+// so a limit either App meets holds that App's calls alone.
+func WithAppIDScope(id int64) Option {
+	return func(c *Client) { c.appScope = AppIDScope(id) }
+}
+
 // WithRateCounter makes the client count its calls to GitHub on counter, for the rate reading
 // (githubrate): every request it sends goes through counter's Transport, which New wraps around
 // the transport of a copy of the client's HTTP client, so the counter counts whichever HTTP client
@@ -2036,6 +2043,30 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		})
 	}
 	return listing, nil
+}
+
+// CommitTree reads the root tree of a commit.
+func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var commit struct {
+		SHA  string `json:"sha"`
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return "", fmt.Errorf("decode commit tree: %w", err)
+	}
+	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
+		return "", fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
+	}
+	return commit.Tree.SHA, nil
 }
 
 // DirFiles reads every file of a Dir listing (one blob read each, base64),

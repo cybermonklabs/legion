@@ -63,6 +63,7 @@ import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -201,6 +202,14 @@ const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
  * `SCHEMA_REFUSAL_DELAYS_MS`: a release that rolls out a build reading it takes minutes, and the
  * page says it reloads in a minute. */
 const NEWER_CONTENT_RELOAD_MS = 60_000;
+
+/** How long after a document view starts loading, its admission's `/text` read and transport
+ * import included, the page's reads wait for its first sync before they stop waiting for its first
+ * wave of link titles (`ReadTogether`). A socket that connects and never syncs, or an admission that
+ * never ends, would otherwise hold the margin's reads, which Dispatch answers over HTTP, for good. A
+ * document that has synced by then holds them until its first wave mounts, however long its editor
+ * takes to build. */
+const FIRST_SYNC_WAIT_MS = 2_500;
 
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
  * bar's Comment, beside Define, which writes nothing): the server admits every socket on a closed
@@ -432,6 +441,11 @@ export function ProofDocument({
   // the document it is about.
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  // Whether the page's reads have stopped waiting for this load's first sync: its connection went
+  // offline before it, or `FIRST_SYNC_WAIT_MS` passed without it. Its editor may then never come,
+  // so the page's reads stop waiting for this document's first wave (`ReadTogether`), and the
+  // provider's reconnect tries, which report `connecting` again, do not hold them again.
+  const [syncGivenUp, setSyncGivenUp] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
@@ -901,12 +915,19 @@ export function ProofDocument({
     setPending(undefined);
     setLoadError(undefined);
     setAdmission(undefined);
+    setSyncGivenUp(false);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
     // A transport or editor chunk that fails while online (after `DeploymentResilience` has
     // spent its reload) would otherwise leave the document "connecting" forever. Once failed,
     // the live provider's later status events must not repaint the dot over the alert.
     let failed = false;
+    let currentSync: { synced: boolean } | undefined;
+    let syncWaitOver = false;
+    const syncWait = window.setTimeout(() => {
+      syncWaitOver = true;
+      if (mounted && currentSync?.synced !== true) setSyncGivenUp(true);
+    }, FIRST_SYNC_WAIT_MS);
     const reportLoadFailure = (error: unknown) => {
       if (!mounted) {
         return;
@@ -917,6 +938,8 @@ export function ProofDocument({
     };
     const teardown = () => {
       const tornDown = editor;
+      currentSync = undefined;
+      if (mounted && syncWaitOver) setSyncGivenUp(true);
       disposeEditorBindings?.();
       // The construction is the editor, built or still building: destroying it tears a bound
       // editor down and stops a build still running alike.
@@ -1046,8 +1069,8 @@ export function ProofDocument({
     // connection go, and the admission reads the text again on the refusal schedule. The run of
     // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets
     // of either kind is given up on after the same five tries.
-    const readAfterRefusal = () => {
-      if (!mounted) {
+    const readAfterRefusal = (sync: { synced: boolean }) => {
+      if (!mounted || currentSync !== sync) {
         return;
       }
       teardown();
@@ -1141,6 +1164,9 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          const sync = { synced: false };
+          currentSync = sync;
+          if (syncWaitOver) setSyncGivenUp(true);
           const connection = connect(artifact.id, {
             deleteCount,
             schemaCreatable: compiledSchemaCreatable,
@@ -1150,7 +1176,7 @@ export function ProofDocument({
               setSchemaReadOnly(readOnly);
               construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
-            onOutsideSchema: () => readAfterRefusal(),
+            onOutsideSchema: () => readAfterRefusal(sync),
             // The document was deleted after this connection's read of it, or this connection
             // joined a room that did not hold the document the read answered. The editor and its
             // connection go, and the read that follows answers the count the next connection
@@ -1158,10 +1184,13 @@ export function ProofDocument({
             // any (`deleteStalePendingEdits`): what was typed while the document was deleted goes,
             // and what a tab opened after the restore kept, at the count it answers, stays. A read
             // that finds the document deleted or gone drops every edit of it (`admit`).
-            onDeletedSinceOpened: () => readAfterRefusal(),
+            onDeletedSinceOpened: () => readAfterRefusal(sync),
             onStatus: (status) => {
-              if (!failed) {
+              if (mounted && currentSync === sync && !failed) {
                 setConnection(status);
+              }
+              if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                setSyncGivenUp(true);
               }
             },
             onPending: (state) => {
@@ -1171,6 +1200,8 @@ export function ProofDocument({
               }
             },
             onSynced: () => {
+              if (!mounted || currentSync !== sync) return;
+              sync.synced = true;
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1315,6 +1346,7 @@ export function ProofDocument({
     return () => {
       mounted = false;
       window.clearTimeout(refusalTimer);
+      window.clearTimeout(syncWait);
       readmitRef.current = undefined;
       teardown();
     };
@@ -1578,30 +1610,42 @@ export function ProofDocument({
         ) : null}
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
-            (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
-        <DocumentRefPicker
-          editor={editorHandle}
-          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
-          issueKey={owner.kind === "issue" ? owner.key : undefined}
-          project={owner.kind === "document" ? owner.project : undefined}
-        />
-        {askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          return (
-            <AskBlockCard
-              ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-              host={host}
-              inBody={false}
-              key={host.key}
-              onAnswered={blockAnswered}
-              owner={owner.kind === "document" ? owner : undefined}
-              readOnly={blocksReadOnly}
-              rowResolution={isClosed}
-              served={servedAsks.get(blockId)}
-            />
-          );
-        })}
+            (`DISPATCH_READING_SURFACES`). The link titles and the ask blocks read their records
+            together, in reads of several records (`ReadTogether`), let go once every link title
+            has mounted (`DocumentReferences`), unless the page stops waiting for the first sync
+            that builds the editor they mount in (`FIRST_SYNC_WAIT_MS`). */}
+        <ReadTogether
+          waiting={
+            version === undefined &&
+            shownLoadError === undefined &&
+            !admissionHidesEditor &&
+            !syncGivenUp
+          }
+        >
+          <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentRefPicker
+            editor={editorHandle}
+            enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
+            issueKey={owner.kind === "issue" ? owner.key : undefined}
+            project={owner.kind === "document" ? owner.project : undefined}
+          />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            return (
+              <AskBlockCard
+                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                host={host}
+                inBody={false}
+                key={host.key}
+                onAnswered={blockAnswered}
+                owner={owner.kind === "document" ? owner : undefined}
+                readOnly={blocksReadOnly}
+                rowResolution={isClosed}
+                served={servedAsks.get(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"

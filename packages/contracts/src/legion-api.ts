@@ -48,6 +48,11 @@ const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
 const timestamp = z.iso.datetime({ offset: true });
+
+export const LegionRepositoryVisibilityResponse = z.object({
+  visibility: z.string(),
+  readAt: timestamp,
+});
 /** A Dispatch priority as the daemon serves it: 0 for P0 to 3 for P3, or null for none (contract
  * 250), absent where the daemon serves the caller no such key. */
 const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
@@ -1901,14 +1906,17 @@ const legionConsumerLag = z.object({
  * at least the bound's count of times and its first failure is at least the bound's hour old; `did
  * not end`, a delivery whose handling never ended, which the next delivery found once the bound was
  * reached; `retention`, the stream would delete it before its next delivery; `undecodable`, it did
- * not decode, given up at its first delivery; and `consumer moved past`, an open failure the
- * consumer moved past without delivering it again. */
+ * not decode, given up at its first delivery; `consumer moved past`, an open failure the consumer
+ * moved past without delivering it again; and `gone`, a review kept for a pull request the daemon
+ * did not record yet whose body or author's permission GitHub answered 404 or 410 at the pull
+ * request's recording (the gone-review-give-ups entry). */
 const LEGION_INTAKE_GIVE_UP_REASONS = [
   "bound",
   "did not end",
   "retention",
   "undecodable",
   "consumer moved past",
+  "gone",
 ] as const;
 
 /** `api.IntakeGiveUpCountView` — one durable consumer's open give-ups (contract 228): its `name`,

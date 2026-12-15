@@ -14,4 +14,5 @@ go_test(
         "github_authority_event_test.go",
     ],
     embed = [":bytelru"],
+    tags = ["native-envoy-go"],
 )

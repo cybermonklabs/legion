@@ -746,6 +746,14 @@ var routesNoSeedAnswers = map[string]string{
 // request that names nothing.
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
+	// The read of several records answers 200 whatever its members answer, so it names single
+	// reads of the seeded issue, ask and comment, each of which answers a row here on its own.
+	referenceReads := url.Values{"read": {
+		"/api/v1/issues/" + owned.issue + "/summary",
+		"/api/v1/asks/" + owned.ask,
+		"/api/v1/comments/" + owned.comment,
+		"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
+	}}.Encode()
 	// The search records' window, which the read requires: the hour on each side of the probe,
 	// so the records of the probe's own searches above are in it.
 	now := time.Now().UTC()
@@ -756,6 +764,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/search/results":         url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":             url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v1/references/questions":   url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
+		"GET /api/v1/reference-reads":        referenceReads,
 		"GET /api/v1/reference-targets":      url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
 		"GET /api/v1/block-links":            url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                 url.Values{"on": {spec}}.Encode(),
@@ -774,17 +783,20 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
-		"GET /api/v2/search-results":    url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
-		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/states":     url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/search-records":    searchedWindow,
-		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
+		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-reads":       referenceReads,
+		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
+		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
+		"GET /api/v2/known-sessions":        url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/states":         url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-records":        searchedWindow,
+		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
+		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},

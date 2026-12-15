@@ -46,6 +46,7 @@ go_library(
         "dispatch_tool_dispatch_lenses_generated.go",
         "dispatch_tool_dispatch_limits_generated.go",
         "dispatch_tool_dispatch_merge_bot_shadow_generated.go",
+        "dispatch_tool_dispatch_merge_bot_staging_generated.go",
         "dispatch_tool_dispatch_message_generated.go",
         "dispatch_tool_dispatch_open_asks_generated.go",
         "dispatch_tool_dispatch_plan_approve_generated.go",
@@ -131,6 +132,7 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":contracts"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",

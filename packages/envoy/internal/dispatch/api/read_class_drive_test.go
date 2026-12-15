@@ -182,6 +182,10 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+merge_bot_groups\b`)},
 	"GET /api/v2/merge-bot/shadow": {target: "/api/v2/merge-bot/shadow?repo=" + driveWindowRepo + "&day=2026-12-07",
 		statement: statementOf(`\bfrom\s+merge_bot_groups\b`), status: http.StatusBadGateway},
+	"GET /api/v2/merge-bot/staging": {target: "/api/v2/merge-bot/staging?repo=" + driveWindowRepo + "&day=2026-12-07",
+		statement: statementOf(`\bfrom\s+merge_bot_stagings\b`)},
+	"GET /api/v2/merge-bot/tree-checks": {target: "/api/v2/merge-bot/tree-checks?repo=" + driveWindowRepo + "&day=2026-12-07",
+		statement: statementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
@@ -211,6 +215,18 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
 		statement: statementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
+	// Single reads whose own drives answer a read-only credential as they answer its writer, the
+	// question map with a query of its own inside its read=. The page answers 200 whatever its
+	// members answer, so the window must hold the summary member's and the ask member's own reads,
+	// as those rows' drives name them.
+	"GET /api/v1/reference-reads": {
+		target: "/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2F$issue%2Fsummary" +
+			"&read=%2Fapi%2Fv1%2Fasks%2F$ask" +
+			"&read=%2Fapi%2Fv1%2Fcomments%2F$comment" +
+			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec",
+		statement:     statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`),
+		alsoStatement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`),
+	},
 	"GET /api/v1/references": {target: "/api/v1/references?to=$issueRef&since=0", statement: statementOf(`\bfrom\s+graph_edges\s+g\b`)},
 	// refs.questionMap's one statement, which starts from the document's id as a one-row values list.
 	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},

@@ -113,11 +113,10 @@ how_ended() {
 # 502 on each try in attempts 2, 3 and 4, with every browser row passed.
 # dispatch-browser-run-reads.sh's head gives the times measured at each size.
 #
-# Nor the default filter, `latest`, which gives the same rows today and is what
-# .github/scripts/ci-ok-report.sh reads: a run re-run while this job is running moves
-# `latest` on, so the merge job of attempt N would report the legs of attempt N+1,
-# which it never joined, where the attempt endpoint is pinned to the attempt whose
-# blobs this job merged.
+# Nor the default filter, `latest`, which gives the same rows today: a run re-run while
+# this job is running moves `latest` on, so the merge job of attempt N would report the
+# legs of attempt N+1, which it never joined, where the attempt endpoint is pinned to the
+# attempt whose blobs this job merged.
 #
 # There is no grouping left. One attempt's snapshot holds one job per name, so the
 # `group_by(.name) | map(max_by(.run_attempt) | …)` this read carried is a no-op, and

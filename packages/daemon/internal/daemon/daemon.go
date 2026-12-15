@@ -244,6 +244,11 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
+	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
+	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its
+	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).
+	// nil, in production, is the ticker.
+	keptSweepTicks <-chan time.Time
 	// idleTick is how often the daemon decides every pod of its project and fires the backstops
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
@@ -783,6 +788,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
+		workflow.keptSweepTicks = o.keptSweepTicks
 		// The reads of the agents' totals before a fact that can start or end a step run on their
 		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
 		// fact before this line.
@@ -2718,7 +2724,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		PaneUser:                reads.pane,
 		TmuxPath:                reads.tmuxPath,
 		Environ:                 reads.environ,
-		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -4535,6 +4540,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
+	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
 	var stateRun string
 	var catchUps *catchUpPacing
@@ -4561,6 +4567,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
+		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
@@ -4590,6 +4597,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
+	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
@@ -4599,6 +4607,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Ready:                ready.serving,
 		Supervisor:           s.supervisor,
 		AwaitStream:          s.awaitStream,
+		StreamPoint:          streamPoint,
 		PodUpdateRounds:      s.podUpdateRoundsView,
 		RequestPodUpdate:     s.requestPodUpdate,
 		BootTokens:           s.tokens,
@@ -4615,35 +4624,36 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, s.backends, c)
 		},
-		Backend:            s.backends,
-		Stopping:           s.stopping,
-		Drained:            s.draining,
-		Decisions:          s.decided,
-		Log:                s.log,
-		Pool:               st.Pool(),
-		StateTransactions:  st.Pool(),
-		Handlers:           handlers,
-		PrepareRepository:  prepare,
-		RepositoryUnread:   unread,
-		AwaitRecovery:      await,
-		Record:             records,
-		Dispatch:           client,
-		Tokens:             tokens,
-		Served:             p.repositories.servesRepository,
-		RepositoryRenames:  cfg.RepositoryRenames,
-		Serving:            p.repositories.serving,
-		GitHubAPI:          githubAPI,
-		Grants:             grants,
-		Releaser:           s.supervisor.deps.Runtime,
-		Trees:              st,
-		Experiments:        cfg.ExperimentsDeclared(),
-		ClaimReady:         claimReadyHook(keeper, claimReady),
-		HandoffCompleted:   handoffCompleted,
-		PromptAgents:       promptAgents(p.roleReferences),
-		CapabilityReported: s.capabilityReported,
-		RoleHoldersChanged: roleHoldersChanged,
-		ReleaseRecords:     st,
-		ClaimActivity:      st,
+		Backend:              s.backends,
+		Stopping:             s.stopping,
+		Drained:              s.draining,
+		Decisions:            s.decided,
+		Log:                  s.log,
+		Pool:                 st.Pool(),
+		StateTransactions:    st.Pool(),
+		Handlers:             handlers,
+		PrepareRepository:    prepare,
+		RepositoryUnread:     unread,
+		AwaitRecovery:        await,
+		Record:               records,
+		Dispatch:             client,
+		Tokens:               tokens,
+		RepositoryVisibility: visibility.read,
+		Served:               p.repositories.servesRepository,
+		RepositoryRenames:    cfg.RepositoryRenames,
+		Serving:              p.repositories.serving,
+		GitHubAPI:            githubAPI,
+		Grants:               grants,
+		Releaser:             s.supervisor.deps.Runtime,
+		Trees:                st,
+		Experiments:          cfg.ExperimentsDeclared(),
+		ClaimReady:           claimReadyHook(keeper, claimReady),
+		HandoffCompleted:     handoffCompleted,
+		PromptAgents:         promptAgents(p.roleReferences),
+		CapabilityReported:   s.capabilityReported,
+		RoleHoldersChanged:   roleHoldersChanged,
+		ReleaseRecords:       st,
+		ClaimActivity:        st,
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
@@ -5107,6 +5117,19 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 	}
 	s.wakeOnCommit(ctx, row)
 	return nil
+}
+
+// GiveUpGoneKeptReview gives up a kept review GitHub reports gone (record.Store's) and, where a
+// notice counted the give-up, wakes the project's controller-notice lane once the recording
+// commits, as a consumer's give-up wakes it (intake's wakeOnGiveUps, ConsumerSpec.WakeOutbox,
+// which is the same wake): the notice is a row the recording wrote, and without the wake it would
+// wait for the lane's sweep, every outboxLease.
+func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
+	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
+	if err == nil && ok && given.NoticeID != 0 {
+		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: s.project})
+	}
+	return given, ok, err
 }
 
 // EnqueueStart wakes the row's lane as Enqueue does: a phase worker's start is written through

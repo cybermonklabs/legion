@@ -15,5 +15,6 @@ go_test(
     name = "testpool_test",
     srcs = ["testpool_test.go"],
     embed = [":testpool"],
+    tags = ["native-envoy-go"],
     deps = ["@com_github_jackc_pgx_v5//pgxpool"],
 )

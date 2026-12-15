@@ -747,6 +747,20 @@ describe("the live view's stop", () => {
       .filter((packet) => packet.subject === subject)
       .map((packet) => new TextDecoder().decode(packet.data));
 
+  /**
+   * Waits until Dispatch's stand-in has been asked to accept `count` Sends, which is when the
+   * session holds them as accepted: the stand-in answers each accept at once, and the session
+   * marks the Send accepted before any timer or I/O callback runs. The handled-attempt record
+   * cannot stand for that: `acceptUserTurn` writes it before it reads the session's Dispatch
+   * configuration from disk and asks for the accept, and Stop withdraws only an accepted Send
+   * (`withdrawForStop`), so a Stop between the two leaves that Send to its accept. A row whose
+   * stand-in holds or delays its answer to an accept must not use this wait: it would end while
+   * that Send still waits for its answer. The count is this row's own: the harness's `fetch`
+   * refuses every request from a session whose row has ended (`recordingFetch`).
+   */
+  const accepted = (what: string, accepts: readonly unknown[], count: number) =>
+    until(what, () => accepts.length === count);
+
   const queuedMessageID = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
 
   function holdDispatchPicture(slug: string) {
@@ -777,6 +791,27 @@ describe("the live view's stop", () => {
       },
     };
   }
+
+  test("an accept from a session whose row has ended never reaches Dispatch's stand-in, so a row counts only its own accepts", async () => {
+    const { accepts } = await bootDirectSession("ended-row-accept");
+    const accept = () =>
+      fetch(
+        `${process.env.DISPATCH_URL}/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": "ended-row-accept" },
+          body: JSON.stringify({ actor: { id: session, kind: "session" } }),
+        }
+      );
+    // The work of a session booted in the row before this one.
+    await expect(rowScope.run(currentRow - 1, accept)).rejects.toThrow(
+      "stopped fetch from an ended row"
+    );
+    expect(accepts).toEqual([]);
+    // Control: the same accept from this row's own work reaches the stand-in and is counted.
+    expect((await accept()).status).toBe(200);
+    expect(accepts).toHaveLength(1);
+  });
 
   test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records one private entry; a card stays", async () => {
     const host = createQueuedInputHost();
@@ -1168,7 +1203,7 @@ describe("the live view's stop", () => {
   test("a throwing abort releases accepted picture and ordered-handoff inputs without recording or handing them", async () => {
     const host = createQueuedInputHost();
     const picture = holdDispatchPicture("abort-throws-before-handoff");
-    const { agent, emit, fixture, inputs, delivered, replies } = await bootStop(
+    const { accepts, agent, emit, fixture, inputs, delivered, replies } = await bootStop(
       "abort-throws-before-handoff",
       {
         ...host,
@@ -1199,12 +1234,18 @@ describe("the live view's stop", () => {
         directDispatchEnvelope("steer", "abort-throws-ordered", { messageID: NEXT_MESSAGE_ID }),
         "abort-throws-ordered-claim"
       );
-      await until(
-        "both inputs to be accepted before the throwing abort",
-        () =>
-          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
-      );
+      await accepted("both inputs to be accepted before the throwing abort", accepts, 2);
       await interrupt(turnId, "abort-throws-before-handoff");
+      expect(host.calls).toEqual([
+        {
+          kind: "withdraw",
+          tags: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID],
+          options: { forInterrupt: true },
+          sessionID: session,
+        },
+        { kind: "abort" },
+        { kind: "after-withdraw" },
+      ]);
       expect(answers("abort-throws-before-handoff")).toEqual([
         {
           outcome: "cannot_stop",
@@ -1258,12 +1299,7 @@ describe("the live view's stop", () => {
       agent.push(first, "picture-stop-claim");
       await settled("the accepted Send's picture load", picture.reading);
       agent.push(second, "ordered-stop-claim");
-      await until(
-        "both Sends to be accepted before ordered handoff",
-        () =>
-          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
-      );
-      expect(accepts).toHaveLength(2);
+      await accepted("both Sends to be accepted before ordered handoff", accepts, 2);
       expect(inputs).toEqual([]);
       await interrupt(turnId, "before-handoff-stop");
       await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
@@ -1301,11 +1337,41 @@ describe("the live view's stop", () => {
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
   });
 
+  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "open-accept",
+      { ...host, accept: () => answer.promise, idle: () => false }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
+    // The request alone: Dispatch holds its answer, so the Send is not accepted (`accepted` would
+    // say it is).
+    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+    await interrupt(turnId, "open-accept-stop");
+    expect(host.calls).toEqual([
+      { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
+      { kind: "abort" },
+      { kind: "after-withdraw" },
+    ]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("open-accept-stop")).toEqual([stopped]);
+    expect(inputs).toEqual([]);
+    answer.resolve({ accepted: true });
+    await settled("the Send to reach the host after the stop", delivered(1));
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+    expect(replies).toEqual([]);
+  });
+
   test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
     const host = createQueuedInputHost();
     const slug = "old-host-stop-before-handoff";
     const picture = holdDispatchPicture(slug);
-    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
       abort: host.abort,
       sendUserInput: host.sendUserInput,
       accept: (count) => ({
@@ -1321,11 +1387,7 @@ describe("the live view's stop", () => {
       agent.push(directDispatchEnvelope("steer", slug, { body: picture.body }));
       await settled("the old host's accepted picture Send", picture.reading);
       agent.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
-      await until(
-        "both old-host Sends to be accepted",
-        () =>
-          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
-      );
+      await accepted("both old-host Sends to be accepted", accepts, 2);
       await interrupt(running(), "old-host-before-handoff");
       await emit("agent_end");
       expect(answers("old-host-before-handoff")).toEqual([stopped]);
@@ -1541,12 +1603,7 @@ describe("the live view's stop", () => {
       for (const [index, messageID] of ids.slice(51).entries()) {
         agent.push(directDispatchEnvelope("steer", `${slug}-${index + 51}`, { messageID }));
       }
-      await until(
-        "all 100 accepted Sends, including ordered handoffs",
-        () =>
-          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length ===
-          100
-      );
+      await accepted("all 100 accepted Sends, including ordered handoffs", accepts, 100);
       expect(inputs).toHaveLength(50);
       const refused = queuedMessageID(101);
       agent.push(directDispatchEnvelope("steer", `${slug}-refused`, { messageID: refused }));
