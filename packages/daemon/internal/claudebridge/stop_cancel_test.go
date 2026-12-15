@@ -1899,9 +1899,10 @@ func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 // leaves the step's own delivery undecided (withdrawCaptured), and otherwise at the bound, before
 // any read ends. The stop names G where it withdrew G before its answer, as it does at once for a
 // line whose client keeps the withdrawal itself; claude-envoy 7.3.0's line, here with no journal
-// store, is withdrawn once its record is durable, after the answer, unnamed. The head answered such
-// a stop not_taken, and G ran after the stopped turn; the head before the rule for a read that
-// never ends left G unanswered, held with no bound, until a read ended.
+// store, is withdrawn once its record is durable, after the answer, unnamed, and the bridge posts
+// its withdrawal reply to Dispatch, which no answer told, so the Send never keeps Delivered. The
+// head answered such a stop not_taken, and G ran after the stopped turn; the head before the rule
+// for a read that never ends left G unanswered, held with no bound, until a read ended.
 func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 	for _, row := range []struct {
 		name                         string
@@ -1915,8 +1916,8 @@ func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 		{name: "after a step with no echo, a read never ends, a marked Send", afterStep: true, marked: true, withdrawn: []string{"dispatch-g"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			clock := &stopClock{}
-			r := newRigOn(t, clock, "--resume", sessionID)
+			clock, dispatch := &stopClock{}, &fakeHeld{}
+			r := startRigWith(t, nil, clock, func(cfg *Config) { cfg.Held = dispatch }, "--resume", sessionID)
 			held := r.holdTranscriptIn("held")
 			g := r.dialInbox()
 			gLine := InboxDelivery{ID: "g", UUID: cancelG, Message: "dispatch-g", Content: "say G must not run", TakeReceipts: row.marked}
@@ -1962,6 +1963,9 @@ func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 			withdrawn := "withdrawn by a stop of turn " + turn
 			if row.afterStep {
 				g.deliveryAnswer("g", withdrawn, "withdrawn")
+			}
+			if row.afterStep && !row.readsFail && !row.marked {
+				r.reported(dispatch, heldCall{method: "WithdrawalReply", message: "dispatch-g", why: withdrawn})
 			}
 			g.noAnswer()
 			if n := r.writes(cancelG); n != 0 {
