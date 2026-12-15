@@ -159,6 +159,11 @@ packages/dispatch/.tsbuild/
 .cache
 .parcel-cache
 
+# Vite 5 bundles a TypeScript or ESM config into vite.config.<ext>.timestamp-<ms>-<hex>.mjs beside
+# the config and deletes it once loaded. While it exists, git status lists it, and a Go build in
+# the same checkout stamps its binary vcs.modified=true.
+vite.config.*.timestamp-*
+
 # Next.js build output
 .next
 out
