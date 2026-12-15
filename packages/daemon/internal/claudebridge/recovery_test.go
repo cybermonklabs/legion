@@ -2510,6 +2510,60 @@ func TestAStopWithdrawsACardHeldWhileDispatchCannotBeRead(t *testing.T) {
 	}
 }
 
+// A stop that comes while a Send's handover record is being made durable (stopRecording), with a
+// claude-envoy 7.3.0 card held while Dispatch's record of its Send cannot be read, withdraws that
+// card as a saved line too: the stop is answered at its bound naming nothing, since no withdrawal
+// is durable yet; once the journal records again, the card and the Send are answered withdrawn.
+// Neither reaches Claude Code, in that process or after a restart, which answers each withdrawn
+// from the journal.
+func TestAStopWhileAHandoverIsRecordedWithdrawsAHeldCard(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+		return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+	}}
+	files, clock := &journalFiles{}, &stopClock{}
+	files.holdSyncs(t)
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open }, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	journalStarts(t, files)
+	w := r.idleWatch()
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run"))
+	cards := r.dialInbox()
+	cards.writeLine(card)
+	r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+	inbox := r.dialInbox()
+	send := marked("send", dispatchUUID, "say the Send must not run")
+	inbox.writeLine(send)
+	heldSync(t, files, "the Send's handover sync")
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	stop := r.requestStop("stop", turn)
+	r.logged("stop stop withdraws Envoy delivery send, whose handover record the journal has not made durable")
+	r.stopAnsweredOrBound(clock, "stop")
+	stop.stopAnswer("stop", "stopped")
+	r.expect("agent_end", nil)
+	r.expectInterrupts(0)
+	freeHeldSyncs(files)
+	withdrawn := func(message string) bool {
+		return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
+			return record.Kind == JournalWithdrawn && record.Message == message
+		})
+	}
+	r.waitFor("the journal to hold the card's withdrawal", func() bool { return withdrawn(releasedCardMessage) })
+	cards.withdrawnAnswer(releasedCardEvent)
+	inbox.withdrawnAnswer("send")
+	r.quiet()
+	again := r.restarted()
+	offered := again.dialInbox()
+	offered.writeLine(card)
+	offered.withdrawnAnswer(releasedCardEvent)
+	offered.writeLine(send)
+	offered.withdrawnAnswer("send")
+	again.quiet()
+	if read := claudeRead(r.recorded()) + claudeRead(again.recorded()); strings.Contains(read, "must not run") {
+		t.Fatalf("Claude Code read the withdrawn card's Send or the withdrawn Send:\n%s", read)
+	}
+}
+
 // A rewrite drops the Sends settled for good and every response record a restart does not read,
 // and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
 // owed Send with responses of its capture after its handover stays undecided, the Send whose
