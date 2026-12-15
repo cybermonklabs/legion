@@ -6,14 +6,16 @@
 # (.github/ci-notes/ci-caches.md#the-remote-cache): this fill executes no build action and no test.
 #
 #   platforms
-#       Prints, as one JSON array, one {os, arch, runner} entry per distinct (OS, architecture) on
-#       which any job restores the shared repository cache: each sub-job that sets Bazel up with
-#       its cache restore enabled (configured populations read from .github/ci/configurations.json
-#       with their unchanged executor setup/cache shapes), and ci.yaml's `changes` job. Each entry
-#       carries the OS and the architecture that runner gives the restore's key (runner.os,
-#       runner.arch): Linux, and ARM64 for a label ending in -arm, X64 otherwise; ci-caches.yaml
-#       checks its runner agrees before it fills. A label of another shape stops it. Used as the
-#       matrix of ci-caches.yaml's bazel-repository job.
+#       Prints, as one JSON array, one {os, arch, runner, repo_contents} entry per distinct (OS,
+#       architecture) on which any job restores the shared repository cache: each sub-job that sets
+#       Bazel up with its cache restore enabled (configured populations read from
+#       .github/ci/configurations.json with their unchanged executor setup/cache shapes), and
+#       ci.yaml's `changes` job. Each entry carries the OS and the architecture that runner gives
+#       the restore's key (runner.os, runner.arch): Linux, and ARM64 for a label ending in -arm, X64
+#       otherwise; ci-caches.yaml checks its runner agrees before it fills. repo_contents is true
+#       where one of those sub-jobs also sets setup-bazel's repo-contents to 'true', so the fill
+#       saves a repo contents entry only for a platform some job restores it on. A label of another
+#       shape stops it. Used as the matrix of ci-caches.yaml's bazel-repository job.
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
@@ -43,14 +45,15 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh platforms" >&2; exit 2; }
     first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
     python3 "$script_dir/bazel_patterns.py" inventory | jq -c --arg first "$first" '
-      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache) | {job: $job, runner: .runs_on}]
-      + [{job: "changes", runner: $first}]
+      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache)
+        | {job: $job, runner: .runs_on, repo_contents: (.repo_contents // false)}]
+      + [{job: "changes", runner: $first, repo_contents: false}]
       | map(if (.runner | test("^ubuntu-[0-9.]+(-arm)?$")) then
-              {os: "Linux", arch: (if (.runner | endswith("-arm")) then "ARM64" else "X64" end), runner: .runner}
+              {os: "Linux", arch: (if (.runner | endswith("-arm")) then "ARM64" else "X64" end), runner: .runner, repo_contents: .repo_contents}
             else error("\(.job) runs Bazel on \(.runner), a runner label whose OS and architecture bazel/cache-fill.sh does not know")
             end)
       | group_by([.os, .arch])
-      | map(sort_by(.runner)[0])'
+      | map((sort_by(.runner)[0] | {os, arch, runner}) + {repo_contents: any(.[]; .repo_contents)})'
     ;;
   repository)
     [ "$#" -eq 3 ] || { echo "usage: bazel/cache-fill.sh repository <os> <arch>" >&2; exit 2; }

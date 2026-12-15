@@ -141,7 +141,9 @@ inputs:
       saved for it (bazel-repo-contents-<os>-<arch>), about 760 MB. A job whose analysis fetches
       many Go repositories (the daemon-go jobs, the browser jobs, envoy-go-build) links them from
       it instead of fetching them again; for a job that fetches few, the larger restore costs more
-      than it saves (.github/ci-notes/ci-caches.md#the-repo-contents-cache).
+      than it saves (.github/ci-notes/ci-caches.md#the-repo-contents-cache). 'name' writes the
+      line without the restore, for the fill, which empties the cache before it fetches. 'false'
+      names an empty cache path, so Bazel keeps no repo contents cache.
     required: false
     default: "false"
 outputs:

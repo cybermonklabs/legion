@@ -906,23 +906,25 @@ Rule 14's `check_no_bazel_disk_cache`, which `check_cache_round_trip` calls, ref
 It reads the key and the path as written, and with each `${{ inputs.<name> }}` replaced by the input's default or by the value a call gives it.
 
 The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`).
-Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, about 280 MB each, beside the two of [the repo contents cache](#the-repo-contents-cache), about 760 MB each), where one for each of the 49 jobs would hold the same repositories 49 times.
+Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, about 280 MB each, beside the one of [the repo contents cache](#the-repo-contents-cache) for Linux/X64, about 760 MB), where one for each of the 49 jobs would hold the same repositories 49 times.
 A job whose build needs an external repository the shared entry lacks downloads it.
 The repository cache is restore-only outside the fill: merge groups, pull requests, schedules and dispatches restore it and save nothing.
 
-`bazel-units` runs `bazel/cache-fill.sh platforms`: one `(os, arch, runner)` leg per distinct OS and architecture across the jobs that restore the repository cache and `changes`.
-`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which empties the repo contents cache, runs `bazel build --config=ci --keep_going --nobuild //...`, then, on the platform the `changes` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `changes`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes the downloads (`content_addressable/`) to entries touched or written during that fill, and saves the repository cache and the repo contents cache as two entries.
+`bazel-units` runs `bazel/cache-fill.sh platforms`: one `(os, arch, runner, repo_contents)` leg per distinct OS and architecture across the jobs that restore the repository cache and `changes`, where `repo_contents` says whether any of those jobs also restores the repo contents cache.
+`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which empties the repo contents cache, runs `bazel build --config=ci --keep_going --nobuild //...`, then, on the platform the `changes` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `changes`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes the downloads (`content_addressable/`) to entries touched or written during that fill, and saves the repository cache, and, where the leg's `repo_contents` is true, the repo contents cache as a second entry.
+Every leg names the contents cache with setup-bazel's `repo-contents: 'name'`, which writes the rc line without restoring the last entry, since the fill deletes it before its first fetch; a leg whose platform no job restores it on saves none.
 `bazel-repository` runs configured `--nobuild` analysis rather than `bazel fetch --all`, which pulls foreign-platform toolchains no Linux runner uses: `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps what these commands read.
 Since the emptied contents cache holds no repository, the fill fetches each one afresh, so every download a repository needs is read again and kept.
 
-`bazel-superseded` needs `bazel-units` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's two bases (`bazel-repository-<os>-<arch>` and `bazel-repo-contents-<os>-<arch>`), keeping each base followed by `-<sha>`.
+`bazel-superseded` needs `bazel-units` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base `bazel-repository-<os>-<arch>`, and for `bazel-repo-contents-<os>-<arch>` where the platform's `repo_contents` is true, keeping each base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
 
 ### The repo contents cache
 
 A job that sets `repo-contents: 'true'` on setup-bazel gets `common --repo_contents_cache=/tmp/legion-bazel/repo-contents` in its `~/.bazelrc` (`home-rc.sh`) and restores that directory from its own entry, `bazel-repo-contents-<os>-<arch>-<sha>` (restored with prefix `bazel-repo-contents-<os>-<arch>-`), which the fill saves beside the repository cache.
 Bazel keeps each fetched repository whose rule calls itself reproducible there.
-Every other job keeps Bazel 8.9.0's default, no repo contents cache (`bazel help build`: `--repo_contents_cache (a path; default: "")`), and restores the repository cache alone.
+The place under `/tmp` needs Bazel 8.8.0 or later in the 8.x line, or 9.2.0 or later in the 9.x line: linux-sandbox gives each action a private `/tmp`, and only from those releases does Bazel mount the repo contents cache into it ([bazelbuild/bazel#29649](https://github.com/bazelbuild/bazel/issues/29649)); before them a sandboxed action intermittently missed a repository read through the cache, on a remote-cache miss. `.bazelversion` pins 8.9.0, so a move to 9.0 or 9.1 would bring that back.
+Every other job names an empty path, `common --repo_contents_cache=`, which turns the cache off, and restores the repository cache alone; Bazel 8.9.0's default is already off (`bazel help build`: `--repo_contents_cache (a path; default: "")`), and Bazel 9.0.0's, which is on at `<repository cache>/contents`, stays off for them.
 Gazelle 0.54.0's `go_repository` returns `repo_metadata(reproducible = True)` for a module with a version and a sum, which every repository `go_deps` makes has, and so does its `go_repository_tools`, the repository that compiles gazelle and `fetch_repo` with the Go SDK; a registry archive with an integrity is reproducible too.
 A job links each of these out of the cache instead of extracting its archive and running gazelle over it, or, for the tools, compiling them.
 Without the cache every daemon-go race job fetched them all: Bazel's profiles of [run 49477647685](https://github.com/cybermonklabs/legion/actions/runs/49477647685) show 4.6 to 8.1 s of repository fetching in setup-bazel's runtime-inputs build, 18 to 24 s in bazel-test's first `bazel run` of bazel-shards, 20 s of which waited on `go_repository_tools`, and 23 to 28 s in the analysis of the leg's tests.
@@ -934,11 +936,12 @@ So `home-rc.sh` also writes `common --repo_env=GOCACHE=` and `common --repo_env=
 `--repo_env` reaches repository rules and module extensions alone, not actions or tests, and `MODULE.bazel.lock` records no extension that reads either variable.
 
 `bazel/cache-fill.sh repository` deletes the repo contents cache before its first Bazel command, so the entry it saves holds the repositories that fill fetched and no other, and it prunes only `content_addressable/` of the repository cache by its stamp, since a contents entry holds no `file` to compare.
-The fill of [run 49529174555](https://github.com/cybermonklabs/legion/actions/runs/49529174555) (a branch's `only: bazel` dispatch) left 2.9 GB, 2.6 GB of it contents, saved as one entry of 766 MB on Linux/X64 and 759 MB on Linux/ARM64, where the entry without contents is 281 MB and 276 MB.
+The fill of [run 49529174555](https://github.com/cybermonklabs/legion/actions/runs/49529174555) (a branch's `only: bazel` dispatch) left 2.9 GB, 2.6 GB of it contents, saved as one entry of 766 MB on Linux/X64 and 759 MB on Linux/ARM64, where the entry without contents is 281 MB and 276 MB; every job that asks for the contents runs on Linux/X64, so the fill now saves no ARM64 contents entry.
 Bazel re-hashes a file it takes from the repository cache's downloads, but uses a repo contents entry as it stands once its recorded inputs match, so the entry is trusted unverified: only main's fill saves into the scope merge groups and pull requests restore from, and a fork's pull request can save only into its own merge ref's scope.
 
 Only some jobs ask for the cache because its restore costs every job that restores it, and only a job whose analysis fetches many Go repositories gets that time back.
-Three job shapes ran their real job's setup and Bazel command with `--nobuild` on one commit, twice before that fill ([49529439172](https://github.com/cybermonklabs/legion/actions/runs/49529439172), [49529451001](https://github.com/cybermonklabs/legion/actions/runs/49529451001), plus two runs without the CPU step) and twice after it ([49530016995](https://github.com/cybermonklabs/legion/actions/runs/49530016995), [49530008358](https://github.com/cybermonklabs/legion/actions/runs/49530008358)); medians, setup-bazel and the analysis together, since the restore is part of setup-bazel:
+Three job shapes ran their real job's setup and Bazel command with `--nobuild` on one commit, twice before that fill ([49529439172](https://github.com/cybermonklabs/legion/actions/runs/49529439172), [49529451001](https://github.com/cybermonklabs/legion/actions/runs/49529451001), plus two runs without the CPU step) and twice after it ([49530016995](https://github.com/cybermonklabs/legion/actions/runs/49530016995), [49530008358](https://github.com/cybermonklabs/legion/actions/runs/49530008358)); medians, setup-bazel and the analysis together, since the restore is part of setup-bazel.
+The before runs restored main's older repository cache and the after runs the branch's fresh fill, so the analysis column also counts downloads main's entry lacked; the restore column compares like with like:
 
 | Job shape (runner) | Restore, without → with | setup-bazel and analysis, without → with | Change |
 | --- | ---: | ---: | ---: |
@@ -1318,7 +1321,7 @@ Rule 14 of `.github/scripts/check-workflow-files.sh` (`.github/scripts/ci_workfl
 Room: on ubuntu-24.04, `/tmp` is on the root file system, the one that holds `runner.temp`, so the path takes no room from it.
 On a run of main, envoy-smoke on ubuntu-24.04 read "/tmp, /home/runner/.cache/go-build, /home/runner/go/pkg/mod, /var/lib/docker on /: total 151263856 kB, free 77656116 kB", where `/var/lib/docker` holds a container's own `/tmp`, and tool-fallback there read `runner.temp` on the same `/` with 87,103,444 kB free.
 On ubuntu-24.04-arm, tool-fallback-arm read "/home/runner/work/_temp, /home/runner/go/pkg/mod, /var/lib/docker on /: total 151263856 kB, free 110104964 kB"; no job there measures `/tmp` itself.
-The four Bazel entries come to about 2.1 GB ([The cache footprint on main and the storage limit](#the-cache-footprint-on-main-and-the-storage-limit)), and a job restores one or two of them.
+The three Bazel entries come to about 1.3 GB ([The cache footprint on main and the storage limit](#the-cache-footprint-on-main-and-the-storage-limit)), and a job restores one or two of them.
 
 ## The cache footprint on main and the storage limit
 
@@ -1328,16 +1331,16 @@ What `main` holds against it:
 - The families that are not Bazel's come to about 18.6 GB in 114 entries (`gh cache list --ref refs/heads/main --limit 1000`).
   The largest are `buildkit-blob` (`worker-image.yaml`, about 4.7 GB), `go-envoy-infra`, `go-notices`, `go-envoy-test` and `go-daemon` (`ci-caches.yaml`, 1.8 to 2.9 GB each).
 
-- Bazel's two families, the repository cache and [the repo contents cache](#the-repo-contents-cache), come to about 2.1 GB: for each OS and architecture, one entry of each (about 280 MB and 760 MB), the four entries a fill of `ci-caches.yaml` saves.
+- Bazel's two families, the repository cache and [the repo contents cache](#the-repo-contents-cache), come to about 1.3 GB: a repository cache entry for each OS and architecture (about 280 MB each) and one repo contents entry (about 760 MB) for Linux/X64, the only platform a job restores it on; the three entries a fill of `ci-caches.yaml` saves.
   One repository cache for each job, in place of one for each OS and architecture, would add about 38 GB.
   Builds and test results are in the remote cache in S3, outside this limit.
 
-- So `main` holds about 20.7 GB that runs read.
+- So `main` holds about 19.9 GB that runs read.
 
-That leaves no steady 29.3 GB of free room:
+That leaves no steady 30.1 GB of free room:
 
-- A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 2.1 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
-  When the two refills overlap, the total peaks at about 31.7 GB.
+- A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 1.3 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
+  When the two refills overlap, the total peaks at about 30.9 GB.
 
 - The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
   `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 5.6 days, and stay there.

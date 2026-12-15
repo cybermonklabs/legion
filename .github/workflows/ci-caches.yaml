@@ -1126,10 +1126,13 @@ jobs:
             echo "::error::bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
             exit 1
           fi
-      # repo-contents names the repo contents cache in the home rc, so the fill's Bazel writes it.
+      # 'name' writes the repo contents cache's line in the home rc without restoring the last
+      # entry, which cache-fill.sh would delete before its first Bazel command. The leg saves that
+      # cache only on a platform some job restores it on (bazel/cache-fill.sh platforms'
+      # repo_contents, below).
       - uses: ./.github/actions/setup-bazel
         with:
-          repo-contents: 'true'
+          repo-contents: name
       - name: Fetch every external repository jobs on this platform need and keep what this fill used
         env:
           OS: ${{ matrix.os }}
@@ -1146,8 +1149,10 @@ jobs:
           path: /tmp/legion-bazel/repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
       # The repo contents cache in an entry of its own, which only a job that asks for it restores
-      # (setup-bazel's repo-contents; .github/ci-notes/ci-caches.md#the-repo-contents-cache).
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # (setup-bazel's repo-contents; .github/ci-notes/ci-caches.md#the-repo-contents-cache), and
+      # only where such a job runs.
+      - if: matrix.repo_contents
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/legion-bazel/repo-contents
           key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
@@ -1181,7 +1186,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)", "bazel-repo-contents-\(.os)-\(.arch)"' <<<"$PLATFORMS")
+          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)", (select(.repo_contents) | "bazel-repo-contents-\(.os)-\(.arch)")' <<<"$PLATFORMS")
           mapfile -t bases <<<"$list"
           for base in "${bases[@]}"; do
             [ -n "$base" ] || continue

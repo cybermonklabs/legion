@@ -277,19 +277,23 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
 		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
 	}
-	// A job names the repo contents cache only when it asks for it (setup-bazel's repo-contents).
+	// A job names the repo contents cache only when it asks for it (setup-bazel's repo-contents:
+	// true, or name for the fill); any other job names an empty path, which turns it off.
 	const contentsLine = "common --repo_contents_cache=/tmp/legion-bazel/repo-contents\n"
-	if home, _ := readFile(filepath.Join(f.home, ".bazelrc")); strings.Contains(home, contentsLine) {
-		t.Errorf("home-rc.sh named the repo contents cache with no REPO_CONTENTS:\n%s", home)
+	const offLine = "common --repo_contents_cache=\n"
+	if home, _ := readFile(filepath.Join(f.home, ".bazelrc")); strings.Contains(home, contentsLine) || !strings.Contains(home, offLine) {
+		t.Errorf("home-rc.sh with no REPO_CONTENTS: want %q and not %q:\n%s", offLine, contentsLine, home)
 	}
-	asking := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
-	askingHome := t.TempDir()
-	asking.Env = append(os.Environ(), "HOME="+askingHome, "RUNNER_TEMP="+runnerTemp, "REPO_CONTENTS=true")
-	if out, err := asking.CombinedOutput(); err != nil {
-		t.Fatalf("home-rc.sh with REPO_CONTENTS=true: %v\n%s", err, out)
-	}
-	if home, _ := readFile(filepath.Join(askingHome, ".bazelrc")); !strings.Contains(home, contentsLine) {
-		t.Errorf("home-rc.sh did not name the repo contents cache with REPO_CONTENTS=true:\n%s", home)
+	for _, value := range []string{"true", "name"} {
+		asking := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+		askingHome := t.TempDir()
+		asking.Env = append(os.Environ(), "HOME="+askingHome, "RUNNER_TEMP="+runnerTemp, "REPO_CONTENTS="+value)
+		if out, err := asking.CombinedOutput(); err != nil {
+			t.Fatalf("home-rc.sh with REPO_CONTENTS=%s: %v\n%s", value, err, out)
+		}
+		if home, _ := readFile(filepath.Join(askingHome, ".bazelrc")); !strings.Contains(home, contentsLine) || strings.Contains(home, offLine) {
+			t.Errorf("home-rc.sh with REPO_CONTENTS=%s: want %q and not %q:\n%s", value, contentsLine, offLine, home)
+		}
 	}
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))

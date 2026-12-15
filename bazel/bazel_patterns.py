@@ -106,11 +106,13 @@ def configured_units(root):
                     supplied = step.get("with") or {}
                     calls.append({
                         "restore_cache": input_enabled(interpolate(supplied.get("restore-cache", "true"), evaluator)),
+                        "repo_contents": interpolate(supplied.get("repo-contents", "false"), evaluator) == "true",
                     })
                 entry["runs"].append({
                     "workflow": path, "job": executor["job"], "matrix": matrix,
                     "runs_on": executor["runner"], "setup_bazel": bool(setup),
                     "restore_cache": any(call["restore_cache"] for call in calls),
+                    "repo_contents": any(call["repo_contents"] and call["restore_cache"] for call in calls),
                     "setup_bazel_calls": calls,
                     "steps": ([{"command": configuration["command"],
                                "flags": configuration["flags"]}]

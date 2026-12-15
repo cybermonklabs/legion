@@ -93,7 +93,7 @@ FIXTURE_UNITS='{
     "race": {
       "legs": 1,
       "patterns": ["//packages/daemon/internal/daemon/..."],
-      "runs": [{"workflow": "ci-job-daemon-go.yaml", "job": "race", "runs_on": "ubuntu-24.04", "setup_bazel": true, "restore_cache": true, "steps": [{"command": "test", "flags": ["--config=race"]}]}]
+      "runs": [{"workflow": "ci-job-daemon-go.yaml", "job": "race", "runs_on": "ubuntu-24.04", "setup_bazel": true, "restore_cache": true, "repo_contents": true, "steps": [{"command": "test", "flags": ["--config=race"]}]}]
     }
   },
   "envoy-smoke": {
@@ -139,6 +139,11 @@ check "platforms are Linux/ARM64 and Linux/X64" \
   "$(is "$(jq -c '[.[] | [.os,.arch]]' <<<"$plats")" '[["Linux","ARM64"],["Linux","X64"]]')"
 check "picks one sorted runner per platform" \
   "$(is "$(jq -c '.[] | select(.arch == "X64") | .runner' <<<"$plats")" '"ubuntu-22.04"')"
+check "marks repo_contents only where a job restores the repo contents cache (the X64 race unit)" \
+  "$(is "$(jq -c '[.[] | [.arch, .repo_contents]]' <<<"$plats")" '[["ARM64",false],["X64",true]]')"
+unmarked=$(make_fixture platforms-unmarked "$(jq -c 'del(.. | .repo_contents?)' <<<"$FIXTURE_UNITS")")
+check "marks no platform when no job asks for it" \
+  "$(is "$(cd "$unmarked" && bazel/cache-fill.sh platforms | jq -c '[.[] | .repo_contents]')" '[false,false]')"
 
 echo "case: repository fills one shared repository cache per platform across all its jobs and configs"
 repo_cache="$work/repo-cache-x64"
