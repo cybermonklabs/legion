@@ -585,7 +585,7 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
-    # The race legs' second group, and every test no group names (test_groups.bzl).
+    # The race legs' second group and ungrouped tests in these cached sources (test_groups.bzl).
     args = [
         "-test.skip",
         anchored(GROUPS[0]),
