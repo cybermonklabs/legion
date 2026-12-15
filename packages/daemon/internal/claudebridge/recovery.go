@@ -61,7 +61,8 @@ import (
 // itself: claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names no
 // message a withdrawal of that Send could match (recoverAttempt). intentOf is the stop of this
 // bridge whose intent stopTarget is (holdIntents), which decides nothing until that stop's outcome
-// is known (intentWaits).
+// is known (intentWaits). unsynced is whether its take is recorded unsynced, or that record is
+// queued (recordUnsynced).
 type attemptState struct {
 	handover     *JournalRecord
 	held         *JournalRecord
@@ -76,6 +77,7 @@ type attemptState struct {
 	withdrawn    bool
 	outcome      string
 	decided      bool
+	unsynced     bool
 }
 
 // stopIntent is whether a stop targeted the attempt's Send meaning to withdraw it: its
@@ -136,6 +138,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			s.refused = max(s.refused, r.Count)
 		case JournalOwed, JournalUndecided:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).marked = true
+		case JournalUnsynced:
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).unsynced = true
 		case JournalOutput, JournalFailedWrite:
 			for _, a := range r.Handovers {
 				b.stateOf(a).output = true
@@ -537,8 +541,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		s.outcome = recoveredTaken
 		// The take owes a settled line to a client answered undecided or owed before the
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
-		found := read.holds(a.UUID) && b.rows.durable(a.UUID)
-		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found})
+		found := read.holds(a.UUID)
+		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
 	// The stop's intent names the Send, also of claude-envoy 7.3.0's card, whose handover names none.
@@ -594,7 +598,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		s.decided = true
 		return
 	}
-	b.recordDecided(s, d, whole && read.holds(d.uuid) && b.rows.durable(d.uuid))
+	b.recordDecided(s, d, whole && read.holds(d.uuid))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
@@ -739,14 +743,17 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 
 func keepTrying(error) bool { return true }
 
-// recordDecided records a restart's taking of d, whose attempt is s, after records, saying
-// whether a sync has made the take's own row, which the restart's read found, durable (rowFound):
-// only such a decision settles the delivery when the journal rewrites itself (keptJournal). A
-// row the read found but no sync has covered yet settles the take later, once a sync covers it
-// (transcriptRows). A delivery of it that arrives before the decision is durable waits for it
-// (answeredFromJournal), and is answered taken once it is.
-func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, records ...JournalRecord) {
-	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken, RowFound: rowFound})
+// recordDecided records a restart's taking of d, whose attempt is s, after records; found is
+// whether the restart's read found the take's own row, and the decided record says RowFound only
+// where a sync has made that row durable too: only such a decision settles the delivery when the
+// journal rewrites itself (keptJournal). Where the read found the row and no sync has covered it
+// yet, a later decided record says so once one does (recordRowsFound). A delivery of it that
+// arrives before the decision is durable waits for it (answeredFromJournal), and is answered taken
+// once it is, the decision pinned until then (transcriptRows.pin).
+func (b *bridge) recordDecided(s *attemptState, d delivery, found bool, records ...JournalRecord) {
+	synced := found && b.rows.durable(d.uuid)
+	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken, RowFound: synced})
+	b.rows.pin(d.uuid)
 	b.record(&journalOp{records: records,
 		durable: func() {
 			s.decided = true
@@ -755,8 +762,28 @@ func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, recor
 				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
 				b.answerSynced(waiting)
 			}
+			b.rows.unpin(d.uuid)
+			if found && !synced {
+				b.rowFoundWaits = append(b.rowFoundWaits, d)
+				b.recordRowsFound()
+			}
 		},
 		unwritable: keepTrying})
+}
+
+// recordRowsFound records, for each take of rowFoundWaits whose own row a sync has covered since
+// the restart decided it, a decided record with RowFound, which lets a rewrite settle it; a row no
+// sync can cover any more gets none.
+func (b *bridge) recordRowsFound() {
+	b.rowFoundWaits = slices.DeleteFunc(b.rowFoundWaits, func(d delivery) bool {
+		synced, _, lost := b.rows.rowSync(d.uuid)
+		if synced {
+			b.log.Printf("the restart's decided take of attempt %s has its row synced", d.uuid)
+			b.record(&journalOp{records: []JournalRecord{{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken, RowFound: true}},
+				durable: func() {}, unwritable: keepTrying})
+		}
+		return synced || lost
+	})
 }
 
 // errGivenUp answers a delivery whose client gave it up at its third refusal.

@@ -140,9 +140,7 @@ func queueBehindOwnTurn(t *testing.T, r *rig, f map[string]any) (*inboxClient, s
 	fc.writeLine(f)
 	r.logged(fmt.Sprintf("Envoy delivery %s waits for the next step", f["id"]))
 	r.release("e-result")
-	if got := e.answer(); got != (InboxAnswer{ID: "e", OK: true}) {
-		t.Fatalf("E got %+v, want taken", got)
-	}
+	r.takenOnceSynced(e, "e")
 	r.logged(notJSONLogged("F-queued"))
 	fUUID, _ := f["uuid"].(string)
 	handedAfterTurnRecorded(t, r, cancelE, fUUID)
@@ -194,9 +192,7 @@ func runsNext(t *testing.T, r *rig) {
 	t.Helper()
 	n := r.dialInbox()
 	n.writeLine(marked("n", cancelN, sendScript))
-	if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
-		t.Fatalf("N got %+v, want taken", got)
-	}
+	r.takenOnceSynced(n, "n")
 	if !strings.Contains(r.log.String(), "Envoy delivery n starts a turn") {
 		t.Fatalf("N did not start a turn at once; the bridge logged:\n%s", r.log)
 	}
@@ -273,9 +269,7 @@ func TestASendClaudeCodeStartsAfterTheStopsCancelStaysWithItsEvidence(t *testing
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(2)
 	cancelledBeforeInterrupt(t, r, cancelF)
-	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
-		t.Fatalf("F got %+v, want taken by its echo", got)
-	}
+	r.takenOnceSynced(fc, "f")
 	n := r.dialInbox()
 	n.writeLine(marked("n", cancelN, sendScript))
 	r.logged("Envoy delivery n waits")
@@ -287,9 +281,7 @@ func TestASendClaudeCodeStartsAfterTheStopsCancelStaysWithItsEvidence(t *testing
 	r.release("f-result")
 	stop.stopAnswer("stop", "stopped", "dispatch-g")
 	g.deliveryAnswer("g", "withdrawn by a stop of turn "+turn, "withdrawn")
-	if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
-		t.Fatalf("N got %+v, want taken", got)
-	}
+	r.takenOnceSynced(n, "n")
 	writtenInOrder(t, r, cancelF, cancelN)
 }
 
@@ -392,9 +384,7 @@ func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing
 				if legacy {
 					r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
 				}
-				if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
-					t.Fatalf("N got %+v, want taken once F's withdrawal was durable", got)
-				}
+				r.takenOnceSynced(n, "n")
 				if n := r.writes(fUUID); n != 1 {
 					t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
 				}
@@ -468,9 +458,7 @@ func TestARestartDoesNotReplayASendWhoseTurnAStopInterrupted(t *testing.T) {
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	stop.stopAnswer("stop", "stopped")
-	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
-		t.Fatalf("F got %+v, want taken by its echo", got)
-	}
+	r.takenOnceSynced(fc, "f")
 	noCancel(t, r)
 	journal := r.journal()
 	restartDecides(t, r.crashed(files, nil, nil), cancelF)
@@ -720,9 +708,7 @@ func TestAStopCancelsNoStartedFrame(t *testing.T) {
 	// A stop writes its cancels before its interrupt, so Claude Code has read any by now.
 	noCancel(t, r)
 	stop.stopAnswer("stop", "stopped")
-	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
-		t.Fatalf("F got %+v, want taken by its echo", got)
-	}
+	r.takenOnceSynced(fc, "f")
 	if testwaitAnswer(fc) {
 		t.Fatal("F got a second answer")
 	}
@@ -887,9 +873,7 @@ func TestARestartAfterAStopOfAFrozenClaudeCodeDecidesTheFrameByItsOwnEvidence(t 
 			first := r.dialInbox()
 			first.writeLine(marked("first", settledUUID, sendScript))
 			r.stepEnds()
-			if got := first.answer(); got != (InboxAnswer{ID: "first", OK: true}) {
-				t.Fatalf("the first frame got %+v, want taken", got)
-			}
+			r.takenOnceSynced(first, "first")
 			w := r.idleWatch()
 			frozen := r.dialInbox()
 			frozen.writeLine(row.line)
@@ -1052,9 +1036,7 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || len(got.Withdrawn) != 0 {
 		t.Fatalf("the stop was answered %+v, want stopped naming nothing", got)
 	}
-	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
-		t.Fatalf("F got %+v, want taken by its echo", got)
-	}
+	r.takenOnceSynced(fc, "f")
 }
 
 // A Send a restart's failed read left owed, which a stop then targets with its intent to withdraw
@@ -1401,9 +1383,7 @@ func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(
 	release()
 	cards.withdrawnAnswer(releasedCardEvent)
 	r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn})
-	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
-		t.Fatalf("F got %+v, want taken by its echo", got)
-	}
+	r.takenOnceSynced(fc, "f")
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
 		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
 	}

@@ -1500,17 +1500,27 @@ func journalHeldOrAnswer(t *testing.T, held <-chan journalHeld, answer <-chan er
 	return r.held
 }
 
-// journalFiles is the journal's writer under the test: it can hold or fail a sync, and restore
-// drops every byte each open file holds past its last completed sync, as a restored disk does.
+// journalFiles is the journal's writer under the test: it can hold or fail a sync, fail once the
+// sync of a batch whose bytes hold failSyncOf, and restore drops every byte each open file holds
+// past its last completed sync, as a restored disk does.
 type journalFiles struct {
-	mu        sync.Mutex
-	files     []*journalTestFile
-	held      chan journalHeld
-	parked    []journalHeld
-	hold      bool
-	failSync  error
-	completed int
-	tempModes []os.FileMode
+	mu         sync.Mutex
+	files      []*journalTestFile
+	held       chan journalHeld
+	parked     []journalHeld
+	hold       bool
+	failSync   error
+	failSyncOf string
+	failedOf   bool
+	completed  int
+	tempModes  []os.FileMode
+}
+
+// failedOnce is whether the sync of a batch holding failSyncOf has failed.
+func (fs *journalFiles) failedOnce() bool {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.failedOf
 }
 
 type journalTestFile struct {
@@ -1599,6 +1609,16 @@ func (f *journalTestFile) Sync() error {
 		err := fs.failSync
 		fs.failSync = nil
 		return err
+	}
+	if fs.failSyncOf != "" {
+		// Through the handle: a rewrite's file was renamed after it was opened, so its name is gone.
+		if info, err := f.File.Stat(); err == nil && info.Size() > f.synced {
+			unsynced := make([]byte, info.Size()-f.synced)
+			if _, err := f.File.ReadAt(unsynced, f.synced); err == nil && bytes.Contains(unsynced, []byte(fs.failSyncOf)) {
+				fs.failSyncOf, fs.failedOf = "", true
+				return errors.New("the disk refused the sync")
+			}
+		}
 	}
 	if err := f.File.Sync(); err != nil {
 		return err
@@ -2041,9 +2061,7 @@ func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
 			inbox.writeLine(marked(id, uuids[i], sendScript))
 		}
 		r.stepEnds()
-		if got := inbox.answer(); got != (InboxAnswer{ID: id, OK: true}) {
-			t.Fatalf("send %d got %+v, want taken; the bridge logged:\n%s", i, got, r.log)
-		}
+		r.takenOnceSynced(inbox, id)
 	}
 	kept := func() []string {
 		var handed []string

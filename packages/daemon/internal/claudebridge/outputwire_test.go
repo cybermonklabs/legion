@@ -72,10 +72,7 @@ func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.
 	heldSync(t, files, "the handover's sync").free()
 	r.expect("agent_start", nil)
 	heldSync(t, files, "the take's sync").free()
-	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("answer = %+v, want taken", got)
-	}
-	output := heldSync(t, files, "the output record's sync")
+	output := heldSyncWith(t, files, "the output record's sync", func() bool { return len(r.journalOf(JournalOutput)) > 0 })
 	r.quiet()
 	records := r.journalOf(JournalOutput)
 	want := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "msg_toolu_1", ToolUseIDs: []string{"toolu_1"}}
@@ -87,11 +84,13 @@ func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.
 		t.Fatalf("the bridge forwarded tool %q, want toolu_1", name)
 	}
 	r.expect("agent_end", nil)
-	heldSync(t, files, "the sealed record's sync").free()
+	heldSyncWith(t, files, "the sealed record's sync", func() bool { return len(r.journalOf(JournalSealed)) > 0 }).free()
 	r.waitFor("the turn's sealed record", func() bool {
 		sealed := r.journalOf(JournalSealed)
 		return len(sealed) == 1 && slices.Equal(sealed[0].Handovers, want.Handovers)
 	})
+	freeHeldSyncs(files)
+	r.takenOnceSynced(inbox, "send")
 }
 
 // B: the output record names every frame of the turn that was not answered not taken: here a frame
@@ -143,11 +142,8 @@ func TestOutputHeldWhileTheJournalCannotRecordIsForwardedOnceItCan(t *testing.T)
 			r.expect("agent_start", nil)
 			if row.taken {
 				heldSync(t, files, "the take's sync").free()
-				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-					t.Fatalf("answer = %+v, want taken", got)
-				}
 			}
-			failNextSync(t, files, heldSync(t, files, "the output record's sync"))
+			failNextSync(t, files, heldSyncWith(t, files, "the output record's sync", func() bool { return len(r.journalOf(JournalOutput)) > 0 }))
 			r.logged("the journal cannot record")
 			r.quiet()
 			files.holdSyncs(t)
@@ -171,6 +167,10 @@ func TestOutputHeldWhileTheJournalCannotRecordIsForwardedOnceItCan(t *testing.T)
 				t.Fatalf("the output records name tools %q, want toolu_a then toolu_b", tools)
 			}
 			r.quiet()
+			if row.taken {
+				freeHeldSyncs(files)
+				r.takenOnceSynced(inbox, "send")
+			}
 		})
 	}
 }
@@ -225,9 +225,7 @@ func TestOutputAfterTheTurnIsSealedDoesNotWaitForTheJournal(t *testing.T) {
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,echo,result:self:1,completed"))
 	r.stepEnds()
-	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("the sealed turn answered %+v", got)
-	}
+	r.takenOnceSynced(inbox, "send")
 	barrier := r.watch("sealed")
 	barrier.turnState("sealed", false)
 	files.holdSyncs(t)
@@ -685,9 +683,7 @@ func TestDurableOversizedNativeFieldsRetainTheirContent(t *testing.T) {
 				checkText(t, rest[:end], "")
 			}
 			r.expect("agent_end", nil)
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("the named result answered %+v, want taken", got)
-			}
+			r.takenOnceSynced(inbox, "send")
 			if kind == "errorblob" {
 				r.prompt("prompt", "script init,errorblob:"+strconv.Itoa(size))
 				r.expect("agent_start", nil)

@@ -128,6 +128,20 @@ func heldSync(t *testing.T, files *journalFiles, what string) journalHeld {
 	return testwait.Receive(t, what, files.held)
 }
 
+// heldSyncWith is the first held sync after which holds holds, each held sync before it freed: the
+// owed mark a marked Send's take records where no sync covered its row (holdUnsynced) comes in a
+// batch of its own or beside the record a test waits for.
+func heldSyncWith(t *testing.T, files *journalFiles, what string, holds func() bool) journalHeld {
+	t.Helper()
+	for {
+		h := heldSync(t, files, what)
+		if holds() {
+			return h
+		}
+		h.free()
+	}
+}
+
 // journalStarts frees the syncs of the bridge's start, in order: the journal's open, and the
 // capture's start record (StartCapture), both before Claude Code starts.
 func journalStarts(t *testing.T, files *journalFiles) {
@@ -169,9 +183,8 @@ func TestAFrameIsWrittenOnlyOnceItsHandoverIsDurable(t *testing.T) {
 			handover.free()
 			r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
 			heldSync(t, files, "the take's sync").free()
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken", got)
-			}
+			freeHeldSyncs(files)
+			r.takenOnceSynced(inbox, "send")
 		})
 	}
 }
@@ -194,9 +207,7 @@ func TestAResubmissionWhileItsHandoverIsRecordedIsNotWrittenTwice(t *testing.T) 
 	files.hold = false
 	files.mu.Unlock()
 	handover.free()
-	if got := second.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("the resubmission got %+v, want taken with its frame", got)
-	}
+	r.takenOnceSynced(second, "send")
 	r.stepEnds()
 	r.quiet()
 	if n := r.writes(dispatchUUID); n != 1 {
@@ -219,9 +230,8 @@ func TestATakeIsAnsweredOnlyOnceItsRecordIsDurable(t *testing.T) {
 		t.Fatalf("take record %+v, want the echo's", record)
 	}
 	take.free()
-	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("answer = %+v, want taken", got)
-	}
+	freeHeldSyncs(files)
+	r.takenOnceSynced(inbox, "send")
 }
 
 func TestConfigJournalPathUsesTheTranscriptsConfigDirectory(t *testing.T) {

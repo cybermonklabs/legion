@@ -11,16 +11,27 @@ import (
 )
 
 // A receipts connection is an inbox connection whose one opening line is
-// {"kind":"receipts","id":"<id>"}: a client that marks its lines take_receipts opens it while it
-// holds an attempt answered undecided, take_unrecorded or frame_unrecorded, and while it watches
-// a person's Send answered codeTranscriptUnread. The bridge writes on it each settled or refused
-// line the journal holds durable and the client has not acknowledged (Journal.Receipts), every one
-// again on each new connection, and each new one as it becomes durable; the opening line gets no
-// answer of its own. The client answers each with
-// {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused","count":n},
+// {"kind":"receipts","id":"<id>"}, or {"kind":"receipts","id":"<id>","reads":["transcript_unread"]}
+// from a client that reads transcript_unread lines: a client that marks its lines take_receipts
+// opens it while it holds an attempt answered undecided, take_unrecorded or frame_unrecorded, and
+// while it watches a person's Send answered codeTranscriptUnread. The bridge writes on it each
+// settled or refused line, and where its opening line lists them each transcript_unread line, the
+// journal holds durable and the client has not acknowledged (Journal.Receipts), every one again on
+// each new connection, and each new one as it becomes durable; the opening line gets no answer of
+// its own. The client answers each with
+// {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused"|"transcript_unread","count":n},
 // count only for a refused line, and the bridge journals the ack, which retires that line. A
 // refused line of a stop's withdrawal, the one refusal whose record carries a reason, says so
 // ("withdrawn":true) and carries the stop's words as its error.
+//
+// A settled line goes out only once a sync of the transcript covers its take's row, since Claude
+// Code never syncs it and the client's receipt is its last record of the take (publishReceipts).
+// A take that owes one and whose row no sync covered gets a transcript_unread line,
+// {"kind":"transcript_unread","id":"<delivery id>","uuid":"<attempt uuid>","error":"<why>"}, with
+// which its client posts the not-yet-known reply: where no sync can cover the row any more, in
+// place of the settled line, which never goes out; and where none covered it within unreadBound
+// of the take, ahead of the settled line, which goes out once one does (recordUnsynced). A client
+// whose opening line does not list transcript_unread is sent no such line.
 //
 // A marked person's Send the bridge wrote and answered codeTranscriptUnread at its bound keeps an
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later
@@ -36,7 +47,7 @@ import (
 // holds decides it, the line keeps an owed mark of its own (oweSeen), and only a read that finds
 // its row takes it, which owes its client a settled line as above.
 
-// receiptLine is one settled or refused line.
+// receiptLine is one settled, refused or transcript_unread line.
 type receiptLine struct {
 	Kind      string `json:"kind"`
 	ID        string `json:"id"`
@@ -55,11 +66,13 @@ type receiptAck struct {
 }
 
 // receiptsWatch is one receipts connection: lines holds what the loop has for its writer, sent
-// each receipt the loop has handed it, and dropped is closed where its writer fell behind.
+// each receipt the loop has handed it, unsynced whether its opening line lists transcript_unread,
+// and dropped is closed where its writer fell behind.
 type receiptsWatch struct {
 	id       string
 	lines    chan receiptLine
 	sent     map[JournalReceipt]bool
+	unsynced bool
 	dropped  chan struct{}
 	peerGone chan struct{}
 }
@@ -135,28 +148,37 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 }
 
 // publishReceipts writes on each receipts connection each receipt the journal owes that it has
-// not written there yet. A connection whose writer has fallen inboxPending lines behind is closed;
-// its client reconnects and is written every one again.
+// not written there yet, a transcript_unread line only where the connection reads it. A
+// connection whose writer has fallen inboxPending lines behind is closed; its client reconnects
+// and is written every one again.
 //
 // A settled line goes out only once a sync of the transcript has covered its take's row
-// (transcriptRows), since Claude Code never syncs it and the client's receipt is its last record
-// of the take: a line whose row waits for its sync goes out once the sync counts it (counted), a
-// line whose row no read has found yet has the transcript read for it (syncedTakeWaits), and a
-// line whose row's sync failed is never written, so its client holds the Send.
+// (transcriptRows): a line whose row waits for its sync goes out once the sync counts it
+// (changed), a line whose row no read has found yet has the transcript read for it
+// (syncedTakeWaits), and a line whose row no sync can cover any more is never written: its take is
+// recorded unsynced (recordUnsynced), whose transcript_unread line goes out in its place.
 func (b *bridge) publishReceipts() {
-	if b.journal == nil || len(b.receiptConns) == 0 {
+	if b.journal == nil {
 		return
 	}
 	unread := false
 	var owed []JournalReceipt
 	for _, r := range b.journal.Receipts() {
 		if r.Of == JournalAckSettled {
-			if synced, found, _ := b.rows.rowSync(r.Attempt.UUID); !synced {
-				unread = unread || !found
+			if synced, found, lost := b.rows.rowSync(r.Attempt.UUID); !synced {
+				if lost {
+					b.recordUnsynced(r.Attempt, unsyncedLost)
+				} else {
+					b.awaitSettled(r.Attempt)
+				}
+				unread = unread || !found && !lost
 				continue
 			}
 		}
 		owed = append(owed, r)
+	}
+	if len(b.receiptConns) == 0 {
+		return
 	}
 	if unread {
 		b.readFromNow()
@@ -164,16 +186,22 @@ func (b *bridge) publishReceipts() {
 	}
 	for w := range b.receiptConns {
 		for _, r := range owed {
-			if w.sent[r] {
+			if w.sent[r] || r.Of == JournalAckUnsynced && !w.unsynced {
 				continue
 			}
 			line := receiptLine{Kind: r.Of, ID: r.Attempt.ID, UUID: r.Attempt.UUID}
-			if r.Of == JournalAckRefused {
+			switch r.Of {
+			case JournalAckRefused:
 				line.Error, line.Count, line.Withdrawn = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != ""
+			case JournalAckUnsynced:
+				line.Error = r.Reason
 			}
 			select {
 			case w.lines <- line:
 				w.sent[r] = true
+				if r.Of != JournalAckRefused {
+					b.endAwaitingTake(r.Attempt)
+				}
 			default:
 				b.log.Printf("closing receipts connection %s, which stopped reading", w.id)
 				delete(b.receiptConns, w)
@@ -186,11 +214,91 @@ func (b *bridge) publishReceipts() {
 	}
 }
 
-// syncedTakeWaits is whether a person's Send taken waits for a read to find its row, or for a sync
-// that a file that could not be opened stopped (answerSynced), or a settled line the journal owes
-// does (publishReceipts).
+// awaitTake reports the attempt of d, a person's Send held for its row's sync (holdUnsynced), held
+// awaiting_take: its take is durable and only its row's sync decides what its client is told. No
+// session's count counts such a hold, so the session's report stays as it is.
+func (b *bridge) awaitTake(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	s, ok := heldTarget(d)
+	if !ok {
+		return
+	}
+	s.reason = HeldAwaitingTake
+	if b.heldSends == nil {
+		b.heldSends = make(map[JournalAttempt]heldLine)
+	}
+	b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}] = s
+	b.reportHeld(s, HeldAwaitingTake)
+}
+
+// awaitSettled reports a, an attempt whose take owes its client a settled line that waits for its
+// row's sync, held awaiting_take where this bridge holds no hold of it: a Send answered before its
+// take was decided (undecided, marked row_seen, or take_unrecorded where its take could not be
+// recorded) waits as one held for its row's sync does (holdUnsynced). Only once the restart has
+// decided its attempts, whose report clears an earlier bridge's holds (reportRecovered). A take
+// recorded unsynced is not held again: its transcript_unread line told its client what it can.
+func (b *bridge) awaitSettled(a JournalAttempt) {
+	if b.cfg.Held == nil || !b.recovered || b.attempts[a] != nil && b.attempts[a].unsynced {
+		return
+	}
+	if _, held := b.heldSends[a]; !held {
+		b.awaitTake(b.heldDelivery(a))
+	}
+}
+
+// heldDelivery is a delivery of attempt a with the identities its hold is reported by: those of
+// its handover or saved line, or, for a line marked row_seen that has neither, the message its owed
+// mark carries (oweSeen).
+func (b *bridge) heldDelivery(a JournalAttempt) delivery {
+	d := delivery{id: a.ID, uuid: a.UUID}
+	if s := b.attempts[a]; s != nil {
+		if r := cmp.Or(s.handover, s.held); r != nil {
+			d.legacy, d.message = r.LegacyUUID, r.Message
+			return d
+		}
+	}
+	for _, r := range b.journal.Records() {
+		if r.Kind == JournalOwed && r.ID == a.ID && r.UUID == a.UUID && r.Message != "" {
+			d.message = r.Message
+			break
+		}
+	}
+	return d
+}
+
+// endAwaitingTake clears the awaiting_take hold of attempt a (awaitTake) once its settled or
+// transcript_unread line has gone out: its client has what decides it.
+func (b *bridge) endAwaitingTake(a JournalAttempt) {
+	if s, ok := b.heldSends[a]; ok && s.reason == HeldAwaitingTake {
+		b.reportHeld(s, HeldNone)
+		delete(b.heldSends, a)
+	}
+}
+
+// unsyncedLost is why a take whose row no sync can cover any more is unsynced: its file's fsync
+// failed below it, a failure the journal records bars it, a directory above its file failed, or
+// its path names another file.
+const unsyncedLost = "no sync of the transcript can cover its row"
+
+// recordUnsynced records that the take of a, which owes its client a settled line, has a row no
+// sync covered (why), once for the attempt: the journal then owes a transcript_unread line, which
+// goes out on each receipts connection that reads it (publishReceipts).
+func (b *bridge) recordUnsynced(a JournalAttempt, why string) {
+	s := b.stateOf(a)
+	if s.unsynced {
+		return
+	}
+	s.unsynced = true
+	b.log.Printf("Envoy delivery %s is taken, but %s: a receipts connection that reads it is sent a %s line", a.ID, why, JournalAckUnsynced)
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalUnsynced, ID: a.ID, UUID: a.UUID, Reason: why}}, durable: func() {}, unwritable: keepTrying})
+}
+
+// syncedTakeWaits is whether a person's Send held for its row's sync (holdUnsynced), or a settled
+// line the journal owes (publishReceipts), waits for a read to find its row or a sync to cover it.
 func (b *bridge) syncedTakeWaits() bool {
-	return slices.ContainsFunc(b.syncWaits, func(w syncWait) bool {
+	return slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool {
 		synced, _, lost := b.rows.rowSync(w.d.uuid)
 		return !synced && !lost
 	}) || b.journal != nil && slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
@@ -199,25 +307,25 @@ func (b *bridge) syncedTakeWaits() bool {
 	})
 }
 
-// syncWait is a person's Send whose take is durable and whose answer waits for a sync of the
-// transcript to cover its row (answerSynced), within bound while no read has found that row.
+// syncWait is a person's Send whose take is durable and whose row no sync covered when it was
+// answered (holdUnsynced): held once its client has its answer, which waits for its owed mark;
+// bound passes unreadBound after the take, and is nil once it has passed.
 type syncWait struct {
 	d     delivery
+	held  bool
 	bound <-chan time.Time
 }
 
 // answerSynced answers d, whose take is durable, taken. A person's Send whose client takes
-// receipts is answered so only once a sync covers its row (transcriptRows): Claude Code never
+// receipts is answered so only where a sync covers its row (transcriptRows): Claude Code never
 // syncs its transcript, and that client keeps the take as its final record, so a take answered
-// before the sync could outlive the row a machine crash drops. Until then its answer waits
-// (syncWaits), and no other line's answer, read, stop or append waits on it. It is answered
-// transcript_unread where no sync can cover its row, or where no read has found the row within
-// unreadBound of the take (refuseUnsynced); a row a read has found waits for its sync. An attempt
-// an earlier bridge handed over whose row the restart's read did not find is answered so at once:
-// the Claude Code that took it is gone, so no later row of it comes. Every other delivery is
-// answered taken at once.
+// before the sync could outlive the row a machine crash drops. It is answered transcript_unread
+// where no sync can cover its row (refuseUnsynced), as is an attempt an earlier bridge handed over
+// whose row the restart's read did not find: the Claude Code that took it is gone, so no later row
+// of it comes. Otherwise it is held until a sync covers the row (holdUnsynced). Every other
+// delivery is answered taken at once.
 func (b *bridge) answerSynced(d delivery) {
-	if !d.receipts || d.message == "" || d.answer == nil {
+	if !syncAnswered(d) {
 		d.respond(nil)
 		return
 	}
@@ -226,37 +334,78 @@ func (b *bridge) answerSynced(d delivery) {
 	case synced:
 		d.respond(nil)
 	case lost:
-		b.refuseUnsynced(d, "no sync of the transcript can cover its row", false)
+		b.refuseUnsynced(d, unsyncedLost, false)
 	case !found && s != nil && s.earlier && s.outcome == recoveredTaken:
 		b.refuseUnsynced(d, "the restart's read of the transcript found no row of it", false)
 	default:
-		b.log.Printf("Envoy delivery %s is taken, and is answered once a sync of the transcript covers its row", d.id)
-		b.syncWaits = append(b.syncWaits, syncWait{d: d, bound: b.cfg.clock().After(unreadBound)})
-		if !found {
-			b.readFromNow()
-		}
-		b.rereadOwed()
+		b.holdUnsynced(d, found)
 	}
 }
 
-// answerSyncWaits answers each Send of syncWaits whose row a sync has covered taken, and each
-// whose row no sync can cover transcript_unread.
-func (b *bridge) answerSyncWaits() {
-	b.syncWaits = slices.DeleteFunc(b.syncWaits, func(w syncWait) bool {
-		switch synced, _, lost := b.rows.rowSync(w.d.uuid); {
-		case synced:
-			b.log.Printf("Envoy delivery %s is answered taken: a sync of the transcript covers its row", w.d.id)
-			w.d.respond(nil)
-		case lost:
-			b.refuseUnsynced(w.d, "no sync of the transcript can cover its row", false)
-		default:
-			return false
-		}
-		return true
+// syncAnswered is whether d's answer of its take waits on its row's sync (answerSynced): d is a
+// person's Send whose client takes receipts and waits for that answer. Until its take is answered,
+// a rewrite does not settle it (transcriptRows.pin), since holdUnsynced may still mark it.
+func syncAnswered(d delivery) bool {
+	return d.receipts && d.message != "" && d.answer != nil
+}
+
+// holdUnsynced answers d, a person's Send whose take is durable and whose row no sync covers yet,
+// codeTakeUnrecorded, which its client holds until a receipts line decides it: its client writes
+// its lines in order and waits for each answer, so an answer that waited for the fsync would hold
+// every later line of that client. Its settled line goes out once a sync covers the row
+// (publishReceipts). The answer waits for d's owed mark, which makes the journal owe that line,
+// also to a later bridge, or for the mark's first failure, after which the mark is tried again.
+// Where no sync covers the row within unreadBound of the take, its take is recorded unsynced, and
+// its settled line still goes out once one does (expireSyncWait). Until its settled or
+// transcript_unread line goes out, its attempt is reported held awaiting_take, which Dispatch
+// shows as the waiting line alone and counts in no session's holds (endAwaitingTake).
+func (b *bridge) holdUnsynced(d delivery, found bool) {
+	b.log.Printf("Envoy delivery %s is taken, and is answered %s: its settled line follows once a sync of the transcript covers its row", d.id, codeTakeUnrecorded)
+	b.awaitTake(d)
+	w := &syncWait{d: d, bound: b.cfg.clock().After(unreadBound)}
+	b.syncWaits = append(b.syncWaits, w)
+	// The take may have no handover record in this journal (a Send taken by its row, or one whose
+	// handover a rewrite dropped), so the mark carries what makes the settled line owed itself.
+	mark := markRecord(JournalOwed, d)
+	mark.Message, mark.ReceiptRequired = d.message, true
+	b.rows.pin(d.uuid)
+	b.record(&journalOp{records: []JournalRecord{mark},
+		durable: func() {
+			b.rows.unpin(d.uuid)
+			b.heldUnsynced(w)
+		},
+		unwritable: func(err error) bool {
+			b.log.Printf("the owed mark of Envoy delivery %s waits for the journal: %v", d.id, err)
+			b.heldUnsynced(w)
+			return true
+		}})
+	if !found {
+		b.readFromNow()
+	}
+	b.rereadOwed()
+}
+
+// heldUnsynced answers w's Send codeTakeUnrecorded, unless it is answered already.
+func (b *bridge) heldUnsynced(w *syncWait) {
+	if w.held {
+		return
+	}
+	w.held = true
+	w.d.refuse(codeTakeUnrecorded, "Claude Code took this Send and the bridge recorded its take, but no sync of the transcript covers its row yet; it is not written again, and a settled line follows once one does")
+	b.endSyncWaits()
+}
+
+// endSyncWaits drops each Send of syncWaits whose client has its answer and whose row a sync has
+// covered, no sync can cover any more, or whose bound has passed.
+func (b *bridge) endSyncWaits() {
+	b.syncWaits = slices.DeleteFunc(b.syncWaits, func(w *syncWait) bool {
+		synced, _, lost := b.rows.rowSync(w.d.uuid)
+		return w.held && (synced || lost || w.bound == nil)
 	})
 }
 
-// syncBound is the bound of the oldest Send of syncWaits that has one, nil where none does.
+// syncBound is the bound of the oldest Send of syncWaits whose bound has not passed, nil where
+// none has one.
 func (b *bridge) syncBound() <-chan time.Time {
 	for _, w := range b.syncWaits {
 		if w.bound != nil {
@@ -266,32 +415,28 @@ func (b *bridge) syncBound() <-chan time.Time {
 	return nil
 }
 
-// expireSyncWait ends the bound of the oldest Send of syncWaits that has one: answered
-// transcript_unread where no read has found its row, or waiting on for its sync where one has.
+// expireSyncWait passes the bound of the oldest Send of syncWaits that has one: its take, where no
+// sync has covered its row, is recorded unsynced (recordUnsynced).
 func (b *bridge) expireSyncWait() {
-	i := slices.IndexFunc(b.syncWaits, func(w syncWait) bool { return w.bound != nil })
-	if _, found, _ := b.rows.rowSync(b.syncWaits[i].d.uuid); found {
-		b.syncWaits[i].bound = nil
-		return
+	w := b.syncWaits[slices.IndexFunc(b.syncWaits, func(w *syncWait) bool { return w.bound != nil })]
+	w.bound = nil
+	if synced, _, lost := b.rows.rowSync(w.d.uuid); !synced && !lost {
+		b.recordUnsynced(JournalAttempt{ID: w.d.id, UUID: w.d.uuid}, fmt.Sprintf("no sync of the transcript covered its row within %v of its take", unreadBound))
 	}
-	d := b.syncWaits[i].d
-	b.syncWaits = slices.Delete(b.syncWaits, i, i+1)
-	b.refuseUnsynced(d, fmt.Sprintf("no read found its row within %v of its take", unreadBound), true)
+	b.endSyncWaits()
 }
 
 // refuseUnsynced answers d, a person's Send whose take is durable and whose row no sync covers
 // (why), codeTranscriptUnread: whether Claude Code's record of it survives a crash is unknown.
-// Where that row may still be written and synced (owe), its owed mark (markUnread) has its take
-// owe its client a settled line, which goes out once a sync covers the row (publishReceipts);
-// where no sync can cover it, or the Claude Code that took it is gone without one, none follows.
+// Where its owed mark has its take owe its client a settled line (owe), the answer says that line
+// follows once a sync covers the row (publishReceipts).
 func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 	b.log.Printf("Envoy delivery %s is taken, but %s: it is answered %s", d.id, why, codeTranscriptUnread)
-	if !owe {
-		d.refuse(codeTranscriptUnread, "Claude Code took this Send, but whether its record survives a machine crash is unknown: "+why+"; it is not written again")
-		return
+	reason := "Claude Code took this Send, but whether its record survives a machine crash is unknown: " + why + "; it is not written again"
+	if owe {
+		reason += ", and a settled line follows once the bridge has synced its row"
 	}
-	d.refuse(codeTranscriptUnread, "Claude Code took this Send, but whether its record survives a machine crash is unknown: "+why+"; it is not written again, and a settled line follows once the bridge has synced its row")
-	b.markUnread(d)
+	d.refuse(codeTranscriptUnread, reason)
 }
 
 // acknowledged journals a client's ack of a receipt line, which retires it once durable.
@@ -344,13 +489,14 @@ var errSeenRefused = errors.New("the bridge refused this attempt on evidence tha
 // resubmission of a frame it holds (answeredNatively, joinHeld), and a row of its UUID in the
 // loaded snapshot of the transcript answers it taken once that take is durable (answerTaken).
 // With none of these, it is owed until a read finds its row (oweSeen). A take is answered at once
-// only where a sync has covered its row; otherwise the line is owed, and its settled line follows
-// once one has (publishReceipts).
+// only where a sync has covered its row, and a line whose row no sync can cover any more is
+// answered transcript_unread (refuseUnsynced); otherwise the line is owed, and its settled line
+// follows once a sync has covered the row (publishReceipts).
 func (b *bridge) answerSeen(d delivery) {
 	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
 	earlier := s != nil && s.handover != nil && s.earlier
 	_, written := b.native[d.uuid]
-	synced, _, _ := b.rows.rowSync(d.uuid)
+	synced, _, lost := b.rows.rowSync(d.uuid)
 	switch {
 	case s != nil && s.taken && synced:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is taken: the journal holds its take", d.id)
@@ -358,6 +504,8 @@ func (b *bridge) answerSeen(d delivery) {
 	case s != nil && s.refused > 0:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is refused: the journal holds a refusal of its attempt", d.id)
 		d.respond(errSeenRefused)
+	case lost:
+		b.refuseUnsynced(d, unsyncedLost, false)
 	case s != nil && s.taken:
 		b.oweSeen(d)
 	case earlier && (!b.recovered || s.outcome == recoveredOwed || s.outcome == recoveredTaken && !synced):

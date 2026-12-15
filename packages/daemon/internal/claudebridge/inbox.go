@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -255,9 +256,10 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			var d struct {
 				InboxDelivery
-				Kind   string `json:"kind"`
-				Turn   string `json:"turn"`
-				WaitMS *int64 `json:"wait_ms"`
+				Kind   string   `json:"kind"`
+				Turn   string   `json:"turn"`
+				WaitMS *int64   `json:"wait_ms"`
+				Reads  []string `json:"reads"`
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
@@ -301,6 +303,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = "an inbox receipts line has no id"
 			case d.Kind == "receipts":
 				receipts = newReceiptsWatch(d.ID)
+				receipts.unsynced = slices.Contains(d.Reads, JournalAckUnsynced)
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}

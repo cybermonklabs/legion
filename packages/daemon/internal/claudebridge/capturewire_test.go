@@ -100,9 +100,7 @@ func TestClaudeCodesModelCallsGoThroughTheCapture(t *testing.T) {
 				t.Fatalf("no_proxy = %q, want %q", got, row.lowerCase)
 			}
 			inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,model,echo,assistant,completed,result:self:1"))
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken", got)
-			}
+			r.takenOnceSynced(inbox, "send")
 			if !strings.Contains(r.recorded(), `model 200 {"ok":true}`) {
 				t.Fatalf("Claude Code's model call did not reach the provider through the capture:\n%s", r.recorded())
 			}
@@ -214,9 +212,7 @@ func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testin
 	inbox := r.dialInbox()
 	base := r.recordedEnv("ANTHROPIC_BASE_URL")
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,toolmodel:tool-after-end,echo,assistant,completed,result:self:1"))
-	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("answer = %+v, want taken", got)
-	}
+	r.takenOnceSynced(inbox, "send")
 	if recorded := r.recorded(); !strings.Contains(recorded, "\ntool env ANTHROPIC_BASE_URL="+base+"\n") ||
 		!strings.Contains(recorded, `tool model during 200 {"ok":true}`) {
 		t.Fatalf("the tool did not call the model through the capture %s it inherited:\n%s", base, recorded)
@@ -302,9 +298,7 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	if flooded < 0 || written < flooded {
 		t.Fatalf("want Claude Code's output read before the later frame was written:\n%s", recorded)
 	}
-	if got := later.answer(); got != (InboxAnswer{ID: "later", OK: true}) {
-		t.Fatalf("the later delivery was answered %+v, want taken", got)
-	}
+	r.takenOnceSynced(later, "later")
 	r.waitFor("Claude Code to read the whole answer", func() bool { return strings.Contains(r.recorded(), "model read 50331648") })
 }
 
@@ -312,13 +306,24 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 // model answer follows it, and the bridge is killed after the journal rewrote itself once another
 // delivery settled from the transcript. The rewrite keeps the capture's start and the hand-over,
 // so the restart hands the Send over once more, exactly once and byte for byte, from the local
-// file and from the launcher's store alike.
+// file and from the launcher's store alike. A rewrite settles a delivery by its row only once a
+// sync has covered that row, so the Send, whose record the rewrite that settles the other delivery
+// follows, is written once the fsync of the configuration directory, the last of that sync, ended.
 func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testing.T) {
 	for _, store := range []bool{false, true} {
 		t.Run(map[bool]string{false: "local file", true: "launcher's store"}[store], func(t *testing.T) {
 			sink := &journalStore{}
+			var mu sync.Mutex
+			var synced []string
 			configure := func(cfg *Config) {
 				cfg.journalFile, cfg.JournalSink, cfg.rewriteEvery = (&journalFiles{}).open, sink, 1
+				cfg.syncTranscript = func(file *os.File) error {
+					err := file.Sync()
+					mu.Lock()
+					defer mu.Unlock()
+					synced = append(synced, file.Name())
+					return err
+				}
 			}
 			first := startRigWith(t, readAhead, nil, configure, "-p", "--resume", sessionID)
 			config := filepath.Dir(first.record)
@@ -328,6 +333,11 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 			if got := settled.answer(); got != (InboxAnswer{ID: "settled", OK: true}) {
 				t.Fatalf("the settled delivery was answered %+v, want taken by its row", got)
 			}
+			first.waitFor("the fsync of the configuration directory", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Contains(synced, config)
+			})
 			send := first.dialInbox()
 			line := marked("send", dispatchUUID, "script queued,started,gate:go,echo,assistant,completed,result:self:1")
 			send.writeLine(line)
@@ -360,9 +370,7 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 			resubmitted.writeLine(line)
 			second.logged("the restart hands attempt " + dispatchUUID + " over once more")
 			second.release("go")
-			if got := resubmitted.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("the resubmitted Send was answered %+v, want taken", got)
-			}
+			second.takenOnceSynced(resubmitted, "send")
 			second.stepEnds()
 			second.quiet()
 			want, err := userLine("script queued,started,gate:go,echo,assistant,completed,result:self:1", nil, dispatchUUID)
@@ -441,9 +449,7 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 			inbox := r.dialInbox()
 			base := r.recordedEnv("ANTHROPIC_BASE_URL")
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s\nClaude Code recorded:\n%s", got, r.log, r.recorded())
-			}
+			r.takenOnceSynced(inbox, "send")
 			handover := r.journalHolds(JournalHandover, dispatchUUID)
 			if handover == nil {
 				t.Fatal("no hand-over recorded")
