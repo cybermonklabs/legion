@@ -47,8 +47,8 @@ type bootConfig struct {
 	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
 	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
-	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty is the App hook whose state the
-	// bucket's unprefixed keys hold.
+	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed
+	// keys, the state of whichever App's sweep ran with no hook before.
 	RedeliveryHook string
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool

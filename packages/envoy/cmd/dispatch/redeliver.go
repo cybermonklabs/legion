@@ -61,10 +61,10 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, Limits: limits, AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
 
-// redeliveryHook reads DISPATCH_REDELIVERY_HOOK, the hook whose state the sweep keeps: blank is
-// the App hook whose state the bucket's unprefixed keys hold, and any other value is refused,
-// naming the setting, unless redeliver.ValidHook takes it. The server and redeliver-webhooks each
-// read it.
+// redeliveryHook reads DISPATCH_REDELIVERY_HOOK, the hook whose state the sweep keeps: blank keeps
+// the bucket's unprefixed keys, the state of whichever App's sweep ran with no hook before, and
+// any other value is refused, naming the setting, unless redeliver.ValidHook takes it. The server
+// and redeliver-webhooks each read it.
 func redeliveryHook(env settingValues) (string, error) {
 	hook := strings.TrimSpace(env.get("DISPATCH_REDELIVERY_HOOK"))
 	if hook == "" {

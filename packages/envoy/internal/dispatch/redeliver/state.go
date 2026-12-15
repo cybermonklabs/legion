@@ -86,8 +86,9 @@ type cursorRecord struct {
 }
 
 // key is the key under which this sweeper keeps the state named base: base itself for the App
-// hook, whose state the bucket's unprefixed keys have always held, and the hook, a dot and base for
-// any other. So each hook has its own cursor, listing progress, back-fill marker, records and index
+// hook, whose state the bucket's unprefixed keys hold -- whichever App's sweep ran with no hook
+// before, whatever App the client signs as now -- and the hook, a dot and base for any other. So
+// each hook has its own cursor, listing progress, back-fill marker, records and index
 // entries in the one bucket. Records and entries have to be apart, not only told apart: GitHub
 // gives an event one GUID on every webhook it reaches, so two hooks' deliveries of one event would
 // otherwise share one record, and one hook's sweep would decide, claim and close the other's.

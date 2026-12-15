@@ -318,8 +318,10 @@ type Sweeper struct {
 	// Hook names the webhook GitHub lists to this sweeper (GitHub), and keeps that hook's state
 	// apart in the bucket under keys that start with it (key): its cursor, its listing's progress,
 	// its back-fill marker, and the records and index entries of its deliveries, which this
-	// sweeper alone reads and decides. Empty is the App hook whose state the bucket's unprefixed
-	// keys have always held; any other name is one ValidHook takes.
+	// sweeper alone reads and decides. Empty is the App hook, whose state the bucket's unprefixed
+	// keys hold: whichever App's sweep ran with no hook before, so a deployment that changes the
+	// App the client signs as gives the new App a hook and leaves the old one's sweep without.
+	// Any other name is one ValidHook takes.
 	Hook string
 	// Open opens the sweep's state bucket (OpenState) under the sweep's context. A sweep calls it
 	// until it has once succeeded, and every later sweep uses that bucket: a sweep it fails for
