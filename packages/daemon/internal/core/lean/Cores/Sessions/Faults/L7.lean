@@ -31,7 +31,7 @@ where sessions_defaults : Limits := {
   launchBackoffMax := 64000, drainBound := 1800000, opRetryFirst := 60000, opRetryMax := 600000,
   rateBurst := 1, rateExemptAfter := 600000 }
 
-/-- An admitted issue with its pod; its worker is ready, quiet, and waits 15 minutes for a reminder. -/
+/-- An admitted issue with its pod; its quiet worker waits 15 minutes for a reminder. -/
 def prefix_ : List Event :=
   [{
       kind := EventIssueFacts, «at» := 1,
@@ -40,8 +40,6 @@ def prefix_ : List Event :=
    {
       kind := EventDesired, «at» := 1,
       desired := { agent := "w", issue := "I", noPlugin := true, wants := [{ reason := ReasonStep, ref := "T1" }] } },
-   { kind := EventRegistered, «at» := 2, registered := { agent := "w", launch := 1, session := "s" } },
-   { kind := EventReady, «at» := 2, ready := { agent := "w", launch := 1 } },
    { kind := EventWork, «at» := 3, agent := "w", work := { quiet := true } },
    { kind := EventWaitDeclared, «at» := 3, waitDeclared := { wait := "remind", agent := "w", run := "r", «for» := 900000 } }]
 
@@ -57,5 +55,50 @@ theorem refutes : ¬ NoIdlePodStop stepL7 := by
 /-- The unchanged step on the same sequence releases no pod. -/
 theorem valid : ((step l (runState step l {} prefix_) tick).2.filter (·.kind == EffectReleasePod)).length = 0 := by
   decide +kernel
+
+def readyPrefix : List Event :=
+  prefix_.take 3 ++
+    [{ kind := EventRegistered, «at» := 2, registered := { agent := "w", launch := 1, session := "s" } },
+     { kind := EventReady, «at» := 2, ready := { agent := "w", launch := 1 } }] ++
+    prefix_.drop 3
+
+private def readyState (fault : Bool) : State := {
+  now := 3, lastEffect := if fault then 13 else 10, lastSeq := 1, lastEpisode := 1,
+  issues := [{ key := "I", status := Workflow, admission := 7, rank := 1, owners := ["arch"], pod := "p" }],
+  agents := [{ key := "w", issue := "I", noPlugin := true, wants := [{ reason := ReasonStep, ref := "T1" }],
+               proc := ProcReady, launch := 1, effect := if fault then 2 else 1,
+               conversation := { session := "s" }, mode := "spawn", work := { quiet := true },
+               told := { launch := 1, ready := true, sendable := true, recipient := true, owner := "arch",
+                         owners := ["arch"], waiting := true } }],
+  waits := [{ id := "remind", agent := "w", run := "r", «until» := 900003, episode := 1 }],
+  pending := [{ id := if fault then 2 else 1, kind := EffectStartSession }]
+}
+
+private theorem readyFaultState : runState stepL7 l {} readyPrefix = readyState true := by decide +kernel
+private theorem readyGoodState : runState step l {} readyPrefix = readyState false := by decide +kernel
+
+theorem ready_refutes : ¬ NoIdlePodStop stepL7 := by
+  intro h
+  have h1 := (h l _ tick (reach_of_events stepL7 l readyPrefix)).1
+  rw [readyFaultState] at h1
+  revert h1
+  decide +kernel
+
+theorem ready_valid : ((step l (runState step l {} readyPrefix) tick).2.filter
+    (·.kind == EffectReleasePod)).length = 0 := by
+  rw [readyGoodState]
+  decide +kernel
+
+/-- info: 'Sessions.Faults.L7.ready_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ready_refutes
+
+/-- info: 'Sessions.Faults.L7.ready_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ready_valid
+
+/-- info: 'Sessions.Faults.L7.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
+
+/-- info: 'Sessions.Faults.L7.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
 
 end Sessions.Faults.L7
