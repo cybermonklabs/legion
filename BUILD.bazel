@@ -330,6 +330,7 @@ exports_files(
         "package.json",
     ],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
     ],
@@ -1170,6 +1171,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/ci-executed:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
+        "//tools/bazelci/cmd/failed-targets:all_files",
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/cmd/tagged-tests:all_files",
         "//tools/bazelci/cmd/test-times:all_files",
@@ -1247,6 +1249,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",

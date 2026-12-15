@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "failed-targets_lib",
+    srcs = [
+        "failedtargets.go",
+        "graph.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/failed-targets",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/repositoryinputs",
+    ],
+)
+
+go_binary(
+    name = "failed-targets",
+    embed = [":failed-targets_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "failed-targets_test",
+    srcs = [
+        "failedtargets_groups_test.go",
+        "failedtargets_test.go",
+        "graph_test.go",
+    ],
+    data = [
+        # Bazel's captured build events and query (testdata/bazel).
+        "//tools:bazelci_testdata",  # keep
+    ],
+    embed = [":failed-targets_lib"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/repositoryinputs",
+    ],
+)

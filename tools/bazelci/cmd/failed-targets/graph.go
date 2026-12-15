@@ -1,0 +1,323 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/repositoryinputs"
+)
+
+// The Bazel graph is one dump of `bazel query 'deps(<required targets>)'
+// --output=streamed_jsonproto`: one JSON blaze_query.Target a line (RULE, SOURCE_FILE,
+// GENERATED_FILE, PACKAGE_GROUP or ENVIRONMENT_GROUP). A rule's ruleInput lists every label its
+// attributes name, data, tools and implicit dependencies included, so a target's transitive
+// ruleInput closure holds every file its actions can read: its sources, its data, and each
+// aggregate it holds (a filegroup such as //:tree, and the files under it).
+
+type nodeKind uint8
+
+const (
+	kindRule nodeKind = iota + 1
+	kindSource
+	kindGenerated
+	kindOther
+)
+
+type node struct {
+	label string
+	kind  nodeKind
+	class string
+	tags  []string
+	// inputs are the labels the node depends on: a rule's ruleInput, a generated file's
+	// generating rule.
+	inputs []string
+	deps   []int32
+	// file is the repository path the node stands for: a main-repository source file's own
+	// path, or the BUILD file that declares a main-repository rule. A BUILD file is read as an
+	// input of each rule it declares, since an edit there can change the rule's actions.
+	file string
+}
+
+// Graph is a read dump.
+type Graph struct {
+	nodes               []node
+	byLabel             map[string]int32
+	packageRepositories map[int32][]string
+	// Rules, SourceFiles, GeneratedFiles and Others count the dump's targets by type.
+	Rules, SourceFiles, GeneratedFiles, Others int
+}
+
+type queryTarget struct {
+	Type string `json:"type"`
+	Rule *struct {
+		Name      string   `json:"name"`
+		RuleClass string   `json:"ruleClass"`
+		Location  string   `json:"location"`
+		RuleInput []string `json:"ruleInput"`
+		Attribute []struct {
+			Name            string   `json:"name"`
+			StringListValue []string `json:"stringListValue"`
+		} `json:"attribute"`
+	} `json:"rule"`
+	SourceFile *struct {
+		Name string `json:"name"`
+	} `json:"sourceFile"`
+	GeneratedFile *struct {
+		Name           string `json:"name"`
+		GeneratingRule string `json:"generatingRule"`
+	} `json:"generatedFile"`
+	PackageGroup *struct {
+		Name string `json:"name"`
+	} `json:"packageGroup"`
+	EnvironmentGroup *struct {
+		Name string `json:"name"`
+	} `json:"environmentGroup"`
+}
+
+// ReadGraph reads a streamed_jsonproto dump.
+func ReadGraph(r io.Reader) (*Graph, error) {
+	g := &Graph{byLabel: map[string]int32{}}
+	dec := json.NewDecoder(r)
+	for n := 0; ; n++ {
+		var t queryTarget
+		if err := dec.Decode(&t); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("target %d: %w", n, err)
+		}
+		var nd node
+		switch {
+		case t.Rule != nil:
+			g.Rules++
+			nd = node{label: mainLabel(t.Rule.Name), kind: kindRule, class: t.Rule.RuleClass, inputs: t.Rule.RuleInput}
+			for _, a := range t.Rule.Attribute {
+				if a.Name == "tags" {
+					nd.tags = a.StringListValue
+				}
+			}
+			if pkg, _, ok := mainPackage(nd.label); ok {
+				file, _, _ := strings.Cut(t.Rule.Location, ":")
+				if base := path.Base(file); strings.HasPrefix(base, "BUILD") {
+					nd.file = path.Join(pkg, base)
+				}
+			}
+		case t.SourceFile != nil:
+			g.SourceFiles++
+			nd = node{label: mainLabel(t.SourceFile.Name), kind: kindSource}
+			if pkg, name, ok := mainPackage(nd.label); ok {
+				nd.file = path.Join(pkg, name)
+			}
+		case t.GeneratedFile != nil:
+			g.GeneratedFiles++
+			nd = node{label: mainLabel(t.GeneratedFile.Name), kind: kindGenerated}
+			if t.GeneratedFile.GeneratingRule != "" {
+				nd.inputs = []string{t.GeneratedFile.GeneratingRule}
+			}
+		case t.PackageGroup != nil:
+			g.Others++
+			nd = node{label: mainLabel(t.PackageGroup.Name), kind: kindOther}
+		case t.EnvironmentGroup != nil:
+			g.Others++
+			nd = node{label: mainLabel(t.EnvironmentGroup.Name), kind: kindOther}
+		default:
+			return nil, fmt.Errorf("target %d: type %q with no payload this reader knows", n, t.Type)
+		}
+		if _, dup := g.byLabel[nd.label]; dup {
+			return nil, fmt.Errorf("target %d: %s a second time", n, nd.label)
+		}
+		g.byLabel[nd.label] = int32(len(g.nodes))
+		g.nodes = append(g.nodes, nd)
+	}
+	for i := range g.nodes {
+		nd := &g.nodes[i]
+		for _, in := range nd.inputs {
+			if j, ok := g.byLabel[mainLabel(in)]; ok {
+				nd.deps = append(nd.deps, j)
+			}
+		}
+		nd.inputs = nil
+	}
+	return g, nil
+}
+
+// mainLabel writes a main-repository label as //pkg:name, whichever form the dump gives.
+func mainLabel(l string) string {
+	for _, p := range []string{"@@//", "@//"} {
+		if strings.HasPrefix(l, p) {
+			return l[len(p)-2:]
+		}
+	}
+	return l
+}
+
+// mainPackage splits a main-repository label into its package and name.
+func mainPackage(l string) (pkg, name string, ok bool) {
+	if !strings.HasPrefix(l, "//") {
+		return "", "", false
+	}
+	pkg, name, ok = strings.Cut(l[2:], ":")
+	if !ok {
+		name = path.Base(pkg)
+	}
+	return pkg, name, true
+}
+
+// walk calls visit for each node of label's transitive closure, label's own node included.
+func (g *Graph) walk(start int32, seen []uint32, stamp uint32, visit func(int32)) {
+	stack := []int32{start}
+	seen[start] = stamp
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		visit(i)
+		for _, d := range g.nodes[i].deps {
+			if seen[d] != stamp {
+				seen[d] = stamp
+				stack = append(stack, d)
+			}
+		}
+	}
+}
+
+func (g *Graph) files(label string, repositories map[string]int32) ([]string, error) {
+	i, ok := g.byLabel[mainLabel(label)]
+	if !ok {
+		return nil, fmt.Errorf("the graph holds no %s", label)
+	}
+	var files []string
+	seen := make([]uint32, len(g.nodes))
+	var visit func(int32)
+	visit = func(j int32) {
+		nd := &g.nodes[j]
+		if nd.file != "" {
+			files = append(files, nd.file)
+		}
+		if input, ok := repositoryInput(repositories, externalRepository(nd.label)); ok && seen[input] != 1 {
+			g.walk(input, seen, 1, visit)
+		}
+		for _, repo := range g.packageRepositories[j] {
+			if input, ok := repositoryInput(repositories, repo); ok && seen[input] != 1 {
+				g.walk(input, seen, 1, visit)
+			}
+		}
+	}
+	g.walk(i, seen, 1, visit)
+	slices.Sort(files)
+	return slices.Compact(files), nil
+}
+
+func externalRepository(label string) string {
+	if !strings.HasPrefix(label, "@") {
+		return ""
+	}
+	repository, _, _ := strings.Cut(strings.TrimLeft(label, "@"), "//")
+	return repository
+}
+
+// apparentName is the name MODULE.bazel gives the repository whose canonical name is name: a
+// module's own repository is <module>+ ("rules_go+"), and one that a repository rule or a module
+// extension makes is <owner>+<extension>+<name> ("+_repo_rules+postgresql",
+// "gazelle++go_deps+com_github_x").
+func apparentName(name string) string {
+	name = strings.TrimSuffix(name, "+")
+	return name[strings.LastIndexByte(name, '+')+1:]
+}
+
+func repositoryInput(repositories map[string]int32, name string) (int32, bool) {
+	if input, ok := repositories[name]; ok {
+		return input, true
+	}
+	input, ok := repositories[apparentName(name)]
+	return input, ok
+}
+
+const repositoryInputsTag = "repository-inputs"
+
+func (g *Graph) repositoryInputs(label string) (map[string]int32, bool, error) {
+	root, ok := g.byLabel[mainLabel(label)]
+	if !ok || !slices.Contains(g.nodes[root].tags, repositoryInputsTag) {
+		return nil, false, nil
+	}
+	repositories := map[string]int32{}
+	for _, child := range g.nodes[root].deps {
+		tagged := false
+		for _, tag := range g.nodes[child].tags {
+			name, ok := strings.CutPrefix(tag, repositoryInputsTag+"=")
+			if !ok {
+				continue
+			}
+			if name == "" {
+				return nil, true, fmt.Errorf("%s has an empty repository-input name", g.nodes[child].label)
+			}
+			if previous, exists := repositories[name]; exists && previous != child {
+				return nil, true, fmt.Errorf("%s declares repository inputs twice", name)
+			}
+			repositories[name] = child
+			tagged = true
+		}
+		if !tagged {
+			return nil, true, fmt.Errorf("%s has no repository-input tag", g.nodes[child].label)
+		}
+	}
+	if len(repositories) == 0 {
+		return nil, true, fmt.Errorf("%s holds no repository-input declarations", label)
+	}
+	return repositories, true, nil
+}
+
+func (g *Graph) unmappedRepositoryInputs(targets []failedTarget, also []string, module repositoryinputs.Module) []string {
+	var repositories map[string]int32
+	var roots []string
+	for _, label := range also {
+		model, carrier, _ := g.repositoryInputs(wholeLabel(label))
+		if carrier {
+			repositories = model
+		} else {
+			roots = append(roots, label)
+		}
+	}
+	for _, target := range targets {
+		roots = append(roots, target.Label)
+	}
+	known := make(map[string]bool, len(module.RepoRules)+len(module.Overrides))
+	for _, name := range module.RepoRules {
+		known[name] = true
+	}
+	for name := range module.Overrides {
+		known[name] = true
+	}
+	missing := map[string]bool{}
+	check := func(name string) {
+		if name == "" {
+			return
+		}
+		if known[apparentName(name)] {
+			if _, ok := repositoryInput(repositories, name); !ok {
+				missing[name] = true
+			}
+		}
+	}
+	seen := make([]uint32, len(g.nodes))
+	for _, label := range roots {
+		if i, ok := g.byLabel[wholeLabel(label)]; ok && seen[i] == 0 {
+			g.walk(i, seen, 1, func(j int32) {
+				check(externalRepository(g.nodes[j].label))
+				for _, name := range g.packageRepositories[j] {
+					check(name)
+				}
+			})
+		}
+	}
+	var reasons []string
+	for name := range missing {
+		reasons = append(reasons, fmt.Sprintf("repository %s has no repository-input carrier mapping", name))
+	}
+	slices.Sort(reasons)
+	return reasons
+}

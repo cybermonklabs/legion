@@ -55,6 +55,8 @@ The native shapes use these commands, after the common flags below:
 | `cut` | No Bazel invocation: decompress the cold log, cut inside its last spawn entry, and compress it again. |
 | `variants/<name>` | Copy the capture workspaces, then change one input of `//:inputs_test`: source content, data, empty directory, symlink target, runfiles mapping, empty file, argument, environment or platform. Baseline, cached and audit runs establish equal keys; the changed-input runs establish different keys. |
 | `bazel-9.3.3/<shape>` | Capture `cold`, `disk-hit`, `audit` and `expanded` with `USE_BAZEL_VERSION=9.3.3` and a separate output user root. |
+| `query` | `bazel query 'deps(//...)' --output=streamed_jsonproto` over capture-ws, by hand, not by bazel-capture: the graph the failed-target writer's tests read (its `command.txt`). |
+| `symlink`, `symlink-dirs` | By hand, not by bazel-capture, in their own small workspaces: a test whose data is a symlink to a file, and two whose data are symlinks to one directory, each failing after only the file the link reaches changed, with the failed run's BEP and `bazel query 'deps(...)'` (each `command.txt`). |
 
 The Playwright captures install `@playwright/test@1.64.1` in a scratch directory and run the copied spec with `bunx playwright test --reporter=json`, `PLAYWRIGHT_JSON_OUTPUT_FILE` and an empty marker directory.
 Neither spec opens a browser.
