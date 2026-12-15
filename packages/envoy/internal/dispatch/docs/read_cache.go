@@ -97,8 +97,10 @@ var coldReadTimeout = 60 * time.Second
 // the attributes are taken off a copy of the path to each block that holds one
 // (withoutAskServerAttributes).
 //
-// unloadable is why the stored state stamp names does not decode (ErrDocumentUnloadable). An entry
-// that holds it holds nothing else: a cold read at that stamp answers it with no fold.
+// failed is why the stored state stamp names has no rendering and no tree: its history does not
+// decode (ErrDocumentUnloadable), or its tree is one this build cannot read (coldFold.treeErr:
+// newer content, or outside the schema). An entry that holds it holds nothing else: a cold read at
+// that stamp answers it with no fold.
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -109,7 +111,7 @@ type documentRead struct {
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
 	holdsAsk   bool
-	unloadable error
+	failed     error
 	weight     int64
 }
 
@@ -174,6 +176,17 @@ func (r *documentReads) put(read *documentRead) {
 	for r.bytes > r.budget {
 		r.removeLocked(r.order.Back())
 	}
+}
+
+// keepFailure stores failed as artifactID's answer at stamp, the state a load read and could not
+// render (documentRead.failed), in place of any entry it held. A load that read no state, stamp
+// zero, keeps nothing: no read matches it.
+func (r *documentReads) keepFailure(artifactID string, stamp DocumentStamp, failed error) {
+	if stamp.Version == 0 {
+		return
+	}
+	weight := readEntryOverhead + int64(len(artifactID)+len(stamp.Row)+len(failed.Error()))
+	r.put(&documentRead{artifactID: artifactID, stamp: stamp, failed: failed, weight: weight})
 }
 
 func (r *documentReads) removeLocked(element *list.Element) {
@@ -361,9 +374,9 @@ type coldFold struct {
 // the fold to the others. Only the read's own context decides that it ended. A fold that fails
 // fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
-// That answer is kept for the stamp, so the reads of the same state, which an ask's readers make on
-// every Inbox, event page and live frame (AskRenderings), fail with no fold and no second room
-// failure until a write, the rebuild, moves the stamp.
+// That answer, and a tree this build cannot read, is kept for the stamp (foldDocument), so the
+// reads of the same state, which an ask's readers make on every Inbox, event page and live frame
+// (AskRenderings), answer it with no fold and no second room failure until a write moves the stamp.
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
@@ -377,8 +390,8 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		return nil, nil, nil
 	}
 	if read := s.reads.get(artifactID, stamp); read != nil {
-		if read.unloadable != nil {
-			return nil, nil, read.unloadable
+		if read.failed != nil {
+			return nil, nil, read.failed
 		}
 		return read, nil, nil
 	}
@@ -387,9 +400,6 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		fold, err := s.foldDocument(ctx, artifactID)
 		if err != nil {
 			s.failRoom(artifactID, err)
-		}
-		if errors.Is(err, ErrDocumentUnloadable) {
-			s.reads.put(&documentRead{artifactID: artifactID, stamp: stamp, unloadable: err, weight: readEntryOverhead})
 		}
 		return fold, err
 	})
@@ -411,7 +421,8 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 // foldDocument loads artifactID's stored history decoded once (LoadDocument), reads its tree and
 // renders it (foldLoaded), storing the rendering under the stamp the load read in its own
 // transaction, never the one read before the miss, so a write between the two cannot store old
-// content under a new stamp.
+// content under a new stamp. A history that does not decode and a tree this build cannot read are
+// stored the same way, as the state's failure (keepFailure).
 // Its error is the load's, or a panic recovered from any of it: singleflight re-panics an
 // unrecovered panic of a call it has waiters for in a goroutine nothing can recover, where a read
 // panicking on the request's own goroutine would fail that one request.
@@ -429,13 +440,19 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 		if errors.Is(err, context.DeadlineExceeded) && errors.Is(foldCtx.Err(), context.DeadlineExceeded) {
 			return coldFold{}, fmt.Errorf("cold document read timed out after %s", coldReadTimeout)
 		}
+		if errors.Is(err, ErrDocumentUnloadable) {
+			s.reads.keepFailure(artifactID, loaded.Stamp, err)
+		}
 		return coldFold{}, err
 	}
 	// A rendering refused leaves the fold its tree, from which each read computes its own answer
 	// and refusal, as it would without the cache.
 	fold, _ = foldLoaded(artifactID, loaded)
-	if fold.read != nil {
+	switch {
+	case fold.read != nil:
 		s.reads.put(fold.read)
+	case fold.treeErr != nil:
+		s.reads.keepFailure(artifactID, loaded.Stamp, fold.treeErr)
 	}
 	return fold, nil
 }

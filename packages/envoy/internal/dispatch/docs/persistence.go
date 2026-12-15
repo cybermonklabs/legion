@@ -168,8 +168,9 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 // at their head and the count and bytes of the rows at or below it (readStoredLog), then those
 // rows, which it hands use with the head to fold (foldRead): once the transaction has committed
 // when they total at most foldBufferBytes, while it streams them inside it when they total more. A
-// room with no stored update commits and hands use nothing. It returns the stamp it read, and once
-// its transaction has ended it notes the room (noted) when it read more than one row: one row has
+// room with no stored update commits and hands use nothing. It returns the stamp it read, also
+// beside the error of a fold that failed, which names the state that failed, and once its
+// transaction has ended it notes the room (noted) when it read more than one row: one row has
 // nothing to fold, and any later append notes the room itself.
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
@@ -198,7 +199,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", func(updates updateSource) error {
 		return use(head, updates)
 	}); err != nil {
-		return DocumentStamp{}, err
+		return stored.stamp, err
 	}
 	if stored.rows > 1 {
 		p.noted(room, int64(head))

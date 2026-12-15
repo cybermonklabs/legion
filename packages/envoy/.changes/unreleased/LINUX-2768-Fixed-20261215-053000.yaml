@@ -10,7 +10,7 @@ body: |-
     an edit of a block ask keeps the formulas of the question and options it replaced for the
     ask's edit history. A document whose stored history does not load, or that holds an element
     only a newer build knows, gives its asks' reads and events the rows' texts instead of failing
-    them, and a cold read of a history that does not load folds it once for its stored state.
+    them, and a cold read of a stored state it cannot render folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

@@ -886,33 +886,56 @@ func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T
 	}
 }
 
-// A stored state whose history does not decode answers each cold read ErrDocumentUnloadable, and
-// the read cache keeps that answer for the state's stamp: the first read folds the history, and
-// each later read of the same state answers with no fold, so with no second room failure either.
-// An ask's readers read its document on every Inbox, event page and live frame (AskRenderings),
-// which would otherwise fold and fail the room each time until a person rebuilds the document.
-func TestRepeatedColdReadsOfAnUndecodableStateFoldItOnce(t *testing.T) {
+// A stored state a cold read cannot render - a history that does not decode, or an element only a
+// newer build knows - answers each cold read its error, and the read cache keeps that answer for
+// the state's stamp: the first read folds the history, and each later read of the same state
+// answers with no fold, so with no second room failure either. An ask's readers read its document
+// on every Inbox, event page and live frame (AskRenderings), which would otherwise fold the whole
+// history each time until a rebuild, or until the newer build alone serves the document.
+func TestRepeatedColdReadsOfAStateWithNoRenderingFoldItOnce(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	persistence := &historyDecodeCountingStore{VersionedStore: NewPgVersioned(database)}
-	artifactID := createDocument(t, database, "before")
-	service := newReadCacheService(t, database, persistence)
-	seedServiceText(t, service, artifactID, "# Heading\n\nafter\n")
-	if err := service.Evict(ctx, artifactID); err != nil {
-		t.Fatalf("evict the room: %v", err)
-	}
-	waitForNoLiveDocument(t, service, artifactID)
-	corrupted, err := database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, artifactID)
-	if err != nil || corrupted.RowsAffected() == 0 {
-		t.Fatalf("corrupt the stored history: %v (%d rows)", err, corrupted.RowsAffected())
-	}
-	for read := range 3 {
-		if _, _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
-			t.Fatalf("read %d of the history that does not decode: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", read, err)
-		}
-	}
-	if folds := persistence.folds.Load(); folds != 1 {
-		t.Fatalf("three reads of the state folded its history %d times, want the first read's one fold", folds)
+	for _, state := range []struct {
+		name  string
+		write func(t *testing.T, database *store.Store, service *Service, artifactID string)
+		want  error
+	}{
+		{"a history that does not decode", func(t *testing.T, database *store.Store, service *Service, artifactID string) {
+			corrupted, err := database.Pool.Exec(context.Background(), `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, artifactID)
+			if err != nil || corrupted.RowsAffected() == 0 {
+				t.Fatalf("corrupt the stored history: %v (%d rows)", err, corrupted.RowsAffected())
+			}
+		}, ErrDocumentUnloadable},
+		{"an element only a newer build knows", func(t *testing.T, database *store.Store, service *Service, artifactID string) {
+			if err := service.InjectUnknownElementForTest(context.Background(), artifactID); err != nil {
+				t.Fatalf("write an element this build does not know: %v", err)
+			}
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("evict the room: %v", err)
+			}
+			waitForNoLiveDocument(t, service, artifactID)
+		}, ErrDocNewerContent},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			persistence := &historyDecodeCountingStore{VersionedStore: NewPgVersioned(database)}
+			artifactID := createDocument(t, database, "before")
+			service := newReadCacheService(t, database, persistence)
+			seedServiceText(t, service, artifactID, "# Heading\n\nafter\n")
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("evict the room: %v", err)
+			}
+			waitForNoLiveDocument(t, service, artifactID)
+			state.write(t, database, service, artifactID)
+			persistence.folds.Store(0)
+			for read := range 3 {
+				if _, _, err := service.Text(context.Background(), artifactID); !errors.Is(err, state.want) || errors.Is(err, ErrServiceUnavailable) {
+					t.Fatalf("read %d: %v, want %v and not ErrServiceUnavailable", read, err, state.want)
+				}
+			}
+			if folds := persistence.folds.Load(); folds != 1 {
+				t.Fatalf("three reads of the state folded its history %d times, want the first read's one fold", folds)
+			}
+		})
 	}
 }
