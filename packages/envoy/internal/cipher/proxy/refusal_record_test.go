@@ -518,26 +518,39 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 // again on each call until it asks for a new grant. Each line names client_address, the address
 // of the connection the CONNECT came on, as the rig's client dialled it. The refusal of a
 // placeholder no grant was read for names placeholder_sha256_prefix, the first 16 hexadecimal
-// characters of the placeholder's SHA-256, for a release's placeholder and a minted capability's
-// alike, and never the whole hash; a password that is no placeholder is named by nothing, not
-// even by its hash. A refusal once the password proved a grant names the grant and its
-// enrollment as its caller, and the session and the runtime that enrollment names. No line, as
-// the broker writes it, holds the password, and none holds a placeholder the mask had to hide.
+// characters of the placeholder's SHA-256, for a release's placeholder, a minted capability's
+// and one under a kind's own placeholder_prefix alike, and never the whole hash. Only a password
+// that is one whole placeholder is hashed: a password that is no placeholder is named by nothing,
+// not even by its hash, and neither is a near-miss - a placeholder one character short or one
+// long, a whole placeholder inside other text, one whose last character is outside the alphabet,
+// and a kind's placeholder with a letter before its prefix. A refusal once the password proved a
+// grant names the grant and its enrollment as its caller, and the session and the runtime that
+// enrollment names. No line, as the broker writes it, holds the password, and none holds a
+// placeholder the mask had to hide.
 //
 // The named revert: drop client_address from refusalFields' extras, and every row fails; drop the
 // placeholder check from presentedPlaceholder, and the row of a password that is no placeholder
-// fails.
+// and the near-miss rows fail; hash whatever placeholder the password holds rather than the
+// password alone, and the near-miss rows fail.
 func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
 	// guessable is a password a person might type, whose hash a dictionary turns back into it.
 	const guessable = "hunter2"
+	// kindPrefix is a kind's own placeholder_prefix, which the rows that name it put on the first
+	// kind of the rig's rules, and kindPlaceholder a whole placeholder under it.
+	const (
+		kindPrefix      = "tml-"
+		kindPlaceholder = kindPrefix + "0123456789abcdef0123456789abcdef"
+	)
 	for _, row := range []struct {
 		name string
 		// password is the proxy password the CONNECT sends, "" for no Proxy-Authorization.
 		password string
-		target   string
-		ended    bool
-		code     string
-		caller   string
+		// kindPrefix, where set, is the placeholder_prefix of the first kind of the rig's rules.
+		kindPrefix string
+		target     string
+		ended      bool
+		code       string
+		caller     string
 		// presented is the placeholder_sha256_prefix the line names, "" for none.
 		presented        string
 		session, runtime string
@@ -556,12 +569,43 @@ func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
 			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
 		},
 		{
+			name: "a CONNECT whose password is a placeholder one character short", password: workerPlaceholder[:len(workerPlaceholder)-1],
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a placeholder one character long", password: workerPlaceholder + "Q",
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password holds a whole placeholder inside other text", password: "x" + workerPlaceholder + "x",
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a placeholder ending in a character outside the alphabet", password: workerPlaceholder[:len(workerPlaceholder)-1] + "!",
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a kind's placeholder with a letter before its prefix", password: "h" + kindPlaceholder, kindPrefix: kindPrefix,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			// The control of the row above: the same placeholder alone, under the same rules, is
+			// one whole placeholder, so the row above names nothing for the rule's sake and not
+			// because the kind's prefix went unread.
+			name: "a CONNECT whose password is a kind's whole placeholder", password: kindPlaceholder, kindPrefix: kindPrefix,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive, presented: placeholder.Hash(kindPlaceholder)[:16],
+		},
+		{
 			name: "a CONNECT of a loopback address once the password proved a grant", password: workerPlaceholder,
 			target: "127.0.0.1:443", code: codeAddressRefused, caller: boundCaller, session: testSession, runtime: testRuntime,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, Options{})
+			rules := testRules()
+			if row.kindPrefix != "" {
+				rules.Kinds[0].PlaceholderPrefix = row.kindPrefix
+			}
+			r := newRuledRig(t, rules, Options{})
 			if row.ended {
 				r.grants.refuseConnection(row.password, requests.ErrGrantNotLive)
 			}

@@ -3028,10 +3028,15 @@ A refusal of the airlock's proxy port has more fields:
 - `path`: the request's path, without its query, at most its first 256 bytes.
 - `client_address`: the address of the connection the request came on, as `ip:port`, which the
   broker reads from the connection and never from the request. It is the command's own address
-  where nothing between the command and the broker rewrote the connection's source, such as a
-  pod's address inside the cluster, and otherwise the address of whatever rewrote it, such as a
-  node or a load balancer. Every refusal of the port names it, so a refusal that names no caller,
-  such as `PROXY_CREDENTIAL_INVALID` or `GRANT_NOT_LIVE`, still names where it came from.
+  where nothing between the command and the broker rewrote the connection's source: a pod's
+  address, for a pod inside the cluster or behind a load balancer whose Service keeps the
+  client's source (`externalTrafficPolicy: Local`). Otherwise it is the address of whatever
+  opened the connection to the broker in the command's place. A command that reaches the broker
+  through a front door, such as a proxy that carries a tailnet's traffic into the cluster, shows
+  the front door's address and not its own, so its refusals name the front door and not the
+  command behind it; a node or a load balancer that rewrites the source shows its own address
+  the same way. Every refusal of the port names it, so a refusal that names no caller, such as
+  `PROXY_CREDENTIAL_INVALID` or `GRANT_NOT_LIVE`, still names where it came from.
 - `issue`: the issue key the grant's reason named, once a grant is proved.
 - `session` and `runtime`: the session and the runtime the grant's enrollment names, once a grant
   is proved and only where the enrollment names one, as the `airlock proxy: a tunnel` line names
