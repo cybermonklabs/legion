@@ -1696,7 +1696,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 }
 
 // RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
-// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// on send over clientBase with a record of each TLS handshake timeout it meets (r),
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
@@ -1705,7 +1705,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // and `legion controller start`, for its check of the controller's (cmd/legion's
 // controllerDispatchBroker); every other process of legion keeps cipherclient's default.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
-	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
+	cipherclient.SetTransport(tlstimeout.Transport(clientBase, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures
