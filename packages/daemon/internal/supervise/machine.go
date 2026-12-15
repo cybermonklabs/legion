@@ -2765,11 +2765,19 @@ type Machine struct {
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
 	// other decision's launch can close it.
 	launchWritten chan struct{}
-	// earlyAnswer is the channel of the decision HandleAnswering runs, which that decision sends
-	// its request's answer on once the answer is settled and before the decision acts on the
-	// process the answer is about (answerEarly), and nil for every other decision. Like
-	// launchWritten, it is set and read under mu by that one decision alone.
-	earlyAnswer chan error
+	// answering is the early answer of the decision HandleAnswering runs (answerEarly), nil for
+	// every other decision. Like launchWritten, it is set and read under mu by that one decision
+	// alone.
+	answering *answering
+}
+
+// answering is how a decision HandleAnswering runs hands its request's answer out before it ends:
+// answer takes the answer, and written closes once the caller has written that answer out, which
+// the decision waits for, bounded, before it acts on the process the answer is about
+// (answerEarly).
+type answering struct {
+	answer  chan error
+	written chan struct{}
 }
 
 // sending is the send in flight (startSend): its delivery id and generation, and whether an answer
@@ -3074,32 +3082,56 @@ func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan st
 
 // HandleAnswering is Handle on a goroutine of its own for a request whose decision can settle its
 // answer before it ends: a stale registration is refused before its relaunch stops the process
-// that registered (staleRegistration), so the agent in that process reads why it is replaced
-// rather than being stopped while its request waits. answered receives that answer, once, where
-// the decision settles one early, and nothing where it settles none; done receives what Handle
-// answers once the decision ends. Both are buffered, so a caller that answered at answered and
-// never reads done holds nothing up. The decision runs on ctx, the caller's, as HandleStart's
-// does.
-func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered, done <-chan error) {
-	early, answer := make(chan error, 1), make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, nil, early) }()
-	return early, answer
+// that registered (staleRegistration). answered receives that answer, once, where the decision
+// settles one early, and nothing where it settles none. The caller calls written once it has
+// written that answer out, and the decision waits for that call, or for earlyAnswerWait, before it
+// stops the process, so the agent in it is sent the refusal before it is stopped rather than
+// stopped while its request waits. done receives what Handle answers once the decision ends. Both
+// channels are buffered, so a caller that answered at answered and never reads done holds nothing
+// up; written may be called more than once, and need not be called for a decision that settled no
+// answer early. The decision runs on ctx, the caller's, as HandleStart's does.
+func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
+	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
+	answer := make(chan error, 1)
+	go func() { answer <- m.handle(ctx, ev, nil, nil, a) }()
+	return a.answer, sync.OnceFunc(func() { close(a.written) }), answer
 }
 
-// answerEarly sends err, the answer the request this decision handles is settled to, to the
-// HandleAnswering caller waiting for it, once. For every other decision it does nothing: the
-// caller reads the answer where Handle returns.
-func (m *Machine) answerEarly(err error) {
-	if m.earlyAnswer != nil {
-		m.earlyAnswer <- err
-		m.earlyAnswer = nil
+// earlyAnswerWait bounds how long a decision that answered early waits for its caller to write
+// that answer out (awaitWritten): the write is one small HTTP answer, and the wait holds the
+// claim's lock, so a caller that never reports its write costs the claim this much and no more.
+const earlyAnswerWait = 5 * time.Second
+
+// answerEarly hands err, the answer the request this decision handles is settled to, to the
+// HandleAnswering caller waiting for it, once, and waits for that caller to have written it out.
+// For every other decision it does nothing: the caller reads the answer where Handle returns.
+func (m *Machine) answerEarly(ctx context.Context, err error) {
+	a := m.answering
+	if a == nil {
+		return
+	}
+	m.answering = nil
+	a.answer <- err
+	m.awaitWritten(ctx, a)
+}
+
+// awaitWritten waits until the HandleAnswering caller has written out the answer a carries, until
+// earlyAnswerWait passes on the machine's clock, or until ctx ends.
+func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
+	bound := make(chan struct{})
+	timer := m.deps.Clock.AfterFunc(earlyAnswerWait, func() { close(bound) })
+	defer timer.Stop()
+	select {
+	case <-a.written:
+	case <-bound:
+	case <-ctx.Done():
 	}
 }
 
 // handle is Handle, and calls read, when it is given, at the end of the decision with the lock
 // still held, whatever the decision returned. launched is the channel a HandleStart caller waits
-// on for the launch written, nil for every other caller; answered is the channel a
-// HandleAnswering caller waits on for an answer settled early, nil for every other caller.
+// on for the launch written, nil for every other caller; answered is the early answer of a
+// HandleAnswering caller, nil for every other caller.
 //
 // A decision in which the store refused a claim write (Machine.refusal) ends by reading the claim's
 // row and building the machine again over it (settleRefusal), before anything else of its end
@@ -3108,7 +3140,7 @@ func (m *Machine) answerEarly(err error) {
 // settle, and no wake parked again, whose place it gives up instead — and it returns the refusal,
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
 // is decided at all (awaitRead).
-func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered chan error) (err error) {
+func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
 	// An event is a far side's or an agent's words — a session id, a task, an update round's id
 	// and reasons, a worker's head — and the claim keeps each text as the store keeps it, so the
 	// claim in memory, the store and a restart agree. So the event is given through the store's
@@ -3134,8 +3166,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.launchWritten = launched
 	defer func() { m.launchWritten = nil }()
-	m.earlyAnswer = answered
-	defer func() { m.earlyAnswer = nil }()
+	m.answering = answered
+	defer func() { m.answering = nil }()
 	// A refresh post carries a credit of the gate, and this decision is the last place that credit
 	// can come back if the machine does not take it: a state whose row ignores the post, a settle
 	// or fence that returns first, or a post for another claim (RefreshGate, the rule of return).

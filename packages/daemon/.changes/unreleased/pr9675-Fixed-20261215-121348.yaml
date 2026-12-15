@@ -6,9 +6,11 @@ body: |-
     turn past its bound. Before, nothing asked the old process to stop, so under tmux the resume
     waited the whole stop grace (`worker_stop_timeout_seconds`, 10 seconds by default), failed with
     "is still running in pane", charged the claim one launch failure, killed the pane and tried
-    again. The relaunch now comes up on its first try and charges nothing. A registration refused
-    because its plugin is stale now gets its refusal before the relaunch stops the process that
-    registered.
+    again. The relaunch now comes up on its first try and charges nothing. Under Kubernetes, a stop
+    of a role whose launcher dials a worker stream the daemon has moved from returns at once rather
+    than waiting the boot timeout for a launcher that never connects. A registration refused
+    because its plugin is stale is now answered first: the relaunch waits up to 5 seconds for the
+    refusal to be written out before it stops the process that registered.
 time: 2026-12-15T12:13:48.000000000Z
 custom:
     Issue: pr9675

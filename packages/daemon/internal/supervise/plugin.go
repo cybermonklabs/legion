@@ -430,15 +430,16 @@ func (m *Machine) refreshOverturned() bool {
 // sentence that tells the plugin why (claim.StalePluginContract) — the agent that just registered
 // is not the one the relaunch starts, and pi-legion exits on the 4xx, so its own log then says why.
 // The refusal is settled before the relaunch runs, and goes out then to a caller that waits for an
-// answer settled early (answerEarly, Machine.HandleAnswering): the relaunch stops the process the
-// agent runs in before it starts the replacement (stopsFirst), so an agent refused only once the
-// decision ended would be stopped mid-request and never read why. An error the relaunch meets
-// after that is still the decision's answer, which such a caller logs as the decision's end
-// (internal/api's registration). The relaunch is charged only when it is the second relaunch in a
-// row still to find the daemon's contract: the claim remembers, in PluginRelaunchFor, the contract
-// its last relaunch was made for, so a registration that still differs while PluginRelaunchFor
-// already names this daemon's contract means the plugin or the image the relaunch put the process
-// on is itself behind this daemon, and relaunching it again for free would loop;
+// answer settled early, and the relaunch waits, bounded, for that caller to have written it out
+// (answerEarly, Machine.HandleAnswering): the relaunch stops the process the agent runs in before
+// it starts the replacement (stopsFirst), so an agent refused only once the decision ended would be
+// stopped mid-request and never read why. An error the relaunch meets after that is still the
+// decision's answer, which such a caller logs as the decision's end (internal/api's registration).
+// The relaunch is charged only when it is the second relaunch in a row still to find the daemon's
+// contract: the claim remembers, in PluginRelaunchFor, the contract its last relaunch was made
+// for, so a registration that still differs while PluginRelaunchFor already names this daemon's
+// contract means the plugin or the image the relaunch put the process on is itself behind this
+// daemon, and relaunching it again for free would loop;
 // relaunchAfterFailure charges it instead and ends it in a worker-died once the launch budget runs
 // out. Every other stale registration — PluginRelaunchFor unset, or made for a contract this daemon
 // has since moved past — is relaunchStale's uncharged relaunch. This path asks the worker nothing,
@@ -536,7 +537,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "due", m.wake.due())
 		return refusal
 	}
-	m.answerEarly(refusal)
+	m.answerEarly(ctx, refusal)
 	// Which registration is a failure is this site's guard, and no outcome question: a relaunch
 	// onto the daemon's own contract already ran for this claim, so the process it started came
 	// back stale and names OutcomeStalePlugin, which the policy charges to the launch budget. Any

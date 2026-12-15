@@ -1131,10 +1131,13 @@ func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 // pod replaced or gone, or the launcher running no child or another generation — is stopped
 // already, and nothing is sent. So is one whose launcher is not connected from a pod still in, or
 // failed in, an init container (beforeLaunchers): no launcher of that pod connected since its init
-// containers last ran, and none can until they end, so there is no answer to wait for. Waiting for
-// one held the stop for the boot timeout and the termination grace and then failed it, while the
-// claim it stops stayed held behind it. Only a stop a launcher can answer is waited on: a
-// connected launcher's, and the reconnect of one of a pod past its init containers.
+// containers last ran, and none can until they end, so there is no answer to wait for. And so is
+// one whose launcher is not connected and dials a stream this daemon has moved from (movedStream):
+// that launcher never reaches this daemon, and the relaunch that follows replaces its pod
+// (movedInPod, relaunch). Waiting for either held the stop for the boot timeout and the termination
+// grace and then failed it, while the claim it stops stayed held behind it. Only a stop a launcher
+// can answer is waited on: a connected launcher's, and the reconnect of one of a pod past its init
+// containers that dials this daemon's stream.
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
@@ -1157,11 +1160,19 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 		r.forgetIf(loc)
 		return nil
 	}
-	if !connected && beforeLaunchers(pod) {
-		r.log.Info("sandbox runtime: suspend sends no stop: the pod is in or failed in an init container, so no launcher of it is connected",
-			"claim", loc.Claim, "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "generation", loc.Sandbox.Generation)
-		r.forgetIf(loc)
-		return nil
+	if !connected {
+		if beforeLaunchers(pod) {
+			r.log.Info("sandbox runtime: suspend sends no stop: the pod is in or failed in an init container, so no launcher of it is connected",
+				"claim", loc.Claim, "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "generation", loc.Sandbox.Generation)
+			r.forgetIf(loc)
+			return nil
+		}
+		if _, moved := r.movedStream(pod, loc.Sandbox.Container); moved {
+			r.log.Info("sandbox runtime: suspend sends no stop: the pod's launcher dials a stream this daemon has moved from, so it never connects",
+				"claim", loc.Claim, "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "generation", loc.Sandbox.Generation)
+			r.forgetIf(loc)
+			return nil
+		}
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
