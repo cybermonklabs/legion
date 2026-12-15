@@ -1,10 +1,17 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { firstFocusableIn, focusableIn } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
+import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
 
 /** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. The exact inverse of the
  *  `xl:` classes, which is how Tailwind writes `max-xl:`, and in `rem` for `MD_VIEWPORT_QUERY`'s
@@ -31,6 +38,19 @@ export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
  *  for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which Tailwind declares at
  *  `80rem`, so only a `rem` query switches with them at any default font size. */
 export const READING_PANE_QUERY = "(min-width: 80rem)";
+
+/** Whether `element` is a field the reader types text into: one that takes typed text
+ *  (`takesText`) - a `<textarea>`, an `<input>` of a text-entry type, an editable element - or one
+ *  whose role says it is a text box. A dialog that names such a field (`initialFocusRef`) gives it
+ *  the focus in the commit that opens it, so the keys typed straight after opening are its text. A
+ *  button is none: it takes no text, and a Space or an Enter typed before the reader has seen the
+ *  dialog would press it - a Confirm would confirm what the dialog asks, a Close would close the
+ *  dialog unread - so the dialog's own element takes those keys, and the button the focus a frame
+ *  later. Nor is a `<select>`, where a key picks an option. The element is read as it is drawn
+ *  when the dialog opens, not by the type its ref was declared with. */
+function isTextField(element: HTMLElement): boolean {
+  return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
+}
 
 // Depth-counted so a picker opening inside an already-locked sheet does not unlock scroll
 // when the picker (not the sheet) closes first; only the outermost acquire/release touches
@@ -62,9 +82,10 @@ const scrollLock = {
 };
 
 // Every open dialog's container. Escape is a `dialog`-scope keymap binding so it works wherever
-// the focus is - on the dialog itself in its first frame, on its field after that, or on the page
-// after a press on its text took it there; only the innermost open dialog closes. Two
-// dialogs nested by DOM containment (a picker opened inside an already-open sheet) resolve by
+// the focus is - on its field, on the dialog itself in the first frame of one that names no text
+// field or whose field took no focus as it opened, or on the page after a press on its text took
+// it there; only the innermost open dialog closes.
+// Two dialogs nested by DOM containment (a picker opened inside an already-open sheet) resolve by
 // containment, the nested one winning regardless of which mounted its effect first. Two dialogs
 // that are siblings - neither containing the other, such as the phone navigation sheet and a
 // second dialog a control inside it opens without closing the sheet first - have no containment
@@ -86,9 +107,10 @@ function innermostOpenDialog(): HTMLElement | null | undefined {
   return innermost;
 }
 
-/** Whether a dialog is open. Its Escape is then its own wherever the focus is: on the dialog
- *  itself in the frame before its field takes the focus, or on the page after a press on its
- *  text took the focus there. A layer under it that answers Escape itself leaves the key to it. */
+/** Whether a dialog is open. Its Escape is then its own wherever the focus is: on its field, on
+ *  the dialog itself in the frame before its control takes the focus, or on the page after a
+ *  press on its text took the focus there. A layer under it that answers Escape itself leaves the
+ *  key to it. */
 export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
@@ -110,13 +132,15 @@ const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
 /** Where an open dialog gives the focus back when it closes; whether the hook made its element
  *  focusable, as it took the focus or for a dialog inside it to give the focus back to it, so that
- *  its frame or its cleanup takes the `tabindex` off again; and whether its first frame, which
+ *  its frame or its cleanup takes the `tabindex` off again; whether its first frame, which
  *  points every record that gives the focus back to its element at its field (`giveBackToField`),
- *  is still to run. */
+ *  is still to run; and whether the text field the dialog names took the focus in the commit that
+ *  opened it, after which its first frame moves only a focus on its element. */
 interface FocusRecord {
   firstFramePending: boolean;
   giveBackTo: HTMLElement | null;
   madeFocusable: boolean;
+  namedFieldTookFocus: boolean;
 }
 
 // Every open dialog's focus record, by its element. A dialog's layout effect adds its own entry
@@ -226,7 +250,9 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 
 /** Frame phase, by a dialog whose frame found the focus its own (`dialogOwnsFocus`) and not on
  *  its element - inside it, where a dialog opened inside it holds the focus, or in a panel of its
- *  own: every record that gives the focus back to `container` gives it back to `field` instead. */
+ *  own - or found it anywhere but its element after the dialog's named text field took the focus
+ *  as it opened: every record that gives the focus back to `container` gives it back to `field`
+ *  instead. */
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   for (const record of focusRecords.values()) {
     if (record.giveBackTo === container) {
@@ -276,7 +302,8 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | 
 }
 
 export interface UseDialogOptions {
-  /** Element to focus first instead of the container's first focusable descendant. */
+  /** Element to focus first instead of the container's first focusable descendant: at once if it
+   *  is a text field (`isTextField`), else a frame after the dialog's own element took the focus. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
@@ -294,15 +321,16 @@ export interface DialogHandle<T extends HTMLElement> {
 /**
  * Focus trap, Escape-to-close, focus restoration, and a body scroll lock for an overlay
  * (the search palette, the phone navigation drawer, the phone margin sheet, and the reference
- * picker all use this). On open the focus moves at once to the dialog itself, unless the dialog
- * already owns it, and to its field a frame later, so no key typed in between reaches a control
- * outside the dialog. While open it pushes the
- * `dialog` keymap scope, which masks every page and global binding, and registers Escape there
- * for the innermost open dialog, whatever element holds focus; a descendant that owns its Escape
- * (the margin Composer dismissing its picker) stops propagation before the dispatcher sees it,
- * and one whose Escape is a binding of the `dialog` scope (the Inbox drawer's way back to a row)
- * takes the key first, the close being that scope's `fallback`. Tab trapping listens on the
- * container.
+ * picker all use this). On open the focus moves at once, in the commit that opens the dialog: to
+ * the text field the dialog names (`initialFocusRef`), or, for a dialog that names no text field,
+ * to the dialog itself, and a frame later to the control it names or else to its first control. A
+ * focus the dialog already owns stays. So no key typed straight after opening reaches a control
+ * outside the dialog, nor presses a button inside it. While open it pushes the `dialog` keymap
+ * scope, which masks every page and global binding, and registers Escape there for the innermost
+ * open dialog, whatever element holds focus; a descendant that owns its Escape (the margin
+ * Composer dismissing its picker) stops propagation before the dispatcher sees it, and one whose
+ * Escape is a binding of the `dialog` scope (the Inbox drawer's way back to a row) takes the key
+ * first, the close being that scope's `fallback`. Tab trapping listens on the container.
  *
  * The selected words' bar (`threads/SelectedWordsBar.tsx`) is drawn over words selected in a
  * dialog as it is over the page's, with Quote reply `q` and Define `d` beside its buttons, and
@@ -333,6 +361,21 @@ export function useDialog<T extends HTMLElement>({
   onCloseRef.current = onClose;
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
+  // What held the focus before the commit that opens the dialog: the element it was opened from.
+  // It is read in an insertion effect, which React runs in the mutation phase of that commit,
+  // before the layout phase in which React carries out a descendant's `autoFocus` and runs every
+  // layout effect - the dialog's own initial focus below among them - so it is never a focus the
+  // dialog's opening moved. The layout effect below gives the focus back to it when the focus is
+  // already inside the dialog's element as that effect runs: a field of the dialog that focused
+  // itself by `autoFocus` holds it then, and closing the dialog unmounts that field, so closing
+  // gives the focus back to the opener, as WAI-ARIA's dialog pattern has it, not to the body.
+  const openerRef = useRef<HTMLElement | null>(null);
+  useInsertionEffect(() => {
+    if (open) {
+      openerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+  }, [open]);
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
@@ -376,19 +419,35 @@ export function useDialog<T extends HTMLElement>({
   // passive cleanup runs after the layout cleanup has deleted the entry.
   const focusRecord = useRef<FocusRecord | null>(null);
 
-  // The focus moves to the dialog itself at once, in the commit that opens it, so a key typed
-  // before its field takes the focus reaches nothing behind it: a Space on the control that
-  // opened it would press that control again (Approve, behind Request changes, would approve the
-  // document). A focus the dialog already owns stays where it is (`dialogOwnsFocus`): inside its
-  // element, for example on an element with React's `autoFocus` attribute, which took it as it
-  // mounted, or in a panel of its own, portalled outside that element, which opened in the same
-  // commit and whose control took the focus as it mounted. Such a focus outside its element that no
-  // dialog inside it holds makes it give the focus back to the nearest open dialog around it, while
-  // that dialog's first frame is still to run (`giveBackToEnclosing`). The element is made
-  // focusable (`tabindex="-1"`, out of the Tab order) when it takes the focus here, or when a
-  // dialog inside it is to give the focus back to it (`takeOverTargetOfInner`,
-  // `giveBackToEnclosing`), unless it already is (`makeFocusableFor`). A layout effect, so this
-  // holds whatever update opened the dialog.
+  // The focus moves in the commit that opens the dialog, before the browser handles another
+  // event, so no key typed straight after the press that opened it reaches the control that
+  // opened it: a Space on Approve, behind Request changes that Shift+R opens from it, would
+  // approve the document. Where it moves turns on what the dialog names as the control it opens
+  // on (`initialFocusRef`):
+  // - A named text field (`isTextField`) takes the focus at once. It is the control the dialog is
+  //   for the reader to type into first - the search bar's box, the list of keys' filter, Create
+  //   issue's title, Request changes' reason - so the keys typed straight after opening are text
+  //   for it, and land in it.
+  // - A dialog that names another control - a Close, a Confirm - or names none takes the focus
+  //   on its own element at once, and gives it to that control, or to its first control, a frame
+  //   later (the passive effect below). Such a control is a button as often as not, which a Space
+  //   or an Enter typed before the reader has seen the dialog would press: a Confirm would confirm
+  //   what the dialog asks, a Close would close it unread. The element takes such a key and does
+  //   nothing with it. So does a dialog whose named field takes no focus as it opens (not drawn
+  //   yet, or disabled).
+  // The element is made focusable (`tabindex="-1"`, out of the Tab order) when it takes the focus
+  // here, or when a dialog inside it is to give the focus back to it (`takeOverTargetOfInner`,
+  // `giveBackToEnclosing`), unless it already is (`makeFocusableFor`). A focus the dialog already
+  // owns stays where it is (`dialogOwnsFocus`): inside its element, where React runs a component's
+  // layout effects after those of the components it renders, so a descendant's `autoFocus` or its
+  // own layout effect has landed by now, and is left alone; or in a panel of its own, portalled
+  // outside that element, which opened in the same commit and whose control took the focus as it
+  // mounted. Such a focus outside its element that no dialog inside it holds makes it give the
+  // focus back to the nearest open dialog around it, while that dialog's first frame is still to
+  // run (`giveBackToEnclosing`). One that focuses itself in a passive effect - the margin sheet's
+  // composer (`MentionComposer`'s `autoFocus`) - runs after every layout effect of the commit, so
+  // its focus comes last and stays. A layout effect, so this holds whatever update opened the
+  // dialog.
   useLayoutEffect(() => {
     if (!open) {
       return;
@@ -400,29 +459,40 @@ export function useDialog<T extends HTMLElement>({
       tellPanelsDialogOpens(container);
     }
     const active = document.activeElement;
-    // The focus goes back where it was, unless that was the body: a commit that removed the
-    // control that held the focus as it opened this dialog leaves it there.
+    // The focus goes back where it was before this dialog's opening moved it: where it is now, or,
+    // when that is inside the dialog's element, where it was before this commit (`openerRef`).
+    // Not to the body: a commit that removed the control that held the focus as it opened this
+    // dialog leaves it there.
+    const before = container?.contains(active) === true ? openerRef.current : active;
     const record: FocusRecord = {
       firstFramePending: true,
-      giveBackTo: active instanceof HTMLElement && active !== document.body ? active : null,
+      giveBackTo: before instanceof HTMLElement && before !== document.body ? before : null,
       madeFocusable: false,
+      namedFieldTookFocus: false,
     };
     focusRecord.current = record;
-    if (active instanceof HTMLElement) {
+    if (before instanceof HTMLElement) {
       // A control that opens a dialog from no marked element any more keeps no earlier entry.
-      const marked = active.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+      const marked = before.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
       if (marked) {
-        markedAncestors.set(active, marked);
+        markedAncestors.set(before, marked);
       } else {
-        markedAncestors.delete(active);
+        markedAncestors.delete(before);
       }
     }
     if (container === null) {
       return;
     }
     if (!dialogOwnsFocus(container, active)) {
-      makeFocusableFor(container, record);
-      container.focus({ preventScroll: true });
+      const named = initialFocusRef?.current;
+      if (named != null && isTextField(named)) {
+        named.focus();
+        record.namedFieldTookFocus = document.activeElement === named;
+      }
+      if (!container.contains(document.activeElement)) {
+        makeFocusableFor(container, record);
+        container.focus({ preventScroll: true });
+      }
     } else if (takeOverTargetOfInner(container, active, record)) {
       // The dialog inside now gives the focus back to this element until this dialog's frame
       // points it at this dialog's field, so the element must take the focus until then: a
@@ -435,7 +505,7 @@ export function useDialog<T extends HTMLElement>({
     return () => {
       focusRecords.delete(container);
     };
-  }, [open]);
+  }, [open, initialFocusRef]);
 
   useEffect(() => {
     if (!open) {
@@ -451,19 +521,26 @@ export function useDialog<T extends HTMLElement>({
       }
     };
 
-    // The dialog's field takes the focus a frame later, so a focus a descendant takes in its own
+    // Where the dialog's element took the focus as it opened, the control the dialog names, or
+    // else its first control, takes it a frame later, so a focus a descendant takes in its own
     // effect lands first and is not taken back: the margin sheet's composer focuses its text box
     // in an effect once it is on screen (`MentionComposer`'s `autoFocus` prop). Only a focus still
     // on the dialog itself, or one the dialog does not own, is moved: on the page, on the body, or
-    // in a panel the dialog is drawn inside. A focus the dialog owns stays (`dialogOwnsFocus`):
-    // elsewhere inside its element, or in a panel of its own, portalled to the body outside that
-    // element, such as the search bar's Filter panel and the Status list opened from inside it, in
-    // which the reader may already be when a loaded machine draws the frame late. Every record that
-    // gives the focus back to the element then gives it back to the field instead
-    // (`giveBackToField`). The field is the dialog's own: a control inside an open dialog inside
-    // this one is not it (`ownField`). The element then stops being focusable, unless the focus is
-    // on it, so a press on the dialog's text puts the focus on the page's body, as before this hook
-    // took the focus at once.
+    // in a panel the dialog is drawn inside. A dialog whose named text field took the focus in the
+    // commit that opened it moves only a focus on its element: the field has held the focus since
+    // that commit, so a move of the focus out of the dialog is the reader's, such as an Escape that
+    // took the caret out of the field and left the focus on the body (`ThreadRecord.tsx`), and a
+    // frame drawn late does not undo it. A focus on its element is the hook's own, where a dialog
+    // inside it gave the focus back (`giveBackToEnclosing`), and goes to the field as for any other
+    // dialog. A focus the dialog owns stays (`dialogOwnsFocus`): elsewhere inside its element, or
+    // in a panel of its own, portalled to the body outside that element, such as the search bar's
+    // Filter panel and the Status list opened from inside it, in which the reader may already be
+    // when a loaded machine draws the frame late. Where the frame moves no focus, an owned one or
+    // one the reader moved out of the dialog, every record that gives the focus back to the element
+    // then gives it back to the field instead (`giveBackToField`). The field is the dialog's own: a
+    // control inside an open dialog inside this one is not it (`ownField`). The element then stops
+    // being focusable, unless the focus is on it, so a press on the dialog's text puts the focus on
+    // the page's body, as before this hook took the focus at once.
     const initialFocusFrame = window.requestAnimationFrame(() => {
       // First, on every path: from now on no frame points a record at this dialog's field, so a
       // dialog that opens inside it later chains to it no more (`giveBackToEnclosing`).
@@ -480,7 +557,10 @@ export function useDialog<T extends HTMLElement>({
         // the target a dialog inside it gives the focus back to.
         return;
       }
-      if (active === container || !dialogOwnsFocus(container, active)) {
+      if (
+        active === container ||
+        (record?.namedFieldTookFocus !== true && !dialogOwnsFocus(container, active))
+      ) {
         field.focus();
       } else {
         giveBackToField(container, field);
@@ -503,8 +583,9 @@ export function useDialog<T extends HTMLElement>({
         event.preventDefault();
         return;
       }
-      // The dialog itself holds the focus in its first frame: Tab goes to its first control and
-      // Shift+Tab to its last, not to the page behind it.
+      // The dialog itself holds the focus in the first frame of one that names no text field, or
+      // whose field took no focus as it opened: Tab goes to its first control and Shift+Tab to its
+      // last, not to the page behind it.
       if (document.activeElement === container) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
@@ -519,7 +600,9 @@ export function useDialog<T extends HTMLElement>({
     container?.addEventListener("keydown", handleTab);
 
     // A passive effect's cleanup, so the focus goes back after the commit that closes the dialog
-    // has drawn the page under it: a control that commit enables again takes the focus.
+    // has drawn the page under it: a control that commit enables again takes the focus. The page
+    // does not scroll to it: a reader who scrolled while the dialog was up stays where they
+    // scrolled to.
     return () => {
       window.cancelAnimationFrame(initialFocusFrame);
       openDialogs.delete(container);
@@ -540,11 +623,11 @@ export function useDialog<T extends HTMLElement>({
         returnTo !== undefined &&
         document.contains(returnTo)
       ) {
-        returnTo.focus();
+        returnTo.focus({ preventScroll: true });
         return;
       }
       if (giveBackTo !== null && document.contains(giveBackTo)) {
-        giveBackTo.focus();
+        giveBackTo.focus({ preventScroll: true });
       } else {
         document.body.focus({ preventScroll: true });
       }

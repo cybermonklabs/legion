@@ -44,7 +44,7 @@ set -euo pipefail
 # start of the run, where the name that is wrong is still in hand, rather than leaving a missing
 # requestseed to fail the first row that seeds a request.
 #
-# DATABASE_URL is the Dispatch suite's own database, which e2e/seed.ts truncates; the broker never
+# DATABASE_URL is the Dispatch suite's own database, which e2e/reset.ts truncates; the broker never
 # touches it, and runs instead in a database of its own on the same server, <that database>_broker,
 # dropped and created afresh on every start so each harness begins with no enrollment, request or
 # session.

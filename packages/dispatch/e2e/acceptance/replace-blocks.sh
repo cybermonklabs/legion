@@ -51,7 +51,7 @@
 # packages/envoy/internal/dispatch/api/projects.go), and the name it carries is held to somebody
 # who has signed in (allowedLogin, issue_assignee.go of that package). With DATABASE_URL it
 # defaults to `alice`, whom the instance seeds and signs in (resetLogins in e2e/api.ts, which
-# e2e/seed.ts inserts into `people`, and the `Open (signed in as alice)` line of the hand-over
+# e2e/reset.ts inserts into `people`, and the `Open (signed in as alice)` line of the hand-over
 # message in `main` of e2e/local-instance.ts), and it is read before the scrub above unsets it
 # with the other DISPATCH_ variables. With DISPATCH_URL it is required where no PROJECT is given,
 # since this run cannot know who has signed in to the caller's server; with a PROJECT that server
@@ -298,7 +298,7 @@ if [[ -n "$database_url" ]]; then
     esac
   done
   token=e2e-token
-  # The instance seeds its own people — alice and bob (resetLogins, e2e/api.ts, which e2e/seed.ts
+  # The instance seeds its own people — alice and bob (resetLogins, e2e/api.ts, which e2e/reset.ts
   # inserts into `people`) — and signs alice in, so a run that names nobody names alice.
   default_assignee="${default_assignee:-alice}"
 else
