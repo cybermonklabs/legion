@@ -350,7 +350,7 @@ It resolves the caller's viewer once a request (`access.Resolve`) and carries it
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 
 - `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result.
-  For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind.
+  For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 

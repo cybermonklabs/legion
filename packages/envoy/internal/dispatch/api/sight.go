@@ -151,11 +151,11 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 // write it runs inside the login, sign-in and session checks, and outside the project check, the
 // keyed layer, the body's spool and the route's decoder. So for a caller that does not see every
 // row, a sightPath route answers a row the caller does not see and a row nobody holds with one
-// answer, the gate's own 404 (sightNotFound), before any of those reads the request: no
-// idempotency key is claimed, the route decodes no body, and no header or word of the route's own
-// answer tells the two apart. (The outer drain still reads what is left of the body while the
-// answer is written, alike for both.) A caller that sees every row meets the project check's 403
-// PROJECT_SCOPE for another project's object as before.
+// answer before any of those reads the request: to a project-scoped credential's write, the
+// project check's 403 PROJECT_SCOPE, its answer to a row nobody holds; to every other caller the
+// gate's own 404 (sightNotFound). No idempotency key is claimed, the route decodes no body, and no
+// header or word of the route's own answer tells the two apart. (The outer drain still reads what
+// is left of the body while the answer is written, alike for both.)
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
@@ -196,6 +196,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		}
 		notFound, noun := sightNotFound(route)
 		bearerOnly := route.Auth == authBearer
+		projectWrite := route.Method != http.MethodGet && route.Scope == scopeProject
 		return func(w http.ResponseWriter, r *http.Request) {
 			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
 				// The route refuses a browser whatever row its path names, so the gate answers
@@ -220,7 +221,15 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			}
 			if !found || !sees {
 				// A row the caller does not see and a row nobody holds, under any spelling of
-				// its value the database does not read as a row the caller sees, get one answer.
+				// its value the database does not read as a row the caller sees, get one answer:
+				// to a project-scoped credential's write, the project check's own refusal of a
+				// row nobody holds (withinProjectScope), and to every other caller the 404.
+				if projectWrite {
+					if covers, scoped := s.callerProject(r); scoped {
+						s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+						return
+					}
+				}
 				writeError(w, r, notFound, noun+" not found")
 				return
 			}
