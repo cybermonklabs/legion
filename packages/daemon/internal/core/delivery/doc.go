@@ -76,8 +76,12 @@
 // recipient no longer takes, keep the order of its route, wait out RetryAt, publish it, or tell its
 // need). Emit work per session in key order; then the alarm.
 //
-// Within a step a carried notice emits no_need, then notice_carried, and a withdrawn notice emits
-// no_need, then moot.
+// A notice is carried, and its obligation ends, at the turn_ended of the turn that showed it:
+// notice_shown records that a turn of the attempt's launch showed the notice, and the turn_ended of
+// that launch carries it. Within that step the carried notice emits no_need, then notice_carried. A
+// down of that launch before the turn ended voids the attempt as for any accepted notice: the notice
+// stays owed, its need stays told, and it goes again to the next launch, so a turn that a pod loss
+// cut carries nothing. A withdrawn notice emits no_need, then moot.
 //
 // # Rules no single function shows
 //
@@ -123,9 +127,9 @@
 //     nothing left to say by NothingToTell; a block by Backlog when the facts say backlog, by
 //     ProjectPause when they say paused, and by TaskStopped otherwise. A superseded entry moots
 //     nothing: its records pass to the task that supersedes it.
-//   - A carriage report carries a notice whose exact attempt (N, recipient, launch) is publishing or
-//     accepted: it may come before the publish's result, which then finds no notice and only leaves
-//     Pending.
+//   - A show report records a notice whose exact attempt (N, recipient, launch) is publishing or
+//     accepted, and may come before the publish's result. Only the turn_ended of that launch's turn
+//     carries the notice.
 //   - A refused start at the branch tells the owner once per invocation (Inv.RefusalTold), under the
 //     notice id refused:<agent>/<task>:<invocation>, so two agents' tasks of one id each tell their
 //     own owner.
