@@ -164,17 +164,17 @@ export type InboxHoldCode = ChannelHold["code"]
 /** A held delivery as the session's turn state saves it: its inbox id and its line's row id. */
 export type InboxHold = readonly [id: string, uuid: string]
 
-/** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). `save` may not throw:
- *  it reports its own failure. */
+/** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
+ *  answers a promise resolves once what it changes is saved, and rejects where it cannot be: the
+ *  notifier acknowledges a receipts line only after what the line changes is saved, since the
+ *  bridge sends an acknowledged line no more, so an effect saved after the ack would be lost to a
+ *  crash between them. An effect that rejects leaves its line unacknowledged, and the receipts
+ *  connection is opened again, where the bridge sends the line once more. */
 export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]
-  save(holds: readonly InboxHold[]): void
-  /** Saves the take the bridge's `settled` line of any hold gives, and resolves once the saved
-   *  turn state holds it. The notifier acknowledges the line only after that: the bridge sends an
-   *  acknowledged line no more, so a take saved after the ack would be lost to a crash between
-   *  them. A save that rejects leaves the line unacknowledged, and the receipts connection is
-   *  opened again, where the bridge sends the line once more. */
+  save(holds: readonly InboxHold[]): Promise<void>
+  /** Saves the take the bridge's `settled` line of any hold gives. */
   saveTake(hold: InboxHold): Promise<void>
   /** Takes the bridge's `settled` line of a hold no frame of this process holds, so no
    *  `ChannelHold.decided` reports it: one `saved` listed, or a watch of a person's Send answered
@@ -182,8 +182,9 @@ export interface InboxReceiptsHost {
   settled(hold: InboxHold): void
   /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
    *  Code did not take that line. `withdrawn` is true where the line says a Stop withdrew it, and
-   *  `reason` is then the Stop's words. */
-  refused(hold: InboxHold, reason: string, withdrawn: boolean): void
+   *  `reason` is then the Stop's words. It resolves once what the refusal changes is saved: a
+   *  watched Send's reply posted and recorded. */
+  refused(hold: InboxHold, reason: string, withdrawn: boolean): Promise<void>
 }
 
 export interface InboxReceipts {
@@ -232,6 +233,7 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     withdrawn: z.boolean().optional(),
   }),
 ])
+type ReceiptLine = z.infer<typeof ReceiptLineSchema>
 
 /** The code of a bridge's answer that holds a line, or undefined. A person's Send (`person`) is
  *  never held unrecorded: the bridge keeps no line of it and refuses it
@@ -295,8 +297,8 @@ export interface InboxNotifierOptions {
  * `ChannelHold`: no refusal, so nothing counts toward the give-up, and the delivery stays owned and
  * not yet known until a `settled` line takes it or a `refused` line refuses it. While any is held a
  * receipts connection stays open, reopened whenever it closes, and each line on it is
- * acknowledged and applied once per delivery and refusal number; a `settled` line is acknowledged
- * only once the host has saved its take (`InboxReceiptsHost.saveTake`). The bridge keeps a
+ * applied once per delivery and refusal number, and acknowledged only once the host has saved what
+ * it changes (`InboxReceiptsHost`): a take, a refusal's reply, a hold's end. The bridge keeps a
  * `frame_unrecorded` frame in its own queue and hands it over again after a refusal below the
  * third, so it stays held; after a refusal of any other hold the bridge holds nothing, so the hold
  * rejects as an inbox refusal does, and the relay sends the frame again. A third refusal rejects
@@ -341,30 +343,49 @@ export function createInboxNotifier(
   const holds = new Map<string, Hold>()
   /** Each refusal applied, as `holdKey` and its number. */
   const refusals = new Set<string>()
+  /** The refusals being applied, by the same key, so a copy of one read meanwhile is acknowledged
+   *  only once that refusal is saved. */
+  const applyingRefusals = new Map<string, Promise<void>>()
+  /** How many lines read wait for what they change to be saved before their ack. */
+  let applying = 0
   let host: InboxReceiptsHost | undefined
   let receipts: Socket | undefined
   let reconnect: ReturnType<typeof setTimeout> | undefined
   const holdKey = (id: string, uuid: string): string => `${id}\n${uuid}`
 
-  const save = (): void => host?.save([...holds.values()].map(({ id, uuid }) => [id, uuid]))
+  const save = (): Promise<void> =>
+    host?.save([...holds.values()].map(({ id, uuid }): InboxHold => [id, uuid])) ??
+    Promise.resolve()
 
-  /** Ends `hold`: taken, or rejected with `error`. Once nothing is held the receipts connection
-   *  ends, after the lines already read with this one are acknowledged too. */
-  const end = (hold: Hold, error?: Error): void => {
-    holds.delete(holdKey(hold.id, hold.uuid))
-    for (const decision of hold.decisions) {
-      if (error === undefined) decision.resolve("taken")
-      else decision.reject(error)
-    }
-    save()
+  /** Saves a hold that begins, which no line waits on: the host reports its own failure, and the
+   *  next save holds the hold again. */
+  const saveUnawaited = (): void => {
+    void save().catch(() => undefined)
+  }
+
+  /** Once nothing is held and no line read waits for its ack, ends the receipts connection, after
+   *  the lines already read are acknowledged. */
+  const closeIfIdle = (): void => {
     queueMicrotask(() => {
-      if (holds.size > 0) return
+      if (holds.size > 0 || applying > 0) return
       clearTimeout(reconnect)
       reconnect = undefined
       const open = receipts
       receipts = undefined
       open?.end()
     })
+  }
+
+  /** Ends `hold`: taken, or rejected with `error`, and resolves once the holds without it are
+   *  saved. */
+  const end = (hold: Hold, error?: Error): Promise<void> => {
+    holds.delete(holdKey(hold.id, hold.uuid))
+    for (const decision of hold.decisions) {
+      if (error === undefined) decision.resolve("taken")
+      else decision.reject(error)
+    }
+    closeIfIdle()
+    return save()
   }
 
   const connected = (): Connection => {
@@ -410,7 +431,7 @@ export function createInboxNotifier(
     connection.socket.write(line)
   }
 
-  const acknowledge = (socket: Socket, line: z.infer<typeof ReceiptLineSchema>): void => {
+  const acknowledge = (socket: Socket, line: ReceiptLine): void => {
     socket.write(
       `${JSON.stringify({
         kind: "ack",
@@ -422,51 +443,80 @@ export function createInboxNotifier(
     )
   }
 
-  const receiptLine = (socket: Socket, text: string): void => {
-    const line = ReceiptLineSchema.parse(JSON.parse(text))
-    const { id, uuid } = line
-    const key = holdKey(id, uuid)
-    const hold = holds.get(key)
-    if (line.kind === "settled") {
-      if (hold === undefined || host === undefined) {
-        acknowledge(socket, line)
-        if (hold !== undefined) end(hold)
-        return
-      }
-      const saver = host
-      void saver.saveTake([id, uuid]).then(
+  /** Acknowledges `line` on `socket` once `effect`, what the line changes, is saved (see
+   *  `InboxReceiptsHost`). An effect that rejects closes the connection unacknowledged, so the
+   *  next one gets the line again; one that closed meanwhile cannot carry the ack either. */
+  const acknowledgeAfter = (socket: Socket, line: ReceiptLine, effect: Promise<void>): void => {
+    applying += 1
+    void effect
+      .then(
         () => {
-          // A connection that closed meanwhile cannot carry the ack: the next one gets the line again.
-          if (socket.destroyed) return
-          acknowledge(socket, line)
-          if (holds.get(key) !== hold) return
-          end(hold)
-          if (hold.code === undefined) saver.settled([id, uuid])
+          if (!socket.destroyed) acknowledge(socket, line)
         },
         (error: unknown) => {
           log?.(
-            `could not save the Legion bridge's take of delivery ${id}, so its settled line is not acknowledged and comes again: ${error instanceof Error ? error.message : String(error)}`,
+            `could not save what the Legion bridge's ${line.kind} line of delivery ${line.id} changes, so it is not acknowledged and comes again: ${error instanceof Error ? error.message : String(error)}`,
           )
           socket.destroy()
         },
       )
-      return
-    }
-    acknowledge(socket, line)
-    const counted = `${key}\n${line.count}`
-    if (refusals.has(counted)) return
-    rememberBounded(refusals, counted, REFUSALS_REMEMBERED)
-    if (hold === undefined) return
+      .finally(() => {
+        applying -= 1
+        closeIfIdle()
+      })
+  }
+
+  /** Saves what the bridge's `settled` line of `hold` changes: the take, then the hold's end. */
+  const settle = async (hold: Hold): Promise<void> => {
+    const id: InboxHold = [hold.id, hold.uuid]
+    await host?.saveTake(id)
+    if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
+    await end(hold)
+    if (hold.code === undefined) host?.settled(id)
+  }
+
+  /** Saves what the bridge's `refused` line of `hold` changes. A hold no frame holds ends once its
+   *  host saved the refusal (`InboxReceiptsHost.refused`); a frame's hold ends at once and rejects
+   *  its frame, but not a `frame_unrecorded` one below the third refusal, which the bridge keeps. */
+  const refuse = async (hold: Hold, line: Extract<ReceiptLine, { kind: "refused" }>) => {
     const reason = line.error ?? "the bridge gave no reason"
+    const refusal = new Error(`the Legion inbox refused delivery ${hold.id}: ${reason}`)
     if (hold.code === undefined) {
-      end(hold, new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
-      host?.refused([id, uuid], reason, line.withdrawn === true)
+      await host?.refused([hold.id, hold.uuid], reason, line.withdrawn === true)
+      if (holds.get(holdKey(hold.id, hold.uuid)) === hold) await end(hold, refusal)
+    } else if (line.count >= GIVE_UP_REFUSAL) {
+      await end(hold, new InboxGiveUpError(hold.id, reason))
+    } else if (hold.code !== "frame_unrecorded") {
+      await end(hold, refusal)
+    }
+  }
+
+  const receiptLine = (socket: Socket, text: string): void => {
+    const line = ReceiptLineSchema.parse(JSON.parse(text))
+    const key = holdKey(line.id, line.uuid)
+    const hold = holds.get(key)
+    if (line.kind === "settled") {
+      if (hold === undefined) acknowledge(socket, line)
+      else acknowledgeAfter(socket, line, settle(hold))
       return
     }
-    if (line.count >= GIVE_UP_REFUSAL) end(hold, new InboxGiveUpError(id, reason))
-    else if (hold.code !== "frame_unrecorded") {
-      end(hold, new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+    const counted = `${key}\n${line.count}`
+    const applied = applyingRefusals.get(counted)
+    if (applied !== undefined) {
+      acknowledgeAfter(socket, line, applied)
+      return
     }
+    if (refusals.has(counted) || hold === undefined) {
+      acknowledge(socket, line)
+      return
+    }
+    const refusing = refuse(hold, line)
+      .then(() => {
+        rememberBounded(refusals, counted, REFUSALS_REMEMBERED)
+      })
+      .finally(() => applyingRefusals.delete(counted))
+    applyingRefusals.set(counted, refusing)
+    acknowledgeAfter(socket, line, refusing)
   }
 
   const openReceipts = (): void => {
@@ -511,7 +561,7 @@ export function createInboxNotifier(
     if (held === undefined) {
       held = { id, uuid, code, line: undefined, decisions: [] }
       holds.set(key, held)
-      save()
+      saveUnawaited()
     }
     held.code = code
     held.line = code === "frame_unrecorded" ? text : undefined
@@ -527,7 +577,7 @@ export function createInboxNotifier(
     const key = holdKey(id, uuid)
     if (holds.has(key)) return
     holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [] })
-    save()
+    saveUnawaited()
     openReceipts()
   }
 
@@ -542,7 +592,7 @@ export function createInboxNotifier(
               if (holds.has(key)) continue
               holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [] })
             }
-            if (holds.size !== next.saved.length) save()
+            if (holds.size !== next.saved.length) saveUnawaited()
             openReceipts()
           },
         }

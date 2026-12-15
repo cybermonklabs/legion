@@ -175,13 +175,34 @@ class TakeSaves {
   }
 }
 
+/** Holds the error replies the pane it is given to posts, once its mode is set: `hang` never posts
+ *  one, and `land, then hang` posts it, so Dispatch holds it, and never answers, as a process
+ *  that dies there does. */
+class ReplyPosts {
+  mode: "pass" | "hang" | "land, then hang" = "pass"
+  held = 0
+}
+
+/** The scratch directories whose Send's attempt an error reply without a reason failed at
+ *  Dispatch, as Dispatch's answer to that reply records (`message_delivery.go`), across the panes
+ *  of one directory. */
+const failedAtDispatch = new Set<string>()
+
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
  *  Code's transcript finds, or the read itself. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
-  { stops = false, takeSaves }: { readonly stops?: boolean; readonly takeSaves?: TakeSaves } = {},
+  {
+    stops = false,
+    takeSaves,
+    replyPosts,
+  }: {
+    readonly stops?: boolean
+    readonly takeSaves?: TakeSaves
+    readonly replyPosts?: ReplyPosts
+  } = {},
 ) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
@@ -207,6 +228,14 @@ async function pane(
       dispatchCalls.push(["written", id, attempt])
       return { ...accepted(id), write_receipt: "written" }
     },
+    getMessageThread: async (id: string) => ({
+      message: {
+        id,
+        deliveries: [
+          { attempt: 1, state: failedAtDispatch.has(directory) ? "failed" : "accepted" },
+        ],
+      },
+    }),
   } as unknown as DispatchClient
   const replies: unknown[] = []
   const takes: TakenMessage[] = []
@@ -240,7 +269,15 @@ async function pane(
                   confirmTake: (key: string) => takeSaves.run(() => state.confirmTake(key)),
                 }),
           reply: async (target, result) => {
+            if (replyPosts !== undefined && replyPosts.mode !== "pass" && "error" in result) {
+              replyPosts.held += 1
+              if (replyPosts.mode === "hang") return new Promise<undefined>(() => undefined)
+            }
             replies.push({ target, result })
+            if ("error" in result && !("reason" in result)) failedAtDispatch.add(directory)
+            if (replyPosts?.mode === "land, then hang" && "error" in result) {
+              return new Promise<undefined>(() => undefined)
+            }
             return undefined
           },
           taken: (take) => {
@@ -778,6 +815,54 @@ for (const kind of ["a watched Send answered transcript_unread", "a held Send"] 
           ["written", MESSAGE, 1],
         ])
         expect(second.replies).toEqual([])
+      } finally {
+        await second.close()
+      }
+    })
+  }
+}
+
+// The plugin acknowledges a refused line of a watched Send only once its reply is recorded and the
+// watch's end saved. A plugin that dies while the reply's post runs gets the line again after its
+// restart and posts the reply then; one that dies after Dispatch took the reply, before its
+// record, finds the attempt failed in Dispatch's thread and posts nothing more. Either way the
+// right reply is posted exactly once.
+for (const withdrawn of [true, false] as const) {
+  for (const crash of [
+    "while the reply's post runs",
+    "after Dispatch took the reply, before its record",
+  ] as const) {
+    test(`a late refused line ${withdrawn ? "that says a Stop withdrew" : "of"} a Send answered transcript_unread whose plugin dies ${crash} gets its reply posted once after the restart`, async () => {
+      const directory = scratch()
+      const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+      const replyPosts = new ReplyPosts()
+      const first = await pane(directory, undefined, { replyPosts })
+      try {
+        await answeredUnread(first, inbox)
+        replyPosts.mode = crash === "while the reply's post runs" ? "hang" : "land, then hang"
+        if (withdrawn) await inbox.withdraw(1, STOP_WORDS)
+        else await inbox.refuse(1)
+        await until("the reply's post", () => replyPosts.held === 1)
+      } finally {
+        await first.close()
+        resetUserTurnAcceptsForTests()
+      }
+      const opened = inbox.receipts.length
+      const second = await pane(directory)
+      try {
+        await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+        await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+        expect(await second.savedLateWrites()).toBeUndefined()
+        await second.router().recover()
+        expect([...first.replies.slice(1), ...second.replies]).toEqual([
+          withdrawn
+            ? WITHDREW
+            : {
+                target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+                result: { error: NATIVE_WRITE_REFUSED_REPLY, followUp: true },
+              },
+        ])
+        expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
       } finally {
         await second.close()
       }

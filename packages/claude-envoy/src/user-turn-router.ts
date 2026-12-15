@@ -680,11 +680,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   let recoverAgain = false
   options.inbox?.receipts?.bind({
     saved: state.inboxHolds(),
-    save: (holds) => {
-      void state.saveInboxHolds(holds).catch((error: unknown) => {
+    save: (holds) =>
+      state.saveInboxHolds(holds).catch((error: unknown) => {
         warn(`could not save the inbox's held deliveries: ${messageFor(error)}`)
-      })
-    },
+        throw error
+      }),
     saveTake: async (hold) => {
       const late = lateWrite(hold)
       if (late !== undefined) {
@@ -725,12 +725,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  cannot-tell reply confirmed it, neither posts a receipt there, so `confirm` posts the write
    *  receipt once both are in, and a refused line posts its error reply (`lateRefusal`). The turn
    *  state saves each with what has come (`UserTurnState.lateWrites`), so a restarted server
-   *  keeps watching and posts once both are in, in either order. At most
-   *  `ANSWERED_DELIVERIES_MAX` are kept, the oldest dropped. */
+   *  keeps watching and posts once both are in, in either order; `restored` marks one a restart
+   *  read back. At most `ANSWERED_DELIVERIES_MAX` are kept, the oldest dropped. */
   interface LateWatch {
     readonly key: string
     readonly messageId: string
     readonly confirm: () => Promise<void>
+    readonly restored: boolean
     row: boolean
     take: boolean
   }
@@ -789,12 +790,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
-  const lateRefusal = (hold: InboxHold, reason: string, withdrawn: boolean): void => {
+  /** Posts the error reply of the bridge's refused line of the watch `hold` names, and resolves
+   *  once that reply is recorded and the watch's end saved: the inbox acknowledges the line only
+   *  then, so a plugin that dies before gets the line again. A restored watch first reads
+   *  Dispatch's thread, where a reply posted before the restart shows as the attempt's failure
+   *  (`attemptSettledAtDispatch`: an error reply with no reason fails the attempt, which the
+   *  cannot-tell reply's reason did not), so a reply that landed and was not recorded is posted
+   *  no second time. */
+  const lateRefusal = async (
+    hold: InboxHold,
+    reason: string,
+    withdrawn: boolean,
+  ): Promise<void> => {
     const late = lateWrite(hold)
     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
     if (late === undefined || attempt === undefined) return
-    lateWrites.delete(hold[1])
-    saveLateWrites()
     options.log?.(
       withdrawn
         ? `the Legion bridge withdrew attempt ${late.key}: ${reason}`
@@ -802,9 +812,27 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
     const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
     const text = withdrawn ? bridgeWithdrewReply(reason) : NATIVE_WRITE_REFUSED_REPLY
-    void actOnAttempt(late.key, () => errorReplyRecorded(target, text, recordReply)).catch(
-      (error: unknown) => warn(replyWarning(attempt.messageId, error)),
-    )
+    const posted = async (): Promise<boolean> => {
+      if (!late.restored) return false
+      const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+      if (dispatch === undefined) throw new Error("Dispatch is not configured to read the thread")
+      return attemptSettledAtDispatch(
+        dispatch,
+        attempt.messageId,
+        attempt.attempt,
+        options.sessionId(),
+      )
+    }
+    await actOnAttempt(late.key, async () => {
+      if (lateWrites.get(hold[1]) !== late) return
+      if (await posted()) await recordReply(late.key)
+      else await errorReplyRecorded(target, text, recordReply)
+      lateWrites.delete(hold[1])
+      await persistLateWrites()
+    }).catch((error: unknown) => {
+      warn(replyWarning(attempt.messageId, error))
+      throw error
+    })
   }
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
@@ -920,6 +948,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           attempt.messageId,
           attempt.attempt,
         ),
+      restored: true,
       row,
       take,
     }
@@ -1144,7 +1173,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               confirm !== undefined &&
               !state.nativeWritten(key)
             ) {
-              watchLate(uuid, { key, messageId: turn.messageId, confirm, row: false, take: false })
+              watchLate(uuid, {
+                key,
+                messageId: turn.messageId,
+                confirm,
+                restored: false,
+                row: false,
+                take: false,
+              })
             }
           }
           forgetRow(started.expected)

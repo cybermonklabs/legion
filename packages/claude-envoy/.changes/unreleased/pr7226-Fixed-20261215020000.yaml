@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a Legion pane whose bridge takes receipts, the plugin now acknowledges the bridge's refused line of a watched Send only after it has posted and recorded the Send's reply, and acknowledges every settled or refused line only after the end of the hold it decides is saved. Before, it acknowledged a refused line first, so a plugin that died before the reply was posted lost the reply, and the card kept the cannot-tell text. A plugin restarted after Dispatch took the reply, and before the plugin recorded it, reads Dispatch's thread, finds the attempt failed, and posts the reply no second time.
+time: 2026-12-15T02:00:00Z
+custom:
+  Issue: pr7226

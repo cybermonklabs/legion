@@ -102,11 +102,17 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
 }
 
 /** A receipts host that records each list of holds the notifier saves, each hold whose take it is
- *  asked to save, which `saveTake` saves, and each hold no frame holds that it reports settled or
- *  refused. */
+ *  asked to save, and each hold no frame holds that it reports settled or refused. `saveTake` and
+ *  `save` answer when a take and a list of holds are saved. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
-  saveTake: (hold: InboxHold) => Promise<void> = async () => undefined,
+  {
+    saveTake = async () => undefined,
+    save = async () => undefined,
+  }: {
+    readonly saveTake?: (hold: InboxHold) => Promise<void>
+    readonly save?: () => Promise<void>
+  } = {},
 ) {
   const saves: (readonly InboxHold[])[] = []
   const takes: InboxHold[] = []
@@ -114,13 +120,18 @@ function recordingHost(
   const refusals: [InboxHold, string, boolean][] = []
   const host: InboxReceiptsHost = {
     saved,
-    save: (holds) => saves.push(holds),
+    save: (holds) => {
+      saves.push(holds)
+      return save()
+    },
     saveTake: (hold) => {
       takes.push(hold)
       return saveTake(hold)
     },
     settled: (hold) => settles.push(hold),
-    refused: (hold, reason, withdrawn) => refusals.push([hold, reason, withdrawn]),
+    refused: async (hold, reason, withdrawn) => {
+      refusals.push([hold, reason, withdrawn])
+    },
   }
   return { host, saves, takes, settles, refusals }
 }
@@ -421,10 +432,12 @@ test("a settled line is acknowledged only once the host has saved its take, and 
   const inbox = await bridge(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
   const saving: PromiseWithResolvers<void>[] = []
-  const { host, takes, settles } = recordingHost([["evt-saved", "uuid-saved"]], () => {
-    const save = Promise.withResolvers<void>()
-    saving.push(save)
-    return save.promise
+  const { host, takes, settles } = recordingHost([["evt-saved", "uuid-saved"]], {
+    saveTake: () => {
+      const save = Promise.withResolvers<void>()
+      saving.push(save)
+      return save.promise
+    },
   })
   notifier.receipts?.bind(host)
   const first = await until("the reopened receipts connection", () => inbox.receipts[0])
@@ -444,6 +457,41 @@ test("a settled line is acknowledged only once the host has saved its take, and 
     ["evt-saved", "uuid-saved"],
   ])
   expect(settles).toEqual([["evt-saved", "uuid-saved"]])
+})
+
+test("a frame's settled or refused line is acknowledged only once the hold's end is saved", async () => {
+  const inbox = await bridge(({ id }) =>
+    id === "evt-taken" || id === "evt-refused"
+      ? { id, ok: false, code: "undecided", error: "undecided" }
+      : undefined,
+  )
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const ending = Promise.withResolvers<void>()
+  let gated = false
+  const { host } = recordingHost([], { save: () => (gated ? ending.promise : Promise.resolve()) })
+  notifier.receipts?.bind(host)
+  const taken = held(await notifier.notification({ content: "a", eventId: "evt-taken" }))
+  const refused = held(await notifier.notification({ content: "b", eventId: "evt-refused" }))
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  const uuidOf = (id: string) => inbox.deliveries(id)[0]?.uuid
+  gated = true
+  send(receipts, { kind: "settled", id: "evt-taken", uuid: uuidOf("evt-taken") })
+  send(receipts, {
+    kind: "refused",
+    id: "evt-refused",
+    uuid: uuidOf("evt-refused"),
+    count: 1,
+    error: "Claude Code did not take this delivery",
+  })
+  await settled("the take", taken.decided)
+  await expect(refused.decided).rejects.toThrow("Claude Code did not take this delivery")
+  // A line of no hold changes nothing and is acknowledged at once, after any ack written before
+  // it on this connection.
+  send(receipts, { kind: "settled", id: "evt-unknown", uuid: "uuid-unknown" })
+  await until("the ack of the line of no hold", () => inbox.acks().length > 0)
+  expect(inbox.acks().map(({ id }) => id)).toEqual(["evt-unknown"])
+  ending.resolve()
+  await until("the acknowledgements", () => inbox.acks().length === 3)
 })
 
 test("the host saves each hold as it begins, and the list without it once it ends", async () => {
