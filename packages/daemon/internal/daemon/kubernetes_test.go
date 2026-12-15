@@ -696,7 +696,7 @@ func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
 		t.Fatalf("resume threshold %d, want the task-branch entry %d", contracts.ResumeInCWD, want)
 	}
-	if want := api.DaemonAPIWorkingCopyCommand(); contracts.WorkingCopy != want {
+	if want := api.DaemonAPISessionWorkingCopies(); contracts.WorkingCopy != want {
 		t.Fatalf("working-copy threshold %d, want the working-copy-command entry %d", contracts.WorkingCopy, want)
 	}
 	if contracts.ResumeInCWD >= contracts.Floor {

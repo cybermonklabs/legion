@@ -273,7 +273,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch, startAt: start.StartAt}) {
 			continue
 		}
-		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, runsWorkingCopy(start.Branch, start.StartAt), plans); lack.Any() {
+		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, true, plans); lack.Any() {
 			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, startAt: start.StartAt, lack: lack})
 		}
 	}

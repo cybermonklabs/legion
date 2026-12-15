@@ -4099,7 +4099,7 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // against is dated from each start it gives a reason (waitBegan), so no round opens over a start
 // whose wait goes undated.
 func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart, plans podPlanRoles) runtime.DriftReasons {
-	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, runsWorkingCopy(start.Branch, start.StartAt), plans)
+	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, true, plans)
 	var reasons runtime.DriftReasons
 	if lack.PodLack.Any() {
 		judged, _ := plans.judged(start.Slot, start.Role)
@@ -4184,14 +4184,10 @@ type startLack struct {
 // Any reports whether the pod lacks anything of the start, so it waits for the pod's update round.
 func (l startLack) Any() bool { return l.PodLack.Any() || l.WorkingCopy }
 
-// runsWorkingCopy is whether the role of a start on branch, a task's own branch ("" for the
-// issue's own), that names a start at the issue's branch where startAt is set, runs `legion
-// working-copy`, which the first line of its task names (the outbox's workingCopyWaitsForItsPod).
-func runsWorkingCopy(branch string, startAt bool) bool { return branch != "" || startAt }
-
 // startPodLack is what the issue's live pod, still pod, lacks of a start or a claim that runs in
-// slot on a step of role, whose role runs `legion working-copy` where workingCopy is set
-// (runsWorkingCopy), as plans judges it (podPlanRoles.judged): the slot and the role the pod was
+// slot on a step of role, whose role runs `legion working-copy` where workingCopy is set — every
+// start, whose task opens with that command, since each agent session works in a copy of its own —
+// as plans judges it (podPlanRoles.judged): the slot and the role the pod was
 // built without (runtime.IssuePodRoles.PodLacks of the role the start is judged by, its slot where
 // the issue's plan defines role and slot names another role, named as the outbox names it,
 // runtime.JudgedLack), and whether its `legion` cannot run that command

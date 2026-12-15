@@ -10,13 +10,6 @@ package api
 // key or table row moves.
 const workingCopyCommandContract = 20261214113738
 
-// DaemonAPIWorkingCopyCommand is the number this build gives the working-copy-command entry: the
-// first contract whose issue pods' `legion` runs `legion working-copy`. Each issue pod records the
-// contract of the daemon that made it (`internal/runtime/sandbox`'s `contractAnnotation`), and a
-// start whose task names that command waits for a live pod recorded below this number, or
-// recording none (`sandbox.Contracts.BelowWorkingCopy`).
-func DaemonAPIWorkingCopyCommand() int { return entryNumber(workingCopyCommandContract) }
-
 func init() {
 	registerEntry(contractEntry{id: workingCopyCommandContract, slug: "working-copy-command"})
 }

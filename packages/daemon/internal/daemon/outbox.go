@@ -6715,25 +6715,20 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
-// workingCopyWaitsForItsPod is roleWaitsForItsPod's fence for a start whose role runs `legion
-// working-copy`, which the first line of its task names: a step on a task's own branch
-// (record.SuperviseRequest.Branch) or a next change's task that names a start at the issue's
-// branch (record.SuperviseRequest.StartAt). It holds such a start where the issue's live pod
-// records a maker below the first contract whose `legion` carries that command
-// (api.DaemonAPIWorkingCopyCommand), or records none (runtime.IssuePodWorkingCopy): that pod's
-// `legion` cannot run the line the start's task opens with. The image the pod runs decides nothing.
+// workingCopyWaitsForItsPod is roleWaitsForItsPod's fence for every start, whose role runs `legion
+// working-copy`, which the first line of its task names, in a working copy of its session's own. It
+// holds a start where the issue's live pod records a maker below the first contract whose pods tell
+// each role its agent session and whose `legion` makes that session's own copies
+// (api.DaemonAPISessionWorkingCopies), or records none (runtime.IssuePodWorkingCopy): that pod's
+// roles cannot run the line the start's task opens with. The image the pod runs decides nothing.
 // It answers the same wait in the same words as roleWaitsForItsPod, naming the branch where the
 // start has one, which is runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once
 // the pod is gone, the start creates or reaches its claim, whose launch builds the new pod, which
 // records this daemon's contract. The pod's roles keep working in it: the waiting start opens the
 // pod's update round over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's
 // wait does, so the round asks each role to push first and keeps a pod that holds work origin does
-// not hold (roundKeeps). A start that names neither never waits here, and a runtime with no pods
-// answers nothing.
+// not hold (roundKeeps). A runtime with no pods answers nothing.
 func (r *outbox) workingCopyWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
-	if !runsWorkingCopy(start.Branch, start.StartAt != nil) {
-		return nil
-	}
 	copies, ok := r.supervisor.deps.Runtime.(runtime.IssuePodWorkingCopy)
 	if !ok {
 		return nil

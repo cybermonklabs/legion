@@ -564,8 +564,8 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. WorkingCopy is
-// the first contract whose pods' `legion` runs `legion working-copy`
-// (api.DaemonAPIWorkingCopyCommand, BelowWorkingCopy), MergedHeads the first whose pods' shim and
+// the first contract whose pods tell each role its agent session and whose `legion` makes that
+// session's own working copies (api.DaemonAPISessionWorkingCopies, BelowWorkingCopy), MergedHeads the first whose pods' shim and
 // launcher leave a workspace read's merged heads out of the work they count
 // (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads), and ResumeInCWD the task-branch entry,
 // from which pods' Oh My Pi is known to take --resume-in-cwd (api.DaemonAPITaskBranchAdoption,

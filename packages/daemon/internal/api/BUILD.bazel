@@ -98,6 +98,7 @@ go_library(
         "contract_20261214162916_open-steps-task-required.go",
         "contract_20261215015351_suspension-removed.go",
         "contract_20261215125644_claim-registration-view.go",
+        "contract_20261215233108_session-working-copies.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
