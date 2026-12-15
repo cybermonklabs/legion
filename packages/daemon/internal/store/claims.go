@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -483,13 +484,14 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // sequence hands out, so no owed row of it is ever ended and it behaves as it did before the
 // column existed (20261109191929_outbox_write_mark).
 //
-// The write that moves a claim into a state of a start under way that has not reached its agent's
-// ready — supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain, launching,
-// shim_connected, registered), the states the slots reading dates a claim's start in — from a
-// state that is none of them, or that inserts the claim in one of them, stamps starting_since with
-// this write's own time, Postgres's now(); a move between two of them keeps the moment the claim's
-// start first began, so a launch tried again after a refusal or a death before ready reads as the
-// one start it is; and every write of a claim in any other state clears it. It is taken from SQL
+// The write that moves a claim into a state of a launch under way that has not reached its agent's
+// ready (launchingStates: launch_uncertain, launching, shim_connected, registered), the states the
+// slots reading dates a claim's start in, from a state that is none of them, or that inserts the
+// claim in one of them, stamps starting_since with this write's own time, Postgres's now(); a move
+// between two of them keeps the moment the claim's start first began, so a launch tried again
+// after a refusal or a death before ready reads as the one start it is; and every write of a claim
+// in any other state clears it, queued among them: a queued claim has no launch under way (its
+// session ended, or its start has not launched it yet). It is taken from SQL
 // on the transition, as the write mark is, and supervise.Claim holds none: its one reader is the slots
 // reading, which dates a starting claim by it alongside any pending task, start row or wake of that
 // claim (record.Store.HolderClaims, record.HolderClaimFacts). A claim the upgrade found starting
@@ -818,7 +820,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), c.Start.PlanTask, string(c.SessionAgent), roleEntries,
-		launchFailureTimes, readmissions, unreadyStates(),
+		launchFailureTimes, readmissions, launchingStates(),
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered,
@@ -1289,10 +1291,14 @@ func runsNothingStates() []string { return claimStateNames(supervise.RunsNothing
 // text array a query binds: the store names no state of that set itself.
 func goneStates() []string { return claimStateNames(supervise.GoneStates()) }
 
-// unreadyStates is supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain,
-// launching, shim_connected, registered), as the text array a query binds: the store names no
-// state of that set itself.
-func unreadyStates() []string { return claimStateNames(supervise.UnreadyStates()) }
+// launchingStates is supervise's unready set but queued (supervise.UnreadyStates: launch_uncertain,
+// launching, shim_connected, registered), the states of a launch under way, as the text array a
+// query binds: the store names no state of that set itself.
+func launchingStates() []string {
+	return claimStateNames(slices.DeleteFunc(supervise.UnreadyStates(), func(s supervise.ClaimState) bool {
+		return s == supervise.StateQueued
+	}))
+}
 
 // claimStateNames is states as the text array a query binds.
 func claimStateNames(states []supervise.ClaimState) []string {

@@ -98,6 +98,12 @@ var (
 	superviseOpsBeforeOwnerSteps = []record.SuperviseOp{"start", "suspend", "release", "tree_close", "issue_close", "pause_stop"}
 )
 
+// supervisePayloadBefore is a supervise row as the release before writes it, raw: an op the current
+// writer no longer makes.
+type supervisePayloadBefore json.RawMessage
+
+func (supervisePayloadBefore) OutboxKind() record.OutboxKind { return record.OutboxKindSupervise }
+
 // refusedBeforeOwnerSteps is why the release before refuses row, "" where it takes it. That
 // release decodes a notice, a controller notice and a supervise row strictly (record's
 // DecodeOutboxPayload, DisallowUnknownFields), so it refuses a kind not on its list, a notice naming
@@ -182,7 +188,9 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
 			{name: "a held notice for the controller", payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			// The release before names the end of a session "suspend"; its own row, which the
+			// current writer no longer makes, is written raw.
+			{name: "a suspend", payload: supervisePayloadBefore(`{"op":"suspend","tree":"` + tree + `","role":"implementer","generation":1}`)},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
@@ -215,11 +223,13 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				for _, q := range rowsOf(project) {
 					var row record.OutboxRow
 					var err error
-					switch q.payload.(type) {
+					switch payload := q.payload.(type) {
 					case record.ControllerNotice:
 						// A rollback can find controller rows that the current writer refuses.
 						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
+					case supervisePayloadBefore:
+						row = record.OutboxRow{Kind: record.OutboxKindSupervise, Issue: project + "-208", NextAt: queuedAt, Payload: json.RawMessage(payload)}
 					default:
 						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
 					}

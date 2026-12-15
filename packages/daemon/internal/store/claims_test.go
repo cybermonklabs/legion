@@ -1634,7 +1634,7 @@ func TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone(t *tes
 // IssueRunsElsewhere names a claim of the issue in another tree that may hold a process: one in a
 // state supervise's RunsNothing does not hold, or one that still records a locator. Every claim
 // state is walked against RunsNothing, so the query and the machine read one set; a launch whose
-// outcome is uncertain and a suspended claim that still records a locator are named. A claim of the
+// outcome is uncertain and a queued claim that still records a locator are named. A claim of the
 // asking tree or of another issue is not.
 func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *testing.T) {
 	t.Parallel()
@@ -1672,8 +1672,8 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		state       supervise.ClaimState
 		withLocator bool
 	}{
-		{"a launch whose outcome is uncertain", supervise.StateLaunching, false},
-		{"a suspended claim that still records a locator", supervise.StateQueued, true},
+		{"a launch whose outcome is uncertain", supervise.StateLaunchUncertain, false},
+		{"a queued claim that still records a locator", supervise.StateQueued, true},
 		{"an idle claim with its locator", supervise.StateIdle, true},
 	} {
 		put(tc.state, tc.withLocator)
@@ -1720,7 +1720,7 @@ func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
 		if err := store.PutClaim(ctx, controller); err != nil {
 			t.Fatalf("put %s %s: %v", controller.Token, state, err)
 		}
-		if got, want := unretired(), state != supervise.StateQueued; got != want {
+		if got, want := unretired(), state != supervise.StateRetired; got != want {
 			t.Errorf("ClaimUnretired of a %s claim = %t, want %t", state, got, want)
 		}
 	}
@@ -2439,7 +2439,7 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(-time.Minute), next)
 	read(next, true)
 
-	c.State = supervise.StateQueued
+	c.State = supervise.StateRetired
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -2450,11 +2450,12 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 
 // The claim store keeps when a claim's start began (claims.starting_since), and the slots
 // reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
-// write that moves the claim into a state of a start that has not reached its agent's ready
-// (queued, launch_uncertain, launching, shim_connected or registered) from a state that is none of
+// write that moves the claim into a state of a launch under way that has not reached its agent's
+// ready (launch_uncertain, launching, shim_connected or registered) from a state that is none of
 // them stamps its own time; a move between two of them keeps the first, so a launch tried again
 // before ready is the one start it was; and a write in any other state clears it, so a claim
-// ready, in a turn, stopped or failed reads none. Each step writes the claim as a machine writes
+// queued (its session ended, or a launch stopped before it ran), ready, in a turn, stopped or
+// failed reads none. Each step writes the claim as a machine writes
 // it, in a transaction of its own, and reads it back through that read, which reads the claims of
 // slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
 // updated_at, which the same statement stamps with Postgres's now(). The read gives the start
@@ -2474,19 +2475,19 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		want  string
 	}{
 		{supervise.StateIdle, "none"},
-		{supervise.StateQueued, "this write"},
-		{supervise.StateLaunching, "the first start"},
-		{supervise.StateLaunching, "the first start"},
+		{supervise.StateQueued, "none"},
+		{supervise.StateLaunching, "this write"},
+		{supervise.StateLaunchUncertain, "the first start"},
 		{supervise.StateShimConnected, "the first start"},
 		{supervise.StateRegistered, "the first start"},
 		{supervise.StateReady, "none"},
 		{supervise.StateWorking, "none"},
 		{supervise.StateQueued, "none"},
 		{supervise.StateLaunching, "this write"},
-		{supervise.StateQueued, "the first start"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateFailed, "none"},
 		{supervise.StateShimConnected, "this write"},
-		{supervise.StateQueued, "none"},
+		{supervise.StateRetired, "none"},
 	} {
 		read, written := putSlotsReadingClaim(t, st, claim.RoleArchitect, step.state, nil)
 		var want time.Time

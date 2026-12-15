@@ -18,8 +18,8 @@ import (
 var pausedAt = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
 // seedPauseClaims is project legion as a pause finds it: an idle implementer of LEGION-208 and a
-// working tester of LEGION-209, which the pause stops; the architect of LEGION-208 an idle release
-// left released, a failed reviewer and a retired merger, which run nothing to stop; the project's
+// working tester of LEGION-209, which the pause stops; the architect of LEGION-208, whose session
+// an earlier end left queued, a failed reviewer and a retired merger, which run nothing to stop; the project's
 // controller, which the pause never stops; and an idle implementer of another project on the same
 // database, which is no claim of this one.
 func seedPauseClaims(t *testing.T, st *Store) {
@@ -34,7 +34,7 @@ func seedPauseClaims(t *testing.T, st *Store) {
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
-			Role: claim.RoleMerger, Generation: 1, State: supervise.StateQueued},
+			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},

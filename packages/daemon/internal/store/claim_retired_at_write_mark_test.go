@@ -71,7 +71,7 @@ func TestTheRetirementMarkIsTakenWhenTheRetirementIsWritten(t *testing.T) {
 		t.Fatalf("the row written last is marked at write %d, want one above %d: the sequence hands its numbers out in the order the statements ask for them",
 			atTheStop, before)
 	}
-	c.State = supervise.StateQueued
+	c.State = supervise.StateRetired
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the retired claim: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestTheRetirementMarkIsTakenWhenTheRetirementIsWritten(t *testing.T) {
 	// half of the upsert writes it.
 	born := tmuxClaim("legion-LEGION-209-tester")
 	born.Role = claim.RoleTester
-	born.State = supervise.StateQueued
+	born.State = supervise.StateRetired
 	if err := store.PutClaim(ctx, born); err != nil {
 		t.Fatalf("put a claim that is retired when it is first written: %v", err)
 	}

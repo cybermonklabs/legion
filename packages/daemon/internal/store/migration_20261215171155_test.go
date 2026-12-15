@@ -14,7 +14,8 @@ const claimSuspensionRemovedVersion = 20261215171155
 // Each old row is seeded in its own shape: the daemon's suspension of a step's other agent
 // (suspended_by daemon, step_suspended), a root's exit, and a claim suspended before its source
 // was recorded. A ready claim is the control: the upgrade leaves it as it was. The upgraded schema
-// refuses the state `suspended`.
+// refuses the state `suspended`. A pending supervise row of the op `suspend` is renamed
+// `end_session`, the one name the daemon reads; a start row beside it is left as it was.
 func TestTheUpgradeQueuesEverySuspendedClaimWithItsSession(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -26,6 +27,9 @@ func TestTheUpgradeQueuesEverySuspendedClaimWithItsSession(t *testing.T) {
 			('root', 'LEGION-2', 'architect', 'suspended', 'exit', false, 'ses_root'),
 			('older', 'LEGION-3', 'tester', 'suspended', 'unknown', false, 'ses_older'),
 			('ready', 'LEGION-4', 'reviewer', 'ready', '', false, 'ses_ready')) seed(token, issue, role, state, source, step, session)`)
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('supervise', 'LEGION-1', '{"op":"suspend","tree":"LEGION-1","role":"implementer","generation":1}', 0, now(), ''),
+		('supervise', 'LEGION-1', '{"op":"start","tree":"LEGION-1","role":"implementer","generation":1}', 0, now(), '')`)
 
 	migrateThrough(t, st, claimSuspensionRemovedVersion)
 
@@ -37,6 +41,9 @@ func TestTheUpgradeQueuesEverySuspendedClaimWithItsSession(t *testing.T) {
 		"step queued ses_step ses_step.jsonl",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
+	}
+	if got, want := rowsAsText(t, st, `select payload->>'op' from outbox order by id`), []string{"end_session", "start"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the supervise rows' ops are %q, want %q", got, want)
 	}
 	const columns = `select column_name::text from information_schema.columns
 		where table_name = 'claims' and column_name in ('suspended_by', 'step_suspended') order by column_name`

@@ -564,12 +564,14 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 }
 
 // liveClaimsOf is every live claim of the project whose token is project, in token order: one
-// that is not failed or retired (goneStates), and is not the controller's (claim.IsController),
+// that may hold a process — not queued, failed or retired with no locator (runsNothingStates), a
+// queued claim having no launch under way, which the pause's gate holds once a start asks one —
+// and is not the controller's (claim.IsController),
 // which the pause never stops (spec Design item 8). A claim of another project's issue, which the
 // operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
-		where project = $1 and not retired and state <> all($2) order by token`, project, goneStates())
+		where project = $1 and not retired and not (state = any($2) and locator is null) order by token`, project, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
 	}
