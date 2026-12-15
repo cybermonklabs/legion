@@ -4483,7 +4483,10 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // recipient, however many attempts it makes, and the stream acknowledges each repeat as a
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
 // arrive (a refused, denied or invalid forward, a connection that never came back within
-// timeout); every returned forward must be waited for, which releases its reply subscription.
+// timeout), or the loss of its connection in its flush (ErrRequestLostWithConnection, sent). A
+// forward that loss cut off whose acknowledgement is already in its inbox is returned instead, and
+// its Wait answers that acknowledgement. Every returned forward must be waited for, which releases
+// its reply subscription.
 //
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
 // package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
@@ -4555,6 +4558,12 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+		// A forward the connection's loss cut off in its flush whose acknowledgement is already in
+		// its inbox goes to Wait, which answers that acknowledgement over the loss, as
+		// requestConfirmedOn answers a reply already queued.
+		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+		}
 		endReplies(replies, false)
 		return nil, err
 	}
@@ -4572,8 +4581,9 @@ type PendingForward struct {
 	// nil, deadline on the machine's clock (StartRequestStoredTo).
 	ctx      context.Context
 	deadline time.Time
-	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
-	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
+	// unconfirmed is publishConfirmedOn's error for a publish it could not confirm, or for one the
+	// connection's loss cut off in its flush with the acknowledgement already in the inbox, which
+	// the stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
 }
 
