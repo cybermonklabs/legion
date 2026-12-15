@@ -60,8 +60,9 @@ place, role, claim and phase, and exactly one `Open`, the start obligation of th
 episode the `await_agent`'s id), for the issue's architect, with the start bound. The state's task ids are distinct
 (`C5Frames.DistinctTasks`, the State's input contract). The state it leaves: the task stands where it stood, running,
 its wait "agent"; the held start is in `AgentWaiters`, of that task, place and generation, holding the start the
-`await_agent` carries; no other held start is invented, and every other task's stays; the owed tasks only lose the
-ones it withdraws; and no other field changes (`AwaitFrame`). -/
+`await_agent` carries; no other held start is invented, and every other task's stays; `Owed` is the input's with
+exactly the tasks owed at that place and role withdrawn, in order ("each task Owed still holds at that place and role
+is mooted as entry superseded"); and no other field changes (`AwaitFrame`). -/
 def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
@@ -72,7 +73,8 @@ def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : P
       ((stepFn s e).2.filter (·.kind == EffectOpen)).length = 1 ∧
       AwaitFrame s (stepFn s e).1 ∧
       (stepFn s e).1.tasks = putTask s.tasks (taskIndex s.tasks t.id).1 { t with wait := WaitAgent } ∧
-      (∀ o ∈ (stepFn s e).1.owed, o ∈ s.owed) ∧
+      (stepFn s e).1.owed =
+        s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role)) ∧
       (∀ x ∈ s.agentWaiters, x.task ≠ t.id → x ∈ (stepFn s e).1.agentWaiters) ∧
       ∃ g ∈ (stepFn s e).2, ∃ f ∈ (stepFn s e).2, ∃ w ∈ (stepFn s e).1.agentWaiters,
         g.kind = EffectAwaitAgent ∧ g.owe.task = t.id ∧
@@ -237,10 +239,8 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
           rw [hq.effects, mootOwed_eq] at hx
           simp only [List.nil_append] at hx
           exact (mem_emitted_moot hx).1)
-    refine ⟨hopens, hframe.trans hfr, by rw [htk, htasks, hrun], fun o ho => ?_, fun x hx hne => ?_, g, hg, f, hf, w, hw,
-      h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, fun x hx => ?_⟩
-    · rw [hod, howed] at ho
-      exact (List.mem_filter.mp ho).1
+    refine ⟨hopens, hframe.trans hfr, by rw [htk, htasks, hrun], by rw [hod, howed], fun x hx hne => ?_, g, hg, f, hf,
+      w, hw, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, fun x hx => ?_⟩
     · exact hoth x (by rw [hwaiters]; exact hx) hne
     · exact (hmem x hx).imp id fun h => by rw [← hwaiters]; exact h
 
