@@ -134,15 +134,17 @@ type runnerControl struct {
 	caught error
 }
 
-// TestRunnerKeepsObligations shows R8's runner contract (spec R10, verification v-live-compare) on
-// the production composed runner (workflowcore.Runner over a new store and engine) at the largest
+// TestRunnerKeepsObligations shows v-live-compare's three runner cases of R8's contract on the
+// production composed runner (workflowcore.Runner over a new store and engine) at the largest
 // delays the default allowances permit: each point event r after its point, and a result n after
 // its send. A refused commit, a restart between an effect and its result, and downtime across a
 // point each keep the obligation the planner's report opens, the implementer's owed task, and the
 // late point event comes at the restart. Each case is a check that answers an error; each control
 // is a runner changed to lose what the real one keeps, which the same check must catch. The test
 // calls Runner.Sweep at each boot and after each point, as corerun/doc.go:48-52 says the daemon
-// does; it does not show that the daemon calls it.
+// does; it does not show that the daemon calls it. Nor does it show a receiver ignoring a repeated
+// effect (the repeat is the outbox row claimed again, not sent), an event's source time kept, or a
+// start at the end of its stage: these cases start no session.
 func TestRunnerKeepsObligations(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

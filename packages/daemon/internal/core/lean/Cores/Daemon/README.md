@@ -32,7 +32,7 @@ The Go side:
 - `internal/core/daemon/generate_test.go`: the generator, and `TestFixedSeedsReachEveryInput`, which fails when the fixed sequences stop reaching an input of the table, the zero skip of the outage item count, or one of its effects.
 - `internal/core/daemon/workflow_delivery_lean_test.go`: compares the complete routed state and effects after each generated event; its fault drops an external-carry refusal.
 - `internal/core/daemon/leancopy/*lean_test.go`: `TestLean_<theorem>` for each theorem, witness and fault refutation.
-- `internal/corerun/workflowcore/composed_points_test.go`: `TestRunnerKeepsObligations`, R10's runner test on the production composed runner and a PostgreSQL store (`testpg`, which skips without `LEGION_TEST_PG_DSN`): a refused commit, a restart between an effect and its result, and downtime across each point, at r after each point and n after each send, each with controls that drop what the runner keeps.
+- `internal/corerun/workflowcore/composed_points_test.go`: `TestRunnerKeepsObligations`, v-live-compare's three runner cases on the production composed runner and a PostgreSQL store (`testpg`, which skips without `LEGION_TEST_PG_DSN`): a refused commit, a restart between an effect and its result, and downtime across each point, at r after each point and n after each send, each with controls that drop what the runner keeps. It does not show a receiver ignoring a repeated effect, an event's source time kept, or a start at the end of its stage.
 
 ## The episode rule
 
