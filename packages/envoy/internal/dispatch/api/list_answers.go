@@ -272,10 +272,21 @@ func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
 	switch {
 	case !held:
-		return "unresolved"
+		return unresolvedAnswerSight
 	case viewerSeesEveryRow(viewer):
 		return ""
 	}
+	return viewerSightKey(viewer)
+}
+
+// unresolvedAnswerSight names, among the sights an answer can be kept or sealed under, the one of
+// a caller whose viewer could not be read: it is of no viewer, so it is shared by no viewer.
+const unresolvedAnswerSight = "unresolved"
+
+// viewerSightKey names what one viewer sees, for an answer kept or sealed under it: a hash of the
+// viewer as every clause binds it (access.VisibilityArgument). Two viewers share a key only where
+// each clause reads them alike.
+func viewerSightKey(viewer model.Viewer) string {
 	digest := sha256.Sum256(access.VisibilityArgument(viewer))
 	return hex.EncodeToString(digest[:])
 }

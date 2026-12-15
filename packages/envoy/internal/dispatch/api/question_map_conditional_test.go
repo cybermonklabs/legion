@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // conditionalQuestionMapServer is a test server with an untraced identity pool, a traced store
@@ -52,6 +53,14 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 		opts.identity = headerIdentity(database)
 	}
 	handler, _, deps, served := newRegisteredTestServer(t, opts)
+	// The memory of each caller's viewer that every deployed process keeps (api.AnswerNames,
+	// answer_names.go), registered on a listener hub of its own so that what a write moves is
+	// dropped here as it is there. A server with none resolves a caller's viewer on every
+	// conditional read of a route whose tag binds what that caller sees (questionMapSightAAD),
+	// so the counts below would measure a rig without the process's memory rather than the route.
+	names, stop := runningAnswerNames(t, database)
+	testcleanup.Add(t, stop)
+	served.deps.AnswerNames = names
 	return conditionalQuestionMapServer{
 		handler:  handler,
 		database: database,

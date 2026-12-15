@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -118,13 +119,6 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 // questionMapAAD binds a sealed question-map ETag to the three lines listETag closes every list
 // validator with (trees variant, display parser version, build commit), the route, the source's
 // kind and canonical id, and the acting credential that the map's visibility rule reads.
-//
-// It binds no reading of what the caller sees, and needs none: the credential it binds is the
-// caller's own, so no tag opens for another, and the three revision stamps the tag names move on
-// every write that can change what this caller is answered, a project's access rule among them
-// (question_project_revisions). So a 304 is decided from the tag and one read of those stamps,
-// and this route resolves no viewer for a request it answers from a validator (sight.go's
-// viewerCell).
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
 	// ActingCredential answers nil or the proved author's JSON, which binds as it is written.
 	cred, _ := graphstore.ActingCredential(who).([]byte)
@@ -133,6 +127,46 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,
 		questionMapRoute, kind, canonicalID, string(cred),
 	)
+}
+
+// callerCredential names one caller among the viewers this process remembers
+// (AnswerNames.rememberViewer): the acting credential, which is the identity access.Resolve reads
+// a viewer for, and "" for a caller that proved none.
+func callerCredential(who model.Actor) string {
+	credential, _ := graphstore.ActingCredential(who).([]byte)
+	return string(credential)
+}
+
+// questionMapSightAAD is aad bound as well to what the caller whose request r carries sees, where
+// that caller does not see every row: a tag then opens only for a caller that sees the projects it
+// saw when the tag was sealed, so one whose access has changed since - a project it was added to
+// or taken off, or a member kind written - is answered the map anew, held to what it sees now,
+// rather than 304. A caller that sees every row binds nothing more, so its tags are sealed and
+// opened as they were before this.
+//
+// The three revision stamps a tag names do not cover this: they move on a write to the document,
+// its owner and its project's access rule, and a caller's own standing is none of those. A person
+// narrowed to a restricted member moves no project's rule, and its tags would otherwise stand.
+//
+// It reads the viewer this process remembers of that caller (AnswerNames.rememberedViewer), which
+// every write that can move it drops, so a conditional read of this route sends no statement of
+// its own: the read that answered the tag resolved that caller already. Where this process
+// remembers none - its first answer to that caller, or the first after such a write - the viewer
+// is resolved here, which is one statement, and the answer after it is the cheap one again.
+func (s *server) questionMapSightAAD(r *http.Request, who model.Actor, aad []byte) []byte {
+	viewer, held := s.deps.AnswerNames.rememberedViewer(callerCredential(who))
+	if !held {
+		var resolved bool
+		if _, viewer, resolved, _ = s.requestViewer(r); !resolved {
+			// A caller whose viewer this process cannot read keys its tags apart from every
+			// caller's whose it can, as a list answer of such a caller is kept apart.
+			return fmt.Appendf(aad, "sight=%q\n", unresolvedAnswerSight)
+		}
+	}
+	if viewerSeesEveryRow(viewer) {
+		return aad
+	}
+	return fmt.Appendf(aad, "sight=%q\n", viewerSightKey(viewer))
 }
 
 // parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate
