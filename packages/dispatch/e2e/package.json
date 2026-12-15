@@ -35,6 +35,11 @@
       "bun": "./pg-url.ts",
       "default": "./pg-url.ts"
     },
+    "./reset": {
+      "types": "./reset.ts",
+      "bun": "./reset.ts",
+      "default": "./reset.ts"
+    },
     "./seed": {
       "types": "./seed.ts",
       "bun": "./seed.ts",

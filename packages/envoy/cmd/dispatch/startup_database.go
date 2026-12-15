@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -69,6 +70,12 @@ func (startup *startupState) openDatabase() {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+		os.Exit(1)
+	}
+	// Every process reads display trees, even when its fill is disabled. Record its build before
+	// it serves or starts retention; otherwise a peer could delete trees it still reads.
+	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
+		slog.Error("dispatch: record the display tree build", "error", err)
 		os.Exit(1)
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
