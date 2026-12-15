@@ -65,14 +65,9 @@ func columnsRead(statement any, s *schema) (columns, relations map[string]bool, 
 		}
 	}
 	withQueries(statement)
-	aliasOf := func(node any) (string, []string) {
-		alias, _ := node.(map[string]any)
-		name, _ := alias["aliasname"].(string)
-		return name, nodeNames(alias["colnames"])
-	}
 	readRelation := func(relation map[string]any) {
 		name, _ := relation["relname"].(string)
-		alias, renamed := aliasOf(relation["alias"])
+		alias, renamed := aliasNames(relation["alias"])
 		relations[cmp.Or(alias, name)] = true
 		add(renamed...)
 		if query, ok := queries[name]; ok && relation["schemaname"] == nil {
@@ -98,13 +93,13 @@ func columnsRead(statement any, s *schema) (columns, relations map[string]bool, 
 				readRelation(relation)
 			}
 			if subquery, ok := typed["RangeSubselect"].(map[string]any); ok {
-				alias, renamed := aliasOf(subquery["alias"])
+				alias, renamed := aliasNames(subquery["alias"])
 				relations[alias] = true
 				add(renamed...)
 				add(outputNames(subquery["subquery"])...)
 			}
 			if rows, ok := typed["RangeFunction"].(map[string]any); ok {
-				alias, renamed := aliasOf(rows["alias"])
+				alias, renamed := aliasNames(rows["alias"])
 				add(alias)
 				add(renamed...)
 				for _, definition := range asList(rows["coldeflist"]) {
@@ -134,7 +129,7 @@ func columnsRead(statement any, s *schema) (columns, relations map[string]bool, 
 				}
 			}
 			if join, ok := typed["JoinExpr"].(map[string]any); ok {
-				alias, renamed := aliasOf(join["alias"])
+				alias, renamed := aliasNames(join["alias"])
 				relations[alias] = true
 				add(renamed...)
 			}
@@ -188,4 +183,11 @@ func outputNames(node any) []string {
 func asList(node any) []any {
 	items, _ := node.([]any)
 	return items
+}
+
+// aliasNames is the name an Alias gives a relation and the names it gives its columns.
+func aliasNames(node any) (string, []string) {
+	alias := asMap(node)
+	name, _ := alias["aliasname"].(string)
+	return name, nodeNames(alias["colnames"])
 }

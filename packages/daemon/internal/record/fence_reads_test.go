@@ -103,6 +103,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.StatusWriteByID(ctx, tx, "00000000-0000-4000-8000-000000000001")
 			return err
 		},
+		// An attempt whose lease holds no outbox row writes nothing, so the call reads which write the
+		// row keeps, by its outbox row.
+		"record Postgres.PutStatusWriteAttempt": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.PutStatusWriteAttempt(ctx, tx, StatusWriteID{WriteID: "00000000-0000-4000-8000-000000000001",
+				Issue: "TEST-1", OutboxRow: 1, ReadSeq: 1}, "lease-1")
+			return err
+		},
 		"store PodRecords.ClaimBySession": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := pods.ClaimBySession(ctx, tx, "session-1")
 			return err

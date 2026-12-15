@@ -9,6 +9,8 @@ go_library(
         "calls.go",
         "classify.go",
         "columns.go",
+        "keys.go",
+        "levels.go",
         "parse_cgo.go",
         "parse_nocgo.go",
         "plpgsql_cgo.go",
