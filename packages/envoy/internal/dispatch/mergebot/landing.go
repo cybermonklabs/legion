@@ -139,9 +139,15 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return b.failLanding(ctx, store, reads, writes, s, "member head or state changed")
 		}
 	}
-	ready, err := store.HeadChecksReady(ctx, s.Repo, s.ID)
-	if err != nil || !ready {
+	ready, retired, err := store.HeadChecksState(ctx, s.Repo, s.ID)
+	if err != nil {
 		return err
+	}
+	if retired {
+		return b.failLanding(ctx, store, reads, writes, s, "a member's head check retired before posting")
+	}
+	if !ready {
+		return nil
 	}
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.InputFingerprint == "" {

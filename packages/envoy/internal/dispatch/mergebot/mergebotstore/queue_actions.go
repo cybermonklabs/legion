@@ -71,16 +71,21 @@ func (s *Store) RefuseQueueAction(ctx context.Context, id int64, reason string) 
 	return nil
 }
 
-func (s *Store) HeadChecksReady(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
-	var ready bool
-	err := s.pool.QueryRow(ctx, `select coalesce(bool_and(exists(
+// HeadChecksState reads both whether every member's head check is ready and whether any member's
+// check was retired before completion. A missing or still-active check is not retired.
+func (s *Store) HeadChecksState(ctx context.Context, repo string, staging uuid.UUID) (ready, retired bool, err error) {
+	err = s.pool.QueryRow(ctx, `select coalesce(bool_and(exists(
 		select 1 from merge_bot_tree_checks c where c.repo=s.repo and c.staging=s.id
 		and c.kind='head' and c.number=(member->>'number')::int and c.head_sha=member->>'head'
 		and c.verdict='head_tested' and c.state='done' and c.conclusion='success'
-		and c.check_run is not null and c.revoked_at is null)), false)
+		and c.check_run is not null and c.revoked_at is null)), false),
+		coalesce(bool_or(exists(
+		select 1 from merge_bot_tree_checks c where c.repo=s.repo and c.staging=s.id
+		and c.kind='head' and c.number=(member->>'number')::int and c.head_sha=member->>'head'
+		and not c.reconcile_active and c.state<>'done')), false)
 		from merge_bot_stagings s cross join lateral jsonb_array_elements(s.members) member
-		where s.repo=$1 and s.id=$2 and s.discarded_at is null`, repo, staging).Scan(&ready)
-	return ready, err
+		where s.repo=$1 and s.id=$2 and s.discarded_at is null`, repo, staging).Scan(&ready, &retired)
+	return ready, retired, err
 }
 
 func (s *Store) QueueActions(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.QueueAction, error) {

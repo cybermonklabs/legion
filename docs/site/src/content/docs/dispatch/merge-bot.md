@@ -369,6 +369,8 @@ answer afterward. A changed head, a refusal, or an unexpected queue position sto
 the bot records the reason and removes its confirmed entries through journalled dequeues.
 Before waiting for the members' head checks, it also checks whether any member has moved, closed
 or merged; if so, it stops the staging even when a head check was never posted.
+If a member's unposted head check has been retired, the bot also stops the staging, even if the
+pull request has since reopened or returned to its tested head.
 A dequeue whose answer is lost or refused settles from GitHub's state once the entry has left the
 queue: through the App's own removal, a merge, or one removal by anyone else after the intent. The
 bot journals such a removal with the actor the timeline names (`unknown` where it names none) and

@@ -238,6 +238,48 @@ func TestLandingRetiresChangedMemberBeforeOrAfterHeadCheck(t *testing.T) {
 	}
 }
 
+// The tree step permanently retires an unposted check when its member moves or closes. If the
+// member returns to its tested head before landing reads it, the retired check cannot appear:
+// the landing must end rather than wait forever. An unchanged member is the control.
+func TestLandingRetiresReopenedOrRestoredHeadWithRetiredCheck(t *testing.T) {
+	for _, change := range []string{"reopened", "pushed-back", "unchanged", "posted-and-inactive"} {
+		t.Run(change, func(t *testing.T) {
+			r, read, writes := newLandingRigWithChecks(t, false)
+			staging := r.first(t)
+			tree := r.b.TreeGitHub.(*treeGitHub)
+			switch change {
+			case "reopened":
+				tree.closed[2] = true
+			case "pushed-back":
+				tree.heads[2] = "moved"
+			}
+			r.b.TreeStepForTest(t.Context(), stagingRepo)
+			if change == "posted-and-inactive" {
+				if _, err := r.p.Exec(t.Context(), `update merge_bot_tree_checks set reconcile_active=false where repo=$1 and staging=$2 and kind='head' and number=2 and state='done'`, stagingRepo, staging.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var retired int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where repo=$1 and staging=$2 and kind='head' and number=2 and not reconcile_active and state <> 'done'`, stagingRepo, staging.ID).Scan(&retired); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 1, false: 0}[change == "reopened" || change == "pushed-back"]; retired != want {
+				t.Fatalf("retired unposted checks=%d, want %d", retired, want)
+			}
+			tree.closed[2], tree.heads[2] = false, staging.Members[1].Head
+			r.step(t)
+			got := r.first(t)
+			if change == "unchanged" || change == "posted-and-inactive" {
+				if len(read.queue) != len(staging.Members) || len(writes.sends) != len(staging.Members) {
+					t.Fatalf("unchanged staging did not enter queue: queue=%+v sends=%v logs=%s", read.queue, writes.sends, r.logs.String())
+				}
+			} else if got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || len(read.queue) != 0 || len(writes.sends) != 0 {
+				t.Fatalf("retired check held staging: verdict=%s ended=%v queue=%+v sends=%v logs=%s", got.Verdict, got.EndedAt, read.queue, writes.sends, r.logs.String())
+			}
+		})
+	}
+}
+
 func TestMergeBotLandingRejectsChangedOrUnreadyMembersBeforeAnyEntry(t *testing.T) {
 	for _, kind := range []string{"moved", "private-names"} {
 		t.Run(kind, func(t *testing.T) {
