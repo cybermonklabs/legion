@@ -246,7 +246,11 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
     ),
     ...witnessCases
       .filter((entry) => entry.line > 1)
-      .flatMap((entry) => entry.steps.map((step) => `control:${entry.id}:${step.writer}-alone`)),
+      .flatMap((entry) =>
+        [...new Set(entry.steps.map((step) => step.writer))].map(
+          (writer) => `control:${entry.id}:${writer}-alone`
+        )
+      ),
     ...KINDS.flatMap((kind) =>
       ["delete-item-node", "delete-item-api"].map(
         (control) => `control:A-${kind}-delete-p2:${control}`
@@ -263,7 +267,11 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
     const of = control?.control?.of;
     const original = byId.get(of ?? "");
     const actual = { id, line: control?.line, seed: control?.seed, steps: control?.steps.length };
-    expect(actual).toEqual({ id, line: 6, seed: original?.seed, steps: 1 });
+    const writer = control?.steps[0]?.writer;
+    const held = id.endsWith("-alone")
+      ? (original?.steps.filter((step) => step.writer === writer).length ?? 0)
+      : 1;
+    expect(actual).toEqual({ id, line: 6, seed: original?.seed, steps: held });
   }
   const whole = byId.get("control:L-checked-heading-only:delete-item-node")?.steps[0]?.deletes;
   expect(whole).toEqual({
@@ -613,6 +621,7 @@ const SCENARIOS = [
   "K-api-move-nested",
   "K-api-move-paragraph",
   "K-tab-api-word",
+  "K-api-move-list",
   "K-delete-last-item",
   "K-api-delete-last-item",
 ];

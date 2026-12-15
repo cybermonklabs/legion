@@ -115566,6 +115566,226 @@
     }
   },
   {
+    "name": "witness-K-two-lists",
+    "markdown": "Intro\n\n- [ ] AFIRST\n- [ ] ASECOND\n- [ ] ATHIRD\n\nMiddle\n\n- [ ] BFIRST\n- [ ] BSECOND\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "AFIRST"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ASECOND"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ATHIRD"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Middle"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000011"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BFIRST"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000013"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000014"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BSECOND"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUABAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFSW50cm8oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAEIAwlsaXN0X2l0ZW0HAAEJAwlwYXJhZ3JhcGgHAAEKBgQAAQsGQUZJUlNUKAABCgdibG9ja0lkAXcIYi0wMDAwMDQoAAEJBWxhYmVsAXcD4oCiKAABCQhsaXN0VHlwZQF3BmJ1bGxldCgAAQkGc3ByZWFkAXkoAAEJB2NoZWNrZWQBeSgAAQkHYmxvY2tJZAF3CGItMDAwMDAzhwEJAwlsaXN0X2l0ZW0HAAEYAwlwYXJhZ3JhcGgHAAEZBgQAARoHQVNFQ09ORCgAARkHYmxvY2tJZAF3CGItMDAwMDA2KAABGAVsYWJlbAF3A+KAoigAARgIbGlzdFR5cGUBdwZidWxsZXQoAAEYBnNwcmVhZAF5KAABGAdjaGVja2VkAXkoAAEYB2Jsb2NrSWQBdwhiLTAwMDAwNYcBGAMJbGlzdF9pdGVtBwABKAMJcGFyYWdyYXBoBwABKQYEAAEqBkFUSElSRCgAASkHYmxvY2tJZAF3CGItMDAwMDA4KAABKAVsYWJlbAF3A+KAoigAASgIbGlzdFR5cGUBdwZidWxsZXQoAAEoBnNwcmVhZAF5KAABKAdjaGVja2VkAXkoAAEoB2Jsb2NrSWQBdwhiLTAwMDAwNygAAQgGc3ByZWFkAXkoAAEIB2Jsb2NrSWQBdwhiLTAwMDAwMocBCAMJcGFyYWdyYXBoBwABOQYEAAE6Bk1pZGRsZSgAATkHYmxvY2tJZAF3CGItMDAwMDA5hwE5AwtidWxsZXRfbGlzdAcAAUIDCWxpc3RfaXRlbQcAAUMDCXBhcmFncmFwaAcAAUQGBAABRQZCRklSU1QoAAFEB2Jsb2NrSWQBdwhiLTAwMDAxMigAAUMFbGFiZWwBdwPigKIoAAFDCGxpc3RUeXBlAXcGYnVsbGV0KAABQwZzcHJlYWQBeSgAAUMHY2hlY2tlZAF5KAABQwdibG9ja0lkAXcIYi0wMDAwMTGHAUMDCWxpc3RfaXRlbQcAAVIDCXBhcmFncmFwaAcAAVMGBAABVAdCU0VDT05EKAABUwdibG9ja0lkAXcIYi0wMDAwMTQoAAFSBWxhYmVsAXcD4oCiKAABUghsaXN0VHlwZQF3BmJ1bGxldCgAAVIGc3ByZWFkAXkoAAFSB2NoZWNrZWQBeSgAAVIHYmxvY2tJZAF3CGItMDAwMDEzKAABQgZzcHJlYWQBeSgAAUIHYmxvY2tJZAF3CGItMDAwMDEwAA==",
+    "rendered_by_milkdown": "Intro\n\n* [ ] AFIRST\n* [ ] ASECOND\n* [ ] ATHIRD\n\nMiddle\n\n* [ ] BFIRST\n* [ ] BSECOND\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "AFIRST"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "ASECOND"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "ATHIRD"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Middle"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BFIRST"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BSECOND"
+        }
+      ]
+    }
+  },
+  {
     "name": "witness-L-checked-bullet-list-only",
     "markdown": "Intro\n\n- [x] ALPHA\n\n  BRAVO\n\n  - CHARLIE **DELTA**\n",
     "pm_json": {

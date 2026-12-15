@@ -427,10 +427,10 @@ test("the witness inventory runs every structural order in its applicable topolo
     .filter((entry) => entry.placement !== undefined)
     .reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
   expect({ controls: witnessControls.length, one, two, variants, rollback }).toEqual({
-    controls: 270,
-    one: 231,
-    two: 313,
-    variants: 216,
-    rollback: 123,
+    controls: 272,
+    one: 233,
+    two: 315,
+    variants: 218,
+    rollback: 125,
   });
 });

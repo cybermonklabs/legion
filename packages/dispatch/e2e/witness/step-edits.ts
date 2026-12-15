@@ -59,6 +59,14 @@ export function paragraphReading(tree: DocumentJSON, text: string): DocumentJSON
   return found?.node;
 }
 
+/** The first top-level list of `tree` whose first item's first paragraph starts with `text`. */
+export function topLevelList(tree: DocumentJSON, text: string): DocumentJSON | undefined {
+  return (tree.content ?? []).find(
+    (node) =>
+      Object.hasOwn(LISTS, node.type) && textOf(node.content?.[0]?.content?.[0]).startsWith(text)
+  );
+}
+
 /** The first list item of `tree` whose first child's text holds `text`, with the nodes above it. */
 function itemPlaced(tree: DocumentJSON, text: string): Placed | undefined {
   return placedNodes(tree).find(
@@ -468,6 +476,23 @@ function editShapeShown(
       return same
         ? undefined
         : `the top-level blocks read ${has.join(" | ")} where ${wanted.join(" | ")} was wanted`;
+    }
+    case "list-moved": {
+      // A page's typing and box changes since may stand in the read-back, so the lists are named
+      // by their first items' starts and the other blocks are only counted.
+      const blocks = after.content ?? [];
+      const moved = topLevelList(after, edit.text);
+      const anchor = topLevelList(after, edit.after);
+      if (moved === undefined || anchor === undefined) {
+        return `the tree holds no top-level list starting with ${moved === undefined ? edit.text : edit.after}`;
+      }
+      const had = (before.content ?? []).length;
+      if (blocks.length !== had) {
+        return `the tree holds ${blocks.length} top-level blocks where ${had} were`;
+      }
+      return blocks.indexOf(moved) === blocks.indexOf(anchor) + 1
+        ? undefined
+        : `the list starting with ${edit.text} does not stand right after the one starting with ${edit.after}`;
     }
     case "row-removed": {
       const was = tableHolding(before, edit.text);

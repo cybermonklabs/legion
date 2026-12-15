@@ -52,6 +52,7 @@ import {
   paragraphReading,
   tableHolding,
   textOf,
+  topLevelList,
   withListMarkers,
 } from "./step-edits";
 import {
@@ -677,6 +678,22 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
           {
             after: `block:${blockIdOf(anchor, after)}`,
             block: blockIdOf(paragraphReading(before, text), text),
+            op: "move",
+          },
+        ],
+      },
+      { as: "agent", process: place.process }
+    );
+  },
+  "api-move-list": async ({ before, place, step }) => {
+    const { after, text } = editOf(step, "list-moved");
+    await editArtifact(
+      place.artifactId,
+      {
+        ops: [
+          {
+            after: `block:${blockIdOf(topLevelList(before, after), `the list of ${after}`)}`,
+            block: blockIdOf(topLevelList(before, text), `the list of ${text}`),
             op: "move",
           },
         ],

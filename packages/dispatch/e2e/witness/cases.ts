@@ -145,6 +145,10 @@ export type StepEdit =
   /** The top-level paragraph that reads `text` moved to stand directly after the top-level block
    *  that holds `after`, every other top-level block kept in its order. */
   | { readonly kind: "paragraph-moved"; readonly text: string; readonly after: string }
+  /** The top-level list whose first item starts with `text` moved to stand directly after the
+   *  top-level list whose first item starts with `after`, every other top-level block kept in its
+   *  order. */
+  | { readonly kind: "list-moved"; readonly text: string; readonly after: string }
   /** The box of the task item that reads `text` flipped, and nothing else changed. */
   | { readonly kind: "task-toggled"; readonly text: string }
   /** `text`, which stood directly `edge` the text `quote`, gone, as an Undo of its typing takes
@@ -215,6 +219,7 @@ export const producers = {
   "api-markdown-replace": { by: "api", makes: ["document-replaced"], programmatic: false },
   "api-move": { by: "api", makes: ["item-moved"], programmatic: false },
   "api-move-block": { by: "api", makes: ["paragraph-moved"], programmatic: false },
+  "api-move-list": { by: "api", makes: ["list-moved"], programmatic: false },
   "api-replace-text": { by: "api", makes: ["typed"], programmatic: false },
   "cell-selection-cut": { by: "page", makes: ["cells-cut"], programmatic: false },
   "clipboard-paste": { by: "page", makes: ["pasted"], programmatic: false },
@@ -1280,6 +1285,63 @@ const apiWordAfterDrop: WitnessStep = {
 const tabTargetByB: WitnessStep = { ...tabTarget, writer: "B" };
 const typeKeptInTargetByA: WitnessStep = { ...typeKeptInTarget, writer: "A" };
 
+/** The seed of two task lists of unchecked items, AFIRST, ASECOND, ATHIRD, and after the paragraph
+ *  Middle the shorter BFIRST, BSECOND. */
+const twoListsSeed: Seed = {
+  fixture: {
+    boxes: ["AFIRST", "ASECOND", "ATHIRD", "BFIRST", "BSECOND"].map((word) => ({
+      checked: false,
+      words: [word],
+    })),
+    marks: [],
+    words: ["Intro", "AFIRST", "ASECOND", "ATHIRD", "Middle", "BFIRST", "BSECOND"],
+  },
+  name: "witness-K-two-lists",
+};
+
+/** The API's move of the whole list AFIRST, ASECOND, ATHIRD past the shorter list after it. */
+const apiMoveLongerList: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: 'moves the list of AFIRST, ASECOND and ATHIRD after the list of BFIRST and BSECOND with {"op":"move","block":…,"after":"block:…"} as an agent',
+  edit: { after: "BFIRST", kind: "list-moved", text: "AFIRST" },
+  producers: ["api-move-list"],
+  writer: "api",
+};
+
+const typeKeptAfterAFirst: WitnessStep = {
+  adds: [KEPT],
+  deletes: deleting([]),
+  does: `types ${KEPT} at the end of AFIRST`,
+  edit: { edge: "after", kind: "typed", quote: "AFIRST", text: KEPT },
+  producers: ["keyboard-type"],
+  writer: "B",
+};
+
+const typeNewAfterAThird: WitnessStep = {
+  adds: ["KNEW"],
+  deletes: deleting([]),
+  does: "types KNEW at the end of ATHIRD",
+  edit: { edge: "after", kind: "typed", quote: "ATHIRD", text: "KNEW" },
+  producers: ["keyboard-type"],
+  writer: "B",
+};
+
+const toggleASecond: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "presses Mod-Enter in ASECOND, which checks its unchecked box",
+  edit: { kind: "task-toggled", text: "ASECOND" },
+  producers: ["task-toggle"],
+  toggles: [{ checked: false, words: ["ASECOND"] }],
+  writer: "B",
+};
+
+/** The list of AFIRST, ASECOND, ATHIRD with each item's text and box as given. */
+function listA(first: string, second: ItemShape, third: string): ListShape {
+  return { items: [item(first, false), second, item(third, false)], type: "bullet_list" };
+}
+
 const typeKeptInsideStrongItem: WitnessStep = {
   adds: [KEPT],
   deletes: deleting([]),
@@ -1767,6 +1829,31 @@ const listScenarios: readonly Scenario[] = [
     ),
     seed: dropSeed,
     steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],
+  }),
+  // The API moves a whole list past a shorter one while the page types into two of its items and
+  // checks a third's box. This first form asserts every edit kept in its own item; main's result
+  // is measured before the row asserts it.
+  listScenario({
+    alone: {
+      api: {
+        item: "ATHIRD",
+        list: listA("AFIRST", item("ASECOND", false), "ATHIRD"),
+        words: [placed("ATHIRD")],
+      },
+      B: {
+        item: "ATHIRD",
+        list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
+        words: [placed("ATHIRD"), placed("KNEW")],
+      },
+    },
+    id: "K-api-move-list",
+    placement: {
+      item: "ATHIRD",
+      list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
+      words: [placed("ATHIRD"), placed("KNEW")],
+    },
+    seed: twoListsSeed,
+    steps: [apiMoveLongerList, typeKeptAfterAFirst, typeNewAfterAThird, toggleASecond],
   }),
   ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
     listScenario({

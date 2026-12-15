@@ -966,6 +966,7 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-api-move-nested` | The API moves KFIRST, which holds the nested KTARGET, after KLAST while the typist types KEPT into KTARGET; KEPT stays in the nested item under the moved KFIRST |
 | `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the server rewrites the paragraphs in place, as `main`'s does, so the row is an ordinary edit (line 6) whose document is `main`'s on every surface: `PFIRST`, `PLASTKEPT`, `PTARGET` |
 | `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and KAPI goes as `main` leaves it (`apiAsAtMain`): lost on every surface, and the write refused with `409 EDIT_LOST_TO_CONCURRENT_CHANGE` in `page-before-api` |
+| `K-api-move-list` | On `witness-K-two-lists`, the API moves the whole list AFIRST, ASECOND, ATHIRD past the shorter list BFIRST, BSECOND while the page types KEPT after AFIRST and KNEW after ATHIRD and checks ASECOND's box; the server rewrites the lists in place, as `main`'s does |
 | `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
 | `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
 
@@ -1105,8 +1106,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 503 rows on one process, 801 on two of one build, and 924 across builds: the latter adds 123 rollback rows.
-Two-process variants add 216 rows to the 585 defaults.
+The preservation witness inventory is 507 rows on one process, 807 on two of one build, and 932 across builds: the latter adds 125 rollback rows.
+Two-process variants add 218 rows to the 589 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.

@@ -498,6 +498,22 @@ test("the API's typed word qualifies beside a page's Tab of its item, never at a
   expect(apiEditShown(step, before, elsewhere)).toContain("where");
 });
 
+test("the API's move of a whole list qualifies only with that list right after the named one, a page's typing allowed", () => {
+  const step = caseStep("K-api-move-list", "api");
+  const before = fixture("witness-K-two-lists").pm_json;
+  const [intro, first, middle, second] = before.content ?? [];
+  if (intro === undefined || first === undefined || middle === undefined || second === undefined) {
+    throw new Error("the two-lists seed changed");
+  }
+  const moved = { ...before, content: [intro, middle, second, first] };
+  expect(apiEditShown(step, before, moved)).toBeUndefined();
+  expect(apiEditShown(step, before, retext(moved, "AFIRST", "AFIRSTKEPT"))).toBeUndefined();
+  expect(apiEditShown(step, before, before)).toContain("does not stand right after");
+  expect(apiEditShown(step, before, { ...before, content: [intro, second, first] })).toContain(
+    "top-level blocks"
+  );
+});
+
 test("a task toggle qualifies only when that task's checked attribute alone flips", () => {
   const step = caseStep("K-tab-toggle", "B");
   const before = fixture("witness-K-task-unchecked").pm_json;
