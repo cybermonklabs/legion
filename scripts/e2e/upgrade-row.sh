@@ -17,8 +17,11 @@
 #      (UPGRADE_ROW_LEGACY_TGZ, held to its sha256) in LEGION_CLAUDE_PLUGIN_DIR; that daemon
 #      stops, the directory takes this checkout's plugin, and this checkout's daemon boots on the
 #      same state directory, whose stale-plugin lane relaunches the pane.
-#   B  this checkout's daemon starts the pane on 7.3.0; the directory takes this checkout's plugin
-#      the moment the daemon logs the relaunch the 7.3.0 registration's refusal raised.
+#   B  this checkout's daemon starts the pane on 7.3.0, and is held stopped (SIGSTOP) from the
+#      session's first sight at the listener until that pane has taken S3 and sent S3's model
+#      request; the daemon then refuses the 7.3.0 registration and relaunches the pane, and the
+#      directory takes this checkout's plugin the moment the daemon logs that relaunch. S3's row
+#      must be in the transcript before the refusal, or the run fails UNSTAGED.
 #   C  a pane that the daemon at UPGRADE_ROW_OLD_ROOT (a pre-#7226 main commit at the head's
 #      contract) started with that commit's own claude-envoy; this checkout's daemon boots, the
 #      stale-plugin lane stays idle, and the pane's Claude Code is killed with S1's turn in flight,
@@ -28,8 +31,8 @@
 #   W  as A, with S0's turn in flight across the restart: the lane holds the relaunch to the turn's
 #      end, S1 arrives during that turn.
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
-# (A0), S1 and S2 at the relaunch as each case says, in B S3 sent the moment the 7.3.0 session
-# registers with Envoy, and an anchor after (A1).
+# (A0), S1 and S2 at the relaunch as each case says, in B S3 taken by the 7.3.0 pane while its
+# registration waits unanswered, and an anchor after (A1).
 # The last line is `upgrade row: <case>/<Send> <verdict>, …`; table.md in the evidence holds the
 # per-Send table.
 #
@@ -541,23 +544,26 @@ run_case_A() {
 
 # ---- case B: the head daemon starts the pane on 7.3.0, the directory replaced before the relaunch
 run_case_B() {
-  local s3 from
+  local s3 from daemon_pid staging
   case_setup B
   put_plugin "$work/plugins/legacy"
   rm -rf -- "$cdir/plugin.head"
   cp -a "$work/plugins/head" "$cdir/plugin.head"
   gate_for "$root" "$head_contract"
   start_daemon B_daemon_head "$work/bin/legion"
+  daemon_pid=$B_daemon_head_pid
   spawn "$issue_root" architect
   from=$(stat -c %s "$evidence/logs/B_daemon_head.log")
   s3=$(token_of B S3)
-  # S3's model request stays open, so a take before the refusal has its answer still owed when the
-  # 7.3.0 pane ends and its line is redelivered on the relaunched pane.
+  # S3's model request stays open, so the take before the refusal has its answer still owed when
+  # the 7.3.0 pane ends and its line is redelivered on the relaunched pane.
   delay "$s3" 60000
   helper watch-b --log "$evidence/logs/B_daemon_head.log" --from "$from" --claim "$token" --issue "$issue" --mark "$work" \
     --claude "$claude_bin" --plugin-live "$plugin_live" --plugin-next "$cdir/plugin.head" --plugin-kept "$cdir/plugin.legacy" \
     --envoy "$envoy_url" --envoy-auth-header "$work/envoy-auth-header" --dispatch "$dispatch_url" --user "$person" \
-    --spec "$(spec S3 "$s3" "Upgrade row case B, Send S3, sent the moment the 7.3.0 session registers, before its registration is refused: reply with $s3.")" \
+    --daemon-pid "$daemon_pid" --daemon-start "${started_at[$daemon_pid]}" --claude-config "$state/claude/$token" \
+    --provider-log "$evidence/provider.jsonl" --hold-ms 30000 \
+    --spec "$(spec S3 "$s3" "Upgrade row case B, Send S3, taken by the 7.3.0 pane while the daemon has not yet answered its registration: reply with $s3.")" \
     --sent "$cev/sends/S3.json" --out "$cev/watch/watch-b.jsonl" --deadline-ms 600000 &
   local watcher=$!
   spawn "$issue" implementer
@@ -575,6 +581,10 @@ run_case_B() {
   record final
   collect
   end_case B_daemon_head
+  staging=$(helper stage-b --token "$s3" --claim "$token" --session "$session" --daemon-log "$evidence/logs/B_daemon_head.log" \
+    --transcript "$cev/transcript.jsonl" --provider-log "$evidence/provider.jsonl" --processes "$evidence/processes.jsonl" \
+    --watch "$cev/watch/watch-b.jsonl" --out "$cev/staging.json") || fail "$staging"
+  note "$staging"
 }
 
 # ---- cases C and D: a pre-#7226 pane at the head's contract, first relaunched onto the head's ----

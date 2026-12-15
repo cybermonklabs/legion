@@ -9,11 +9,13 @@
 //             session yet
 //   watch-a   tails the head daemon's log and sends the stop-grace Send the moment the daemon
 //             logs the stale-plugin relaunch of the claim
-//   watch-b   finds the 7.3.0 pane's session, sends the Send it is to take before its
-//             registration is refused, and replaces the plugin directory the moment the daemon
-//             logs the relaunch the refusal raised
+//   watch-b   finds the 7.3.0 pane's session, holds the head daemon stopped while that pane takes
+//             the Send it is to take before its registration is refused, and replaces the plugin
+//             directory the moment the daemon logs the relaunch the refusal raised
 //   watch-c   waits for the claim's relaunch after the operator's retry, sending the stop-grace
 //             Send on its first sign
+//   stage-b   whether case B staged its sequence: the 7.3.0 pane's Claude Code wrote S3's row
+//             before the daemon refused that pane's registration (UNSTAGED where it did not)
 //   read      the per-Send table: model requests, transcript rows and what Dispatch shows
 import { createHash } from "node:crypto";
 import {
@@ -441,6 +443,18 @@ function claudeSessionOf(issue: string, mark: string, claude: string, notBefore:
   return undefined;
 }
 
+// transcriptOf is the Claude Code transcript of session under the configuration directory config,
+// `<config>/projects/<cwd>/<session>.jsonl`, once Claude Code has written it.
+function transcriptOf(config: string, session: string): string | undefined {
+  const projects = join(config, "projects");
+  if (!existsSync(projects)) return undefined;
+  for (const dir of readdirSync(projects)) {
+    const file = join(projects, dir, `${session}.jsonl`);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
 async function watchB(args: string[]) {
   const write = appender(flag(args, "--out"));
   const claim = flag(args, "--claim");
@@ -455,9 +469,33 @@ async function watchB(args: string[]) {
   const envoy = flag(args, "--envoy");
   const envoyHeader = readFileSync(flag(args, "--envoy-auth-header"), "utf8").trim();
   const deadline = Date.now() + Number(flag(args, "--deadline-ms", "900000"));
+  const daemonPid = Number(flag(args, "--daemon-pid"));
+  const daemonStart = flag(args, "--daemon-start");
+  const config = flag(args, "--claude-config");
+  const providerLog = flag(args, "--provider-log");
+  const holdMs = Number(flag(args, "--hold-ms", "30000"));
   let session: string | undefined;
   let sent: Sent | undefined;
   let swapped = false;
+  // The 7.3.0 boot registers once the bridge's seeding `/rename` has written the transcript, and the
+  // bridge hands Claude Code the deliveries it queued only once that seed has ended, so unheld the
+  // refusal lands 25-55 ms after Claude Code dequeues S3 and before it writes S3's row (both runs
+  // at 796931bb). The head daemon is held stopped from the session's first sight at the listener
+  // until the pane has written S3's row and sent its model request; the registration waits
+  // unanswered meanwhile and is refused the moment the daemon runs again.
+  let held = false;
+  const signalDaemon = (signal: NodeJS.Signals) => {
+    if (stat(daemonPid)?.start !== daemonStart) return false;
+    process.kill(daemonPid, signal);
+    return true;
+  };
+  const release = () => {
+    if (!held) return;
+    held = false;
+    signalDaemon("SIGCONT");
+    write({ kind: "daemon-released", pid: daemonPid });
+  };
+  process.on("exit", release);
   const sending = (async () => {
     while (!session && Date.now() < deadline) {
       session = claudeSessionOf(issue, mark, claude, new Set());
@@ -479,9 +517,34 @@ async function watchB(args: string[]) {
       await sleep(25);
     }
     write({ kind: "session-live", session });
-    sent = await postSend(flag(args, "--dispatch"), flag(args, "--user"), { ...spec, session }, 30_000);
-    write({ kind: "sent", sent });
-    writeFileSync(flag(args, "--sent"), `${JSON.stringify(sent, null, 2)}\n`);
+    held = signalDaemon("SIGSTOP");
+    write({ kind: held ? "daemon-held" : "daemon-not-held: not the process started", pid: daemonPid, start: daemonStart });
+    try {
+      const requests = tail(providerLog, statSync(providerLog).size);
+      sent = await postSend(flag(args, "--dispatch"), flag(args, "--user"), { ...spec, session }, 30_000);
+      write({ kind: "sent", sent });
+      writeFileSync(flag(args, "--sent"), `${JSON.stringify(sent, null, 2)}\n`);
+      let rows: (() => Record<string, unknown>[]) | undefined;
+      let row: Record<string, unknown> | undefined;
+      let request: Record<string, unknown> | undefined;
+      const bound = Date.now() + holdMs;
+      while (held && sent.id && !(row && request) && Date.now() < bound) {
+        if (!rows) {
+          const file = transcriptOf(config, session);
+          if (file) rows = tail(file, 0);
+        }
+        row ??= rows?.().find((line) => line.type === "user" && !line.isMeta && textsOf(field(line.message, "content")).join("\n").includes(spec.token));
+        request ??= requests().find((line) => line.kind === "request" && line.main && Array.isArray(line.lastUserTokens) && line.lastUserTokens.includes(spec.token));
+        await sleep(10);
+      }
+      write({
+        kind: row && request ? "taken-while-held" : "hold-ended-untaken",
+        row: row && { uuid: row.uuid, timestamp: row.timestamp },
+        request: request && { seq: request.seq, at: request.at },
+      });
+    } finally {
+      release();
+    }
   })();
   while (Date.now() < deadline && !swapped) {
     for (const line of read()) {
@@ -530,6 +593,68 @@ async function watchC(args: string[]) {
   }
   write({ kind: "deadline", what: "no sign of the relaunch" });
   process.exit(2);
+}
+
+// stage-b writes whether case B staged its sequence. S3's row in the transcript is the old pane's
+// take when it is earlier than the daemon's refusal of the 7.3.0 registration and the relaunch that
+// refusal raises: until then the 7.3.0 pane's Claude Code is the session's only one. (Since #9675
+// the refusal is logged before the relaunch; before it, after.) Where it is not, the case is
+// UNSTAGED and this exits 1.
+async function stageB(args: string[]) {
+  const token = flag(args, "--token");
+  const claim = flag(args, "--claim");
+  const session = flag(args, "--session");
+  const read = (path: string) =>
+    !existsSync(path)
+      ? []
+      : readFileSync(path, "utf8").split("\n").flatMap((line) => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        });
+  // The daemon's times carry nanoseconds, which Date.parse does not read.
+  const ms = (time: unknown) => (typeof time === "string" ? Date.parse(time.replace(/(\.\d{3})\d*Z$/, "$1Z")) : Number.NaN);
+  const daemon = read(flag(args, "--daemon-log")).filter((line) => line.claim === claim);
+  const refusal = daemon.find((line) => line.msg === "api: refused a claim request" && line.request === "register");
+  const relaunch = daemon.find((line) => typeof line.msg === "string" && line.msg.includes(RELAUNCH) && line.trigger === "registration");
+  const rows = read(flag(args, "--transcript")).filter(
+    (line) => line.type === "user" && !line.isMeta && textsOf(field(line.message, "content")).join("\n").includes(token),
+  );
+  const events = read(flag(args, "--provider-log"));
+  const ends = new Map(events.filter((line) => line.kind === "answered" || line.kind === "aborted").map((line) => [line.seq, line.kind]));
+  const refusedAt = refusal ? Math.min(ms(refusal.time), relaunch ? ms(relaunch.time) : Number.POSITIVE_INFINITY) : undefined;
+  const requests = events
+    .filter((line) => line.kind === "request" && line.main && Array.isArray(line.lastUserTokens) && line.lastUserTokens.includes(token))
+    .map((line) => ({ seq: line.seq, at: line.at, end: ends.get(line.seq) ?? "none", beforeRefusal: refusedAt === undefined ? undefined : Number(line.at) < refusedAt }));
+  const records = read(flag(args, "--processes"));
+  const exits = new Map(records.filter((line) => line.kind === "exit").map((line) => [`${line.pid}:${line.start}`, line.lastSeen]));
+  const claudes = records
+    .filter((line) => line.kind === "start" && line.program === "claude" && line.session === session)
+    .map((line) => ({ pid: line.pid, start: line.start, resume: line.resume, firstSeenAt: line.at, lastSeenAt: exits.get(`${line.pid}:${line.start}`) }));
+  const first = rows[0];
+  const lead = first && refusedAt !== undefined ? refusedAt - ms(first.timestamp) : undefined;
+  const staged = lead !== undefined && lead > 0;
+  const verdict = staged
+    ? "staged"
+    : `UNSTAGED: ${!refusal ? "the daemon logged no refusal of the 7.3.0 registration" : !first ? "the transcript holds no row of S3" : `S3's first row (${String(first.timestamp)}) is not earlier than the refusal (${String(refusal.time)}) and its relaunch (${String(relaunch?.time)})`}`;
+  // The 7.3.0 pane's Claude Code is started with --session-id, the relaunched one with --resume.
+  const oldPane = claudes.find((started) => started.resume === false);
+  const result = {
+    token, verdict, rowBeforeRefusalMs: lead, refusalAt: refusal?.time, relaunchAt: relaunch?.time, oldPaneClaude: oldPane,
+    s3Rows: rows.map((line) => ({ uuid: line.uuid, timestamp: line.timestamp })), s3Requests: requests, claudeProcesses: claudes,
+    hold: read(flag(args, "--watch")).filter((line) => line.kind !== "daemon-line"),
+  };
+  writeFileSync(flag(args, "--out"), `${JSON.stringify(result, null, 2)}\n`);
+  const pane = !oldPane
+    ? "the monitor recorded no Claude Code of the session started with --session-id"
+    : `the 7.3.0 pane's Claude Code ${String(oldPane.pid)} was last seen ${oldPane.lastSeenAt === undefined ? "at the end of the record" : `at ${new Date(Number(oldPane.lastSeenAt)).toISOString()}`}`;
+  const said = staged
+    ? `: S3's row ${String(first?.uuid)} at ${String(first?.timestamp)}, ${lead} ms before the refusal (${String(refusal?.time)}) or its relaunch (${String(relaunch?.time)}), whichever came first; ${pane}`
+    : "";
+  console.log(`case-B staging: ${verdict}${said}`);
+  process.exit(staged ? 0 : 1);
 }
 
 // ---- the table -----------------------------------------------------------------------------
@@ -658,6 +783,7 @@ const modes: Record<string, (args: string[]) => Promise<void>> = {
   "watch-a": watchA,
   "watch-b": watchB,
   "watch-c": watchC,
+  "stage-b": stageB,
   read: readTable,
 };
 const run = modes[mode ?? ""];
