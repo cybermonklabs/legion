@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { Ask } from "../../api/types";
-import { askBlockFooterChoice, askBlockHeaderChoice } from "./ask-block-footer";
+import { askBlockFooterChoice, askBlockHeaderChoice, askRowAsNew } from "./ask-block-footer";
 import type { AskBlockFacts } from "./typed-block-drawing";
 
 const openAsk: Ask = {
@@ -157,4 +157,31 @@ test("the header names a copy's source only for a block with no ask of its own",
   expect(
     askBlockHeaderChoice({ ask: resolvedAsk, kind: "resolution" }, copy, resolvedAsk).carded
   ).toBe(true);
+});
+
+test("a list row is as new as a read of the same ask only where no write the read holds is missing from it", () => {
+  const read: Ask = {
+    ...openAsk,
+    asked_of_at: "2026-11-16T09:00:00Z",
+    edited_at: "2026-11-16T09:00:00Z",
+    revision: 2,
+  };
+  expect(askRowAsNew(read, read)).toBe(true);
+  // A reply moves none of these: the row whose turn it moved is as new as the read.
+  expect(askRowAsNew({ ...read, waiting_on: "agent" }, read)).toBe(true);
+  expect(askRowAsNew({ ...read, revision: 3, edited_at: "2026-11-16T10:00:00Z" }, read)).toBe(true);
+  for (const older of [
+    { ...read, revision: 1 },
+    { ...read, revision: undefined },
+    { ...read, edited_at: "2026-11-16T08:30:00Z" },
+    { ...read, edited_at: null },
+    { ...read, asked_of_at: "2026-11-16T08:30:00Z" },
+    { ...read, asked_of_at: null },
+  ] satisfies Ask[]) {
+    expect(askRowAsNew(older, read)).toBe(false);
+  }
+  const answered: Ask = { ...read, state: "answered" };
+  expect(askRowAsNew(read, answered)).toBe(false);
+  expect(askRowAsNew(answered, read)).toBe(true);
+  expect(askRowAsNew(answered, { ...read, state: "resolved" })).toBe(false);
 });

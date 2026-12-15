@@ -3884,6 +3884,35 @@ test("placement moves the early footer under its block: one card, the same answe
   }
 });
 
+/** The Inbox's read of `ask`'s thread, which holds no reply. */
+function threadReadOf(ask: InboxRow) {
+  return {
+    ask,
+    answers: [],
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+/** Builds the decision's document and waits until its footer stands under its block. */
+async function placeDecision(
+  { runtime, view }: { runtime: FakeDocumentRuntime; view: { container: HTMLElement } },
+  askId: string
+): Promise<void> {
+  await waitFor(() => expect(runtime.connections).toHaveLength(1));
+  act(() => runtime.sync());
+  await waitFor(() =>
+    expect(view.container.querySelector(`[data-inbox-placed="${askId}"]`)).not.toBeNull()
+  );
+  await act(async () => {});
+}
+
 test("a placed decision's footer says whose turn it is from its block's own ask row, as the base's card does, while its early form says it from the Inbox's read", async () => {
   const ask = decisionAsk();
   // A reply has moved the turn: the Inbox's own read of the thread holds it, and the issue's ask
@@ -3893,45 +3922,107 @@ test("a placed decision's footer says whose turn it is from its block's own ask 
     readinessOf({ state: "writable" })
   );
   const asks = mockAskReads([replied]);
-  const { client, runtime, view } = renderPane({
+  const pane = renderPane({
     ask,
     createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
     seed: (seeded) => {
       seedDocument(seeded, document());
       seeded.setQueryData(["asks", "CORE-1"], [ask]);
-      seeded.setQueryData(["ask-thread", ask.id], {
-        ask: replied,
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_holder: null,
-        route_status: null,
-        route_status_reason: null,
-      });
+      seeded.setQueryData(["ask-thread", ask.id], threadReadOf(replied));
     },
   });
   const card = (): HTMLElement => {
-    const cards = view.container.querySelectorAll<HTMLElement>("[data-ask-card]");
+    const cards = pane.view.container.querySelectorAll<HTMLElement>("[data-ask-card]");
     if (cards.length !== 1) throw new Error(`the column drew ${cards.length} cards, not one`);
     return cards[0] as HTMLElement;
   };
   try {
-    const early = await earlyDecision(view.container);
+    const early = await earlyDecision(pane.view.container);
     await waitFor(() => expect(early).toHaveTextContent("Waiting on"));
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[data-inbox-placed="${ask.id}"]`)).not.toBeNull()
-    );
-    await act(async () => {});
+    await placeDecision(pane, ask.id);
     expect(card()).not.toHaveTextContent("Waiting on");
-    act(() => client.setQueryData(["asks", "CORE-1"], [replied]));
+    act(() => pane.client.setQueryData(["asks", "CORE-1"], [replied]));
     await waitFor(() => expect(card()).toHaveTextContent("Waiting on"));
   } finally {
-    view.unmount();
+    pane.view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+/** A decision with two options, and the same decision after an edit that adds a third. */
+function editedDecision(): { ask: InboxRow; edited: InboxRow } {
+  const options = [{ description: "Release it", label: "Ship" }, { label: "Hold" }];
+  const ask = decisionAsk({ options, revision: 1 });
+  return {
+    ask,
+    edited: {
+      ...ask,
+      edited_at: "2026-12-15T00:00:00Z",
+      options: [...options, { label: "Canary" }],
+      revision: 2,
+    },
+  };
+}
+
+test("a decision edited during its early form keeps, once placed, the Inbox's read and the reader's pick of the option the edit added, over its block's older ask row", async () => {
+  const { ask, edited } = editedDecision();
+  const rows = [ask];
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads(rows);
+  // The issue's ask list was read before the edit, and nothing reads it again while the early
+  // form stands.
+  const pane = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => {
+      seedDocument(seeded, document());
+      seeded.setQueryData(["asks", "CORE-1"], [ask]);
+      seeded.setQueryData(["ask-thread", ask.id], threadReadOf(ask));
+    },
+  });
+  try {
+    const early = await earlyDecision(pane.view.container);
+    expect(await within(early).findByRole("radio", { name: "Hold" })).toBeVisible();
+    rows[0] = edited;
+    act(() => pane.client.setQueryData(["ask-thread", ask.id], threadReadOf(edited)));
+    const canary = await within(early).findByRole<HTMLInputElement>("radio", { name: "Canary" });
+    await userEvent.setup().click(canary);
+    expect(canary.checked).toBe(true);
+    await placeDecision(pane, ask.id);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Canary" }).checked).toBe(true);
+  } finally {
+    pane.view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a placed decision draws its block's ask row where the list read an edit the Inbox's read has not", async () => {
+  const { ask, edited } = editedDecision();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const pane = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => {
+      seedDocument(seeded, document());
+      seeded.setQueryData(["asks", "CORE-1"], [edited]);
+      seeded.setQueryData(["ask-thread", ask.id], threadReadOf(ask));
+    },
+  });
+  try {
+    const early = await earlyDecision(pane.view.container);
+    expect(await within(early).findByRole("radio", { name: "Hold" })).toBeVisible();
+    expect(within(early).queryByRole("radio", { name: "Canary" })).toBeNull();
+    await placeDecision(pane, ask.id);
+    expect(await screen.findByRole("radio", { name: "Canary" })).toBeVisible();
+  } finally {
+    pane.view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
   }

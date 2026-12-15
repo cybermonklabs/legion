@@ -51,7 +51,9 @@ import {
   type AskBlockFooterHost,
   askBlockFooterChoice,
   askBlockHeaderChoice,
+  askRowAsNew,
   type PlacedAskBlock,
+  samePlacedBlock,
 } from "../doc/ask-block-footer";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
@@ -1446,7 +1448,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         : (block: PlacedAskBlock, own: ReactNode) => {
             currentFooter.report(own);
             setPlacedBlock((current) =>
-              current?.item === item && JSON.stringify(current.block) === JSON.stringify(block)
+              current?.item === item && samePlacedBlock(current.block, block)
                 ? current
                 : { block, item }
             );
@@ -1469,8 +1471,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // the ask the Inbox read, so a block whose facts changed since its readiness shows the footer
   // the base chooses for them. Its ask is the selected ask's row of its owner's ask list, which
   // the placed block reads, as the base's card draws it, so whose turn the question is moves when
-  // that list does. The Inbox's read stands where the block reads no row of that ask yet - none
-  // at all, or another ask's of the same block - and for the early form.
+  // that list does - but only where that row is as new as the Inbox's read: a row the list read
+  // before an edit or hand-on the Inbox's read holds would draw the question as it stood and drop
+  // a pick of an option the edit added. The Inbox's read stands there, where the block reads no
+  // row of that ask yet - none at all, or another ask's of the same block - and for the early form.
   const decisionBlock = !movesFooter
     ? undefined
     : footerInBlock && placedBlock?.item === item
@@ -1480,7 +1484,12 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         : undefined;
   const blockAsk = decisionBlock?.ask;
   const footerAsk =
-    blockAsk !== undefined && blockAsk.id === decisionAsk?.id ? blockAsk : decisionAsk;
+    blockAsk !== undefined &&
+    decisionAsk !== undefined &&
+    blockAsk.id === decisionAsk.id &&
+    askRowAsNew(blockAsk, decisionAsk)
+      ? blockAsk
+      : decisionAsk;
   const decisionFooter =
     decisionAsk === undefined || decisionBlock === undefined
       ? undefined
