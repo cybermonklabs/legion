@@ -91,14 +91,13 @@ When you add, remove, rename or move a package of `packages/daemon` or `packages
 Daemon packages run in CI as the `go_test` targets Gazelle writes.
 The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, each in the test job of its class, so a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 
-Envoy's seven unit legs are native, not an `envoy-go/legs` Bazel unit.
+Envoy's five unit legs are native, not an `envoy-go/legs` Bazel unit.
 Their package assignments are the `packages/envoy` entry of `.github/go-legs.yaml`.
 When you add, remove, rename or move an Envoy package, update that entry in the same change, keeping each package in one place or documenting its two jobs under `twice`.
-A package not yet listed runs in leg 7 with a warning through `unlisted: envoy-go`; that fallback does not replace choosing its assignment.
+A package not yet listed runs in leg 5 with a warning through `unlisted: envoy-go`; that fallback does not replace choosing its assignment.
 Keep the Envoy race and API entries used by native placement validation even though those jobs run through Bazel.
 The document-service race job also uses native assignments: its three groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
-Envoy's unit legs 5 and 6 split `cmd/dispatch` the same way, by `.github/go-legs/packages/envoy/cmd/dispatch.yaml`.
-Update the group file's path and manifest assignment if you move or rename a split package.
+Update the group file's path and manifest assignment if you move or rename the split package.
 `.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
 
 Envoy's other Go tests run as their Bazel targets, selected from the graph as the daemon's are.
