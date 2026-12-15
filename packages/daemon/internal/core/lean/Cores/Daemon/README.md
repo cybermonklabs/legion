@@ -6,6 +6,20 @@ The composed step (`internal/core/daemon`) holds the obligation table and routes
 The wrapper refuses external table carries and delivery events outside the stop-notice route.
 Sessions and general delivery routing are not part of this composition.
 
+## This branch keeps the stop route
+
+LEGION and INFRA-6532 decided at 13:45Z on 2026-12-15 that the stop route (`StepWorkflowDelivery`, `internal/core/daemon/route_workflow_delivery.go`, its copy `WorkflowDelivery.lean`, its link, proofs and faults) leaves the composed-step pull request and returns with p-agents' runner extension.
+In that pull request `StepWorkflow` opens no obligation for a stop's notice, so nothing here is reached by the daemon until the route returns.
+
+It returns when the runner gives the route three inputs it lacks today:
+
+- the session feed: the sessions core's `up`, `down` and `facts` of the notice's recipient, so delivery knows whether a session can carry the notice;
+- the show receipt: the listener's `notice_shown` of the sent attempt, which marks the attempt shown;
+- the turn end: `turn_ended` of that launch, which carries the notice and ends its obligation (LEGION's turn-end route, `bb38ff74`).
+
+State at this branch's head: the copy, its link and the Go comparison follow the turn-end route. The stop-route proofs were proved against the earlier route, where `notice_shown` carried, and do not build against it: `WorkflowDeliveryInvariant.lean` fails at 155 and 764 (type mismatch), 1160 and 1185 (`split`), 1337 (unsolved goals) and its axiom guards, and `WorkflowDeliveryReach`, `WorkflowDeliveryStopRoute`, `WorkflowDeliveryStop`, `Faults/WorkflowDeliveryBinding` and `Cores/Acceptance/Daemon/ComposedNoReady` rest on it.
+Returning the route means re-proving `BindInv`, `BindingsHeld`, `StopOnly` and the carry contract with the turn end as the carry, keeping each refuted route (`skipBinding`, `acceptOutsideReady`, `noReady`, `noFirstStop`, `dropStoplessStep` and the carry faults), and registering them again in `entries/step-daemon.json`.
+
 ## Files
 
 - `Table.lean`: the copy of `table.go`, field for field and rule for rule: `Limits`, `Entry`, `Highest`, `Table`, `TableEvent`, `TableEffect`, `stepTable`.
