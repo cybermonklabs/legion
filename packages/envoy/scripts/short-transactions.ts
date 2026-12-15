@@ -10626,6 +10626,19 @@ export interface WaitRecord {
     renewals: number;
     kept: boolean;
   } | null;
+  /**
+   * A parked mention's witness that its probe's own send parked (parkedState): how many other
+   * pending attempts setup settled first, the copy rule's calls before the probe's comment and when
+   * they had risen by three with no other pending attempt, on the database's clock, and the other
+   * pending attempts at the hold. A reach before witness_us may be the probe's first send.
+   */
+  parked?: {
+    settled: number;
+    calls_before: number;
+    calls_at_witness: number;
+    witness_us: number;
+    others_at_hold: number | null;
+  } | null;
   owner_row?: { key: string; advisory: [number, number, number] } | null;
   /**
    * The change-log site's two settings writes, one with no holder and one under the hold, each
@@ -12155,6 +12168,8 @@ export function contentionVerdict(
  * sweep's, so the drive has a verdict only where its intended writer reached the site while the
  * request was in flight and that reach and every write of the delivery came before the sweep
  * could take the attempt (competitorProblems), and one other backend's write pairs with nothing.
+ * A parked-lane site has a verdict only where its intended writer came after its probe's send was
+ * seen parked, with no other pending attempt at the hold (parkedProblems).
  */
 function watermarkVerdict(
   record: WaitRecord,
@@ -12168,8 +12183,11 @@ function watermarkVerdict(
     problems.push(
       "its drive recorded no writes of its own delivery, so no waiting call's protected write is known"
     );
-  const competitor = SITES.find((site) => site.id === record.id)?.competitor;
+  const declared = SITES.find((site) => site.id === record.id);
+  const competitor = declared?.competitor;
   if (competitor !== undefined) problems.push(...competitorProblems(record, competitor));
+  if (declared?.setup.some((step) => step === "parked-mention" || step === "owed-keyed-mention"))
+    problems.push(...parkedProblems(record));
   const sameBackend = (
     one: { pid: number; backend_start_us: number | null },
     other: { pid: number; backend_start_us: number | null }
@@ -12298,12 +12316,7 @@ function competitorProblems(
   const limitUs = eligibleUs - SWEEP_ELIGIBILITY_MARGIN_S * 1_000_000;
   const eligible = `${competitor.caller} may take its attempt from ${isoOf(eligibleUs)} (created ${isoOf(attempt.created_us)}, plus a ${attempt.lapse_s} s claim lapse from the ${attempt.lapse_from === "setting" ? `run's ${DELIVERY_CLAIM_LAPSE_SETTING}` : "code's default"})`;
   if (by !== undefined) {
-    const seen = record.waiters.find(
-      (waiter) =>
-        waiter.pid === by.pid &&
-        waiter.backend_start_us === by.backend_start_us &&
-        waiter.vxid === by.vxid
-    );
+    const seen = reachSighting(record);
     if (seen === undefined)
       problems.push(
         `its intended writer, pid ${by.pid}, is among no waiters seen, so when it reached the site on the database's clock is unknown`
@@ -12318,6 +12331,51 @@ function competitorProblems(
       problems.push(
         `pid ${write.pid} wrote its delivery at ${isoOf(write.at_us)}, less than ${SWEEP_ELIGIBILITY_MARGIN_S} s before ${eligible}`
       );
+  return problems;
+}
+
+/** reachSighting is the waiter the poll saw as the intended writer (WaitRecord.reached.by). */
+function reachSighting(record: WaitRecord): Waiter | undefined {
+  const by = record.reached?.by;
+  return by === undefined
+    ? undefined
+    : record.waiters.find(
+        (waiter) =>
+          waiter.pid === by.pid &&
+          waiter.backend_start_us === by.backend_start_us &&
+          waiter.vxid === by.vxid
+      );
+}
+
+/**
+ * parkedProblems is why a parked-lane site's drive (setup parked-mention or owed-keyed-mention)
+ * cannot tell its writer from its probe's own first send: it recorded no witness that the probe's
+ * send parked (WaitRecord.parked), another pending attempt stood at the hold, or its intended
+ * writer was first seen before that witness, on the database's clock.
+ */
+function parkedProblems(record: WaitRecord): string[] {
+  const parked = record.parked;
+  if (parked === undefined || parked === null)
+    return [
+      "its drive recorded no witness that its probe's send parked, so its reach may be that send's first try",
+    ];
+  const problems: string[] = [];
+  if (parked.others_at_hold !== 0)
+    problems.push(
+      parked.others_at_hold === null
+        ? "its drive read no other pending attempts at the hold"
+        : `${parked.others_at_hold} other pending mention attempts stood at the hold, so another lane could reach the site in the probe's place`
+    );
+  const by = record.reached?.by;
+  const seen = reachSighting(record);
+  if (by !== undefined && seen === undefined)
+    problems.push(
+      `its intended writer, pid ${by.pid}, is among no waiters seen, so whether it came after its probe's send parked is unknown`
+    );
+  if (seen !== undefined && seen.first_us < parked.witness_us)
+    problems.push(
+      `its intended writer was first seen at ${isoOf(seen.first_us)}, before its probe's send was seen parked at ${isoOf(parked.witness_us)}, so the reach may be that send's first try`
+    );
   return problems;
 }
 
@@ -13438,9 +13496,16 @@ export async function setupSite(
       // (replayComment, claimQueuedMention) on the server booted after it (restartAuxServer).
       await stopIntake(phase);
       if (phase.gate === null) throw new Error("the parked mention needs the listener gate");
-      // A send to the session that reaches the listener is a lane that did not park. Its cleanup
-      // runs before the publisher hold's, whose release lets the send go on.
-      const tripwire = phase.gate.arm("POST", "/v1/messages/send");
+      // A send of the probe's mention that reaches the listener is a lane that did not park; the
+      // gate forwards every other send, such as a delivery sweep's of an earlier site's attempt.
+      // Its cleanup runs before the publisher hold's, whose release lets the send go on.
+      const tripwire = phase.gate.arm(
+        "POST",
+        "/v1/messages/send",
+        undefined,
+        (body) =>
+          c.o.queuedComment !== undefined && probeSend(body, c.o.queuedComment, listenerSession(c))
+      );
       let tripped = false;
       void tripwire.arrived.then(() => {
         tripped = true;
@@ -13455,15 +13520,24 @@ export async function setupSite(
           );
       });
       // The auxiliary server the drive booted holds the publisher hold; it stops, giving the
-      // hold back, and boots again standing by behind the recipe's.
+      // hold back, and boots again standing by behind the recipe's. While it is down, every
+      // pending mention attempt left by an earlier site is settled as a failed send settles it,
+      // so the server boots with no lane but the probe's to read the copy rule for (parkedState).
       let publisher = "";
+      let settled = 0;
       const aux = await restartAuxServer(phase, async () => {
         publisher = await holdOutboxPublisher(phase.stage, phase.plan, record, resources.cleanups);
+        const left: unknown[] = await phase.stage`
+          update comment_deliveries set state = 'failed', claimed_at = null,
+            error = 'short-transactions: settled before a parked mention probe'
+          where state = 'pending'
+          returning comment_id`;
+        settled = left.length;
       });
       record.setup.push({
         name,
         status: 200,
-        detail: `the recipe holds the outbox's publisher hold as ${publisher}, and the auxiliary server booted with NATS behind it`,
+        detail: `the recipe holds the outbox's publisher hold as ${publisher}, settled ${settled} pending mention attempts left by earlier sites, and the auxiliary server booted with NATS behind it`,
       });
       const earlier = await send(
         name,
@@ -13474,14 +13548,35 @@ export async function setupSite(
         aux.url
       );
       const earlierComment = id(stringMember(earlier, "id"), name);
-      const ruleCalls = async (): Promise<number> => {
-        const rows: { calls: number }[] = await phase.stats`
+      // pg_stat_statements is read from a database of its own, so the other pending attempts are
+      // read on both sides of the copy rule's calls.
+      const parkedRead = async (): Promise<ParkedRead & { t_us: number }> => {
+        const probe: { pending: boolean; claimed: boolean; t_us: number }[] = await phase.watch`
+          select coalesce(bool_or(state = 'pending'), false) as pending,
+                 coalesce(bool_or(state = 'pending' and claimed_at is not null), false) as claimed,
+                 (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
+          from comment_deliveries
+          where comment_id::text = ${c.o.queuedComment ?? ""} and target = ${`session:${listenerSession(c)}`}
+            and attempt = 1`;
+        const othersBefore = await parkedOthers(phase.watch, c);
+        const rule: { calls: number }[] = await phase.stats`
           select coalesce(sum(calls), 0)::float8 as calls from pg_stat_statements
           where dbid = (select oid from pg_database where datname = ${phase.database})
             and query ~* ${COPY_RULE_STATEMENT}`;
-        return Number(rows[0]?.calls ?? 0);
+        const othersAfter = await parkedOthers(phase.watch, c);
+        return {
+          others: Math.max(othersBefore, othersAfter),
+          calls: Number(rule[0]?.calls ?? 0),
+          pending: probe[0]?.pending ?? false,
+          claimed: probe[0]?.claimed ?? false,
+          t_us: Math.round(probe[0]?.t_us ?? 0),
+        };
       };
-      const rulesBefore = await ruleCalls();
+      const before = await parkedRead();
+      if (before.others > 0)
+        throw new Error(
+          `${before.others} pending mention attempts stood after the settle, so the copy rule's calls are not the probe's alone`
+        );
       const keyed = name === "owed-keyed-mention";
       c.o.queuedKey = keyed ? crypto.randomUUID() : "";
       c.o.queuedBody = JSON.stringify(
@@ -13512,13 +13607,21 @@ export async function setupSite(
           await Bun.sleep(phase.plan.poll_ms);
         }
       };
-      const at = await claimed(true);
-      // Its first try and two parked ones read the copy rule, and no try sent it.
+      // Its first try and two parked retries read the copy rule, with no other lane to read it,
+      // and no try sent it.
       const parkedBy = performance.now() + phase.plan.reach_limit_s * 1000;
-      while ((await ruleCalls()) < rulesBefore + 3) {
+      let witness = await parkedRead();
+      for (;;) {
+        const state = parkedState(witness, before.calls);
+        if (state === "parked") break;
+        if (state !== "waiting")
+          throw new Error(`the probe's park is not witnessed: ${state.problem}`);
         if (performance.now() >= parkedBy)
-          throw new Error("the mention's send read the copy rule fewer than three times");
+          throw new Error(
+            "the probe's send was not seen to read the copy rule three times while claimed"
+          );
         await Bun.sleep(phase.plan.poll_ms);
+        witness = await parkedRead();
       }
       const events: { published: boolean }[] = await phase.watch`
         select published_at is not null as published from events
@@ -13526,10 +13629,19 @@ export async function setupSite(
       if (events.length !== 1 || events[0]?.published !== false)
         throw new Error("the earlier comment's event is not one unpublished event");
       if (tripped) throw new Error("the mention's send reached the listener, so it did not park");
+      // A writer of the probe's attempt seen before its send parked may be that send itself.
+      record.parked = {
+        settled,
+        calls_before: before.calls,
+        calls_at_witness: witness.calls,
+        witness_us: witness.t_us,
+        others_at_hold: null,
+      };
+      c.o.reachNotBeforeUs = String(witness.t_us);
       record.setup.push({
         name,
         status: 200,
-        detail: `comment ${c.o.queuedComment}'s send parked behind comment ${earlierComment}'s unpublished event, its attempt claimed at ${at}, the copy rule read again and no send at the listener`,
+        detail: `comment ${c.o.queuedComment}'s send parked behind comment ${earlierComment}'s unpublished event: its attempt pending and claimed, the copy rule read ${witness.calls - before.calls} times with no other pending attempt, and no send of it at the listener`,
       });
       if (keyed) {
         await restartAuxServer(phase, () => claimed(false).then(() => undefined));
@@ -16553,11 +16665,18 @@ async function armDocumentGate(
  * lock, so the transaction that follows that call waits on the holder. Dispatch calls the
  * listener with no transaction open (AGENTS.md) and gives each call 5 s
  * (dispatchenvoy.CallWindow), and a gate holds a call only for the holder's one statement. A gate
- * armed with an answer (ListenerAnswer) answers its held call with it in place of the listener's.
+ * armed with an answer (ListenerAnswer) answers its held call with it in place of the listener's,
+ * and one armed with carries takes only a call whose body it holds true of, forwarding every
+ * other call as if unarmed.
  */
 interface ListenerGate {
   url: string;
-  arm: (method: string, path: string, answer?: ListenerAnswer) => Gate;
+  arm: (
+    method: string,
+    path: string,
+    answer?: ListenerAnswer,
+    carries?: (body: string) => boolean
+  ) => Gate;
   disarm: () => void;
   stop: () => void;
 }
@@ -16571,6 +16690,7 @@ interface ListenerAnswer {
 export function startListenerGate(listener: string): ListenerGate {
   let armed: ArmedGate<true> | null = null;
   let armedAnswer: ListenerAnswer | undefined;
+  let armedCarries: ((body: string) => boolean) | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -16581,10 +16701,14 @@ export function startListenerGate(listener: string): ListenerGate {
           ? undefined
           : await request.arrayBuffer();
       const gate = armed;
-      if (gate?.matches(request.method, url.pathname)) {
+      if (
+        gate?.matches(request.method, url.pathname) &&
+        (armedCarries === undefined || armedCarries(new TextDecoder().decode(body)))
+      ) {
         const answer = armedAnswer;
         armed = null;
         armedAnswer = undefined;
+        armedCarries = undefined;
         gate.reached();
         await gate.opened;
         if (answer !== undefined) return Response.json(answer.body, { status: answer.status });
@@ -16605,18 +16729,20 @@ export function startListenerGate(listener: string): ListenerGate {
   });
   return {
     url: `http://127.0.0.1:${server.port}`,
-    arm: (method, path, answer) => {
+    arm: (method, path, answer, carries) => {
       const made = armGate(
         (called, calledPath) => called === method && calledPath.startsWith(path),
         true as const
       );
       armed = made.armed;
       armedAnswer = answer;
+      armedCarries = carries;
       return made.gate;
     },
     disarm: () => {
       armed = null;
       armedAnswer = undefined;
+      armedCarries = undefined;
     },
     stop: () => server.stop(true),
   };
@@ -16996,6 +17122,62 @@ export async function holdOutboxPublisher(
       );
   });
   return holder;
+}
+
+/**
+ * probeSend is whether a listener send's body is the send of comment's mention to session: its
+ * target_session, and its idempotency_key, the mention's one key (model.
+ * CommentMentionIdempotencyKey: "<comment>:<target>:<mode>", at the base and the head), which both
+ * builds' clients put in every send's body (dispatchenvoy.Client.Send, listenerwire.SendRequest).
+ */
+export function probeSend(body: string, comment: string, session: string): boolean {
+  const sent = parseJSON(body);
+  return (
+    member(sent, "target_session") === session &&
+    String(member(sent, "idempotency_key") ?? "").startsWith(`${comment}:session:${session}:`)
+  );
+}
+
+/**
+ * One read of a parked probe (parkedState): the pending comment mention attempts other than the
+ * probe's, each a lane whose sender could read the copy rule too, read on both sides of the copy
+ * rule's calls, since pg_stat_statements is read from a database of its own
+ * (short-transactions.sh); and the probe's attempt's state.
+ */
+export interface ParkedRead {
+  others: number;
+  calls: number;
+  pending: boolean;
+  claimed: boolean;
+}
+
+/**
+ * parkedState judges a read of a parked probe against the copy rule's calls before its comment
+ * was written. The copy rule is the first thing each try of a mention's send reads, at the base
+ * and the head (sendCommentMention), and only the auxiliary server's sender reads it, so with no
+ * other pending attempt its calls are the probe's: once the probe's attempt is pending and
+ * claimed and the copy rule was read three times, its first try and two parked retries, its send
+ * has parked. Another pending attempt, or the probe's no longer pending, is a problem.
+ */
+export function parkedState(
+  read: ParkedRead,
+  before: number
+): "parked" | "waiting" | { problem: string } {
+  if (read.others > 0)
+    return {
+      problem: `${read.others} other pending mention attempt${read.others === 1 ? "" : "s"} could read the copy rule, so its calls are not the probe's alone`,
+    };
+  if (!read.pending) return { problem: "the probe's attempt is no longer pending" };
+  return read.claimed && read.calls >= before + 3 ? "parked" : "waiting";
+}
+
+/** parkedOthers counts the pending comment mention attempts other than the parked probe's. */
+async function parkedOthers(watch: SQL, c: SiteContext): Promise<number> {
+  const rows: { others: number }[] = await watch`
+    select count(*)::int as others from comment_deliveries
+    where state = 'pending'
+      and not (comment_id::text = ${c.o.queuedComment ?? ""} and target = ${`session:${listenerSession(c)}`})`;
+  return rows[0]?.others ?? 0;
 }
 
 /** Cleanup errors fail this site without discarding its record or skipping later sites. */
@@ -18367,6 +18549,9 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     const held = mark("held");
     // A proof of work that must postdate the hold reads its time (a claim's applied_at).
     c.o.heldUs = String(held.t_us);
+    // No other lane than the parked probe's may stand at the hold to reach the site in its place.
+    if (record.parked !== undefined && record.parked !== null)
+      record.parked.others_at_hold = await parkedOthers(watch, c);
     if (site.afterHold !== undefined) {
       await setupSite(phase, { ...site, setup: site.afterHold }, c, record, resources);
       mark("staged under hold");
