@@ -2833,9 +2833,15 @@ func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id Answ
 		http.Error(w, `{"error":"encode failed"}`, http.StatusInternalServerError)
 		return
 	}
+	encoded = append(encoded, '\n')
 	w.Header().Set("Content-Type", "application/json")
+	// The stated length makes an answer flushed before its handler returns whole on the wire at the
+	// flush, rather than a chunked body whose last chunk waits for that return: a stale
+	// registration's refusal is flushed so before its decision goes on to stop the agent's process
+	// (registration).
+	w.Header().Set("Content-Length", strconv.Itoa(len(encoded)))
 	w.WriteHeader(status)
-	if _, err := w.Write(append(encoded, '\n')); err != nil {
+	if _, err := w.Write(encoded); err != nil {
 		slog.Debug("api: write response", "error", err)
 	}
 }

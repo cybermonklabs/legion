@@ -126,6 +126,53 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 	}
 }
 
+// A stop-first replacement whose stop the runtime refuses goes straight on to its start: the
+// Sandbox runtime refuses at once the stop of a role whose launcher dials a stream this daemon has
+// moved from, a process it reports at a stale address, and its Resume replaces that pod. The
+// refusal is logged at Warn and is no failure of the launch: nothing waits for the process, nothing
+// is charged, the one Resume follows over the process the stop could not reach, and the start that
+// comes up leaves no unconfirmed stop behind.
+func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateIdle)
+	running := h.locator()
+	refused := errors.New("its launcher is not connected and dials a stream this daemon has moved from")
+	h.rt.FailSuspend(refused)
+	before := len(h.rt.Calls())
+
+	h.observe(runtime.StaleAddress)
+
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	var stops, resumes []fake.Call
+	for _, call := range h.rt.Calls()[before:] {
+		switch call.Method {
+		case "Suspend":
+			stops = append(stops, call)
+		case "Resume":
+			if len(stops) == 0 {
+				t.Fatalf("the runtime saw a Resume before any stop: %+v", h.rt.Calls()[before:])
+			}
+			resumes = append(resumes, call)
+		}
+	}
+	if len(stops) != 1 || stops[0].Locator != running || len(resumes) != 1 || resumes[0].Previous == nil || *resumes[0].Previous != running {
+		t.Fatalf("stops %+v, resumes %+v, want the one refused stop of %+v and the one Resume over it after", stops, resumes, running)
+	}
+	if warned := h.logs.lines("level=WARN", "did not confirm the stop of the running process this launch replaces", refused.Error()); len(warned) != 1 {
+		t.Fatalf("warned %v, want the refused stop logged once at Warn", warned)
+	}
+	h.m.mu.Lock()
+	unconfirmed := h.m.stopUnconfirmed
+	h.m.mu.Unlock()
+	if unconfirmed {
+		t.Fatal("the start that came up left the refused stop recorded as unconfirmed")
+	}
+	h.relaunched()
+	h.wantState(StateReady)
+	h.wantBudgets(Budgets{})
+}
+
 // A claim mid-launch — relaunching already, its shim not yet connected to this daemon at all —
 // found at a stale address is relaunched again, the same session once more: the runtime has no
 // notion of registration, so a stale pod is reported whatever state the claim's own machine is
