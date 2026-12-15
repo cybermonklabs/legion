@@ -216,7 +216,7 @@ func podIssueRecord() record.Issue {
 
 // testerSuspendRow is the outbox's suspend row of the tester, as a park of its tree makes it.
 func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
-	return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue, Role: claim.RoleTester,
+	return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "end_session", Tree: pauseIssue, Role: claim.RoleTester,
 		Generation: 1, Reason: "the tree was parked"}, time.Now())
 }
 
@@ -303,7 +303,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		// one at a time in the order they were queued.
 		for _, row := range []record.OutboxRow{
 			mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "start", Tree: pauseIssue, Role: claim.RoleTester, Generation: 1}, time.Now()),
-			mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue, Role: claim.RoleTester, Generation: 1,
+			mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "end_session", Tree: pauseIssue, Role: claim.RoleTester, Generation: 1,
 				Reason: "the tree was parked"}, time.Now()),
 		} {
 			enqueueOutbox(t, r.pool, r.runner.records, row)

@@ -86,7 +86,7 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RoleImplementer || stops[0].Reason != stopsBy {
 		t.Fatalf("the step stops of %s = %+v, want the one of a's implementer, naming why", root.Key, stops)
 	}
-	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
+	if suspends := superviseRowsOf(t, pool, root.Key, "end_session"); len(suspends) != 0 {
 		t.Fatalf("the stop wrote the suspends %+v, want none: the stopped agent keeps its session", suspends)
 	}
 	notices := noticesOf(t, pool, root.Key, "task-stopped")

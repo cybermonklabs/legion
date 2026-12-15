@@ -480,7 +480,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	}
 	// The close suspends every claim once, the merger whose READY the merge ended among them: no
 	// transition suspends a worker of its own.
-	suspended := superviseRequests(t, pool, "suspend")
+	suspended := superviseRequests(t, pool, "end_session")
 	if !sameCounts(suspended, everyClaim) {
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
@@ -651,7 +651,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				t.Fatalf("phase/status = %q/%q, want %q/%q", gotPhase, gotStatus, tc.wantPhase, tc.wantStatus)
 			}
 			assertOutboxKinds(t, pool, tc.wantOutbox)
-			if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+			if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 				t.Fatalf("the %s suspended %v, want no worker stopped by a phase change", tc.name, suspended)
 			}
 			assertStartTasksNamePhase(t, pool, tc.wantPhase)
@@ -709,7 +709,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				if got, pass, rounds := issuePhase(t, pool), implementerPass(t, pool), implementerRounds(t, pool); got != to || pass != 1 || rounds != 0 {
 					t.Fatalf("phase = %q, pass %d, rounds %d; want %q, one pass and no review round", got, pass, rounds, to)
 				}
-				if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+				if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 					t.Fatalf("the move back from %s to %s suspended %v, want the requesting %s left running", from, to, suspended, role)
 				}
 				started := superviseRequests(t, pool, "start")

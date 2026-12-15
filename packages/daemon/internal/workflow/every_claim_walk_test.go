@@ -187,11 +187,11 @@ func suspendReachesSecondClaim(t *testing.T) {
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, issue)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.suspend(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
+		return engine.endSessions(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
 	}); err != nil {
 		t.Fatalf("suspend the implementer of %s: %v", issue.Key, err)
 	}
-	if !rowNamesClaim(t, pool, issue.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, issue.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: Engine.suspend must reach every claim of the role", issue.Key, second)
 	}
 }
@@ -537,7 +537,7 @@ func stopLeftTreeReachesSecondClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("stop the left tree of %s: %v", left.Key, err)
 	}
-	if !rowNamesClaim(t, pool, left.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, left.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: StopLeftTree must reach every claim of the role", left.Key, second)
 	}
 }
@@ -566,7 +566,7 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("the leave of %s: %v", child.Key, err)
 	}
-	if !rowNamesClaim(t, pool, child.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, child.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: leave must reach every claim of the role", child.Key, second)
 	}
 }
@@ -606,7 +606,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 func beginLingerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
-	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, member.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: beginLinger must reach every claim of the role", member.Key, second)
 	}
 }
@@ -753,15 +753,15 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 		t.Fatalf("premise: the second claim %s is stored %d times (%v), want none", second, stored, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.suspend(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
+		return engine.endSessions(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
 	}); err != nil {
 		t.Fatalf("suspend the implementer of %s: %v", issue.Key, err)
 	}
-	if !rowNamesClaim(t, pool, issue.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, issue.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s, the step's worker no claim of which is stored: claimTargets must reach it by its step",
 			issue.Key, second)
 	}
-	if !rowNamesClaim(t, pool, issue.Key, "suspend", own) {
+	if !rowNamesClaim(t, pool, issue.Key, "end_session", own) {
 		t.Fatalf("no suspend row of %s reaches the role's own stored claim %s beside the second claim %s", issue.Key, own, second)
 	}
 }

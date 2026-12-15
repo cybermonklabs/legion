@@ -517,7 +517,7 @@ func checkStartsOf(requests []record.SuperviseRequest) []record.SuperviseRequest
 func stopsOf(requests []record.SuperviseRequest, role claim.Role) []record.SuperviseRequest {
 	var got []record.SuperviseRequest
 	for _, request := range requests {
-		if request.Role == role && (request.Op == "issue_close" || request.Op == "suspend" || request.Op == "tree_close") {
+		if request.Role == role && (request.Op == "issue_close" || request.Op == "end_session" || request.Op == "tree_close") {
 			got = append(got, request)
 		}
 	}
@@ -1603,7 +1603,7 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 		if role == claim.RoleImplementer {
 			continue
 		}
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
 			t.Fatalf("stops of the member's %s at the root's close = %+v, want the linger's suspend", role, stops)
 		}
 	}
@@ -1794,7 +1794,7 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 	if result := r.report(t, "LEGION-210", 3); result.Refusal != nil {
 		t.Fatalf("the report of LEGION-210's retro was refused: %+v", result.Refusal)
 	}
-	if stops := stopsOf(supervisesSince(t, r.pool, "LEGION-208", last), claim.RoleArchitect); len(stops) != 1 || stops[0].Op != "suspend" {
+	if stops := stopsOf(supervisesSince(t, r.pool, "LEGION-208", last), claim.RoleArchitect); len(stops) != 1 || stops[0].Op != "end_session" {
 		t.Fatalf("stops of the root architect once the tree's last retro ended = %+v, want one suspend", stops)
 	}
 	if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), last); len(got) != 1 {
@@ -1849,7 +1849,7 @@ func TestTheEndOfATreesLastRetroLeavesTheRootArchitectToTheWakeQueuedForIt(t *te
 			}
 			var suspends []record.SuperviseRequest
 			for _, stop := range stopsOf(supervisesSince(t, r.pool, "LEGION-208", mark), claim.RoleArchitect) {
-				if stop.Op == "suspend" {
+				if stop.Op == "end_session" {
 					suspends = append(suspends, stop)
 				}
 			}
@@ -2126,7 +2126,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 				t.Fatalf("the stop once the hour has passed and the architect's turn has ended = %v, want it applied", err)
 			}
 			stops, suspensions := h.stopsSince(t, mark)
-			if len(stops) != 1 || stops[0].Op != "suspend" || stops[0].Generation != 1 {
+			if len(stops) != 1 || stops[0].Op != "end_session" || stops[0].Generation != 1 {
 				t.Fatalf("stops of the root architect once the hour has passed = %+v, want one suspend", stops)
 			}
 			if suspensions != 1 {
@@ -2454,7 +2454,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			assertRetroIssueStops(t, h.pool, key, mark, tc.own)
 			stops, suspensions := h.stopsSince(t, mark)
 			if tc.stop == stopNow {
-				if len(stops) != 1 || stops[0].Op != "suspend" || stops[0].Generation != 1 {
+				if len(stops) != 1 || stops[0].Op != "end_session" || stops[0].Generation != 1 {
 					t.Fatalf("stops of the root architect at the end = %+v, want one suspend", stops)
 				}
 			} else if len(stops) != 0 {
@@ -2484,7 +2484,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			stops, suspensions = h.stopsSince(t, hour)
 			var suspends []record.SuperviseRequest
 			for _, stop := range stops {
-				if stop.Op == "suspend" {
+				if stop.Op == "end_session" {
 					suspends = append(suspends, stop)
 				}
 			}

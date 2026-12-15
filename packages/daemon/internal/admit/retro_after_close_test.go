@@ -96,7 +96,7 @@ func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark i
 	t.Helper()
 	var suspends int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and id > $2 and kind = $3
-		and payload->>'op' = 'suspend' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
+		and payload->>'op' = 'end_session' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
 		t.Fatalf("count the suspends of %s's architect: %v", key, err)
 	}
 	return suspends

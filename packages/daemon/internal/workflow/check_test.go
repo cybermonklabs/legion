@@ -244,14 +244,14 @@ func TestCheckLookEndedEndsASilentLook(t *testing.T) {
 	if !check.Open() || check.Looks != 1 || check.LookOpen {
 		t.Fatalf("the check after its look's bound = %+v, want it open at look 1 with the look ended", check)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows = %v, want none between looks", got)
 	}
 	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
 		t.Fatalf("issue suspensions = %+v, want ordinary idle release to decide the pod", got)
 	}
 	rig.apply("look-bound-again", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound"})
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after a second row of the ended look = %v, want none", got)
 	}
 }
@@ -284,14 +284,14 @@ func TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor(t *testing.T) {
 	if check := productionCheck(t, rig.pool, "LEGION-209"); !check.LookOpen || check.Looks != 1 {
 		t.Fatalf("the second check after the first check's look bound = %+v, want its look 1 still open", check)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after the first check's look bound = %v, want none", got)
 	}
 	rig.apply("bound", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound", OpenedAt: checkOpened})
 	if check := productionCheck(t, rig.pool, "LEGION-209"); check.LookOpen || check.Looks != 1 || !check.Open() {
 		t.Fatalf("the second check after its own look bound = %+v, want it open at look 1 with the look ended", check)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after the second check's look bound = %v, want none between looks", got)
 	}
 }
@@ -344,7 +344,7 @@ func TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor(t *testing.T) {
 	if got := superviseRequests(t, rig.pool, "issue_close")["LEGION-209/tester"]; got != closesBefore {
 		t.Fatalf("the tester's issue_close rows after the first check's report = %d, want %d: no report closed the second check", got, closesBefore)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after the first check's report = %v, want none", got)
 	}
 

@@ -217,7 +217,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 		{
 			name: "a close's suspend of the same run is still unrun", state: supervise.StateQueued, wantWait: "role stop effects",
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
-				(9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
+				(9,'supervise','LEGION-208','{"op":"end_session","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 		{
 			// The release's own workspace check, row 5 of its range, still in the outbox after

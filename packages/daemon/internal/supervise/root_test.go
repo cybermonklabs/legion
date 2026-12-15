@@ -223,7 +223,7 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 		}
 	}
 	for state, want := range map[ClaimState]string{
-		StateQueued: nothing, StateQueued: nothing,
+		StateQueued: nothing,
 		StateLaunching: closeIt, StateShimConnected: closeIt,
 		StateRegistered: closeIt, StateReady: closeIt, StateWorking: closeIt, StateIdle: closeIt,
 	} {

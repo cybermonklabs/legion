@@ -1814,7 +1814,7 @@ func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
 	now := time.Date(2026, 9, 22, 16, 0, 0, 0, time.UTC)
 	var leased OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"suspend"}`), NextAt: now}))
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"end_session"}`), NextAt: now}))
 		claimed := claimEachDue(t, records, tx, "LEGION", now)
 		if len(claimed) != 1 {
 			t.Fatalf("claimed %v, want the one row", outboxKeys(claimed))
@@ -1872,7 +1872,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 			t.Fatalf("lease of row %d = %v, %v, want leased", id, ok, err)
 		}
 	}
-	suspend := SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1}
+	suspend := SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1}
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1}
 	var runningSuspend, removal, runningBranch, fencedStart int64
 	inTx(t, st, func(tx pgx.Tx) {
@@ -1889,7 +1889,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		// (d) LEGION-211: a due linger close with nothing of its issue running.
 		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
 		// OTHER-7: shape (a) in another project.
-		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "suspend", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
+		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "end_session", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
 		enqueue(tx, "OTHER-7", WorkspaceRemove{Linger: 1}, now)
 		lease(tx, runningSuspend)
 		lease(tx, runningBranch)
@@ -2192,7 +2192,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	var suspend, removal OutboxRow
 	var removalID int64
 	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
+		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
 		removalID = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1})
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""))
 		enqueue(tx, "LEGION-209", LingerClose{Generation: 1})
@@ -2255,7 +2255,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	var suspendID, removalID int64
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, payload := range []OutboxPayload{
-			SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1},
+			SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1},
 			WorkspaceRemove{Linger: 1},
 		} {
 			row, err := NewOutboxRow("LEGION-208", payload, now)
@@ -2346,7 +2346,7 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 	var suspendID, statusID int64
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, payload := range []OutboxPayload{
-			SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1},
+			SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1},
 			OrdinaryStatusWrite("done", "in_progress", ""),
 		} {
 			row, err := NewOutboxRow("LEGION-208", payload, now)
@@ -2858,7 +2858,7 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 		enqueue(tx, "LEGION-208", start)
 		enqueue(tx, "LEGION-208", IssueBranch{Generation: 1})
 		enqueue(tx, "LEGION-208", start)
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
+		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
 		enqueue(tx, "LEGION-209", SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1})
 	})
 	// claimed is every row due at at, in claim order, each claimed and finished before the next is
@@ -2909,7 +2909,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 		enqueue(tx, "LEGION-208", start)
 		enqueue(tx, "LEGION-208", IssueRelease{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1})
 		enqueue(tx, "LEGION-208", start)
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
+		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
 		enqueue(tx, "LEGION-209", SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1})
 	})
@@ -3220,8 +3220,8 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 		})
 	}
 	queued := map[string]string{
-		"phase-end suspend": `{"op": "suspend", "tree": "LEGION-208", "role": "planner", "generation": 1, "leaves": "planning", "reason": "LEGION-208 left planning"}`,
-		"close suspend":     `{"op": "suspend", "tree": "LEGION-208", "role": "implementer", "generation": 1, "reason": "the tree of LEGION-208 lingers"}`,
+		"phase-end suspend": `{"op":"end_session", "tree": "LEGION-208", "role": "planner", "generation": 1, "leaves": "planning", "reason": "LEGION-208 left planning"}`,
+		"close suspend":     `{"op":"end_session", "tree": "LEGION-208", "role": "implementer", "generation": 1, "reason": "the tree of LEGION-208 lingers"}`,
 		"start":             `{"op": "start", "tree": "LEGION-208", "role": "implementer", "generation": 1, "phase": "implementing", "task": "Continue Workflow."}`,
 		"tree close":        `{"op": "tree_close", "tree": "LEGION-208", "role": "tester", "generation": 1, "linger": 1}`,
 	}
@@ -3246,7 +3246,7 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 			kept[row.LastError] = payload.(SuperviseRequest)
 		}
 		want := map[string]SuperviseRequest{
-			"close suspend": {Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-208 lingers"},
+			"close suspend": {Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-208 lingers"},
 			"start":         {Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Task: "Continue Workflow."},
 			"tree close":    {Op: "tree_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Linger: 1},
 		}

@@ -177,7 +177,7 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			name: "a suspend of the claim is queued and still acts",
 			change: func(s *silentRun) {
 				s.run.Queued = []record.QueuedSupervise{{ID: 9, Request: record.SuperviseRequest{
-					Op: "suspend", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,
+					Op: "end_session", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,
 				}}}
 			},
 		},

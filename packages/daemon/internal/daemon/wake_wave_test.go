@@ -1543,7 +1543,7 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	// where it arrives — written, so a restart relaunches nothing — and takes the wake with it,
 	// rather than answering the wait every durable caller retries on and landing at a turn tens of
 	// minutes out.
-	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "suspend", Tree: tree.root.Tree,
+	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "end_session", Tree: tree.root.Tree,
 		Role: claim.RoleArchitect, Generation: tree.root.Generation}, tree.clock.Now())
 	tree.commit(t, "architect-suspend", suspend)
 	testwait.Eventually(t, "the suspend row to finish with the claim whose wake waited", func() bool {

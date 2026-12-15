@@ -139,7 +139,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now}
-	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
+	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
@@ -378,7 +378,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	// suspendRow is the planner's suspend rows left unfinished, and the most attempts one has had.
 	suspendRow := func() (rows, attempts int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'planner'").
+		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'planner'").
 			Scan(&rows, &attempts); err != nil {
 			t.Fatalf("read the planner's suspend rows: %v", err)
 		}
@@ -764,7 +764,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		t.Fatal(err)
 	}
 	var suspends int
-	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-209' and payload->>'op' = 'suspend'").Scan(&suspends); err != nil {
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-209' and payload->>'op' = 'end_session'").Scan(&suspends); err != nil {
 		t.Fatal(err)
 	}
 	if suspends != len(claim.Roles) {
@@ -970,7 +970,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	// The re-entry's stop, refused by the runtime for as long as it likes, and then the start of
 	// the run that replaces it.
 	rt.FailSuspend(errors.New("the pane will not stop"))
-	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
+	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
 	stop.ID = 41
 	if err := runner.execute(ctx, stop); err == nil {
 		t.Fatal("the stop's first attempt succeeded, want the runtime's refusal")

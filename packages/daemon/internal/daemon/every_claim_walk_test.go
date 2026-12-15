@@ -147,7 +147,7 @@ func leftPodStopRowsReachesSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("leftPodStopRows = %v", err)
 	}
-	if !markReaches(t, mark, "suspend", issue, second) {
+	if !markReaches(t, mark, "end_session", issue, second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: leftPodStopRows must reach every claim of the role", issue, second)
 	}
 }

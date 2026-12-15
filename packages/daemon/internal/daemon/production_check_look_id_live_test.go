@@ -2048,7 +2048,7 @@ func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		var left int
 		if err := f.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1
-			and ((kind = $2 and payload->>'op' = 'suspend') or kind = $3)`,
+			and ((kind = $2 and payload->>'op' = 'end_session') or kind = $3)`,
 			f.key, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend)).Scan(&left); err != nil {
 			f.t.Fatalf("count the suspensions queued for %s: %v", f.key, err)
 		}

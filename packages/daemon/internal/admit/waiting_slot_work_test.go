@@ -88,7 +88,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Errorf("the implementer's claim = %s, want the %s it was in: the row says how many issues Legion is working on and nothing about the worker",
 				got[string(token)], before[string(token)])
 		}
-		if suspends := superviseOps(t, pool, waiter, "suspend"); suspends != 0 {
+		if suspends := superviseOps(t, pool, waiter, "end_session"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none: no claim is suspended for a wait", waiter, suspends)
 		}
 		if got := issue(t, pool, waiter).Phase; got != phase.Implementing {
@@ -271,7 +271,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				t.Fatalf("%s is read as a root waiting for its slot, want it read as one whose architect runs: a person's decision on it reaches that architect rather than being kept for a start that is never queued", root)
 			}
 		})
-		if suspends := superviseOps(t, pool, root, "suspend"); suspends != 0 {
+		if suspends := superviseOps(t, pool, root, "end_session"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none", root, suspends)
 		}
 	})

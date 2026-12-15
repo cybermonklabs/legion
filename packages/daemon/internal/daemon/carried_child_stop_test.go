@@ -135,7 +135,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		t.Fatalf("the implementer's turn: %v", err)
 	}
 	if closeAsked {
-		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey,
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey,
 			Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-207 lingers"}, clock))
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the close's suspend: %v", err)
@@ -182,7 +182,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	if closeAsked {
 		wantStops = 2
 	}
-	rows, err := pool.Query(ctx, `select last_error from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend'
+	rows, err := pool.Query(ctx, `select last_error from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'
 		and payload->>'tree' = $2 and payload->>'role' = 'implementer' order by id`, childKey, rootKey)
 	if err != nil {
 		t.Fatalf("read the old tree's suspend rows: %v", err)

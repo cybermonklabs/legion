@@ -188,7 +188,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 				trees: outboxTreeStore(t, pool, oldTree, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				now: time.Now}
 
-			request := record.SuperviseRequest{Op: "suspend", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
+			request := record.SuperviseRequest{Op: "end_session", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
 				Reason: "the tree of LEGION-207 lingers"}
 			stopped, runs := own, keyed
 			if tc.names {
@@ -238,7 +238,7 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now}
 
 	for _, named := range []claim.Token{"", other} {
-		request := record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
+		request := record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
 			Reason: "LEGION-208 is parked"}
 		if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 			t.Fatalf("the suspend of the tester naming %q: %v", named, err)

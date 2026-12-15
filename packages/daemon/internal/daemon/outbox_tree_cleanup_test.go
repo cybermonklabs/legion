@@ -386,7 +386,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 		// repointed is a planner the new tree has already re-pointed and started.
 		repointed bool
 	}{
-		{name: "the linger's suspend", op: "suspend"},
+		{name: "the linger's suspend", op: "end_session"},
 		{name: "the close at the linger's expiry", op: "tree_close"},
 		{name: "the new tree's start", op: "start"},
 		{name: "a role its new tree re-pointed", op: "tree_close", repointed: true},
@@ -555,13 +555,13 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 		op                       record.SuperviseOp
 		waits, closeUnmoved      bool
 	}{
-		{name: "a claim that may still run in the old tree", tree: rootKey, state: "ready", op: "suspend", waits: true},
-		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "suspended", op: "suspend"},
-		{name: "a claim its new tree re-pointed", tree: childKey, state: "ready", op: "suspend"},
-		{name: "a machine in a third tree", machineTree: thirdTree, op: "suspend"},
-		{name: "a machine already suspended in the old tree", machineTree: rootKey, op: "suspend", closeUnmoved: true},
+		{name: "a claim that may still run in the old tree", tree: rootKey, state: "ready", op: "end_session", waits: true},
+		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "suspended", op: "end_session"},
+		{name: "a claim its new tree re-pointed", tree: childKey, state: "ready", op: "end_session"},
+		{name: "a machine in a third tree", machineTree: thirdTree, op: "end_session"},
+		{name: "a machine already suspended in the old tree", machineTree: rootKey, op: "end_session", closeUnmoved: true},
 		{name: "a close with no claim", op: "tree_close"},
-		{name: "no claim", op: "suspend"},
+		{name: "no claim", op: "end_session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
@@ -702,7 +702,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		// The child's tester runs in the old tree from a start newer than the linger's suspend of it.
 		tester := launchedClaim(t, sup, rootKey, childKey, claim.RoleTester)
 		machine, _ = sup.Machine(tester)
-		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleTester,
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey, Role: claim.RoleTester,
 			Generation: 1, Reason: "the tree of " + rootKey + " lingers"}, fixture.clock))
 		var suspendRow int64
 		if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, childKey).Scan(&suspendRow); err != nil {
@@ -824,7 +824,7 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := launchedClaimAs(t, sup, rootKey, childKey, claim.RoleImplementer, "ses-implementer-2", second)
-	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
+	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
 		Generation: 1, Reason: childKey + " left tree " + rootKey}, now)
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the left-tree suspend naming %s: %v", second, err)

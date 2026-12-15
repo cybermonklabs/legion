@@ -24,8 +24,8 @@ func (s cancelAtCheckLaunch) CheckLaunch(ctx context.Context, _ Claim) error {
 // A released uncertain launch is written queued at the generation it had — by the release, then
 // by its relaunch's admission and, before that, by the retirement of a task whose turn is over —
 // and launching at its next generation only by the launch itself. A stop between the two leaves the
-// claim stored queued at that generation with no process, which the daemon's next boot counts as a
-// launch to finish, never launching at a generation no process was started for (LEGION-650).
+// claim stored queued at that generation with no process, never launching at a generation no
+// process was started for (LEGION-650).
 func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -63,12 +63,6 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 				t.Fatalf("the store holds %s at generation %d with locator %+v, want queued at 1 with none",
 					stored.State, stored.Generation, stored.Locator)
 			}
-			if !stored.ReleasedLaunch() {
-				t.Errorf("ReleasedLaunch() is false for the row a release leaves, so the next boot would not finish it: %+v", stored)
-			}
-			if fresh := queuedClaim(); fresh.ReleasedLaunch() {
-				t.Errorf("ReleasedLaunch() is true for a claim created queued and never launched: %+v", fresh)
-			}
 			if tc.pending != nil && stored.Pending != nil {
 				t.Errorf("the store still holds the task whose turn is over: %+v", *stored.Pending)
 			}
@@ -100,8 +94,8 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 		t.Fatalf("the store holds %s at generation %d and the machine %s at generation %d, want them to agree",
 			stored.State, stored.Generation, held.State, held.Generation)
 	}
-	if !stored.ReleasedLaunch() {
-		t.Errorf("the store holds %s at generation %d, want the released launch the next boot finishes (queued at 1)", stored.State, stored.Generation)
+	if stored.State != StateQueued || stored.Generation != 1 {
+		t.Errorf("the store holds %s at generation %d, want the released launch queued at 1", stored.State, stored.Generation)
 	}
 	h.wantCalls("Spawn", 0)
 }

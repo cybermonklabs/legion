@@ -367,7 +367,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Generation: 1, Reason: "task a of " + issue + " was stopped by its owner"}),
 		keeps("a task's stop of the implementer", issue, record.SuperviseRequest{Op: "step_stop", Tree: issue, Role: claim.RoleImplementer,
 			Generation: 1, Reason: "task a of " + issue + " was stopped by its owner"}),
-		deletes("a suspension of a role of the deployment", issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: checker,
+		deletes("a suspension of a role of the deployment", issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: checker,
 			Generation: 1, Reason: "the pod is idle"}),
 		deletes("a tree's close of a role of the deployment", issue, record.SuperviseRequest{Op: "tree_close", Tree: issue, Role: checker,
 			Generation: 1, Linger: 1}),

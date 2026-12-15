@@ -195,7 +195,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	stop := record.SuperviseRequest{Op: "step_stop", Tree: copyIssue.Tree, Role: claim.RoleImplementer, Generation: 1, Reason: "task b was stopped"}
 	older := rig.enqueue(t, copyIssue.Key, stop)
 	rig.enqueue(t, "LEGION-209", stop)
-	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "suspend", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
+	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "end_session", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
 	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	rig.enqueue(t, copyIssue.Key, stop)
 	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {

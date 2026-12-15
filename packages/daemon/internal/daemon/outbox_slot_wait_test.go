@@ -95,7 +95,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 		linger bool
 	}{
 		{name: "a start", row: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: "Build it."}},
-		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
+		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "end_session", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
 		{name: "a tree_close of its own lingering tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, linger: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

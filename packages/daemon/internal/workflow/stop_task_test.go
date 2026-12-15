@@ -67,7 +67,7 @@ func TestStopTaskStopsTheStep(t *testing.T) {
 			stops[0].Generation != root.Generation || stops[0].Reason != stopsBy {
 			t.Fatalf("the step stops = %+v, want one of the tester naming why", stops)
 		}
-		if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
+		if suspends := superviseRowsOf(t, pool, root.Key, "end_session"); len(suspends) != 0 {
 			t.Fatalf("the stop wrote the suspends %+v, want none: a stopped task's issue stays in the workflow", suspends)
 		}
 		if got := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got != statuses {

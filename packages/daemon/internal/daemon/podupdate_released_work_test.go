@@ -120,7 +120,7 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 		t.Fatalf("later pod holds earlier work = %t (%v), want true", holds, err)
 	}
 
-	if err := runner.execute(ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue,
+	if err := runner.execute(ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "end_session", Tree: pauseIssue,
 		Role: claim.RoleArchitect, Generation: 1, Reason: "the tree was parked"}, time.Now())); err != nil {
 		t.Fatalf("the architect's suspend: %v", err)
 	}
