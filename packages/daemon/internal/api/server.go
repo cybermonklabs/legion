@@ -70,8 +70,9 @@ type Options struct {
 	// so no state events, waits for nothing.
 	StateLane func(ctx context.Context, seq int64, waits func(unpublished int64)) error
 	// ObservedLaneBound is how long the observed view waits on StateLane, from the request's
-	// arrival; zero is observedLaneBound, which is the value the daemon runs. A test sets a smaller
-	// one so it need not wait out half a minute.
+	// arrival, though never less than a second after the body's own read ended (laneReadFloor);
+	// zero is observedLaneBound, which is the value the daemon runs. A test sets a smaller one so it
+	// need not wait out half a minute.
 	ObservedLaneBound time.Duration
 	// ConsumerLag reads the lag of the daemon's durable consumers from NATS (the daemon's
 	// intake.Consumers.Lag), which the state route reads after its transaction commits and serves as

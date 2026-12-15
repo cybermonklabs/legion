@@ -48,7 +48,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - `internal/claim` is a leaf: it imports no other Legion package, so the runtime, the worker stream, the supervisor and the API can all speak about claims without one of them becoming the root of the rest.
 
-- `internal/paneuser` is a leaf of execution identity: it imports only small helpers (`backoff`, `procgroup`, `programbound`, `redact`, `rolefile`, `shimwire`), never `config`, a runtime, `daemon` or `cmd/legion`.
+- `internal/paneuser` is a leaf of execution identity: it imports only small helpers (`backoff`, `fault`, `procgroup`, `programbound`, `redact`, `rolefile`, `shimwire`), never `config`, a runtime, `daemon` or `cmd/legion`.
   `config`, `runtime` and `runtime/tmux`, `runtime/workerbin`, `capabilities`, `ghconfig`, `stream`, `daemon` and `cmd/legion` all import it, so each speaks of the pane user without one of them becoming the root of the rest.
 
 - Under `runtime.tmux.pane_user`, every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, the one command the operator's sudo rule admits, and writes one JSON request on the helper's standard input (`paneuser.Request`: the op, the `PATH` a pane gets, since sudo replaces the one it is given, the deadline, and the op's own body).
@@ -228,14 +228,15 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   It publishes the body parts only once the state lane has published, or dropped as refused, every state row at or below the body's `daemon.stateSeq` (`awaitStateLane` in `internal/daemon/outbox_state_lane.go`), so no snapshot reaches the stream ahead of a move the stream will hold.
   It starts no body part's publish past Dispatch's transfer bound as the daemon counts it, from the listener's answer to part 0; Dispatch counts that bound from part 0's delivery and holds no time for the last part's way to it, so a last part can still reach Dispatch after Dispatch gave the answer up, and Dispatch owes that read again.
   An error ends an answer the daemon does not serve or that fails.
+  The error of a failed answer is a sentence of the daemon's own that names the step that failed, and the error behind it goes to the daemon's log alone: every listener user reads the state lane, and a store's or a listener's error can name the daemon's database host or the listener's address.
 
-- The state route's observed view waits for the same lane before it answers a body, up to 30 s from the request, and past that refuses the request with 503 and `Retry-After` (`observedLaneSettled` in `internal/api/state_route.go`).
+- The state route's observed view waits for the same lane before it answers a body, until the later of 30 s after the request and 1 s after the body's own read ended, and past that refuses the request with 503 and `Retry-After` (`observedLaneSettled` in `internal/api/state_route.go`).
   Dispatch reads that view at the project's address where no daemon accepted its snapshot request, as where the listener that would carry part 0 is down, and the same listener holds the state rows back.
   The whole state does not wait: the operator's `legion state` and the plugins read it, and none of them records a body at its sequence.
 
 - The stream budget's ledger is the store's `state_snapshot_parts` table (`internal/store/state_snapshot_parts.go`): it counts the bytes of the body parts the daemon published for its project in the last 72 hours, across restarts, and an answer whose parts would take the count past 128 MiB is the error `budget`, with no body part.
 
-- The request's subject, the request age, Dispatch's accept bound, the two error words and the notification stream's message age, the stream budget's window, are written once in `packages/contracts`, and the daemon reads them through the Envoy module's public `subjectforms` package, which re-exports the generated contracts.
+- The request's subject, the request age, Dispatch's accept bound, the two error words and the notification stream's message age, the stream budget's window, are written once in `packages/contracts`, and the daemon reads them through the Envoy module's public `subjectforms` package, which re-exports the generated contracts and derives from the two bounds the one more the daemon and its state route read, Dispatch's transfer bound.
 
 ## Component notes
 

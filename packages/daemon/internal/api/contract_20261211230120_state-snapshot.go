@@ -30,16 +30,17 @@ package api
 // daemon answers `busy` while another snapshot of the daemon is in flight; after part 0 where the
 // body parts would pass the stream budget below (`budget`) or the snapshot failed before its first
 // body part; and after the body parts already published where a publish fails part-way. Every
-// error but `busy` and `budget` is the reason the snapshot failed, in words. No message of the
-// answer carries the state message's `firstSeq`, `seq` or `events` at its top.
+// error but `busy` and `budget` is the reason the snapshot failed: a sentence of the daemon's own
+// that names the step that failed, with no text of the error behind it, which the daemon logs. No
+// message of the answer carries the state message's `firstSeq`, `seq` or `events` at its top.
 //
 // The observed view, `GET /legion/v1/state?view=observed`, which Dispatch reads at the project's
 // address where no daemon accepted its request, waits for the state lane the same way: it answers
 // its body only once the lane has published, or dropped as refused, every state event at or below
-// the body's `daemon.stateSeq`. Where the lane has not done so within 30 s of the request, half
-// of Dispatch's 60 s window for that read, it answers 503 with a `Retry-After` of 30 and the
-// sentence-only refusal `{error}` the route's 500 already takes, which names the event the lane
-// holds; Dispatch fails the read and owes it again.
+// the body's `daemon.stateSeq`. Where the lane has not done so by the later of 30 s after the
+// request, half of Dispatch's 60 s window for that read, and 1 s after the body's own read ended,
+// it answers 503 with a `Retry-After` of 30 and the sentence-only refusal `{error}` the route's 500
+// already takes, which names the event the lane holds; Dispatch fails the read and owes it again.
 //
 // The bounds: Dispatch waits 10 s from the request's publish for part 0, the accept bound
 // (LEGION_STATE_SNAPSHOT_ACCEPT_MS), and then takes the daemon for one that does not answer
@@ -70,8 +71,8 @@ package api
 // acknowledged, and the state events after it follow its cursor as before.
 // Both bounds and the two error words are written once in packages/contracts, which generates
 // them into Dispatch's Go, and the daemon reads them there through the Envoy module's public
-// `subjectforms` package. The floor does not move: DaemonAPIFloor stays the reviewer-own-clone
-// entry (reviewerOwnCloneContract).
+// `subjectforms` package, which also derives the transfer bound from the two bounds. The floor
+// does not move: DaemonAPIFloor stays the reviewer-own-clone entry (reviewerOwnCloneContract).
 const stateSnapshotContract = 20261211230120
 
 func init() {

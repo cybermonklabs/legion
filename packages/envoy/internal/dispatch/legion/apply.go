@@ -84,7 +84,7 @@ type messageAttempt struct {
 	msg     *natsgo.Msg
 	// seq is the message's sequence in the stream, which names it as the message that holds its
 	// project's owed read (cursor.readHolder), and delivered how many times this durable has
-	// delivered it, which the log lines name: a take-over creates the durable again and starts it
+	// delivered it, which the log lines name: a take-over that creates the durable again starts it
 	// again at 1, so the hold's own count is the cursor's (stateMaxHolds). Both are read off the
 	// message's JetStream metadata (deliveryOf).
 	seq       int64
@@ -446,7 +446,7 @@ func judgeDelivery(current cursor, held []part, source ReadSource, attempt *mess
 	result, reason := judge(current, held, source, message, attempt.readMade, attempt.readGood)
 	fallback := ReadReasonGap
 	switch {
-	case current.lastSeq != nil && current.ofOtherRun(message) && (current.streamSeq == nil || message.Seq <= *current.lastSeq):
+	case current.lowerRun(message) || current.streamSeq == nil && current.lastSeq != nil && current.ofOtherRun(message):
 		if current.streamSeq != nil {
 			fallback = ReadReasonBoot
 		}
@@ -574,7 +574,8 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 // heldParts). subject is the state lane the message came on and streamSeq its sequence in the
 // stream, 0 for a message with no JetStream metadata. A delivery's batch takes its message through
 // it (applyBatch), and so does a fill each message it reads back from the stream (Intake.fill), so
-// a message is taken alike whichever brought it. It reports whether it moved the cursor.
+// a message is taken alike whichever brought it. It reports whether it moved the cursor's stream
+// position (moveCursor); a message it does not take moves none.
 //
 // It records the message (recordMessage), and where it took the message, moves the cursor to the
 // message's sequence and run, and to the schema version of a boot among the events, and its stream
@@ -593,7 +594,7 @@ func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMe
 	// pass for the named daemon's store. Only a good whole read of the daemon the setting names
 	// sets the store (cursor.afterRead).
 	move := cursorMove{seq: &message.Seq, run: message.Run, schemaVersion: schemaVersion, streamSeq: streamSeq, subject: &subject}
-	return true, moveCursor(ctx, tx, project, move)
+	return moveCursor(ctx, tx, project, move)
 }
 
 // recordMessage records message inside tx, as takeMessage takes it, all but the move of the
@@ -715,13 +716,14 @@ func (in *Intake) skipRefused(ctx context.Context, project string, message state
 	}
 	moved := false
 	if current.lastSeq != nil && message.Seq > *current.lastSeq && message.unfollowed(current, held) == "" {
-		if err := moveCursor(ctx, tx, project, cursorMove{seq: &message.Seq, run: message.Run, streamSeq: streamSeq, subject: &subject}); err != nil {
+		positioned, err := moveCursor(ctx, tx, project, cursorMove{seq: &message.Seq, run: message.Run, streamSeq: streamSeq, subject: &subject})
+		if err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
 			return false, err
 		}
-		moved = streamSeq != 0
+		moved = positioned
 	}
 	if err := oweAgain(ctx, tx, project, source.Identity(), []string{ReadReasonRefused}); err != nil {
 		return false, err

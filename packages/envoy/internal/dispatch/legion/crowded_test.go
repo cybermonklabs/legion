@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,13 +43,48 @@ func lastSeqOf(t *testing.T, rig *intakeRig, project string) int64 {
 //
 // The test catches a cap other than 16. It reads the window while the first message past the cap
 // has gone back once. With a cap of 15 INFRA holds 16 messages then, and with a cap of 17, 18.
+//
+// It reads the window once the durable has delivered every message the rig stored and each one not
+// acknowledged waits on INFRA's runner or is parked (goodReadPastTheCap.window, judgedOrWaiting),
+// so 32 and 33 have joined 31's hold by then. The durable counts no message pending before the
+// stream signals it of the message (rigState.received), so the counts alone read 17 held with 32
+// and 33 not yet delivered. A test that let the read at 30 land then would have it land before
+// either is judged: no message would have skipped past its snapshot, so it would clear 31's hold,
+// and 32 would take the hold of the next read and go back to the stream too, where the test
+// describes one message gone back.
+// TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages holds the stream's signals of
+// 32 and 33 and checks that the window read waits for them.
 func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream(t *testing.T) {
 	t.Parallel()
-	// left is what is left of the read's minute when the messages past the cap arrive.
-	const left = 5 * time.Second
-	phase := func(phase string) string {
-		return strings.Replace(planning("INFRA"), `"planning"`, fmt.Sprintf("%q", phase), 1)
+	read := startGoodReadPastTheCap(t)
+	for seq := 31; seq <= 33; seq++ {
+		read.publishPastCap(seq)
 	}
+	read.awaitWindow()
+	read.finish()
+}
+
+// pastTheCapLeft is what is left of the gap read's minute, on the intake's clock, when the messages
+// past the cap of goodReadPastTheCap arrive.
+const pastTheCapLeft = 5 * time.Second
+
+// goodReadPastTheCap is the scenario of
+// TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream, which
+// TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages runs with the stream's
+// signal of 32 and 33 held: INFRA's gap read at 12 in flight, which its daemon holds until release.
+// The test publishes the messages past the cap (publishPastCap).
+type goodReadPastTheCap struct {
+	t       *testing.T
+	rig     *intakeRig
+	daemon  *fakeDaemon
+	release func()
+}
+
+// startGoodReadPastTheCap takes the scenario to its messages past the cap: INFRA's gap read at 12
+// begins and its daemon holds it, serving 30, every later read serves 33, the intake's clock moves
+// to pastTheCapLeft short of the read's minute, and 13 to 27 wait on INFRA's runner behind the read.
+func startGoodReadPastTheCap(t *testing.T) *goodReadPastTheCap {
+	t.Helper()
 	rig := newIntakeRig(t)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
@@ -58,46 +92,76 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStrea
 	rig.awaitStartingRead("INFRA")
 
 	release := daemon.holds(t)
-	daemon.serves(daemonState("INFRA", 30, phase("implementing")))
+	daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
 	// The read in flight serves the state at 30, which it took as it began; any later read serves 33.
-	daemon.serves(daemonState("INFRA", 33, phase("reviewing")))
-	rig.clock.advance(ReadRetryAfter - left)
+	daemon.serves(daemonState("INFRA", 33, inPhase("reviewing")))
+	rig.clock.advance(ReadRetryAfter - pastTheCapLeft)
 	for seq := 13; seq <= 27; seq++ {
 		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
 	}
-	for seq, past := range []string{"testing", "merging", "reviewing"} {
-		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
-	}
-	// held is INFRA's share of the window while the first message past the cap has gone back once.
-	var held int
-	rig.waitFor(20*time.Second, func() bool {
-		info := rig.consumerInfo()
-		if info.NumPending != 0 || len(rig.logRecords(heldLine)) != 1 {
-			return false
-		}
-		held = info.NumAckPending
-		return held == 17
-	}, func() string {
-		return fmt.Sprintf("INFRA holds %d messages of the window while the first message past the cap has gone back once, want 17: 16 waiting on its runner and that message (%+v)",
-			held, rig.consumerInfo())
-	})
-	if holds := rig.logRecords(heldLine); holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
-		t.Errorf("the message sent back = %v, want 31, the first message past the cap, holding the gap read", holds)
-	} else if delay, _ := holds[0]["delay"].(float64); time.Duration(delay) < holdAtLeast || time.Duration(delay) > left {
-		t.Errorf("31 went back for %s, want the %s or less left of the minute of the gap read at 30 on the intake's clock", time.Duration(delay), left)
-	}
+	return &goodReadPastTheCap{t: t, rig: rig, daemon: daemon, release: release}
+}
 
-	release()
+// publishPastCap publishes INFRA's message at seq, past the gap read's snapshot: 31 moves INFRA-1
+// to testing, 32 to merging and 33 to reviewing.
+func (g *goodReadPastTheCap) publishPastCap(seq int) {
+	g.t.Helper()
+	phase := map[int]string{31: "testing", 32: "merging", 33: "reviewing"}[seq]
+	g.rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", phase)))
+}
+
+// window reads INFRA's share of the durable's window while the first message past the cap has gone
+// back once, and reports whether it is the one the test wants: every message the rig stored is
+// delivered and each one not acknowledged waits on INFRA's runner or is parked (judgedOrWaiting),
+// one message has gone back (heldLine), and 17 messages wait for their acknowledgement, 16 on
+// INFRA's runner and the one gone back. So 32 and 33 have been judged beside the runner and
+// acknowledged. It answers what it read, for a failure to print.
+func (g *goodReadPastTheCap) window() (string, bool) {
+	g.t.Helper()
+	read, judged := g.rig.judgedOrWaiting("INFRA")
+	holds, held := len(g.rig.logRecords(heldLine)), g.rig.consumerInfo().NumAckPending
+	return fmt.Sprintf("%s; %d gone back, %d held", read, holds, held), judged && holds == 1 && held == 17
+}
+
+// awaitWindow waits for the window the test wants (window), and fails the test unless the message
+// that went back is 31, the first message past the cap, holding the gap read for what is left of the
+// read's minute on the intake's clock.
+func (g *goodReadPastTheCap) awaitWindow() {
+	g.t.Helper()
+	var read string
+	g.rig.waitFor(20*time.Second, func() bool {
+		var wanted bool
+		read, wanted = g.window()
+		return wanted
+	}, func() string {
+		return fmt.Sprintf("INFRA's window while the first message past the cap has gone back once is %s, want every message delivered and 17 held: 16 waiting on its runner and that message (%+v)",
+			read, g.rig.consumerInfo())
+	})
+	if holds := g.rig.logRecords(heldLine); holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
+		g.t.Errorf("the message sent back = %v, want 31, the first message past the cap, holding the gap read", holds)
+	} else if delay, _ := holds[0]["delay"].(float64); time.Duration(delay) < holdAtLeast || time.Duration(delay) > pastTheCapLeft {
+		g.t.Errorf("31 went back for %s, want the %s or less left of the minute of the gap read at 30 on the intake's clock", time.Duration(delay), pastTheCapLeft)
+	}
+}
+
+// finish lets the gap read at 30 land, with INFRA quiet after it, and fails the test unless the fill
+// takes 31 to 33 from the stream, each as its own change, every message is acknowledged, INFRA's
+// cursor stands at 33 owing nothing, and INFRA's daemon has served the starting read and the gap
+// read at 30 alone.
+func (g *goodReadPastTheCap) finish() {
+	g.t.Helper()
+	t, rig := g.t, g.rig
+	g.release()
 	read := time.Now()
 	// 31's hand-back is armed on the rig's clock for what is left of the minute: runUntil moves the
-	// clock to it once INFRA has gone quiet, by no more than left.
+	// clock to it once INFRA has gone quiet, by no more than pastTheCapLeft.
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"` && rig.acknowledgedAll()
-	}, left, left+15*time.Second) {
+	}, pastTheCapLeft, pastTheCapLeft+15*time.Second) {
 		t.Fatalf("%s after the read at 30, with INFRA quiet, INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never taken",
 			time.Since(read).Round(time.Second), currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
 	}
@@ -112,7 +176,7 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStrea
 		t.Fatalf("INFRA's whole reads are %v, want the starting read and the gap read at 30 alone", reads)
 	}
 	requireWholeRead(t, reads[1], ReadReasonGap, true)
-	if served := daemon.served(); served != 2 {
+	if served := g.daemon.served(); served != 2 {
 		t.Errorf("INFRA's daemon served %d reads, want the starting read and the gap read at 30", served)
 	}
 	requireCaughtUp(t, rig.database, 33)
@@ -136,12 +200,9 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheR
 	t.Parallel()
 	// left is what is left of the starting read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
-	phase := func(phase string) string {
-		return strings.Replace(planning("INFRA"), `"planning"`, fmt.Sprintf("%q", phase), 1)
-	}
 	rig := newIntakeRig(t)
 	rig.start()
-	daemon := newFakeDaemon(t, daemonState("INFRA", 30, phase("implementing")))
+	daemon := newFakeDaemon(t, daemonState("INFRA", 30, inPhase("implementing")))
 	release := daemon.holds(t)
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	var cursors int
@@ -154,7 +215,7 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheR
 		return "INFRA's first message never made the starting read"
 	})
 	// The read in flight serves the state at 30, which it took as it began; any later read serves 33.
-	daemon.serves(daemonState("INFRA", 33, phase("reviewing")))
+	daemon.serves(daemonState("INFRA", 33, inPhase("reviewing")))
 	rig.clock.advance(ReadRetryAfter - left)
 	for seq := 12; seq < 12+stateMaxWaiting-1; seq++ {
 		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
@@ -719,10 +780,15 @@ func TestAMessageKeyedBeforeTheTakeOversCallbackRanCountsTowardTheCap(t *testing
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads while its starting read was held, want that read alone: a message past the cap made a read beside the runner", served)
 	}
-	testwait.Until(t, fmt.Sprintf("INFRA to hold %d messages of the window: %d waiting on its runner and the one holding the gap read", stateMaxWaiting+1, stateMaxWaiting), func() (int, bool) {
-		pending := rig.consumerInfo().NumAckPending
-		return pending, pending == stateMaxWaiting+1
+	// The messages past the cap behind the holder are judged beside the runner: they are
+	// acknowledged.
+	testwait.Until(t, "every message past INFRA's cap to be judged beside its runner or to wait on it", func() (string, bool) {
+		return rig.judgedOrWaiting("INFRA")
 	})
+	if held := rig.consumerInfo().NumAckPending; held != stateMaxWaiting+1 {
+		t.Errorf("INFRA holds %d messages of the window, want %d: %d waiting on its runner and the one holding the gap read",
+			held, stateMaxWaiting+1, stateMaxWaiting)
+	}
 }
 
 // TestACallForTheOwedReadQueuedBeforeTheTakeOversCallbackRanIsQueuedOnce: at most one call for a
@@ -738,8 +804,8 @@ func TestAMessageKeyedBeforeTheTakeOversCallbackRanCountsTowardTheCap(t *testing
 // while that starting point still waits behind it, and queues none. Once the starting point has
 // made its read, callRead has queued one call.
 //
-// At a869784c takenOver emptied calling, so the second message found no call waiting and queued
-// another.
+// The test catches a takenOver that empties calling: the second message then finds no call waiting
+// and queues another.
 func TestACallForTheOwedReadQueuedBeforeTheTakeOversCallbackRanIsQueuedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -954,10 +1020,15 @@ func TestATakeOverByTheSameIntakeStartsTheCountsOfItsNewSubscriptionAgain(t *tes
 	if served := daemon.served(); served != 2 {
 		t.Errorf("INFRA's daemon served %d reads, want the starting read of each take-over alone: a message past the cap made a read beside the runner", served)
 	}
-	testwait.Until(t, fmt.Sprintf("INFRA to hold %d messages of the window: %d waiting on its runner and the one holding the gap read", stateMaxWaiting+1, stateMaxWaiting), func() (int, bool) {
-		pending := rig.consumerInfo().NumAckPending
-		return pending, pending == stateMaxWaiting+1
+	// The messages past the cap behind the holder are judged beside the runner: they are
+	// acknowledged.
+	testwait.Until(t, "every message past INFRA's cap to be judged beside its runner or to wait on it", func() (string, bool) {
+		return rig.judgedOrWaiting("INFRA")
 	})
+	if held := rig.consumerInfo().NumAckPending; held != stateMaxWaiting+1 {
+		t.Errorf("INFRA holds %d messages of the window, want %d: %d waiting on its runner and the one holding the gap read",
+			held, stateMaxWaiting+1, stateMaxWaiting)
+	}
 }
 
 // TestACallTheStopDroppedIsCalledAgainOnceTheSameIntakeTakesTheDurableOverAgain: a call for a

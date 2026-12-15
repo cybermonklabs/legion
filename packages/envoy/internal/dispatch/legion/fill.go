@@ -3,7 +3,7 @@ package legion
 // fill.go holds the fill of a project's cursor from the state messages the notification stream
 // still holds past it: the fill and what it comes to (Intake.fill, fillResult, fillLine,
 // Intake.fillOne, Intake.fillEnd), where it starts on a cursor with no stream position
-// (Intake.placeFill) and what it reads (fillSource), the position its last gap stood at
+// (placeFill) and what it reads (fillSource), the position its last gap stood at
 // (fillPosition), the fill a message past stateMaxWaiting queues (Intake.queueFill), a fill with its
 // database steps tried again in place (Intake.fillInPlace), and the stream's last sequence on the
 // state lanes a whole read reads before it begins (Intake.streamFloor). It reads the stream through
@@ -23,14 +23,16 @@ import (
 // notification stream holds past it that took or skipped any message, or that messages past
 // stateMaxWaiting called for (Intake.fill), at INFO, naming the project, the subject read, the
 // sequence the scan starts from (from, stream_seq + 1, or 1 for a bootstrap) and the last message
-// read (through), how many of the project's state
-// messages it took and how many messages it skipped (another project's, a snapshot answer's part,
-// one that does not decode, one of a store the cursor drops or another store), how many of the
-// project's messages past stateMaxWaiting were acknowledged beside its runner since the last fill
-// they called for started (pastCap, 0 for a fill they did not call for: Intake.queueFill), and its
-// result: filled when all retained messages were taken; gap at missing sequences or a counter
-// rollback; unavailable with no established source/store, no reader, or a changed source.
-// A failed stream read returns an error and is retried before recording any snapshot.
+// read (through), how many of the project's state messages it took and how many messages it skipped
+// (another project's, a snapshot answer's part, one that does not decode, one of a store the cursor
+// drops, and, for a cursor with no stream position, each message before the one it starts at:
+// placeFill), how many of the project's messages past stateMaxWaiting were acknowledged beside its
+// runner since the last fill they called for started (pastCap, 0 for a fill they did not call for:
+// Intake.queueFill), and its result: filled when all retained messages were taken; gap at missing
+// sequences, a counter rollback, a run or store boundary, or where a cursor with no stream position
+// leaves its messages to the read's replay (placeFill); unavailable with no established
+// source/store, no reader, or a changed source. A failed stream read returns an error and is
+// retried before recording any snapshot.
 const fillLine = "legion intake: the cursor took the state messages the stream holds past it"
 
 // fillReadFailedLine reports a retained-message read that must succeed before a snapshot can
@@ -50,7 +52,8 @@ const (
 	// fillFilled is a fill that took, in their order, every message of the cursor's store the
 	// stream holds past the cursor, and took the gap read out of what the cursor owes.
 	fillFilled
-	// Later deliveries cannot pass a retained run/store boundary until a read verifies it.
+	// fillBlocked stopped at a retained run or store boundary, which later deliveries cannot pass
+	// until a read verifies it.
 	fillBlocked
 )
 
@@ -91,8 +94,9 @@ func positionOf(c cursor) fillPosition {
 type fillStep int
 
 const (
-	// fillTook is a state message of the project that judge takes, taken (takeMessage), or one the
-	// database refuses for good, passed (skipRefused), the cursor's stream position moved to it.
+	// fillTook is a message whose transaction moved the cursor's stream position to it
+	// (moveCursor): one judge takes, taken (takeMessage) or passed at or below the cursor, or one the
+	// database refuses for good, passed (skipRefused).
 	fillTook fillStep = iota
 	// fillHeld is a message taken that moved no stream position: a part of a split message, which
 	// is held (holdPart), or one the database refuses for good that does not follow the cursor.
@@ -105,7 +109,9 @@ const (
 	// fillMoved is a message the fill could not judge on the cursor it began on: the setting was
 	// written meanwhile, or the project deleted.
 	fillMoved
-	// The cursor's counter cannot order this run/store against the messages behind it.
+	// fillBoundary is a message of another run at or below the cursor's sequence (cursor.lowerRun),
+	// for which the fill owes the boot read, or one of a store the cursor has not verified
+	// (outcomeOtherStore): the cursor's counter cannot order it against the messages behind it.
 	fillBoundary
 )
 
@@ -122,17 +128,17 @@ const (
 // Without a stored-message reader or an established source/store it answers fillUnavailable.
 // A null stream position first reads back every message the stream holds on subject (survey), and
 // places the cursor's baseline among the project's messages by the placement step a whole read's
-// replay takes too (placeFill, placer) before it takes any. It starts at the cursor's own message,
-// of its run at exactly its sequence, which moves no cursor but gives it a stream position there
-// (fillOne), or after the last message of its run below its sequence, or at the first message that
-// places the baseline before it: a message of the cursor's run above its sequence, or a boot at the
-// cursor's next sequence, of any run, that no step down of the store's sequence follows. Nothing
-// stored before the last message of the cursor's run at or below its sequence places the baseline.
-// It stops at a gap for the read's replay to
-// record what it passed where the step orders a late row after the baseline, or where the cursor
-// last moved by a delivered message (lastMoveDelivered), and to place the baseline where nothing
-// places it. Right after the first message it takes that moves the cursor's stream position, past
-// which no scan meets the messages before it again, it names what placed the baseline and the
+// replay takes too (placeFill, placer) before it takes any. It starts at the last message of the
+// cursor's run at or below its sequence where the stream holds the cursor's own message, which moves
+// no cursor but gives it a stream position there (fillOne), or after that message where it does
+// not, or at the first message that places the baseline before it: a message of the cursor's run
+// above its sequence, or a boot at the cursor's next sequence, of any run, that no step down of the
+// store's sequence follows. Nothing stored before the last message of the cursor's run at or below
+// its sequence places the baseline. It stops at a gap for the read's replay to record what it
+// passed where the step orders a late row after the baseline, or where the cursor last moved by a
+// delivered message (lastMoveDelivered), and to place or name what it passed where nothing places
+// the baseline. Right after the first message it takes that moves the cursor's stream position,
+// past which no scan meets the messages before it again, it names what placed the baseline and the
 // messages it passed unplaced (Intake.namePlacement); a part of a split message, which is held,
 // moves none.
 // A known position starts after cursor.streamSeq. A prior stopped position answers fillGap
@@ -191,12 +197,13 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			return fillUnavailable, err
 		}
 		place = fillPlacer(current, identity, scan)
-		start, stop, err := in.placeFill(ctx, project, place)
+		start, stop, err := placeFill(place, func() (bool, error) { return lastMoveDelivered(ctx, in.pool, project) })
 		if err != nil {
 			return fillUnavailable, err
 		}
 		if stop {
 			in.stopAt(project, current)
+			stoppedEarly(fillGap)
 			return fillGap, nil
 		}
 		// Every message before start is passed, and so is every message of another project.
@@ -242,8 +249,10 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			continue
 		}
 		if step == fillTook || step == fillHeld {
-			if place != nil && step == fillTook && !place.logged {
+			if place != nil && step == fillTook {
+				// Past the position this take moved, no scan meets what the placement passed.
 				in.namePlacement(project, scanFill, place)
+				place = nil
 			}
 			taken++
 			if src.subject == stateSubject {
@@ -268,40 +277,41 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 }
 
 // placeFill takes the placement step (placer.step) over the messages a fill of a cursor with no
-// stream position read back, and answers where the fill starts to take them: the place of the
-// first message it hands to fillOne, and stop where it stops at a gap for the read's replay
-// instead. It starts at the cursor's own message where that is the last message of its run at or
-// below its sequence (stepBaseline, retained.own): its take gives the cursor a stream position, with
-// no move, past which every message was stored after the baseline. After a message of its run below
-// its sequence, which gives no such position, it starts at the next message, which fillOne judges.
-// It starts at a message that places the baseline before it (stepPlaces), and at the first message
-// of another store (stepOtherStore), at which fillOne stops at that boundary. It stops
-// where the step orders a late row after the baseline (stepRestored) or the delivery places every
-// message it passed after the baseline (stepRestart), both of which the replay records, and, at the
-// end, where it met a message of the cursor's store and nothing placed the baseline.
-func (in *Intake) placeFill(ctx context.Context, project string, place *placer) (start int, stop bool, err error) {
+// stream position read back, with fact reading the delivery fact where a step waits for it
+// (placer.settle), and answers where the fill starts to take them: the place of the first message
+// it hands to fillOne, and stop where it stops at a gap for the read's replay instead. It starts
+// at the last message of the cursor's run at or below its sequence where the stream holds the
+// cursor's own message (stepOwn): its take gives the cursor a stream position, with no move, past
+// which every message was stored after the baseline. Where the stream does not hold it
+// (stepBaseline), that message gives no such position, and the fill starts at the next message,
+// which fillOne judges. It starts at a message that places the baseline before it (stepPlaces),
+// and at the first message of another store (stepOtherStore), at which fillOne stops at that
+// boundary. It stops where the step orders a late row after the baseline (stepRestored) or the
+// delivery places every message it passed after the baseline (stepRestart), both of which the
+// replay records. At the end, where the pass passed messages of the cursor's store that nothing
+// placed, the end of the pass waits for the delivery fact (placer.end): the fill stops there too,
+// with no read of the fact, since the replay records them where the fact places them and names
+// them where it does not. Otherwise it met no message of the cursor's store, and starts past the
+// last message.
+func placeFill(place *placer, fact func() (bool, error)) (start int, stop bool, err error) {
 	for at, m := range place.scan.messages {
-		step := place.step(at, m)
-		if step.kind == stepDelivery {
-			delivered, err := lastMoveDelivered(ctx, in.pool, project)
-			if err != nil {
-				return 0, false, err
-			}
-			step = place.delivery(delivered)
+		step, err := place.settle(place.step(at, m), fact)
+		if err != nil {
+			return 0, false, err
 		}
 		switch step.kind {
-		case stepBaseline:
-			if place.past {
-				return at, false, nil
-			}
-			return at + 1, false, nil
-		case stepPlaces, stepOtherStore:
+		case stepOwn, stepPlaces, stepOtherStore:
 			return at, false, nil
+		case stepBaseline:
+			return at + 1, false, nil
 		case stepRestored, stepRestart:
 			return 0, true, nil
 		}
 	}
-	return len(place.scan.messages), place.store, nil
+	if place.end().kind == stepDelivery {
+		return 0, true, nil
+	}
+	return len(place.scan.messages), false, nil
 }
 
 // fillSource is what a fill reads, in stream order: the messages its survey read back from where
@@ -349,7 +359,9 @@ func (s *fillSource) read(ctx context.Context, in *Intake, project string, curre
 //     held, and moves neither (fillHeld).
 //   - A message of a store the cursor drops (outcomeForgotten) is skipped. An unverified other
 //     store is a boundary: a later message cannot move stream progress past a possible new
-//     baseline before a read orders both stores.
+//     baseline before a read orders both stores. So is a message of another run at or below the
+//     cursor's sequence (cursor.lowerRun), which the cursor alone cannot order: the fill owes the
+//     boot read for it, a crowded delivery's acknowledgement of it notwithstanding (fillBoundary).
 //   - A message that does not follow the cursor stops at missing sequences or a counter
 //     rollback. A good snapshot later authorizes replay across that boundary.
 //   - A message refused for good advances the cursor without its events and owes refused via
@@ -375,7 +387,7 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 	if err != nil {
 		return fillMoved, err
 	}
-	if current.ofOtherRun(message) && current.lastSeq != nil && message.Seq <= *current.lastSeq {
+	if current.lowerRun(message) {
 		// A lower counter of another run cannot be ordered by the cursor alone. Owe the read even if
 		// a crowded delivery already acknowledged this message.
 		if err := oweAgain(ctx, tx, project, identity, []string{ReadReasonBoot}); err != nil {
@@ -405,10 +417,9 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 		}
 		positioned = moved
 		if !moved && current.lastSeq != nil && message.Seq <= *current.lastSeq {
-			if err := moveCursor(ctx, tx, project, cursorMove{streamSeq: int64(stored.Sequence), subject: &stored.Subject}); err != nil {
+			if positioned, err = moveCursor(ctx, tx, project, cursorMove{streamSeq: int64(stored.Sequence), subject: &stored.Subject}); err != nil {
 				return err
 			}
-			positioned = true
 		}
 		if reason != "" {
 			if err := oweAgain(ctx, tx, project, identity, []string{reason}); err != nil {
@@ -417,18 +428,10 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 		}
 		return tx.Commit(ctx)
 	}()
-	if refusedForGood(err) == nil {
-		switch {
-		case err != nil:
-			return fillMoved, err
-		case positioned:
-			return fillTook, nil
-		default:
-			return fillHeld, nil
-		}
+	if refusedForGood(err) != nil {
+		_ = tx.Rollback(ctx)
+		positioned, err = in.skipRefused(ctx, project, message, stored.Subject, int64(stored.Sequence))
 	}
-	_ = tx.Rollback(ctx)
-	positioned, err = in.skipRefused(ctx, project, message, stored.Subject, int64(stored.Sequence))
 	switch {
 	case err != nil:
 		return fillMoved, err

@@ -3760,8 +3760,13 @@ func (r *intakeRig) requireReadsServed(project string, daemons ...*fakeDaemon) {
 	for _, daemon := range daemons {
 		served += daemon.served()
 	}
-	if recorded := len(wholeReadsOf(r.t, r.database, project)); served != recorded {
+	recorded := len(wholeReadsOf(r.t, r.database, project))
+	switch {
+	case served > recorded:
 		r.t.Errorf("the daemons of %s served %d reads and the intake recorded %d whole reads of it, want one read served for each read recorded: a read reached its daemon twice, or one was made and not recorded",
+			project, served, recorded)
+	case served < recorded:
+		r.t.Errorf("the daemons of %s served %d reads and the intake recorded %d whole reads of it, want one read served for each read recorded: a read was recorded that ended before its daemon took it, at the client's window or at a refused connection",
 			project, served, recorded)
 	}
 }
@@ -4191,11 +4196,7 @@ func TestOnlyAGoodWholeReadClearsTheHolderOfTheOwedRead(t *testing.T) {
 func TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes(t *testing.T) {
 	t.Parallel()
 	const failures = stateMaxHolds + 1
-	// window is the client's window in the rig (windowed): a guard for the good starting read,
-	// which must not hang, since a stalled read ends at its stall.
-	const window = 200 * time.Millisecond
 	rig := newIntakeRig(t)
-	rig.windowed(window)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()

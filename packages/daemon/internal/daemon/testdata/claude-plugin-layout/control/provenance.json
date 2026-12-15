@@ -1,0 +1,542 @@
+{
+  "runID": "49130516772",
+  "jobID": "151136418932",
+  "artifactID": "16683709383",
+  "head": "a95cc8f6d657f567a72a6c8cae9b34f525bd7d09",
+  "artifactName": "e2e-claude-plugin-layout-kind-49130516772-1",
+  "olderImage": "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632",
+  "headImage": "ghcr.io/cybermonklabs/legion-worker@sha256:76aed8d4982ad464ae1c823a2318f46ec07e67aec142e9e46c7dfe0a0f80c938",
+  "extractCommand": "prlimit --as=2147483648 python3 packages/daemon/internal/daemon/testdata/claude-plugin-layout/extract.py /legion/scratch/tmp/bet2694-reader.glub8N/head-capture /legion/scratch/tmp/bet2694-reader.glub8N/control-capture",
+  "projection": "Debug logs retain every load, MCP-hook invocation and hook-result line the reader classifies. Pod logs retain the captured role's bridge identity and turn events; resumed logs additionally retain the entire original pre-resume prefix unchanged so capture.json's byte boundary and SHA-256 still apply. Configured-role step records are verbatim. No timestamp, argv word, identity or capture association is rewritten. Tests alone create deliberate negative mutations.",
+  "files": [
+    {
+      "file": "run.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/run.json",
+      "sourceBytes": 479,
+      "sourceSHA256": "337eae10191570530ef1c5a249aede6211caad24e42ed6eb918b69daffb28638",
+      "sourceLines": "all",
+      "fixtureBytes": 479,
+      "fixtureSHA256": "337eae10191570530ef1c5a249aede6211caad24e42ed6eb918b69daffb28638",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "images/older/cri-identity.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/images/older/cri-identity.json",
+      "sourceBytes": 224,
+      "sourceSHA256": "83eb33d69010bc5e4a9e872893d470e80bbc91e8b5db89d0027b063936a181e2",
+      "sourceLines": "all",
+      "fixtureBytes": 224,
+      "fixtureSHA256": "83eb33d69010bc5e4a9e872893d470e80bbc91e8b5db89d0027b063936a181e2",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "images/head/cri-identity.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/images/head/cri-identity.json",
+      "sourceBytes": 224,
+      "sourceSHA256": "03962cc0e6f3c84ddd4c4d561cf4dfef89e41af083c0887ba83ce7d781c36cf7",
+      "sourceLines": "all",
+      "fixtureBytes": 224,
+      "fixtureSHA256": "03962cc0e6f3c84ddd4c4d561cf4dfef89e41af083c0887ba83ce7d781c36cf7",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "images/older/hooks.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/images/older/hooks.json",
+      "sourceBytes": 2154,
+      "sourceSHA256": "d68d4b228e09b999fc436989b45944e8c587c4e42fe439ed0ca664270b32a5c5",
+      "sourceLines": "all",
+      "fixtureBytes": 2154,
+      "fixtureSHA256": "d68d4b228e09b999fc436989b45944e8c587c4e42fe439ed0ca664270b32a5c5",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/capture.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/capture.json",
+      "sourceBytes": 2032,
+      "sourceSHA256": "b953d214d85208c531a6b7342c7e029f373437485e8682b629522bdc006de4e5",
+      "sourceLines": "all",
+      "fixtureBytes": 2032,
+      "fixtureSHA256": "b953d214d85208c531a6b7342c7e029f373437485e8682b629522bdc006de4e5",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/metadata.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/metadata.json",
+      "sourceBytes": 1167,
+      "sourceSHA256": "ebcb2e5ab860fe2a496a18f07ecc3d94eca91be4df86fc318b092ccae38806d1",
+      "sourceLines": "all",
+      "fixtureBytes": 1167,
+      "fixtureSHA256": "ebcb2e5ab860fe2a496a18f07ecc3d94eca91be4df86fc318b092ccae38806d1",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/metadata.json.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/metadata.json.command.json",
+      "sourceBytes": 329,
+      "sourceSHA256": "8eee4c7f0ba3ab862e658aa56826f1c69ab640fb954d8c4e9cd273c6aa170574",
+      "sourceLines": "all",
+      "fixtureBytes": 329,
+      "fixtureSHA256": "8eee4c7f0ba3ab862e658aa56826f1c69ab640fb954d8c4e9cd273c6aa170574",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/argv.nul",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/argv.nul",
+      "sourceBytes": 622,
+      "sourceSHA256": "16102bb8d202695189bb92c56381c7b4a48cbf0ad2f387b49fade85c11152dc3",
+      "sourceLines": "all",
+      "fixtureBytes": 622,
+      "fixtureSHA256": "16102bb8d202695189bb92c56381c7b4a48cbf0ad2f387b49fade85c11152dc3",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/argv.nul.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/argv.nul.command.json",
+      "sourceBytes": 324,
+      "sourceSHA256": "fd39b6f74063612bd789acad1591a0cd75cae98e395f3ef449dc36f574e41da1",
+      "sourceLines": "all",
+      "fixtureBytes": 324,
+      "fixtureSHA256": "fd39b6f74063612bd789acad1591a0cd75cae98e395f3ef449dc36f574e41da1",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/debug.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/debug.log",
+      "sourceBytes": 60892,
+      "sourceSHA256": "30c5cab573a81e59b72ad96864dae12090411c2418ee67bdabffcff67c3274a6",
+      "sourceLines": [87, 176, 183, 187, 285, 287, 335, 337],
+      "fixtureBytes": 7234,
+      "fixtureSHA256": "e61ce25ea3cfe56c2af472ebf65c076bf02b7c917d0bd9d8946c642a1d4b7930",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/A-new-older/debug.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/debug.log.command.json",
+      "sourceBytes": 325,
+      "sourceSHA256": "4c3edcbd174f5f9247358c7b3cdfaa35f63e0be50e7a0e5a0fc3da7b86e02353",
+      "sourceLines": "all",
+      "fixtureBytes": 325,
+      "fixtureSHA256": "4c3edcbd174f5f9247358c7b3cdfaa35f63e0be50e7a0e5a0fc3da7b86e02353",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-new-older/pod.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/pod.log",
+      "sourceBytes": 10701,
+      "sourceSHA256": "446a2c550ab9f59db6e3ec74985d4679e1bb1947ff44f6f613fc0db3a0f092d8",
+      "sourceLines": [30, 37, 39, 40, 41],
+      "fixtureBytes": 458,
+      "fixtureSHA256": "218921ee4c372db1e94aba2df77554a8f1fbc5c279f1bf38c220e6c7c4b8c517",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/A-new-older/pod.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-new-older/pod.log.command.json",
+      "sourceBytes": 256,
+      "sourceSHA256": "1780661225fd756028e39be7e4ef9cfd702b78e682ed92fdfd35dedb43babd5f",
+      "sourceLines": "all",
+      "fixtureBytes": 256,
+      "fixtureSHA256": "1780661225fd756028e39be7e4ef9cfd702b78e682ed92fdfd35dedb43babd5f",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/capture.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/capture.json",
+      "sourceBytes": 2028,
+      "sourceSHA256": "fd48f38eaaecb87380da61041214441875f78750965a69902333f099a7d98a1e",
+      "sourceLines": "all",
+      "fixtureBytes": 2028,
+      "fixtureSHA256": "fd48f38eaaecb87380da61041214441875f78750965a69902333f099a7d98a1e",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/configured-step.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/configured-step.json",
+      "sourceBytes": 1012,
+      "sourceSHA256": "9b6559770499d9556dcc74b36cf1ff04e625f9b32852f1042474ff9cd9c02ed7",
+      "sourceLines": "all",
+      "fixtureBytes": 1012,
+      "fixtureSHA256": "9b6559770499d9556dcc74b36cf1ff04e625f9b32852f1042474ff9cd9c02ed7",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/metadata.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/metadata.json",
+      "sourceBytes": 1143,
+      "sourceSHA256": "3483c57bc919cc7d6b3869f1f1fdfca7a7b7d2e8c215d6c382add3d189fb8285",
+      "sourceLines": "all",
+      "fixtureBytes": 1143,
+      "fixtureSHA256": "3483c57bc919cc7d6b3869f1f1fdfca7a7b7d2e8c215d6c382add3d189fb8285",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/metadata.json.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/metadata.json.command.json",
+      "sourceBytes": 325,
+      "sourceSHA256": "93a6f8c6a6c16e7a7f0c221c4ee3b1f469065b95510650e2fd3bbc5192bc6aa2",
+      "sourceLines": "all",
+      "fixtureBytes": 325,
+      "fixtureSHA256": "93a6f8c6a6c16e7a7f0c221c4ee3b1f469065b95510650e2fd3bbc5192bc6aa2",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/argv.nul",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/argv.nul",
+      "sourceBytes": 463,
+      "sourceSHA256": "01a1adcf0f7fdbf25844865c1dd003b49ff9e2478551924a1e2c8cc346906a42",
+      "sourceLines": "all",
+      "fixtureBytes": 463,
+      "fixtureSHA256": "01a1adcf0f7fdbf25844865c1dd003b49ff9e2478551924a1e2c8cc346906a42",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/argv.nul.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/argv.nul.command.json",
+      "sourceBytes": 320,
+      "sourceSHA256": "305f60f2e8139d44d23023a896823e26555d8126154633974485f38f9abd77f9",
+      "sourceLines": "all",
+      "fixtureBytes": 320,
+      "fixtureSHA256": "305f60f2e8139d44d23023a896823e26555d8126154633974485f38f9abd77f9",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/debug.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/debug.log",
+      "sourceBytes": 59268,
+      "sourceSHA256": "1bb2ebb0217f7bf51d82a0835ea62fed21570357f1c46e383591f8a1c1cbac6f",
+      "sourceLines": [86, 174, 181, 185, 281, 283, 331, 333],
+      "fixtureBytes": 7234,
+      "fixtureSHA256": "e661ad4a19cfd0ba3200326834bd74da1abb287cbfcafc47507fc329d9676a95",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/B-deployment-older/debug.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/debug.log.command.json",
+      "sourceBytes": 321,
+      "sourceSHA256": "5e42964cd54a09dc02673a66388bd46b3d51e06f0311438e5c42123f724d430f",
+      "sourceLines": "all",
+      "fixtureBytes": 321,
+      "fixtureSHA256": "5e42964cd54a09dc02673a66388bd46b3d51e06f0311438e5c42123f724d430f",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/B-deployment-older/pod.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/pod.log",
+      "sourceBytes": 13833,
+      "sourceSHA256": "6e03f1b6a06d207967ddbc5350b2d15c3c8b659fddeae6671f96327bd6f5453c",
+      "sourceLines": [50, 54, 56, 57, 58],
+      "fixtureBytes": 434,
+      "fixtureSHA256": "c7bdc68c26e0c27d4a6e161d293d41b30903ca6fa2ea20758112057cf74cad50",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/B-deployment-older/pod.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/B-deployment-older/pod.log.command.json",
+      "sourceBytes": 256,
+      "sourceSHA256": "0fc6d6d6fe219d336435c7cbcd882e8aa8a11ef254479d950649268a453310eb",
+      "sourceLines": "all",
+      "fixtureBytes": 256,
+      "fixtureSHA256": "0fc6d6d6fe219d336435c7cbcd882e8aa8a11ef254479d950649268a453310eb",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/capture.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/capture.json",
+      "sourceBytes": 2163,
+      "sourceSHA256": "016d102dd71d09b74d17450fbcad6371b6b04c217195e77d319a120d5c320a5c",
+      "sourceLines": "all",
+      "fixtureBytes": 2163,
+      "fixtureSHA256": "016d102dd71d09b74d17450fbcad6371b6b04c217195e77d319a120d5c320a5c",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/metadata.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/metadata.json",
+      "sourceBytes": 1167,
+      "sourceSHA256": "330e5ff89e588b0af2006844e4e137510c5c9f2594ea0bba7d7cd1189f1e49f9",
+      "sourceLines": "all",
+      "fixtureBytes": 1167,
+      "fixtureSHA256": "330e5ff89e588b0af2006844e4e137510c5c9f2594ea0bba7d7cd1189f1e49f9",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/metadata.json.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/metadata.json.command.json",
+      "sourceBytes": 329,
+      "sourceSHA256": "12a102b84bcaa80aec9775a8b20d1c06c4cdc8f83af80e72f4f4da8393035723",
+      "sourceLines": "all",
+      "fixtureBytes": 329,
+      "fixtureSHA256": "12a102b84bcaa80aec9775a8b20d1c06c4cdc8f83af80e72f4f4da8393035723",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/argv.nul",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/argv.nul",
+      "sourceBytes": 618,
+      "sourceSHA256": "e52774883d2ffa9a67e2bdd4e29572d55d3f40aac244da6191843fd0c64e99b2",
+      "sourceLines": "all",
+      "fixtureBytes": 618,
+      "fixtureSHA256": "e52774883d2ffa9a67e2bdd4e29572d55d3f40aac244da6191843fd0c64e99b2",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/argv.nul.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/argv.nul.command.json",
+      "sourceBytes": 324,
+      "sourceSHA256": "f39ac4e2a4b1ef62739d39f8643cd29b69b3a0117de362e86614bb8a2ce837b9",
+      "sourceLines": "all",
+      "fixtureBytes": 324,
+      "fixtureSHA256": "f39ac4e2a4b1ef62739d39f8643cd29b69b3a0117de362e86614bb8a2ce837b9",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/debug.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/debug.log",
+      "sourceBytes": 64232,
+      "sourceSHA256": "6dabb7d1d9fb5db7c32aee913ac236a5764fa3f9374493215f20331cee296344",
+      "sourceLines": [46, 128, 135, 139, 240, 242, 303, 305, 352, 354],
+      "fixtureBytes": 7601,
+      "fixtureSHA256": "596422f0aaba7286616069fbc6745933ceab79acf593fe4db5f893e09bd3c178",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/A-resumed-older/debug.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/debug.log.command.json",
+      "sourceBytes": 325,
+      "sourceSHA256": "e1766b4880f6e9efc41f1dcdeeac89e9c4263913ef39e0bcd46f1d4213161325",
+      "sourceLines": "all",
+      "fixtureBytes": 325,
+      "fixtureSHA256": "e1766b4880f6e9efc41f1dcdeeac89e9c4263913ef39e0bcd46f1d4213161325",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "A-resumed-older-before-pod.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/A-resumed-older-before-pod.log.command.json",
+      "sourceBytes": 256,
+      "sourceSHA256": "1780661225fd756028e39be7e4ef9cfd702b78e682ed92fdfd35dedb43babd5f",
+      "sourceLines": "all",
+      "fixtureBytes": 256,
+      "fixtureSHA256": "1780661225fd756028e39be7e4ef9cfd702b78e682ed92fdfd35dedb43babd5f",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/A-resumed-older/pod.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/pod.log",
+      "sourceBytes": 16307,
+      "sourceSHA256": "820e4474d43b4e6c7b725dd82a1b56bcb533927a328b9407fa4ca46a55fc445f",
+      "sourceLines": [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 68, 72, 74, 75, 76, 77, 78
+      ],
+      "fixtureBytes": 14331,
+      "fixtureSHA256": "a792838e307b959d2cb7761c60085daa3e673a5c6884d0c5b428f188baaef0b4",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order",
+      "verbatimPrefixBytes": 13763
+    },
+    {
+      "file": "launches/A-resumed-older/pod.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/A-resumed-older/pod.log.command.json",
+      "sourceBytes": 256,
+      "sourceSHA256": "1780661225fd756028e39be7e4ef9cfd702b78e682ed92fdfd35dedb43babd5f",
+      "sourceLines": "all",
+      "fixtureBytes": 256,
+      "fixtureSHA256": "1780661225fd756028e39be7e4ef9cfd702b78e682ed92fdfd35dedb43babd5f",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/capture.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/capture.json",
+      "sourceBytes": 2701,
+      "sourceSHA256": "8da9b50c3fb9ab703cb21114556707636febd010400304a0a339f5fba360b117",
+      "sourceLines": "all",
+      "fixtureBytes": 2701,
+      "fixtureSHA256": "8da9b50c3fb9ab703cb21114556707636febd010400304a0a339f5fba360b117",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/metadata.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/metadata.json",
+      "sourceBytes": 1167,
+      "sourceSHA256": "477b03431211f7c90cdf811023000386b19426c4f99d1b8588fcc29c80e53620",
+      "sourceLines": "all",
+      "fixtureBytes": 1167,
+      "fixtureSHA256": "477b03431211f7c90cdf811023000386b19426c4f99d1b8588fcc29c80e53620",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/metadata.json.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/metadata.json.command.json",
+      "sourceBytes": 329,
+      "sourceSHA256": "be1ad45e1b0668fe444dfe7b087da12f75a1139629032224b88dbfa6d9de8b67",
+      "sourceLines": "all",
+      "fixtureBytes": 329,
+      "fixtureSHA256": "be1ad45e1b0668fe444dfe7b087da12f75a1139629032224b88dbfa6d9de8b67",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/argv.nul",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/argv.nul",
+      "sourceBytes": 622,
+      "sourceSHA256": "618bcd0b9b9d040fb88d184d09073850ef061567c5fed03504313c23a59b89cd",
+      "sourceLines": "all",
+      "fixtureBytes": 622,
+      "fixtureSHA256": "618bcd0b9b9d040fb88d184d09073850ef061567c5fed03504313c23a59b89cd",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/argv.nul.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/argv.nul.command.json",
+      "sourceBytes": 324,
+      "sourceSHA256": "4636cddbe18b0203fc030b36512599eb00bf250be59fcc7c0aa943524d1fc2cd",
+      "sourceLines": "all",
+      "fixtureBytes": 324,
+      "fixtureSHA256": "4636cddbe18b0203fc030b36512599eb00bf250be59fcc7c0aa943524d1fc2cd",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/debug.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/debug.log",
+      "sourceBytes": 49683,
+      "sourceSHA256": "b22486d9f8231837655980863aeb5095054ab420522689a6ef2abd10b3f1af8c",
+      "sourceLines": [
+        86, 91, 187, 194, 198, 260, 262, 294, 297, 298, 300, 315, 317, 349, 352, 353, 355
+      ],
+      "fixtureBytes": 3976,
+      "fixtureSHA256": "46e5b5ca94a3ad984b6942a1860e7696695662e9c5f67269c9170a06510e4b7c",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/C-new-head/debug.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/debug.log.command.json",
+      "sourceBytes": 325,
+      "sourceSHA256": "c406825ad3a7382520aae16d6a7711b8ff52369e60c08d3bdb97cf752966517b",
+      "sourceLines": "all",
+      "fixtureBytes": 325,
+      "fixtureSHA256": "c406825ad3a7382520aae16d6a7711b8ff52369e60c08d3bdb97cf752966517b",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/C-new-head/pod.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/pod.log",
+      "sourceBytes": 10773,
+      "sourceSHA256": "a9e40a007159478fbce31f9d811449ba4477fa8e408217cbfeaf1e1e1ed740c2",
+      "sourceLines": [30, 36, 38, 39, 41],
+      "fixtureBytes": 458,
+      "fixtureSHA256": "f3060b94e857f24866ba39c2216bf2d2886292d52dd0e025ec3d30b13a19ce95",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/C-new-head/pod.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/C-new-head/pod.log.command.json",
+      "sourceBytes": 256,
+      "sourceSHA256": "4bf0c93c9b66c3ee2ebe36f3e669cd78e296d4450e44ce8b662ee78a29684635",
+      "sourceLines": "all",
+      "fixtureBytes": 256,
+      "fixtureSHA256": "4bf0c93c9b66c3ee2ebe36f3e669cd78e296d4450e44ce8b662ee78a29684635",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/capture.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/capture.json",
+      "sourceBytes": 2690,
+      "sourceSHA256": "3b891a074ebe44ca231eb25a2c968d3441a3400d102ead68448a25943778b074",
+      "sourceLines": "all",
+      "fixtureBytes": 2690,
+      "fixtureSHA256": "3b891a074ebe44ca231eb25a2c968d3441a3400d102ead68448a25943778b074",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/configured-step.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/configured-step.json",
+      "sourceBytes": 1012,
+      "sourceSHA256": "7aa0676e786f3edd6fcc63b9f3915a4cd7f3c6a1cf6393e93d98aee3c2b3186c",
+      "sourceLines": "all",
+      "fixtureBytes": 1012,
+      "fixtureSHA256": "7aa0676e786f3edd6fcc63b9f3915a4cd7f3c6a1cf6393e93d98aee3c2b3186c",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/metadata.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/metadata.json",
+      "sourceBytes": 1143,
+      "sourceSHA256": "14635d4328a19c1dbcb6ce7c674ad7e083dfbd4b97041a2693372b20fdd54bd9",
+      "sourceLines": "all",
+      "fixtureBytes": 1143,
+      "fixtureSHA256": "14635d4328a19c1dbcb6ce7c674ad7e083dfbd4b97041a2693372b20fdd54bd9",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/metadata.json.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/metadata.json.command.json",
+      "sourceBytes": 325,
+      "sourceSHA256": "13c1be2da6f01e80053bf09ef02cb25dde56d0ef6f9850f811293dd27f6bfa22",
+      "sourceLines": "all",
+      "fixtureBytes": 325,
+      "fixtureSHA256": "13c1be2da6f01e80053bf09ef02cb25dde56d0ef6f9850f811293dd27f6bfa22",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/argv.nul",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/argv.nul",
+      "sourceBytes": 463,
+      "sourceSHA256": "15006582b73788b821f3418234d6f1232f1975e6d3a2e3b3af6d108484cc91f9",
+      "sourceLines": "all",
+      "fixtureBytes": 463,
+      "fixtureSHA256": "15006582b73788b821f3418234d6f1232f1975e6d3a2e3b3af6d108484cc91f9",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/argv.nul.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/argv.nul.command.json",
+      "sourceBytes": 320,
+      "sourceSHA256": "a3ddb5593d866112f8f8b29a4f04863a24ab8980818f567a93354f6a06d0ac0a",
+      "sourceLines": "all",
+      "fixtureBytes": 320,
+      "fixtureSHA256": "a3ddb5593d866112f8f8b29a4f04863a24ab8980818f567a93354f6a06d0ac0a",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/debug.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/debug.log",
+      "sourceBytes": 48107,
+      "sourceSHA256": "ce0ddff56fee55729ba723ba2e9e416eb1adfdb8ee553f56be9bb34089786bbf",
+      "sourceLines": [
+        85, 86, 177, 184, 188, 250, 252, 284, 287, 288, 290, 305, 307, 340, 343, 344, 346
+      ],
+      "fixtureBytes": 3976,
+      "fixtureSHA256": "005991b343be38e2b10cfc795614b3e56a427a9aedfe94c22089ae48b055298a",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/D-deployment-head/debug.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/debug.log.command.json",
+      "sourceBytes": 321,
+      "sourceSHA256": "260d5cfea81e96b8b43cad0b537cd27b0c5abc341fe5842db98b00aa5607dafa",
+      "sourceLines": "all",
+      "fixtureBytes": 321,
+      "fixtureSHA256": "260d5cfea81e96b8b43cad0b537cd27b0c5abc341fe5842db98b00aa5607dafa",
+      "extraction": "verbatim"
+    },
+    {
+      "file": "launches/D-deployment-head/pod.log",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/pod.log",
+      "sourceBytes": 13472,
+      "sourceSHA256": "0d4327e0f495efc80c9092c58e3857403a7668b9e6131f2cfb948972bcf80b0d",
+      "sourceLines": [50, 54, 56, 57, 58],
+      "fixtureBytes": 434,
+      "fixtureSHA256": "0119d8d7051ee18e7c6c869ef65fd6fb6afa76f2fa8f84165d1b3910b8f9bc5b",
+      "extraction": "concatenate selected complete source lines, preserving bytes and order"
+    },
+    {
+      "file": "launches/D-deployment-head/pod.log.command.json",
+      "source": "/legion/scratch/tmp/bet2694-reader.glub8N/control-capture/launches/D-deployment-head/pod.log.command.json",
+      "sourceBytes": 256,
+      "sourceSHA256": "0df3203504805d64766db8b162398a54c608dc031f72cf29a6fba62e7b2e2be5",
+      "sourceLines": "all",
+      "fixtureBytes": 256,
+      "fixtureSHA256": "0df3203504805d64766db8b162398a54c608dc031f72cf29a6fba62e7b2e2be5",
+      "extraction": "verbatim"
+    }
+  ]
+}

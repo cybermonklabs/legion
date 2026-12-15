@@ -35,16 +35,15 @@ import (
 // at one moment.
 
 // issueLegionKind is the live view kind of one issue's Legion state by the name a page sends it
-// under (the plan's decision 7). The tests write the wire's word, so they hold the name a page
-// sends whatever the server's own constant is called.
+// under. The tests write the wire's word, so they hold the name a page sends whatever the server's
+// own constant is called.
 const issueLegionKind = "legion_issue"
 
-// wireLegionIssue is GET /api/v1/issues/{key}/legion's answer as a page decodes it (the plan's
-// decision 1): the issue, its project, whether Dispatch reads a daemon of that project, its state
-// or null where the daemon does not record it, the newest read of the project's daemon or null
-// where none was recorded, and the runs' revision. A project Dispatch reads no daemon of is
-// configured false, with a null state and a null read whatever an earlier daemon left, and still
-// the runs' revision.
+// wireLegionIssue is GET /api/v1/issues/{key}/legion's answer as a page decodes it: the issue, its
+// project, whether Dispatch reads a daemon of that project, its state or null where the daemon
+// does not record it, the newest read of the project's daemon or null where none was recorded, and
+// the runs' revision. A project Dispatch reads no daemon of is configured false, with a null state
+// and a null read whatever an earlier daemon left, and still the runs' revision.
 type wireLegionIssue struct {
 	Issue        string                `json:"issue"`
 	Project      string                `json:"project"`
@@ -90,7 +89,7 @@ type wireLegionRead struct {
 	Error *string   `json:"error"`
 }
 
-// The members of the answer, of its state and of its read, sorted: decision 1's shape, which
+// The members of the answer, of its state and of its read, sorted: the answer's whole shape, which
 // decodeLegionIssue holds every answer to before a row reads a value of it.
 var (
 	wireLegionIssueMembers = []string{"configured", "issue", "project", "read", "runs_revision", "state"}
@@ -100,10 +99,10 @@ var (
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
 
-// decodeLegionIssue decodes one answer, holding it to decision 1's shape first: exactly the six
-// members, a state of exactly its nine and a read of exactly its three where either is not null,
-// and equal blocked_by/needs arrays, never null. A member the answer left out would decode as its
-// zero value and pass a row that expects that value.
+// decodeLegionIssue decodes one answer, holding it to that shape first: exactly the six members, a
+// state of exactly its nine and a read of exactly its three where either is not null, and equal
+// blocked_by/needs arrays, never null. A member the answer left out would decode as its zero value
+// and pass a row that expects that value.
 func decodeLegionIssue(t *testing.T, raw []byte) wireLegionIssue {
 	t.Helper()
 	members := requireLegionMembers(t, "the answer", raw, wireLegionIssueMembers)
@@ -235,7 +234,7 @@ func goldenDaemonWait(t *testing.T) (string, map[string]any) {
 	return string(waits[0]), wait
 }
 
-// The two stored waitingOn objects a read answers null for (D3): one whose gateVersion is a
+// The two stored waitingOn objects a read answers null for: one whose gateVersion is a
 // string, which does not decode, and one that names no kind. TestAnIssuesLegionRead seeds both,
 // and TestAnIssuesLegionReadLogsAWaitItCannotRead reads the line each one logs, which may hold no
 // value of either.
@@ -350,8 +349,8 @@ func showLegionValue[T any](value *T) string {
 }
 
 // requireLegionIssueNotFound requires GET /api/v1/issues/{key}/legion to refuse a key Dispatch
-// holds no issue of as GET /api/v1/issues/{key} refuses it, 404 NOT_FOUND in the same words (the
-// plan's decision 2): a mistyped key never reads as an issue Legion does not record.
+// holds no issue of as GET /api/v1/issues/{key} refuses it, 404 NOT_FOUND in the same words: a
+// mistyped key never reads as an issue Legion does not record.
 func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	issue := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -368,11 +367,11 @@ func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) 
 }
 
 // legionCardDisagreements is how the board's card for an issue and that issue's answer disagree on
-// what both show (R1: "the card and the answer agree on the phase, the roles in a turn and the
-// slot"), one sentence each, none where they agree. The card's roles are the roles in a turn,
-// sorted by name, so they are held to the answer's roles whose state is `working` in that order.
-// Both name the issues the admission block holds this one on (legion.Admission.BlockersOf), so
-// the two lists must be one list in one order.
+// what both show (the card and the answer agree on the phase, the roles in a turn and the slot),
+// one sentence each, none where they agree. The card's roles are the roles in a turn, sorted by
+// name, so they are held to the answer's roles whose state is `working` in that order. Both name
+// the issues the admission block holds this one on (legion.Admission.BlockersOf), so the two lists
+// must be one list in one order.
 func legionCardDisagreements(card legionBoardCard, answer wireLegionIssue) []string {
 	state := answer.State
 	if state == nil {
@@ -402,15 +401,14 @@ func legionCardDisagreements(card legionBoardCard, answer wireLegionIssue) []str
 	return disagreements
 }
 
-// TestAnIssuesLegionRead is a-c-read-route: every read row of the plan, each against literal
-// values of its seed. FULL is the full state: a daemon named, an admission row with a line of five,
-// a blocked issue and a parent in `awaiting_children` that the block names as held by its open
-// child, and a good newest read after an older failed one; FULL-5, FULL-6 and FULL-21 to FULL-27
-// wait on a person, each in one shape a stored waitingOn takes. FAILED's newest read failed after a
-// good one; NOLINE recorded no admission row; UNREAD's daemon never answered; NEVERREAD's was never
-// read at all; and NODAEMON names no daemon,
-// though an earlier one left its rows. Every answer of the first five is configured, and every one
-// of NODAEMON is not.
+// TestAnIssuesLegionRead reads every case of the route, each against literal values of its seed.
+// FULL is the full state: a daemon named, an admission row with a line of five, a blocked issue and
+// a parent in `awaiting_children` that the block names as held by its open child, and a good newest
+// read after an older failed one; FULL-5, FULL-6 and FULL-21 to FULL-27 wait on a person, each in
+// one shape a stored waitingOn takes. FAILED's newest read failed after a good one; NOLINE recorded
+// no admission row; UNREAD's daemon never answered; NEVERREAD's was never read at all; and NODAEMON
+// names no daemon, though an earlier one left its rows. Every answer of the first five is
+// configured, and every one of NODAEMON is not.
 func TestAnIssuesLegionRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -847,9 +845,9 @@ func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 }
 
 // TestAnIssuesLegionReadCountsTheRunsRevision: the runs' revision, the count of the tuples of the
-// issue's runs (the plan's decision 4), is 0 for an issue with no run, rises with a step write
-// that makes a run, stays where it is when the same write comes again and sets nothing, and rises
-// with a rating write that alone makes a retro's record.
+// issue's runs, is 0 for an issue with no run, rises with a step write that makes a run, stays
+// where it is when the same write comes again and sets nothing, and rises with a rating write that
+// alone makes a retro's record.
 func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -901,13 +899,13 @@ var notStringIssues = []issueMemberRow{
 }
 
 // TestALegionIssueViewNamesItsIssueAndNothingElse: the live kind of one issue's state names its
-// issue and nothing else (the plan's decision 7). Each shape it refuses is refused INVALID_FRAME
-// before anything is subscribed, and a view of INFRA-7 is held under its issue, the project its
-// key names and a key of its own. The socket's decode accepts an `issue` member of any JSON type
-// (DeliveryLiveView holds it raw), and only legion_issue's parse reads it: a legion_issue view
-// whose issue is no string is refused as one with no issue is, and every kind before it ignores
-// the member whatever its type, as it did before any kind read one, so a frame a deployed page
-// sends with one is read as the same view without it, never refused.
+// issue and nothing else. Each shape it refuses is refused INVALID_FRAME before anything is
+// subscribed, and a view of INFRA-7 is held under its issue, the project its key names and a key
+// of its own. The socket's decode accepts an `issue` member of any JSON type (DeliveryLiveView
+// holds it raw), and only legion_issue's parse reads it: a legion_issue view whose issue is no
+// string is refused as one with no issue is, and every kind before it ignores the member whatever
+// its type, as it did before any kind read one, so a frame a deployed page sends with one is read
+// as the same view without it, never refused.
 func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 	t.Parallel()
 	window := DeliveryLiveWindow{Preset: new(7)}

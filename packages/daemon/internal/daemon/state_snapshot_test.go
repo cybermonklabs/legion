@@ -159,8 +159,8 @@ func (r *snapshotRig) openStore() *store.Store {
 }
 
 // answer is a daemon's answer to snapshot requests that counts its stream budget in st and reads
-// its body through observed, as answerStateRequests makes it, whose transfers end before st
-// closes. Its state lane is an outbox over st that holds no state row, so no body waits for it.
+// its body through observed, as serveState makes it, whose transfers end before st closes. Its
+// state lane is an outbox over st that holds no state row, so no body waits for it.
 func (r *snapshotRig) answer(st *store.Store, observed observedRead) *stateSnapshots {
 	lane := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION"}
 	s := &stateSnapshots{
@@ -515,14 +515,14 @@ func (p *laneHeldPublisher) Publish(ctx context.Context, topic, message string, 
 	return p.outboxPublisher.Publish(ctx, topic, message, payload, key)
 }
 
-// laneRig is the daemon's answer to snapshot requests built as serve builds it
-// (answerStateRequests) over a stateRig's outbox, whose lane runs on clock: the outbox and the
-// answer publish through listener, the answer reads its body through the state route's typed read
-// over the rig's database (api.ObservedReader over opts), counts its stream budget there, and logs
-// as JSON into answerLog. opts is what the daemon's API serves its state from, its observed view
-// waiting for the rig's state lane (api.Options.StateLane), as serve builds it. Its project's state
-// lane has published sequence 1, and holds sequences 2 and 3, the rows held, committed in two
-// transactions, sequence 2 refused once while listener is held.
+// laneRig is the daemon's answer to snapshot requests and the options its API serves its state
+// from, both built by serve's own wiring (serveState) over a stateRig's outbox, whose lane runs on
+// clock: the outbox and the answer publish through listener, the answer reads its body through the
+// state route's typed read over the rig's database (api.ObservedReader over opts), counts its
+// stream budget there, and logs as JSON into answerLog, and opts's observed view waits for the
+// rig's state lane where serveState wires it (api.Options.StateLane). Its project's state lane has
+// published sequence 1, and holds sequences 2 and 3, the rows held, committed in two transactions,
+// sequence 2 refused once while listener is held.
 type laneRig struct {
 	*stateRig
 	listener  *laneHeldPublisher
@@ -556,11 +556,10 @@ func newLaneRig(t *testing.T) *laneRig {
 		t.Fatalf("the state rows after the held drain = %+v, want sequence 2 refused once and sequence 3 behind it", rows)
 	}
 	st, opts := r.stateOptions(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
-	opts.StateLane = r.runner.awaitStateLane
-	r.opts = opts
 	w := &workflowRuntime{pool: r.pool, records: r.records, outbox: r.runner, consumers: &intake.Consumers{}, projectID: "legion",
 		dispatchProject: "LEGION", stateRun: stateTestRun, log: slog.New(slog.NewJSONHandler(r.answerLog, nil))}
-	w.answerStateRequests(api.ObservedReader(opts), st)
+	w.serveState(&opts, st)
+	r.opts = opts
 	r.answer = w.snapshots
 	t.Cleanup(r.answer.wait)
 	return r
@@ -797,13 +796,27 @@ func TestTheObservedViewWaitsForTheStateLane(t *testing.T) {
 			answer, err := get()
 			results <- result{answer, err}
 		}()
-		testwait.Until(t, "the observed view to wait for the state lane", func() (struct{}, bool) {
+		// The wait ends at the route's line or at its answer, whichever comes first, so a route that
+		// answers without waiting fails here at once, not at the test binary's deadline.
+		var early *result
+		testwait.Until(t, "the observed view to wait for the state lane, or to answer", func() (struct{}, bool) {
+			select {
+			case got := <-results:
+				early = &got
+				return struct{}{}, true
+			default:
+			}
 			return struct{}{}, len(loggedLines(t, routeLog.String(), waits)) > 0
 		})
-		select {
-		case early := <-results:
+		if early == nil {
+			select {
+			case got := <-results:
+				early = &got
+			default:
+			}
+		}
+		if early != nil {
 			t.Fatalf("the observed view answered %d: %s while the state lane held sequences 2 and 3, want it to wait", early.answer.status, early.answer.body)
-		default:
 		}
 		r.listener.held.Store(false)
 		r.clock.advance(time.Minute)
@@ -843,40 +856,100 @@ func (s *switchingBody) observed(ctx context.Context) (api.ObservedBody, error) 
 	return read(ctx)
 }
 
-// A snapshot that fails after part 0 is answered with one error that names its reason, and with no
-// body part after the failure: a read of the observed state that fails, through the state route's
-// own read (api.ObservedReader), a body that names no state sequence, a body counted in another
-// store than part 0 named, and a publish that fails mid-way, after which the parts that never went
-// out are taken off the stream budget's count and the one whose publish failed stays on it. (The
-// gzip is written to memory, where it cannot fail.)
-func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
+// failingLedger is the stream budget's count of a store whose count of an answer's parts fails
+// with err.
+type failingLedger struct {
+	snapshotLedger
+	err error
+}
+
+func (l failingLedger) ReserveStateSnapshotParts(context.Context, store.StateSnapshotParts) (store.StateSnapshotReservation, error) {
+	return store.StateSnapshotReservation{}, l.err
+}
+
+// storeFault is an error as the daemon's store gives one where its connection failed: it names the
+// database's host, user and name.
+var storeFault = errors.New(`failed to connect to "host=db.internal.example user=legion database=legion": dial error: connect: connection refused`)
+
+// A snapshot that fails after part 0 is answered with one error, a reason of the daemon's own that
+// names the step that failed, and with no body part after the failure; the error behind the reason
+// is in the daemon's log and nowhere on the state lane, which every listener user reads. The
+// steps: a read of the observed state that fails, through the state route's own read
+// (api.ObservedReader); a body that names no state sequence; a body counted in another store than
+// part 0 named; a read of the state lane that fails; a count of the stream budget that fails; and a
+// publish that fails mid-way, after which the parts that never went out are taken off the stream
+// budget's count and the one whose publish failed stays on it. (The gzip is written to memory,
+// where it cannot fail.)
+func TestAFailedSnapshotIsAnsweredWithAFixedReasonAndLogsItsError(t *testing.T) {
 	t.Parallel()
 	r := newSnapshotRig(t, nil)
 	routed := &switchingBody{}
 	s := r.answer(r.st, routed.observed)
-	unreachable := api.ObservedReader(api.Options{State: fixedObservedState{err: errors.New("the store is unreachable")}, StateTransactions: r.st.Pool()})
+	logs := &syncBuffer{}
+	s.log = slog.New(slog.NewJSONHandler(logs, nil))
+	lane, ledger := s.lane, s.ledger
+	// requireReason fails the test unless the answer to request is part 0, published body parts
+	// and one error that is reason and holds no text of source, the error behind it, and unless the
+	// answer's failure line names reason, the parts published and, as its error, source.
+	requireReason := func(t *testing.T, messages []publishedSnapshot, request, reason, source string, published int) {
+		t.Helper()
+		requireAccepted(t, messages, request)
+		last := messages[len(messages)-1].Snapshot.Error
+		if strings.Contains(last, source) {
+			t.Fatalf("the answer's error %q holds %q, the text of the error behind it, on the state lane", last, source)
+		}
+		if len(messages) != published+2 || last != reason {
+			t.Fatalf("the answer = %+v, want part 0, %d body parts and the one error %q", messages, published, reason)
+		}
+		lines := slices.DeleteFunc(loggedLines(t, logs.String(), "legion state snapshot failed, and is answered with its reason"),
+			func(line map[string]any) bool { return line["request"] != request })
+		if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["reason"] != reason || lines[0]["parts"] != float64(published) ||
+			!strings.Contains(fmt.Sprint(lines[0]["error"]), source) {
+			t.Fatalf("the answer's failure lines = %v, want one WARN naming the reason %q, %d parts published and the error behind it, which holds %q", lines, reason, published, source)
+		}
+	}
+	unreachable := api.ObservedReader(api.Options{State: fixedObservedState{err: storeFault}, StateTransactions: r.st.Pool()})
+	good := servingBody(observedBody(t, 13, "good"))
 	for _, row := range []struct {
 		name   string
 		read   observedRead
+		lane   func(ctx context.Context, seq int64, waits func(unpublished int64)) error
+		ledger snapshotLedger
 		reason string
+		source string
 	}{
-		{"the read of the observed state fails", unreachable, "read the observed state: observed state source failed: the store is unreachable"},
-		{"the body names no state sequence", servingBody(api.ObservedBody{Body: []byte(`{"daemon":{"stateId":"` + snapshotTestStore + `"}}` + "\n"), StateID: snapshotTestStore}), "stateSeq"},
-		{"the body is counted in another store", servingBody(api.ObservedBody{Body: []byte(`{"daemon":{"stateSeq":5,"stateId":"0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}}` + "\n"),
-			StateSeq: 5, StateID: "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}), "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"},
+		{name: "the read of the observed state fails", read: unreachable, reason: "the observed state could not be read", source: "db.internal.example"},
+		{name: "the body names no state sequence", read: servingBody(api.ObservedBody{Body: []byte(`{"daemon":{"stateId":"` + snapshotTestStore + `"}}` + "\n"), StateID: snapshotTestStore}),
+			reason: "the observed state names no state sequence of the store part 0 named", source: "daemon.stateSeq"},
+		{name: "the body is counted in another store", read: servingBody(api.ObservedBody{Body: []byte(`{"daemon":{"stateSeq":5,"stateId":"0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}}` + "\n"),
+			StateSeq: 5, StateID: "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}),
+			reason: "the observed state names no state sequence of the store part 0 named", source: "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"},
+		{name: "the read of the state lane fails", read: good, reason: "the state lane could not be read", source: "db.internal.example",
+			lane: func(context.Context, int64, func(int64)) error {
+				return fmt.Errorf("read the state lane of LEGION: %w", storeFault)
+			}},
+		{name: "the count of the stream budget fails", read: good, reason: "the stream budget could not be counted", source: "db.internal.example",
+			ledger: failingLedger{snapshotLedger: r.st, err: storeFault}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			routed.set(row.read)
+			s.lane, s.ledger = lane, ledger
+			if row.lane != nil {
+				s.lane = row.lane
+			}
+			if row.ledger != nil {
+				s.ledger = row.ledger
+			}
+			before := r.spent(r.st)
 			request := r.request()
 			s.Answer(t.Context(), request)
-			messages := r.answered(s, request.ID)
-			requireAccepted(t, messages, request.ID)
-			if len(messages) != 2 || messages[1].Snapshot.Error == "" || messages[1].Snapshot.Error == subjectforms.LegionStateSnapshotBusy ||
-				messages[1].Snapshot.Error == subjectforms.LegionStateSnapshotBudget || !strings.Contains(messages[1].Snapshot.Error, row.reason) {
-				t.Fatalf("the answer = %+v, want part 0 and one error naming %q", messages, row.reason)
+			requireReason(t, r.answered(s, request.ID), request.ID, row.reason, row.source, 0)
+			if spent := r.spent(r.st) - before; spent != 0 {
+				t.Fatalf("the failed answer counts %d bytes against the stream budget, want none: no body part went out", spent)
 			}
 		})
 	}
+	s.lane, s.ledger = lane, ledger
 
 	t.Run("a publish fails mid-way", func(t *testing.T) {
 		read := observedBody(t, 13, randomText(t, 6000))
@@ -898,7 +971,7 @@ func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 		if err != nil || len(parts) != 3 {
 			t.Fatalf("the body under a bound of %d is %d parts, %v; want three: the row's premise", s.bound, len(parts), err)
 		}
-		refusal := errors.New("the listener refused part 2")
+		refusal := errors.New(`Post "http://listener.internal.example/v1/notices": dial tcp: lookup listener.internal.example: no such host`)
 		r.publisher.failing(func(key string) error {
 			if strings.HasSuffix(key, ":part-2-of-3") {
 				return refusal
@@ -908,9 +981,9 @@ func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 		before := r.spent(r.st)
 		s.Answer(t.Context(), request)
 		messages := r.answered(s, request.ID)
-		requireAccepted(t, messages, request.ID)
-		if len(messages) != 3 || messages[1].Snapshot.Part == nil || *messages[1].Snapshot.Part != 1 || !strings.Contains(messages[2].Snapshot.Error, refusal.Error()) {
-			t.Fatalf("the answer = %+v, want part 0, part 1 and one error naming %q", messages, refusal)
+		requireReason(t, messages, request.ID, "part 2 of 3 could not be published", "listener.internal.example", 1)
+		if messages[1].Snapshot.Part == nil || *messages[1].Snapshot.Part != 1 {
+			t.Fatalf("the answer = %+v, want part 1 before the error", messages)
 		}
 		if spent, want := r.spent(r.st)-before, snapshotPartStored(parts[0])+snapshotPartStored(parts[1]); spent != want {
 			t.Fatalf("the failed answer counts %d bytes against the stream budget, want parts 1 and 2's %d: part 3 never went out", spent, want)
@@ -1077,7 +1150,7 @@ func TestTheStateSnapshotIsTheContracts(t *testing.T) {
 	for _, part := range parts {
 		golden.Messages = append(golden.Messages, part)
 	}
-	for _, word := range []string{subjectforms.LegionStateSnapshotBusy, subjectforms.LegionStateSnapshotBudget, "read the observed state: observed state source failed: the store is unreachable"} {
+	for _, word := range []string{subjectforms.LegionStateSnapshotBusy, subjectforms.LegionStateSnapshotBudget, "the observed state could not be read"} {
 		refused, err := s.encode(answer, snapshotRefusal{RequestID: answer.request.ID, Error: word})
 		if err != nil {
 			t.Fatalf("encode the error %q: %v", word, err)

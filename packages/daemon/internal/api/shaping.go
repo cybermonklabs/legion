@@ -3,10 +3,11 @@ package api
 // This file is the serving-down, the half of this package that answers one question: what does
 // the caller's own plugin read? It holds the contract header a caller states, the reading of the
 // pod a caller that states none is in, the shape of every answer at every contract this daemon
-// serves, and the one writer each answer goes through. The table it reads is answers.go's, beside
-// it. server.go routes the requests, and the handlers, in server.go and in the files beside it,
-// call writeAnswer and writeAnswerFrom for every body they answer. state_route.go reads
-// lowestPluginContract for the number the state carries.
+// serves, and the one writer each answer ends with (writeEncodedAnswer). The table it reads is
+// answers.go's, beside it. server.go routes the requests, and the handlers, in server.go and in the
+// files beside it, call writeAnswer and writeAnswerFrom for every body they answer, but the state
+// route's observed view, whose read encodes its body through encodeAnswer (state_route.go).
+// state_route.go reads lowestPluginContract for the number the state carries.
 
 import (
 	"context"
@@ -2694,7 +2695,7 @@ const answerUnparsed AnswerID = "unparsed"
 const AnswerObservedState AnswerID = "observed-state"
 
 // answerWritten is told the pattern of the route and the id of the answer of every body this
-// package writes (noteWritten). It is nil in a daemon and set by one test of this package,
+// package writes (writeEncodedAnswer). It is nil in a daemon and set by one test of this package,
 // which holds each pair to the table: an answer's Routes say which doors write it, and a door
 // that writes an id those Routes do not name shapes its body to a contract that door never
 // declared. The hook lives here rather than in the registration because a door writes more than
@@ -2704,7 +2705,8 @@ var answerWritten func(pattern string, id AnswerID)
 
 // writeAnswer writes body as the answer id names it, shaped down to the contracts the caller
 // reads at (contractsFor, shapeAnswer). Every body this package writes goes through it or through
-// writeAnswerFrom, which it stands on.
+// writeAnswerFrom, which it stands on, but the observed view, which its read shapes and encodes
+// (stateReads.observed); each ends with writeEncodedAnswer.
 //
 // It places a caller that states no contract by its pod on an answer placedByPod names, with the
 // claims placingClaims reads, and hands contractsFor no claims for any other, which costs a
@@ -2811,19 +2813,8 @@ func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supe
 // placingClaims reads for an answer placedByPod names, and none for any other. It places the
 // caller (contractsFor), shapes and encodes the body once (encodeAnswer), and writes to the log
 // what that shaping reported it took off (recordShaping) before it writes the body
-// (writeEncoded).
-//
-// It is the one writer of a response body in this package, with the observed view's read, which
-// encodes its body through the same encodeAnswer so the daemon's snapshot answer can publish the
-// bytes, and which the state route writes through writeEncoded (stateReads.observed). No other
-// function of the package encodes or writes a body, so a body written around them is one a route
-// writes by hand, which is a body no contract shaped.
-//
-// It is also where the pair a write makes — the route's own pattern and the answer id it writes
-// under — is told to answerWritten (noteWritten), so that the package's own census can hold each
-// pair to the table (daemon_contract_header_test.go).
+// (writeEncodedAnswer).
 func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, claims []supervise.Claim) {
-	noteWritten(r, id)
 	at := s.contractsFor(r, claims)
 	encoded, took, err := encodeAnswer(id, body, at)
 	s.recordShaping(r, id, at, took)
@@ -2832,16 +2823,7 @@ func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id Answ
 		http.Error(w, `{"error":"encode failed"}`, http.StatusInternalServerError)
 		return
 	}
-	writeEncoded(w, status, encoded)
-}
-
-// noteWritten tells answerWritten the pair a write of r makes, the route's own pattern and the
-// answer id it writes under. Nothing is told anything in a daemon: answerWritten is nil there, and
-// only a test of this package ever sets it.
-func noteWritten(r *http.Request, id AnswerID) {
-	if answerWritten != nil {
-		answerWritten(r.Pattern, id)
-	}
+	writeEncodedAnswer(w, r, id, status, encoded)
 }
 
 // encodeAnswer is body as the answer id names it, shaped down to the contracts at places the
@@ -2856,8 +2838,22 @@ func encodeAnswer(id AnswerID, body any, at placement) ([]byte, tookOff, error) 
 	return append(encoded, '\n'), took, nil
 }
 
-// writeEncoded writes encoded, a body encodeAnswer encoded, as JSON with status.
-func writeEncoded(w http.ResponseWriter, status int, encoded []byte) {
+// writeEncodedAnswer writes encoded, the answer id as encodeAnswer encoded it, as JSON with status.
+//
+// It is the one writer of a response body in this package: writeAnswerFrom ends with it, and so
+// does the state route's observed view, whose read encodes its body through the same encodeAnswer
+// so the daemon's snapshot answer can publish the bytes (stateReads.observed). No other function
+// of the package writes a body, so a body written around it is one a route writes by hand, which
+// is a body no contract shaped.
+//
+// It is also where the pair a write makes — the route's own pattern and the answer id it writes
+// under — is told to answerWritten, so that the package's own census can hold each pair to the
+// table (daemon_contract_header_test.go). Nothing is told anything in a daemon: answerWritten is
+// nil there, and only a test of this package ever sets it.
+func writeEncodedAnswer(w http.ResponseWriter, r *http.Request, id AnswerID, status int, encoded []byte) {
+	if answerWritten != nil {
+		answerWritten(r.Pattern, id)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(encoded); err != nil {

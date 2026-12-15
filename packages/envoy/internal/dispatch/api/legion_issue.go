@@ -44,7 +44,8 @@ type legionIssueResponse struct {
 	// of. No route moves an issue to another project.
 	Project string `json:"project"`
 	// Configured is whether Dispatch reads a daemon of the project (legion.ReadSourceOf): it has
-	// an address, typed or retired, or a good snapshot read recorded its daemon. Where it is false
+	// an address, typed or retired, or a good snapshot read of its daemon has been recorded since
+	// the project was created or since a delete forgot its daemon. Where it is false
 	// State and Read are null whatever rows an earlier daemon left in legion_current,
 	// legion_observations and legion_reads: DELETE /api/v1/projects/{key}/legion/daemon and DELETE
 	// /api/v2/projects/{key}/legion/daemon leave them (legion.DeleteSettings), and they are no

@@ -2152,9 +2152,10 @@ const legionObservedIssue = z.object({
  * A daemon of the state-snapshot entry (20261211230120) answers the view only once its state lane
  * has published, or dropped as refused, every state event at or below the body's
  * `daemon.stateSeq`, so a reader that records the body at that sequence meets no later message of
- * a move the body covers. Where the lane has not done so within 30 s of the request, it answers
- * 503 with a `Retry-After` of 30 and a refusal `{error}` naming the event the lane holds
- * (`observedLaneSettled`); Dispatch fails that read and owes it again. */
+ * a move the body covers. Where the lane has not done so by the later of 30 s after the request
+ * and 1 s after the body's own read ended, it answers 503 with a `Retry-After` of 30 and a refusal
+ * `{error}` naming the event the lane holds (`observedLaneSettled`); Dispatch fails that read and
+ * owes it again. */
 export const LegionObservedStateResponse = z.object({
   daemon: daemonInfo,
   settings: legionSettings,
@@ -2374,7 +2375,9 @@ const legionStateSnapshotBody = z
  * `LEGION_STATE_SNAPSHOT_BUSY` while another snapshot is in flight; after part 0, where the body
  * parts would pass the daemon's stream budget (`LEGION_STATE_SNAPSHOT_BUDGET`) or the snapshot
  * failed before its first body part; and after the body parts already published, where a publish
- * fails part-way. Every `error` but those two words is the reason the snapshot failed, in words. */
+ * fails part-way. Every `error` but those two words is the reason the snapshot failed: a sentence
+ * of the daemon's own that names the step that failed, such as `the observed state could not be
+ * read`, and holds no text of the error behind it, which the daemon logs. */
 const legionStateSnapshotError = z.strictObject({
   requestId: legionStateRequestId,
   error: nonEmptyString,
@@ -2610,9 +2613,11 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * `claims/activity` carries — the claim, the session the claim records, and the registration's
  * secret — and no generation, since the question changes nothing. A token the daemon does not
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
- * `Invalid session secret`, with one exception: a claim the daemon holds failed, asked from the
- * session the claim records (from any session when it records none), is answered 200 with
- * `owes` false whatever the secret, since a failed claim holds no secret any more. */
+ * `Invalid session secret`, with two exceptions, each answered 200 with `owes` false whatever the
+ * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
+ * the session the claim records (from any session when it records none), and a retired claim of
+ * the daemon's project, asked from the session it records, whether or not the daemon still holds
+ * its machine (contract entry 20261211144214). */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
@@ -2637,8 +2642,8 @@ export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
  * daemon's own notices of the issue take: the issue's own architect while its claim holds its
  * role, else the nearest one above it that does, else the tree root's. It is named for a phase
  * worker whose issue the daemon records, owed or not, and absent for an architect, the
- * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
- * stall watch's notice go to it. */
+ * controller, a failed claim, a retired claim and an unrecorded issue; the reminder's architect
+ * notice and the stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
@@ -2975,9 +2980,8 @@ export const LegionControllerNoticeRequest = z.strictObject({
 
 /** `api.ControllerNoticeResponse`, the notice the daemon published under the key, as it published
  * it (`origin`, `class` and `key` beside the notice's own fields), and the issue it is of: a
- * project key for a notice of no one issue. The controller's plugin shows the session this notice
- * in place of the Envoy delivery that named the key (pi-envoy's `controllerInbound`), so it reads
- * both fields (`LEGION_ANSWER_READS`). */
+ * project key for a notice of no one issue. No plugin code reads it; `LEGION_ANSWER_READS` names
+ * both fields, which the daemon always writes, so the reader keeps them required. */
 export const LegionControllerNoticeResponse = z.object({
   issue: nonEmptyString,
   notice: z.record(z.string(), z.unknown()),
@@ -4068,8 +4072,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "repositorySkills[].executable",
   ],
   LegionGrantResponse: ["grantId"],
-  // `controller-notice-reader.ts` hands the notice it read back to pi-envoy, which shows the
-  // controller that notice under a summary naming its issue.
+  // The client parses the controller notice answer of the route the daemon serves, and no plugin
+  // code reads it; the set names both fields, which the daemon always writes, so the reader keeps
+  // them required.
   LegionControllerNoticeResponse: ["issue", "notice"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is

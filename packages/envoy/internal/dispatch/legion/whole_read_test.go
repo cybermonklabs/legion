@@ -60,8 +60,8 @@ const refusalBody = `{"error":"the daemon is restarting"}`
 // newFakeDaemon is a fakeDaemon serving body until the test ends. It serves with keep-alives off,
 // so each read reaches it on a connection of its own: Go's transport sends a bodyless GET again
 // only where it reused the connection the read failed on (net/http's shouldRetryRequest), so a
-// read a stall ends at once (stalls) is never sent twice, and each read the intake makes is one
-// read served.
+// read a stall ends at once (stalls) is never sent twice. A client timeout or connection failure
+// can end a read before the daemon takes it, so such a read is recorded but not served.
 func newFakeDaemon(t *testing.T, body string) *fakeDaemon {
 	t.Helper()
 	daemon := &fakeDaemon{body: body, status: http.StatusOK}
@@ -740,15 +740,16 @@ func (q inOrder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 }
 
 // TestAFailedReadRecordsNoObservationsWhereItsReplayPlacesNothing: recordWhole's rule for a failed
-// read's observations. INFRA's cursor follows its address at 10 in the rig's store, and a read of
-// that address fails with INFRA's own state (ErrNoDispatchURL), whose phase it observed. The read
+// read's observations. INFRA's cursor follows its daemon at 10 in the rig's store, and a read of
+// that daemon fails with INFRA's own state (ErrNoDispatchURL), whose phase it observed. The read
 // records its legion_reads row and owes the read again in every case, and records the phase but
-// where the intake replays the stream before a record and the cursor names no stream position:
-// such a read places nothing against the messages the stream retains past the baseline.
+// where its replay meets the cursor's baseline with no stream position (replayResult.legacy): such
+// a read places nothing against the messages the stream retains past the baseline. The intake's
+// own read replays the stream; ReadWhole's replays nothing.
 func TestAFailedReadRecordsNoObservationsWhereItsReplayPlacesNothing(t *testing.T) {
 	t.Parallel()
-	const address = "http://daemon.internal.example"
 	position := int64(40)
+	noWorkflow := strings.Replace(stateOf("planning", "planner"), `"dispatch_url":"http://dispatch.internal.example"`, "", 1)
 	for _, tc := range []struct {
 		name     string
 		replays  bool
@@ -757,34 +758,81 @@ func TestAFailedReadRecordsNoObservationsWhereItsReplayPlacesNothing(t *testing.
 	}{
 		{name: "the intake replays, and the cursor names no stream position", replays: true},
 		{name: "the intake replays, and the cursor names a stream position", replays: true, stream: &position, observed: true},
-		{name: "a reader that replays nothing", observed: true},
+		{name: "a read that replays nothing", observed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			database := storetest.Open(t)
-			seedLegionProject(t, database, "INFRA", address)
-			if _, err := database.Pool.Exec(t.Context(), `
+			rig := newIntakeRig(t)
+			daemon := newFakeDaemon(t, noWorkflow)
+			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+			if _, err := rig.database.Pool.Exec(t.Context(), `
 				insert into legion_event_cursors (project, state_url, run, last_seq, state_id, stream_seq, stream_subject)
 				values ('INFRA', $1, $2, 10, $3, $4, case when $4::bigint is null then null else $5 end)
-			`, address, rigRun, rigStateID, tc.stream, infraLane); err != nil {
+			`, daemon.URL, rigRun, rigStateID, tc.stream, infraLane); err != nil {
 				t.Fatalf("write INFRA's cursor: %v", err)
 			}
-			at := time.Now().UTC()
-			read := &wholeRead{source: address, started: at, at: at, observed: true, failure: ErrNoDispatchURL,
-				observations: []Observation{{IssueKey: "INFRA-1", Field: FieldPhase, Value: []byte(`"planning"`)}}}
-			owed := readOf(ReadSource{Project: "INFRA", StateURL: address}, ReadReasonGap)
-			recorded, _, _, came, err := recordWhole(t.Context(), database.Pool, owed, read, replayResult{}, tc.replays)
-			if err != nil || !recorded || came != readFailed {
-				t.Fatalf("the record of the failed read: recorded %v, came %d, %v; want it recorded as failed", recorded, came, err)
+			setting := Settings{Project: "INFRA", StateURL: daemon.URL}
+			if tc.replays {
+				var pending fetchedRead
+				owed := readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap)
+				if read, came, err := directIntake(rig).readWhole(t.Context(), owed, nil, &pending); err != nil || read == nil || came != readFailed {
+					t.Fatalf("the intake's read = %+v, %v, %v; want a failed read recorded", read, came, err)
+				}
+			} else if err := ReadWhole(t.Context(), rig.database.Pool, setting, ReadReasonGap); err != nil {
+				t.Fatalf("read INFRA's daemon whole: %v", err)
 			}
-			if reads := wholeReadsOf(t, database, "INFRA"); len(reads) != 1 {
+			if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 || reads[0].ok {
 				t.Errorf("INFRA's whole reads are %v, want the failed read's row", reads)
 			}
-			if got := observations(t, database, "INFRA"); slices.Contains(got, `INFRA-1/phase="planning"`) != tc.observed {
+			if got := observations(t, rig.database, "INFRA"); slices.Contains(got, `INFRA-1/phase="planning"`) != tc.observed {
 				t.Errorf("INFRA's observations are %v, want the failed read's phase observed: %v", got, tc.observed)
 			}
-			if c := cursorOf(t, database, "INFRA"); !c.readOwed {
+			if c := cursorOf(t, rig.database, "INFRA"); !c.readOwed {
 				t.Errorf("INFRA's cursor after the failed read is %s, want the read owed", c)
+			}
+		})
+	}
+}
+
+// TestAReadKeepsTheStreamPositionItVerifiedWhereTheTriggerClearsIt: the stream position's trigger
+// (legion_event_cursors_stream_seq_stale) clears a position that a write names where the row holds
+// it already and the write takes the cursor's sequence back or to another store, and writeCursor
+// writes it again. INFRA's cursor follows its daemon at 20 of the rig's store, at a stream position
+// on INFRA's lane. A good read (ReadWhole, which reads no stream end of its own) finds the store
+// at 5, and the cursor it leaves keeps that position; or it finds another store at 30, and the
+// cursor takes the floor an earlier read kept at the same sequence, on no lane. A position of 0, the
+// stream's start, is kept as any other: none would make the next fill scan the whole stream.
+func TestAReadKeepsTheStreamPositionItVerifiedWhereTheTriggerClearsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		position int64
+		store    string
+		seq      int64
+	}{
+		{name: "the store's sequence back, at position 0", position: 0, store: rigStateID, seq: 5},
+		{name: "the store's sequence back, at position 7", position: 7, store: rigStateID, seq: 5},
+		{name: "another store, at a floor of 0", position: 0, store: otherStateID, seq: 30},
+		{name: "another store, at a floor of 7", position: 7, store: otherStateID, seq: 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			daemon := newFakeDaemon(t, daemonStateIn("INFRA", int(tc.seq), planning("INFRA"), tc.store, rigRun))
+			database, setting := configured(t, daemon.URL)
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into legion_event_cursors (project, state_url, run, last_seq, state_id, stream_seq, stream_subject, read_floor)
+				values ('INFRA', $1, $2, 20, $3, $4, $5, $4)
+			`, daemon.URL, rigRun, rigStateID, tc.position, infraLane); err != nil {
+				t.Fatalf("write INFRA's cursor: %v", err)
+			}
+			readDaemon(t, database, setting)
+			requireLastSeq(t, database, "INFRA", tc.seq)
+			var lane *string
+			if tc.store == rigStateID {
+				lane = &infraLane
+			}
+			if seq, got := streamPositionOf(t, database, "INFRA"); seq == nil || *seq != tc.position || orNone(got) != orNone(lane) {
+				t.Errorf("INFRA's stream position after the read is %s on %s, want %d on %s", orNone(seq), orNone(got), tc.position, orNone(lane))
 			}
 		})
 	}

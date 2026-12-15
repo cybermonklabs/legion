@@ -2600,13 +2600,14 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v2/legion/admission-blocks`: every project Dispatch reads a Legion daemon of, by
-   *  key - each that names an address, typed or retired, and each with none that a good snapshot
-   *  read of its daemon recorded - with the newest admission block Dispatch stored for it. It is
-   *  the one Legion read across projects, and the one read that names a project whose daemon
-   *  Dispatch reads with no typed address, which `getLegionDaemon` answers `null` for: the
-   *  Settings page's daemon section lists those from it (`useLegionDaemons`). The route is in the
-   *  `/api/v2` document alone, which `read` takes no route of, so the answer is typed from that
-   *  document's shape. A project-scoped credential is refused `403 PROJECT_SCOPE`. */
+   *  key - each that names an address, typed or retired, and each with none of whose daemon a good
+   *  snapshot read has been recorded since the project was created or since a `DELETE` forgot its
+   *  daemon - with the newest admission block Dispatch stored for it. It is the one Legion read
+   *  across projects, and the one read that names a project whose daemon Dispatch reads with no
+   *  typed address, which `getLegionDaemon` answers `null` for: the Settings page's daemon section
+   *  lists those from it (`useLegionDaemons`). The route is in the `/api/v2` document alone, which
+   *  `read` takes no route of, so the answer is typed from that document's shape. A
+   *  project-scoped credential is refused `403 PROJECT_SCOPE`. */
   getLegionAdmissionBlocks(): Promise<LegionAdmissionBlocksResponse> {
     return this.json<LegionAdmissionBlocksResponse>("/api/v2/legion/admission-blocks");
   }

@@ -109,7 +109,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/deploys":       {target: "/api/v1/deploys?repo=acme/widgets", statement: statementOf(`\bfrom\s+deploys\b`)},
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v2/legion/admission-blocks": {target: "/api/v2/legion/admission-blocks",
-		statement: statementOf(`\)\s+s\s+left\s+join\s+legion_current\s+c\b`)},
+		statement: statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+legion_current\s+c\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {
@@ -655,9 +655,10 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // answer.
 //
 // The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
-// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once and each
-// sends its rows one after another, so a window reads its own world's pool alone and holds no
-// statement of a row another world sends beside it.
+// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
+// each other inside the test's own -parallel slot, and each sends its rows one after another, so
+// a window reads its own world's pool alone and holds no statement of a row another world sends
+// beside it.
 // Statements between windows are checked too. Each world finishes with a two-second observation
 // after its last row, so an unregistered worker cannot escape by writing between requests or
 // after the last response. Such a failure may name the following row or the end of the world,
@@ -680,42 +681,49 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesNothing)
 	worlds := max(1, min(len(rows), driveWorlds))
-	// The worlds run inside one subtest, which ends only once every world has: go test stops a
-	// test's clock when its function returns, before its parallel subtests start, so worlds run
-	// straight under the test would leave its time (go test -json's Elapsed, which CI's legs are
-	// dealt by) near zero.
+	// The worlds run inside one subtest, each world's Run called from a goroutine of its own, and
+	// the subtest returns only once every world has ended (testing lets Run be called from several
+	// goroutines while the outer function waits for each). So the worlds share the test's own
+	// -parallel slot, and the test's time (go test -json's Elapsed, which CI's legs are dealt by)
+	// is the worlds' own (driveWorlds).
 	t.Run("worlds", func(t *testing.T) {
+		var running sync.WaitGroup
 		for first := range worlds {
-			t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
-				t.Parallel()
-				world := newDriveWorld(t)
-				world.calibrate(t)
-				world.precheck(t)
-				tally := driveTally{writes: map[string]int{}}
-				for at := first; at < len(rows); at += worlds {
-					name := rows[at]
-					t.Run(name, func(t *testing.T) {
-						world.driveRead(t, name, drives[name], &tally)
-					})
-				}
-				tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
-				requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
-				writes := make([]string, 0, len(tally.writes))
-				for _, write := range slices.Sorted(maps.Keys(tally.writes)) {
-					writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.writes[write]))
-				}
-				t.Logf("drove %d read rows in %d read-only windows holding %d statements; their writes: %s; the rows whose read-only request stored a tree: %v",
-					tally.rows, tally.windows, tally.statements, strings.Join(writes, ", "), tally.treesStored)
+			running.Go(func() {
+				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+					world := newDriveWorld(t)
+					world.calibrate(t)
+					world.precheck(t)
+					tally := driveTally{writes: map[string]int{}}
+					for at := first; at < len(rows); at += worlds {
+						name := rows[at]
+						t.Run(name, func(t *testing.T) {
+							world.driveRead(t, name, drives[name], &tally)
+						})
+					}
+					tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
+					requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
+					writes := make([]string, 0, len(tally.writes))
+					for _, write := range slices.Sorted(maps.Keys(tally.writes)) {
+						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.writes[write]))
+					}
+					t.Logf("drove %d read rows in %d read-only windows holding %d statements; their writes: %s; the rows whose read-only request stored a tree: %v",
+						tally.rows, tally.windows, tally.statements, strings.Join(writes, ", "), tally.treesStored)
+				})
 			})
 		}
+		running.Wait()
 	})
 }
 
 // driveWorlds is how many worlds the read drive deals its rows to, and never more than there are
 // rows. Each world seeds the whole store, calibrates, prechecks and holds its two observations,
-// but sends only its share of the rows; the test runs beside the package's other parallel tests,
-// so each world past the first is all of that again on a -parallel slot, bought for wall time
-// alone. Two worlds send the rows in about half the time one would, for one more world's setup.
+// but sends only its share of the rows, so two worlds send the rows in about half the time one
+// would, for one more world's setup. Each world runs beside the other inside the test's own
+// -parallel slot, so no world waits for a slot of the package's queue inside the test's time: a
+// world run as a parallel subtest waits for a slot behind the whole package's queue once the
+// subtest above it returns, and in seven merge-group runs of envoy-go-race-api (47772931043 to
+// 47784508826) those waits took 92 to 402 s of a test time of 116 to 448 s.
 const driveWorlds = 2
 
 // calibrate joins the known workers of GET /api/v1/limits under the shared token, then observes

@@ -5598,7 +5598,7 @@ test("a state snapshot is a part 0 that accepts, the body's parts, or an error",
     ...parts,
     snapshotMessage({ error: LEGION_STATE_SNAPSHOT_BUSY }),
     snapshotMessage({ error: LEGION_STATE_SNAPSHOT_BUDGET }),
-    snapshotMessage({ error: "the state route answered 500: the store is unreachable" }),
+    snapshotMessage({ error: "the observed state could not be read" }),
   ];
   for (const answer of answers) {
     const where = JSON.stringify(answer.snapshot).slice(0, 80);

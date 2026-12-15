@@ -31,7 +31,7 @@ import (
 // packages/contracts/src/legion-api.ts). It publishes nothing on the lane but its state events
 // unless a request reached it. The two errors the contract names are
 // subjectforms.LegionStateSnapshotBusy and LegionStateSnapshotBudget; every other error an answer
-// ends with is the reason it failed, in words.
+// ends with is a sentence of this file's own that names the step that failed (fail).
 
 // stateSnapshotBudget is the stream budget: the most bytes of snapshot body parts the daemon puts
 // on the notification stream for its project in any stateSnapshotBudgetWindow, the stream's own
@@ -105,7 +105,7 @@ type snapshotBodyPart struct {
 // (subjectforms.LegionStateSnapshotBusy); after part 0, where the body parts would pass the stream
 // budget (LegionStateSnapshotBudget) or the answer failed before its first body part; and after the
 // body parts already published, where a publish fails part-way. Every error but those two words is
-// the reason the answer failed.
+// the reason the answer failed, a sentence that names the step that failed (fail).
 type snapshotRefusal struct {
 	RequestID string `json:"requestId"`
 	Error     string `json:"error"`
@@ -147,30 +147,27 @@ type stateSnapshots struct {
 	transfers sync.WaitGroup
 }
 
-// stateSnapshotTransfer is Dispatch's transfer bound, how long it waits from part 0 for the last
-// part of an answer: the request age less the accept bound (subjectforms.LegionStateRequestMaxAge,
-// LegionStateSnapshotAccept). The daemon counts it from the moment the listener answered its
-// publish of part 0, starts no body part's publish past that count's end or past the request's
-// age, and cuts off a publish still running there. Dispatch counts it from the moment part 0 is
-// delivered to it. Nothing orders that delivery against the listener's answer to the daemon, and
-// neither count holds the last part's way from the daemon's publish to Dispatch, so a last part
-// can reach Dispatch after Dispatch gave the answer up: Dispatch then fails the read at its bound
-// and owes it again, and acknowledges the late part with no read waiting for it.
-const stateSnapshotTransfer = subjectforms.LegionStateRequestMaxAge - subjectforms.LegionStateSnapshotAccept
-
-// answerStateRequests makes the answer to Dispatch's snapshot requests over observed, the typed
-// read the daemon's own state route serves the observed view with (api.ObservedReader), and the
-// stream budget's count in ledger, and names it to the consumers, whose run hands it each request
-// (intake.Consumers.AnswerStateRequests). serve calls it once the server is built and before run
-// starts the consumers; the outbox's publisher is attach's and the run's id the boot's, both set
-// by then.
-func (w *workflowRuntime) answerStateRequests(observed func(context.Context) (api.ObservedBody, error), ledger snapshotLedger) {
-	if w.consumers == nil || w.outbox == nil {
+// serveState wires the project's state lane into opts, the options serve builds the API from, and
+// makes the answer to Dispatch's snapshot requests over them: the state route's observed view
+// waits for the outbox's state lane before it answers a body (api.Options.StateLane), and the
+// answer reads the observed body through the route's own typed read over opts
+// (api.ObservedReader), so a snapshot carries the bytes the route writes, keeps the stream budget's
+// count in ledger, and is named to the consumers, whose run hands it each request
+// (intake.Consumers.AnswerStateRequests). serve calls it with opts whole but for the lane, before
+// it builds the server and before run starts the consumers; the outbox's publisher is attach's and
+// the run's id the boot's, both set by then. A runtime with no outbox publishes no state events: it
+// leaves the lane nil, which waits for nothing, and answers no request.
+func (w *workflowRuntime) serveState(opts *api.Options, ledger snapshotLedger) {
+	if w.outbox == nil {
+		return
+	}
+	opts.StateLane = w.outbox.awaitStateLane
+	if w.consumers == nil {
 		return
 	}
 	w.snapshots = &stateSnapshots{
 		project: w.dispatchProject, topic: notify.StateTopic(w.projectID), run: w.stateRun,
-		publisher: w.outbox.notices, lane: w.outbox.awaitStateLane, observed: observed, stateID: w.stateStoreID, ledger: ledger, now: w.clockNow, log: w.log,
+		publisher: w.outbox.notices, lane: w.outbox.awaitStateLane, observed: api.ObservedReader(*opts), stateID: w.stateStoreID, ledger: ledger, now: w.clockNow, log: w.log,
 		bound: stateMessageBound, budget: stateSnapshotBudget,
 	}
 	w.consumers.AnswerStateRequests(w.snapshots)
@@ -197,12 +194,20 @@ type snapshotAnswer struct {
 // reads the store id every message names; while another answer's body is in flight it publishes
 // the error subjectforms.LegionStateSnapshotBusy; otherwise it publishes part 0 and hands the rest
 // of the answer to a transfer of its own beside the request durable's loop (transfer), so the loop
-// acknowledges the request and takes the next while the body is read and published. The transfer
-// ends at the earlier of the request's end and stateSnapshotTransfer after the listener answered
-// part 0. A request whose store id cannot be read, or whose part 0 cannot be published, is logged
-// and answered with nothing more: Dispatch finds no part 0 within its accept bound, and reads the
-// project's address instead, whose observed view waits for the state lane as the body does here
-// (the api package's observedLaneSettled).
+// acknowledges the request and takes the next while the body is read and published. A request
+// whose store id cannot be read, or whose part 0 cannot be published, is logged and answered with
+// nothing more: Dispatch finds no part 0 within its accept bound, and reads the project's address
+// instead, whose observed view waits for the state lane as the body does here (the api package's
+// observedLaneSettled).
+//
+// The transfer ends at the earlier of the request's end and Dispatch's transfer bound
+// (subjectforms.LegionStateSnapshotTransfer) after the listener answered part 0: it starts no body
+// part's publish past either, and cuts off a publish still running there. Dispatch counts that
+// bound from the moment part 0 is delivered to it. Nothing orders that delivery against the
+// listener's answer to the daemon, and neither count holds the last part's way from the daemon's
+// publish to Dispatch, so a last part can reach Dispatch after Dispatch gave the answer up:
+// Dispatch then fails the read at its bound and owes it again, and acknowledges the late part with
+// no read waiting for it.
 func (s *stateSnapshots) Answer(ctx context.Context, request intake.StateRequest) {
 	until := time.Now().Add(request.Left)
 	accepting, cancel := context.WithDeadline(ctx, until)
@@ -236,7 +241,7 @@ func (s *stateSnapshots) Answer(ctx context.Context, request intake.StateRequest
 			"project", s.project, "request", request.ID, "error", err)
 		return
 	}
-	ends := time.Now().Add(stateSnapshotTransfer)
+	ends := time.Now().Add(subjectforms.LegionStateSnapshotTransfer)
 	if until.Before(ends) {
 		ends = until
 	}
@@ -264,44 +269,49 @@ func (s *stateSnapshots) wait() {
 // or below that sequence and carry no change. Where the parts do not fit what is left of the budget
 // it publishes the error subjectforms.LegionStateSnapshotBudget and no body part. Any other failure
 // — a read of the observed state that failed, a body that names no state sequence or another
-// store, a lane that has not caught up by the transfer's end, a gzip that fails, a count the store
-// refused, a publish that failed — is answered with its reason (fail); a publish that failed takes
-// the parts after the failed one off the count, since they never went out, and keeps the failed
-// one counted, since the stream may have stored it. The answer's lines name the project, the
-// request, the parts and the bytes: at info for an answer published whole, at warn otherwise; a
-// body that waits for the lane is logged at info as it starts to wait.
+// store, a read of the lane that failed, a lane that has not caught up by the transfer's end, which
+// the reason names by the row it holds, a gzip that fails, a count the store refused, a publish that
+// failed — is answered with a reason that names the step (fail); a publish that failed takes the
+// parts after the failed one off the count, since they never went out, and keeps the failed one
+// counted, since the stream may have stored it. The answer's lines name the project, the request,
+// the parts and the bytes: at info for an answer published whole, at warn otherwise; a body that
+// waits for the lane is logged at info as it starts to wait.
 func (s *stateSnapshots) transfer(ctx context.Context, answer snapshotAnswer) {
 	read, err := s.observed(ctx)
 	if err != nil {
-		s.fail(ctx, answer, 0, fmt.Errorf("read the observed state: %w", err))
+		s.fail(ctx, answer, 0, "the observed state could not be read", err)
 		return
 	}
 	seq, err := observedSeq(read, answer.stateID)
 	if err != nil {
-		s.fail(ctx, answer, 0, err)
+		s.fail(ctx, answer, 0, "the observed state names no state sequence of the store part 0 named", err)
 		return
 	}
 	body := read.Body
-	waited := false
+	var held int64
 	if err := s.lane(ctx, seq, func(unpublished int64) {
-		if !waited {
-			waited = true
+		if held == 0 {
 			s.log.Info("legion state snapshot: the body waits for the state lane to publish its rows through the body's sequence",
 				"project", s.project, "request", answer.request.ID, "seq", seq, "unpublished", unpublished)
 		}
+		held = unpublished
 	}); err != nil {
-		s.fail(ctx, answer, 0, err)
+		reason := "the state lane could not be read"
+		if held > 0 && ctx.Err() != nil {
+			reason = fmt.Sprintf("the state lane has not published state row %d, at or below sequence %d", held, seq)
+		}
+		s.fail(ctx, answer, 0, reason, err)
 		return
 	}
 	compressed, err := gzipped(body)
 	if err != nil {
-		s.fail(ctx, answer, 0, fmt.Errorf("gzip the observed state: %w", err))
+		s.fail(ctx, answer, 0, "the observed state could not be gzipped", err)
 		return
 	}
 	at := s.now()
 	parts, err := s.bodyParts(answer, at, len(body), seq, compressed)
 	if err != nil {
-		s.fail(ctx, answer, 0, err)
+		s.fail(ctx, answer, 0, "the observed state could not be cut into parts under the part bound", err)
 		return
 	}
 	stored := make([]int64, len(parts))
@@ -315,7 +325,7 @@ func (s *stateSnapshots) transfer(ctx context.Context, answer snapshotAnswer) {
 		ForgetAtOrBefore: at.Add(-stateSnapshotForgetAfter), Budget: s.budget,
 	})
 	if err != nil {
-		s.fail(ctx, answer, 0, err)
+		s.fail(ctx, answer, 0, "the stream budget could not be counted", err)
 		return
 	}
 	if !reservation.Reserved {
@@ -333,7 +343,7 @@ func (s *stateSnapshots) transfer(ctx context.Context, answer snapshotAnswer) {
 					"project", s.project, "request", answer.request.ID, "after", i+1, "error", forgetErr)
 			}
 			cancel()
-			s.fail(ctx, answer, i, fmt.Errorf("publish part %d of %d: %w", i+1, len(parts), err))
+			s.fail(ctx, answer, i, fmt.Sprintf("part %d of %d could not be published", i+1, len(parts)), err)
 			return
 		}
 	}
@@ -341,13 +351,16 @@ func (s *stateSnapshots) transfer(ctx context.Context, answer snapshotAnswer) {
 		"gzipBytes", len(compressed), "stored", total, "seq", seq, "spent", reservation.Spent+total, "budget", s.budget)
 }
 
-// fail answers the request with the reason cause gives, once published body parts of its answer
-// went out, and logs it at warn with the request and that count.
-func (s *stateSnapshots) fail(ctx context.Context, answer snapshotAnswer, published int, cause error) {
-	reason := cause.Error()
+// fail answers the request with reason, once published body parts of its answer went out, and logs
+// it at warn with the request, that count and cause, the error behind the reason. reason is a
+// sentence of this file's own that names the step that failed and holds no text of cause, so its
+// length is the length this file writes. cause goes to the daemon's log alone: every listener user
+// reads the state lane, and a store's or a listener's error can name the daemon's database, its
+// host and its user, or the listener's address.
+func (s *stateSnapshots) fail(ctx context.Context, answer snapshotAnswer, published int, reason string, cause error) {
 	err := s.refuse(ctx, answer, reason)
 	s.log.Warn("legion state snapshot failed, and is answered with its reason", "project", s.project, "request", answer.request.ID,
-		"parts", published, "reason", reason, "answered", err == nil, "error", err)
+		"parts", published, "reason", reason, "error", cause, "answered", err == nil, "answerError", err)
 }
 
 // refuse publishes the error word as the request's answer (snapshotRefusal). An error ends the

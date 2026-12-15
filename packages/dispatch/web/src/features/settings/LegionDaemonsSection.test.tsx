@@ -159,8 +159,10 @@ test("a deployment where no project names a daemon says so", async () => {
 
 // The section says when Dispatch reads a daemon's whole state: to start the project's record or to
 // check it, and not on a timer (the Legion state intake, packages/envoy/cmd/dispatch/README.md).
-// It says that a retired address leaves its project listed as read over the bus, and what a Remove
-// leaves as the server does it (`DELETE .../legion/daemon`,
+// It says that a retired address leaves its project listed as read over the bus, that a Remove
+// forgets an address whether it is typed or retired, since the row of a retired address reads as
+// the row of a project with none does, and what a Remove leaves as the server does it
+// (`DELETE .../legion/daemon`,
 // packages/envoy/internal/dispatch/api/settings_legion.go): the project's next state change makes
 // a read over the bus, the record starts again at the daemon's first good answer, which a `busy`
 // or `budget` answer is not, the project's board answers 404 until then, and a daemon whose
@@ -181,7 +183,7 @@ test("the section says Dispatch reads a daemon whole only to start or check its 
   ).toBeDefined();
   expect(
     section.getByText(
-      /Removing a project's daemon forgets it, and what was recorded stays: its next state change asks the daemon for its whole state again, and the record starts again at the daemon's first good answer; until then the project's Legion board answers 404\. A daemon whose release does not answer is read again only once an address is named here\./
+      /Removing a project's daemon forgets it and any address it has, typed or retired, and what was recorded stays: its next state change asks the daemon for its whole state again, and the record starts again at the daemon's first good answer; until then the project's Legion board answers 404\. A daemon whose release does not answer is read again only once an address is named here\./
     )
   ).toBeDefined();
 });
@@ -236,7 +238,8 @@ test("naming a project's daemon sends the PUT and lists what the server stored",
   expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "");
 });
 
-test("removing a project's daemon sends the DELETE and drops its row", async () => {
+// A Remove sends the DELETE, and the row stays in its place, saying it is removed, with no address.
+test("removing a project's daemon sends the DELETE, and its row says it is removed", async () => {
   const user = userEvent.setup();
   const server = legionServer([setting]);
   const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(server.remove);
@@ -248,7 +251,13 @@ test("removing a project's daemon sends the DELETE and drops its row", async () 
   );
 
   await waitFor(() => expect(deleteLegionDaemon).toHaveBeenLastCalledWith("ACME", keyedAttempt));
-  expect(await section.findByText("No project names a Legion daemon yet.")).toBeDefined();
+  await waitFor(() => expect(stateCellText("ACME")).toBe("Removed"));
+  expect(shownUrls()).toEqual([]);
+  expect(
+    section
+      .getByRole("button", { name: "Remove the Legion daemon of ACME" })
+      .getAttribute("aria-disabled")
+  ).toBe("true");
 });
 
 /** The text of the state URL's cell in the row of `project`, the second cell of its row. */
@@ -280,32 +289,37 @@ test.each([
 });
 
 // A Remove of a project read over the bus sends the DELETE that forgets its daemon, and the row
-// leaves at the press: the section takes the project off the cross-project read's list as well as
-// its daemon's entry, so neither puts it back before Dispatch answers, and the read the write
-// settles into answers it no more.
+// says the removal is out from the press: the section takes the project off the cross-project
+// read's list as well as its daemon's entry, so neither draws it as read over the bus before
+// Dispatch answers, and the read the write settles into answers it no more, so the row then says
+// it is removed.
 test.each([
   { kind: "whose address retired", server: () => legionServer([coreSetting], ["CORE"]) },
   { kind: "recorded over the bus", server: () => legionServer([], [], ["CORE"]) },
-])("removing a project $kind sends the DELETE and drops its row", async ({ server }) => {
-  const user = userEvent.setup();
-  const held = heldWrites(server());
-  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(
-    held.server.remove
-  );
-  spies.push(deleteLegionDaemon);
-  const section = await renderSection(held.server);
+])(
+  "removing a project $kind sends the DELETE, and its row says so in its place",
+  async ({ server }) => {
+    const user = userEvent.setup();
+    const held = heldWrites(server());
+    const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(
+      held.server.remove
+    );
+    spies.push(deleteLegionDaemon);
+    const section = await renderSection(held.server);
 
-  await user.click(
-    await section.findByRole("button", { name: "Remove the Legion daemon of CORE" })
-  );
-  await waitFor(() => expect(deleteLegionDaemon).toHaveBeenLastCalledWith("CORE", keyedAttempt));
-  // Dispatch has not answered the removal: the row left at the press.
-  expect(section.queryByRole("cell", { name: "CORE" })).toBeNull();
-  await act(async () => {
-    held.answer();
-  });
-  expect(await section.findByText("No project names a Legion daemon yet.")).toBeDefined();
-});
+    await user.click(
+      await section.findByRole("button", { name: "Remove the Legion daemon of CORE" })
+    );
+    await waitFor(() => expect(deleteLegionDaemon).toHaveBeenLastCalledWith("CORE", keyedAttempt));
+    // Dispatch has not answered the removal.
+    expect(stateCellText("CORE")).toBe("Removing…");
+    await act(async () => {
+      held.answer();
+    });
+    await waitFor(() => expect(stateCellText("CORE")).toBe("Removed"));
+    expect(section.queryByText("No project names a Legion daemon yet.")).toBeNull();
+  }
+);
 
 // A Remove of a project read over the bus that Dispatch refuses puts its row back, and shows the
 // refusal as the server wrote it.
@@ -358,12 +372,13 @@ test("naming the daemon of a project whose address retired lists its address aga
 });
 
 // While a write of the section is out, Save Legion daemon, the address box and every row's Remove
-// are held, by `aria-disabled`, never `disabled` (`pressHeld`). A Remove takes its row away at the
-// press, so its hold is read on the other row's Remove, which the reader moves to. The control
-// keeps the focus, and a second press sends nothing.
+// are held, by `aria-disabled`, never `disabled` (`pressHeld`): the pressed Remove, whose row keeps
+// its place, and the other row's, which the reader moves to. The control keeps the focus, and a
+// second press sends nothing.
 test.each([
   { label: "Save Legion daemon", role: "button", start: undefined },
   { label: "Legion daemon state URL", role: "textbox", start: undefined },
+  { label: "Remove the Legion daemon of ACME", role: "button", start: undefined },
   {
     label: "Remove the Legion daemon of CORE",
     role: "button",
@@ -396,6 +411,155 @@ test.each([
     }
   }
 );
+
+// A slow double-click on a Remove: Dispatch answers the first press before the second comes, so
+// no write holds it. Had the removed row left its place, the next row would move into it, under
+// the pointer, and the second press would remove that project as well, a typed address among
+// them. The second press here lands where the first did, once the removal's answer has let the
+// hold go, and removes nothing.
+test("a second press where a removed row stood, once Dispatch answered the removal, removes no other project", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const server = legionServer([setting], [], ["CORE"]);
+  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(server.remove);
+  spies.push(deleteLegionDaemon);
+  const section = await renderSection(server, true, queryClient);
+  await section.findByRole("cell", { name: "CORE" });
+  // The Remove in the first row of the table, where ACME's row stands before the press.
+  const firstRemove = () =>
+    within(document.querySelector<HTMLElement>("[data-legion-daemon]") as HTMLElement).getByRole(
+      "button"
+    );
+  expect(firstRemove().getAttribute("aria-label")).toBe("Remove the Legion daemon of ACME");
+
+  await user.click(firstRemove());
+  await waitFor(() => expect(deleteLegionDaemon).toHaveBeenCalledWith("ACME", keyedAttempt));
+  // Dispatch answered, and the page let go of the hold of every control.
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  await waitFor(() =>
+    expect(
+      section.getByRole("button", { name: "Save Legion daemon" }).getAttribute("aria-disabled")
+    ).toBeNull()
+  );
+
+  await user.click(firstRemove());
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  expect(deleteLegionDaemon.mock.calls.map(([project]) => project)).toEqual(["ACME"]);
+  expect(stateCellText("CORE")).toBe(BUS_ROW);
+});
+
+// A removal settles into a read of every project Dispatch reads a daemon of, as well as of the
+// project's own entry: the project's daemon can be recorded again over the bus by the time
+// Dispatch answers the removal, and that read is what lists it again.
+test("a removal settles into a fresh read of the projects Dispatch reads a daemon of", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([], [], ["CORE"]);
+  let blocksRead = 0;
+  let recordedAgain = false;
+  const counted: LegionServer = {
+    ...server,
+    blocks: async () => {
+      blocksRead += 1;
+      return recordedAgain
+        ? { projects: [{ admission: null, observed_at: null, project: "CORE" }] }
+        : server.blocks();
+    },
+    // The daemon's next state message records the project again over the bus.
+    remove: async (project) => {
+      await server.remove(project);
+      recordedAgain = true;
+    },
+  };
+  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(counted.remove);
+  spies.push(deleteLegionDaemon);
+  const section = await renderSection(counted);
+  const remove = await section.findByRole("button", { name: "Remove the Legion daemon of CORE" });
+  const readBefore = blocksRead;
+
+  await user.click(remove);
+
+  await waitFor(() => expect(deleteLegionDaemon).toHaveBeenCalledWith("CORE", keyedAttempt));
+  await waitFor(() => expect(stateCellText("CORE")).toBe(BUS_ROW));
+  expect(blocksRead).toBe(readBefore + 1);
+});
+
+// A removal Dispatch answers `404 NOT_FOUND`, nothing to forget, finds the project as the press
+// asked: another page removed its daemon first, or an earlier try of this removal did and its
+// answer was lost. Its row says it is removed, and no refusal offers a Retry that would get the
+// same answer.
+test("a removal answered that the project has no daemon to forget is made, with no refusal and no Retry", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([setting], [], ["CORE"]);
+  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
+    new ApiError(404, {
+      code: "NOT_FOUND",
+      error:
+        "this project has no Legion daemon to forget: it names no address, and Dispatch follows no daemon of it over the bus",
+    })
+  );
+  spies.push(deleteLegionDaemon);
+  const section = await renderSection(server);
+  const remove = await section.findByRole("button", { name: "Remove the Legion daemon of CORE" });
+  // Another page's removal, which this page has not read.
+  await server.remove("CORE");
+
+  await user.click(remove);
+
+  await waitFor(() => expect(stateCellText("CORE")).toBe("Removed"));
+  expect(section.queryByRole("alert")).toBeNull();
+  expect(section.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(stateCellText("ACME")).toBe("http://127.0.0.1:9731");
+});
+
+// A removal Dispatch has not answered is not shown as made: its row says the removal is out,
+// with its Remove held, in its place. Stopped by the reader while Dispatch cannot be read at all,
+// the section says it could not load the daemons, and still says what the stopped removal may
+// have done.
+test("a removal Dispatch never answered is shown as out, and once stopped is named even where the daemons cannot be read", async () => {
+  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
+    new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
+  );
+  spies.push(deleteLegionDaemon);
+  const server = legionServer([setting]);
+  let down = false;
+  const unreachable = () =>
+    Promise.reject(new NetworkError("/api/v1/projects", new TypeError("Failed to fetch")));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const section = await renderSection(
+    {
+      ...server,
+      blocks: () => (down ? unreachable() : server.blocks()),
+      get: (project) => (down ? unreachable() : server.get(project)),
+    },
+    true,
+    queryClient
+  );
+  const remove = await section.findByRole("button", { name: "Remove the Legion daemon of ACME" });
+
+  jest.useFakeTimers();
+  try {
+    const user = userOnFakeClock();
+    down = true;
+    await user.click(remove);
+    expect(stateCellText("ACME")).toBe("Removing…");
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(section.queryByText("No project names a Legion daemon yet.")).toBeNull();
+
+    await stopTheLateWrite(queryClient);
+
+    expect(section.getByText("Couldn't load the Legion daemons.")).toBeDefined();
+    expect(
+      section.getByText(
+        stoppedWriteNote("the removal of ACME's Legion daemon", "made", {
+          method: "DELETE",
+          stopped: new SendStoppedError(),
+        })
+      )
+    ).toBeDefined();
+  } finally {
+    realClock();
+  }
+});
 
 test("a refusal the server made is shown as the server wrote it, and the row goes back", async () => {
   const user = userEvent.setup();

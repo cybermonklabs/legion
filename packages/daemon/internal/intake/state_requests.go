@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/subjectforms"
@@ -193,18 +194,78 @@ func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 // The server can lose the durable while the loop runs. Its inactive threshold deletes it once the
 // daemon has been cut off for stateRequestInactive, and a pull then meets no responder or misses
 // its heartbeats, neither of which ends nats.go's consumption; a delete while a pull waits answers
-// that pull "consumer deleted", which ends it. So the loop hears those errors (consumerMissed) and
-// makes the durable again where it is gone (keepStateRequests), and pulls from it anew, rather than
-// answer no request until the daemon restarts. A consumption that ends for any other reason while
-// ctx runs is an error naming the durable, as a fact durable's is.
+// that pull "consumer deleted", which ends it. So the loop's consumption hears those errors
+// (consumerMissed), and its wait makes the durable again where it is gone (awaitStateRequests,
+// keepStateRequests) and pulls from it anew, rather than answer no request until the daemon
+// restarts. A consumption that ends for any other reason while ctx runs is an error naming the
+// durable, as a fact durable's is.
 func (c *Consumers) consumeStateRequests(ctx context.Context, answer StateRequests) error {
 	reader := &stateRequestReader{spec: c.spec, answered: NewRecentKeys[string](stateRequestsKept)}
-	return consumeUntilDone(store.ForConcurrentWorker(ctx), c.requests, c.keepStateRequests, func(message jetstream.Msg) {
+	missed := make(chan error, 1)
+	heard := jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+		if consumerMissed(err) {
+			select {
+			case missed <- err:
+			default:
+			}
+		}
+	})
+	await := func(ctx context.Context, consumer jetstream.Consumer, consuming jetstream.ConsumeContext) (jetstream.Consumer, error) {
+		return c.awaitStateRequests(ctx, consumer, consuming, missed)
+	}
+	return consumeUntilDone(store.ForConcurrentWorker(ctx), c.requests, await, func(message jetstream.Msg) {
 		if request, ok := reader.read(message); ok {
 			answer.Answer(store.ForConcurrentWorker(ctx), request)
 		}
 		ackMessage(c.spec.Logger, message)
-	})
+	}, heard)
+}
+
+// consumerMissed is whether err, which nats.go reports of a pull of a durable, can mean the server
+// no longer has the durable: a delete answered to a waiting pull, which ends nats.go's consumption,
+// or a pull no responder took, or heartbeats that stopped coming, neither of which ends it.
+func consumerMissed(err error) bool {
+	return errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, jetstream.ErrNoHeartbeat)
+}
+
+// awaitStateRequests is the request durable's wait on consuming, a consumption of consumer
+// (consumeUntilDone). missed hears the errors of its pulls that can mean the server no longer has
+// the durable (consumerMissed). It answers nil once ctx ends, and an error naming the durable where
+// consuming closes while ctx runs and missed heard nothing (consumptionEnded). Where missed hears
+// an error, it reads the durable or makes it again (keepStateRequests): it answers that durable
+// once it was made again or once consuming has ended, and goes on waiting where the server still
+// has it and consuming runs. A keep that gives up while ctx runs is an error naming the durable and
+// the error its pulls met.
+func (c *Consumers) awaitStateRequests(ctx context.Context, consumer jetstream.Consumer, consuming jetstream.ConsumeContext, missed <-chan error) (jetstream.Consumer, error) {
+	for {
+		var cause error
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case cause = <-missed:
+		case <-consuming.Closed():
+			select {
+			case cause = <-missed:
+			default:
+				return nil, consumptionEnded(ctx, consumer)
+			}
+		}
+		kept, remade, err := c.keepStateRequests(ctx, cause)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("durable consumer %s could not be read or made again after %v: %w", consumer.CachedInfo().Name, cause, err)
+		}
+		select {
+		case <-consuming.Closed():
+			return kept, nil
+		default:
+			if remade {
+				return kept, nil
+			}
+		}
+	}
 }
 
 // keepStateRequests is the request durable after its pulls met cause (consumerMissed): the one the

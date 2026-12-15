@@ -253,7 +253,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		since = time.Now().UTC()
 		b := ready("B")
 		keys = append(keys, a.cfg.Project)
-		want, status, counts = "NAMED 1", 1, "listed 2 projects with a Legion setting; read 2 admission blocks"
+		want, status, counts = "NAMED 1", 1, "listed 2 projects whose Legion daemon Dispatch reads; read 2 admission blocks"
 		if mode == "omitted" {
 			c := board.project("C", rankPriority, 1)
 			c.legionSetting("http://" + testport.Refused(p.t))
@@ -261,7 +261,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 				p.t.Fatalf("never-run daemon has a block: %s", rankBlockText(block))
 			}
 			keys = append(keys, c.cfg.Project)
-			want, counts = "NAMED 2", "listed 3 projects with a Legion setting; read 2 admission blocks"
+			want, counts = "NAMED 2", "listed 3 projects whose Legion daemon Dispatch reads; read 2 admission blocks"
 		}
 		p.note("%s's branch daemon started at the threshold %s; only %v should be named", b.cfg.Project, since.Format(time.RFC3339Nano), keys)
 	case "stale":
@@ -272,13 +272,13 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 			p.t.Fatalf("block is not stale: %s", rankBlockText(got))
 		}
 		keys = append(keys, b.cfg.Project)
-		want, status, counts = "NAMED 1", 1, "listed 1 projects with a Legion setting; read 1 admission blocks"
+		want, status, counts = "NAMED 1", 1, "listed 1 projects whose Legion daemon Dispatch reads; read 1 admission blocks"
 		p.note("stopped %s before the threshold %s", b.cfg.Project, since.Format(time.RFC3339Nano))
 	case "clear":
 		ready("B")
-		counts = "listed 1 projects with a Legion setting; read 1 admission blocks"
+		counts = "listed 1 projects whose Legion daemon Dispatch reads; read 1 admission blocks"
 	case "no-list":
-		p.rankReaders(board.server.base, board.server.token, since, 3, "UNKNOWN: Dispatch listed no projects with a Legion setting", "listed 0 projects with a Legion setting; read 0 admission blocks")
+		p.rankReaders(board.server.base, board.server.token, since, 3, "UNKNOWN: Dispatch listed no project whose Legion daemon it reads", "listed 0 projects whose Legion daemon Dispatch reads; read 0 admission blocks")
 		p.rankReaders(board.server.base, "invalid-proof-bearer", since, 3, "UNKNOWN: Dispatch returned HTTP", "")
 		return
 	default:

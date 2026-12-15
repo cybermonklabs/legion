@@ -15,8 +15,10 @@ body: |-
   A project whose address is typed is read at its daemon's boot and at each take-over (reason
   `address`), and the daemon's first good snapshot retires the address (the new columns
   `legion_settings.retired_at` and `retired_updated_at`; a row counts as retired only while its
-  `updated_at` still equals the one its retirement kept, so a write of the setting by either release
-  types it again): `GET /api/v1/projects/{key}/legion/daemon` then answers `null`,
+  `updated_at` still equals the one its retirement kept, so a write of the setting by this release
+  types it again, and so does a write by the release before it, unless that write's transaction
+  began in the same microsecond as the write the retirement kept):
+  `GET /api/v1/projects/{key}/legion/daemon` then answers `null`,
   and the address stays the read's fallback where the daemon is rolled back. The Settings page lists
   the projects recorded over the bus and those with a retired address, each with Remove, from
   `GET /api/v2/legion/admission-blocks`. The address routes
@@ -105,8 +107,14 @@ body: |-
   A trigger clears the stream position where an earlier build takes the cursor back or to another
   store, and another clears the kept floor where the baseline moves. The migrations
   `20261212014541_legion_settings_retired_at`, `20261212023325_legion_pending_observations`,
-  `20261212184321_legion_event_cursors_stream_seq` and
-  `20261214111739_legion_event_cursors_read_floor` only expand.
+  `20261212184321_legion_event_cursors_stream_seq`,
+  `20261214111739_legion_event_cursors_read_floor` and
+  `20261215052812_legion_event_cursors_unplaced_seq` only expand.
+
+  A whole read that a process stop or a refused record ends, after its replay recorded a message
+  under a baseline the stream does not place, leaves that stream position marked
+  (`legion_event_cursors.unplaced_seq`), so the next read does not record a late row that baseline
+  holds as a new move.
 
   The whole read's line, `legion intake: whole read`, names its `transport` (`snapshot` or
   `address`), its `request`, for an address read after a request no daemon accepted,
@@ -136,8 +144,9 @@ body: |-
 
   `subjectforms` exports what the daemon reads of the snapshot request from the contracts:
   `LegionStateRequestedSubject`, `LegionStateSnapshotAccept`, `LegionStateRequestMaxAge`,
-  `LegionStateSnapshotBusy`, `LegionStateSnapshotBudget` and `DeliveryDuplicateWindow`, the
-  stream's message age.
+  `LegionStateSnapshotBusy`, `LegionStateSnapshotBudget`, `LegionStateSnapshotTransfer`, Dispatch's
+  transfer bound, which is the request's greatest age less the accept bound, and
+  `DeliveryDuplicateWindow`, the stream's message age.
 time: 2026-12-12T06:33:19Z
 custom:
   Issue: pr9062

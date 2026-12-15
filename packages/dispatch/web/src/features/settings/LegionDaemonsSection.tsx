@@ -18,17 +18,18 @@
 // `GET /api/v1/projects/{key}/legion/daemon`, and the one cross-project read,
 // `GET /api/v2/legion/admission-blocks`, for the projects Dispatch reads a daemon of with no typed
 // address (`useLegionDaemons`); a write changes the one entry of the project it names, and a
-// Remove takes its project off the cross-project read's list too. The two writes are `PUT` and
-// `DELETE /api/v1/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
-// default repository and the Delivery settings: pointing Dispatch at a host is the deployment's
-// business, not one project's. A credential naming one project is refused by the server, which is
-// the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
-// and the server refuses the rest; its refusal is shown under the form as it wrote it.
+// Remove takes its project off the cross-project read's list too, while its row keeps its place.
+// The two writes are `PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`, classed
+// `scopeDeployment` beside a project's default repository and the Delivery settings: pointing
+// Dispatch at a host is the deployment's business, not one project's. A credential naming one
+// project is refused by the server, which is the only role Dispatch has, so the controls are
+// offered to any signed-in person (`useIsHuman`) and the server refuses the rest; its refusal is
+// shown under the form as it wrote it.
 import type { LegionAdmissionBlocksResponse } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { ApiError, api, apiErrorMessage, isNoRoute } from "../../api/client";
 import { legionAdmissionBlocksQuery, legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
@@ -57,7 +58,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
-import { useLegionDaemons } from "./useLegionDaemons";
+import { type LegionDaemonRow, useLegionDaemons } from "./useLegionDaemons";
 
 /** A daemon a person named: the project it serves and the base URL its state is read from. */
 interface DaemonInput {
@@ -80,6 +81,13 @@ type PreviousDaemon = { previous: LegionSetting | null | undefined };
 type PreviousRemoval = PreviousDaemon & {
   readonly previousRead: LegionAdmissionBlocksResponse | undefined;
 };
+
+/** A Remove pressed on this page: `out` until Dispatch answers it, `made` once it has. */
+type Removal = "out" | "made";
+
+/** A row of the daemons' table: a project `useLegionDaemons` lists, or one a Remove took off
+ *  that list, which keeps its place (`removal`). */
+type ShownRow = LegionDaemonRow & { readonly removal?: Removal };
 
 /** The daemon base URL a setting may hold, trimmed, or the refusal that names what is wrong with
  *  it - the server's rule and the server's own words, so the field refuses what it would refuse
@@ -139,6 +147,18 @@ export function LegionDaemonsSection(): ReactNode {
   const [stateUrl, setStateUrl] = useState("");
   const [failedAction, setFailedAction] = useState<FailedAction>();
   const legion = useLegionDaemons();
+  // Each project a Remove was pressed on, until the page is left. Its row keeps its place, saying
+  // the removal is out and then made, its Remove held: a row that left its place would move the
+  // next row's Remove under the pointer, and the second press of a slow double-click, which the
+  // hold no longer stops once Dispatch has answered the first, would remove that project too.
+  const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(() => new Map());
+  const noteRemoval = (named: string, removal: Removal | undefined) =>
+    setRemovals((current) => {
+      const next = new Map(current);
+      if (removal === undefined) next.delete(named);
+      else next.set(named, removal);
+      return next;
+    });
   const daemonKey = (named: string) => legionDaemonQuery(named).queryKey;
   const readKey = legionAdmissionBlocksQuery().queryKey;
   // Both writes show their refusal under the form, with the row they changed put back. Neither
@@ -198,14 +218,29 @@ export function LegionDaemonsSection(): ReactNode {
       queryClient.invalidateQueries({ queryKey: daemonKey(variables.project) }),
   });
   // A removal takes its project off the cross-project read's list in the step of the press too,
-  // with its entry, so neither a row with an address nor one read over the bus is left standing,
-  // and puts both back where Dispatch refused it.
+  // with its entry, so neither a row with an address nor one read over the bus is drawn from them,
+  // and puts both back where Dispatch refused it. A `404 NOT_FOUND` that is no build's missing
+  // route says the project has no daemon to forget: another page removed it first, or an earlier
+  // try of this removal did and its answer was lost. The project is then as the press asked, so
+  // the removal is made, where a refusal's Retry would only get the same answer.
   const removeDaemon = useKeyedWrite<void, string, PreviousRemoval>({
     method: "DELETE",
-    write: (named: string, bounds) => api.deleteLegionDaemon(named, bounds),
+    write: async (named: string, bounds) => {
+      try {
+        await api.deleteLegionDaemon(named, bounds);
+      } catch (error) {
+        const forgotten =
+          error instanceof ApiError &&
+          error.status === 404 &&
+          error.code === "NOT_FOUND" &&
+          !isNoRoute(error);
+        if (!forgotten) throw error;
+      }
+    },
     inline: true,
     label: (named) => `${named}'s Legion daemon removed`,
     onError: (error, named, context) => {
+      noteRemoval(named, undefined);
       queryClient.setQueryData(daemonKey(named), context?.previous);
       queryClient.setQueryData(readKey, context?.previousRead);
       setFailedAction({
@@ -222,6 +257,7 @@ export function LegionDaemonsSection(): ReactNode {
       });
     },
     onMutate: (named) => {
+      noteRemoval(named, "out");
       const key = daemonKey(named);
       void queryClient.cancelQueries({ exact: true, queryKey: key });
       void queryClient.cancelQueries({ exact: true, queryKey: readKey });
@@ -236,7 +272,10 @@ export function LegionDaemonsSection(): ReactNode {
       }
       return { previous, previousRead };
     },
-    onSuccess: () => setFailedAction(undefined),
+    onSuccess: (_answer, named) => {
+      noteRemoval(named, "made");
+      setFailedAction(undefined);
+    },
     onSettled: (_answer, _error, named) =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: daemonKey(named) }),
@@ -278,6 +317,20 @@ export function LegionDaemonsSection(): ReactNode {
     }
     saveDaemon.mutate({ project, state_url: url });
   };
+  // Each row the table draws: every project the reads list, and in its place by key each project
+  // a Remove took off them (`removals`).
+  const listed = legion.rows;
+  const rows: ShownRow[] | undefined =
+    listed === undefined
+      ? undefined
+      : [
+          ...listed,
+          ...[...removals].flatMap(([named, removal]) =>
+            listed.some((row) => row.project === named)
+              ? []
+              : [{ project: named, removal, setting: null }]
+          ),
+        ].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
 
   return (
     <section aria-labelledby="legion-daemons-heading" data-legion-daemons>
@@ -293,10 +346,10 @@ export function LegionDaemonsSection(): ReactNode {
         <code>/legion/v1/state</code> under it, the daemon&apos;s base URL with no path. At the
         daemon&apos;s first good answer the address retires, and its project is listed as read over
         the bus, as is every project Dispatch records with no address. Removing a project&apos;s
-        daemon forgets it, and what was recorded stays: its next state change asks the daemon for
-        its whole state again, and the record starts again at the daemon&apos;s first good answer;
-        until then the project&apos;s Legion board answers 404. A daemon whose release does not
-        answer is read again only once an address is named here.
+        daemon forgets it and any address it has, typed or retired, and what was recorded stays: its
+        next state change asks the daemon for its whole state again, and the record starts again at
+        the daemon&apos;s first good answer; until then the project&apos;s Legion board answers 404.
+        A daemon whose release does not answer is read again only once an address is named here.
         {human ? "" : " Sign in to name one."}
       </p>
 
@@ -312,12 +365,12 @@ export function LegionDaemonsSection(): ReactNode {
           />
         </div>
       ) : null}
-      {legion.rows !== undefined && legion.projects !== undefined ? (
+      {rows !== undefined && legion.projects !== undefined ? (
         <>
           <TableShell
             className="mt-6"
             // Each row draws its Remove, for a person alone.
-            holdsControls={human && legion.rows.length > 0}
+            holdsControls={human && rows.length > 0}
             label="Legion daemons"
           >
             <TableHead>
@@ -331,17 +384,21 @@ export function LegionDaemonsSection(): ReactNode {
               ) : null}
             </TableHead>
             <TableBody>
-              {legion.rows.length === 0 ? (
+              {rows.length === 0 ? (
                 <TableEmpty colSpan={human ? 4 : 3}>
                   <span data-legion-daemons-empty>No project names a Legion daemon yet.</span>
                 </TableEmpty>
               ) : (
-                legion.rows.map(({ project: named, setting }) => (
+                rows.map(({ project: named, removal, setting }) => (
                   <TableRow data-legion-daemon={named} key={named}>
                     <TableCell mono tone="primary">
                       {named}
                     </TableCell>
-                    {setting === null ? (
+                    {removal !== undefined ? (
+                      <TableCell data-legion-daemon-removal={removal} tone="secondary">
+                        {removal === "out" ? "Removing…" : "Removed"}
+                      </TableCell>
+                    ) : setting === null ? (
                       // A daemon Dispatch reads over the bus, with no typed address. What its
                       // Remove does is the section's paragraph's to say: a control carries no help
                       // text (packages/dispatch/AGENTS.md).
@@ -363,7 +420,9 @@ export function LegionDaemonsSection(): ReactNode {
                         <button
                           aria-label={`Remove the Legion daemon of ${named}`}
                           className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                          {...heldPress(writing, () => removeDaemon.mutate(named))}
+                          {...heldPress(writing || removal !== undefined, () =>
+                            removeDaemon.mutate(named)
+                          )}
                           type="button"
                         >
                           Remove
@@ -414,16 +473,18 @@ export function LegionDaemonsSection(): ReactNode {
             </form>
           ) : null}
           {projectMissing ? <NoProjectPicked /> : null}
-          {failedAction !== undefined ? (
-            <div className="mt-4">
-              <QueryError
-                message={failedAction.message}
-                onRetry={failedAction.kind === "input" ? undefined : retry}
-                retrying={writing}
-              />
-            </div>
-          ) : null}
         </>
+      ) : null}
+      {/* Drawn whether or not the daemons could be read: a removal the reader stopped while
+          Dispatch was down still says what it may have done. */}
+      {failedAction !== undefined ? (
+        <div className="mt-4">
+          <QueryError
+            message={failedAction.message}
+            onRetry={failedAction.kind === "input" ? undefined : retry}
+            retrying={writing}
+          />
+        </div>
       ) : null}
     </section>
   );

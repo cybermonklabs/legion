@@ -36,9 +36,11 @@ type Settings struct {
 // this release clears both columns, but a write of the release before it, which serves the same
 // database while a release rolls and after a rollback, moves state_url and updated_at alone, and
 // dates updated_at at its transaction's start, which can be before a retirement that committed
-// while it waited for the row: any write moves updated_at off the one the retirement kept, so the
-// address it wrote is typed whatever time it is dated. Each select of a setting or a read source
-// reads the column through it, and retireAddress retires where it is null.
+// while it waited for the row. So the rule compares the two values for equality, never their
+// order: such a write types the address again, unless its transaction began in the same
+// microsecond as the write whose updated_at the retirement kept, which leaves the row retired.
+// Each select of a setting or a read source reads the column through it, and retireAddress
+// retires where it is null.
 const retiredAtColumn = `case when updated_at = retired_updated_at then retired_at end`
 
 // settingsColumns is the legion_settings select list scanSettings reads, in scan order; every
@@ -491,9 +493,11 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 // (lockRecord), and reports whether it retired one: an address a read retired since the setting's
 // last write is left as it is (retiredAtColumn). One statement writes retired_at, the time of the
 // retirement, and retired_updated_at, the updated_at of the row it retires, so the address reads
-// retired from its commit on, until a write of either release moves updated_at, whatever time
-// that write is dated (retiredAtColumn). The row stays, so the address is still the project's
-// identity and its read's fallback (ReadSource).
+// retired from its commit on, until a write types it again (retiredAtColumn): a write of this
+// release clears both columns, and one of the release before it moves updated_at to its
+// transaction's start, which differs from the value the retirement kept unless that transaction
+// began in the same microsecond as the write whose updated_at the retirement kept. The row stays,
+// so the address is still the project's identity and its read's fallback (ReadSource).
 func retireAddress(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = $1 and `+retiredAtColumn+` is null
@@ -794,8 +798,9 @@ type AdmissionBlock struct {
 }
 
 // ListAdmissionBlocks reads every project Dispatch reads a daemon of (ReadsDaemonOf), by key, and
-// only their admission rows: each project with an address, typed or retired, and each whose cursor
-// a good snapshot read recorded.
+// only their admission rows: each project with an address, typed or retired, and each with none of
+// whose daemon a good snapshot read has been recorded since it was created or since a delete forgot
+// its daemon.
 func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
 	rows, err := db.Query(ctx, listAdmissionBlocksQuery, AdmissionKey, FieldAdmission)
 	if err != nil {

@@ -9,8 +9,8 @@ package legion
 // (cursorColumns, cursorQuery, lockedCursorQuery, scanCursor, writeCursor and the narrow writes
 // beside it, endHold, writeSkipped and writeReadStart; readPosition, Intake.position,
 // lockPosition, lockCursor, and moveCursor, the one move of where the cursor stands). The read
-// rule every call for a whole read decides by, and what it owes on the row, is in read_rule.go;
-// what a whole read comes to on the cursor (cursor.outcomeOf, cursor.keeps) is in whole_read.go.
+// rule every call for a whole read decides by, what it owes on the row, and what a whole read
+// comes to on the cursor (cursor.outcomeOf, cursor.keeps) are in read_rule.go.
 
 import (
 	"context"
@@ -36,18 +36,26 @@ type cursor struct {
 	// intake reads those messages back in their order (Intake.fill), and nil where the cursor names
 	// none: a batch that moves the cursor with a message at stream sequence q moves it to q where it
 	// stands below (takeMessage, moveCursor), and a whole read that moves the cursor sets it to the
-	// latest of the stream's last sequence on the state lanes before the read began
-	// (wholeRead.floor), the last message its replay recorded or passed as the snapshot's
-	// (replayResult.floor) and, in the same store, the position the cursor had, nil where none of
-	// them is known (afterRead). A write of the setting that resets the cursor clears it (reset),
-	// and so does the column's trigger for a write of an earlier build that takes lastSeq back or
-	// changes the store or the daemon followed with no word of streamSeq. streamSubject is the
-	// state lane the cursor's store publishes on, the subject of the message that set streamSeq
-	// last, which a fill no message calls for reads (Intake.startingPoint); nil for none, where such
-	// a fill reads every state lane. A good read that moves the cursor keeps it only where it finds
-	// the daemon and the store the cursor held.
+	// latest of the read's floor, the least stream end the project's reads read before their requests
+	// since the baseline last moved (wholeRead.floor), the last message its replay recorded or passed
+	// as the snapshot's (replayResult.floor) and, in the same store, the position the cursor had, nil
+	// where none of them is known (afterRead). A write of the setting that resets the cursor clears
+	// it (reset), and so does the column's trigger for a write of an earlier build that takes
+	// lastSeq back or changes the store or the daemon followed with no word of streamSeq; a write of
+	// this build that names the position the trigger cleared writes it again (writeCursor).
+	// streamSubject is the state lane the cursor's store publishes on, the subject of the message
+	// that set streamSeq last, which a fill no message calls for reads (Intake.startingPoint); nil
+	// for none, where such a fill reads every state lane. A good read that moves the cursor keeps it
+	// only where it finds the daemon and the store the cursor held.
 	streamSeq     *int64
 	streamSubject *string
+	// unplacedSeq is the stream position a whole read's replay gave a cursor whose baseline the
+	// stream did not place, as it recorded a message under that baseline (cursorMove.unplaced;
+	// migration 20261215052812), nil for none. It counts while streamSeq equals it
+	// (baselineUnplaced). A whole read that moves the cursor clears it (afterRead), as a write of
+	// the setting that resets the cursor does (reset), and the column's trigger clears it where a
+	// write of an earlier build moves the baseline.
+	unplacedSeq *int64
 	// readReasons is every reason a whole read is owed for, in the order they called for it (owe),
 	// and empty while none is owed (readOwed); what a read's record leaves in it is afterRead's
 	// rule. lastReadStartedAt is when the project's newest whole read began, whatever its reason
@@ -206,10 +214,25 @@ func (c cursor) ofOtherRun(message stateMessage) bool {
 	return c.holdsStore(message.StateID) && c.run != nil && message.Run != *c.run
 }
 
+// lowerRun reports whether message is of another run of the cursor's store (ofOtherRun) at or
+// below the cursor's sequence: a lower counter of another run, which the cursor alone cannot
+// order against its baseline (Intake.fillOne, judgeDelivery).
+func (c cursor) lowerRun(message stateMessage) bool {
+	return c.ofOtherRun(message) && c.lastSeq != nil && message.Seq <= *c.lastSeq
+}
+
 // sharesRun reports whether read's daemon may have served the cursor's run: its stateRun is the
 // cursor's run, or either names none, which tells nothing against it. It reads no store.
 func (c cursor) sharesRun(read *wholeRead) bool {
 	return read.stateRun == nil || c.run == nil || *read.stateRun == *c.run
+}
+
+// holdsBaseline reports whether the cursor follows identity, the daemon of a read source
+// (ReadSource.Identity), from a baseline: a sequence in a store that a good read verified. A whole
+// read's replay places the stream's messages against that baseline, and replays nothing for a
+// cursor that holds none (Intake.replaySnapshot).
+func (c cursor) holdsBaseline(identity string) bool {
+	return c.follows(identity) && c.stateID != nil && c.lastSeq != nil
 }
 
 // isPrevious reports whether stateID is the store that a write of the setting recorded as the
@@ -360,7 +383,7 @@ func emptyCursor() cursor {
 // cursorColumns is the legion_event_cursors select list scanCursor reads, in scan order.
 const cursorColumns = `state_url, run, last_seq, read_reasons, last_read_started_at, read_holder, read_holds, state_id,
 	schema_version, previous_state_id, previous_state_url, foreign_state_ids, released_holders, skipped_state_ids, skipped_seqs,
-	stream_seq, stream_subject`
+	stream_seq, stream_subject, unplaced_seq`
 
 // cursorQuery selects project's legion_event_cursors row as scanCursor reads it (cursorColumns),
 // with no lock: readPosition's read outside any transaction (position).
@@ -380,24 +403,32 @@ func scanCursor(row pgx.Row) (cursor, error) {
 	err := row.Scan(&current.stateURL, &current.run, &current.lastSeq, &current.readReasons, &current.lastReadStartedAt,
 		&current.readHolder, &current.readHolds, &current.stateID, &current.schemaVersion, &current.previousStateID,
 		&current.previousStateURL, &current.foreignStateIDs, &current.releasedHolders, &current.skippedStateIDs, &current.skippedSeqs,
-		&current.streamSeq, &current.streamSubject)
+		&current.streamSeq, &current.streamSubject, &current.unplacedSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return emptyCursor(), nil
 	}
 	return current, err
 }
 
-// writeCursor writes c as project's legion_event_cursors row inside tx, in one statement: every
-// column of cursorColumns from c, but last_read_started_at, which takes the later of the row's
-// value and c's. So no write moves the start of the project's newest whole read back. A project
-// with no row is given one. recordWhole writes the cursor a read leaves (cursor.afterRead), and
-// settingWritten writes the cursor a write of the setting resets a row to (cursor.reset).
+// writeCursor writes c as project's legion_event_cursors row inside tx: every column of
+// cursorColumns from c, but last_read_started_at, which takes the later of the row's value and
+// c's, so no write moves the start of the project's newest whole read back. A project with no row
+// is given one. recordWhole writes the cursor a read leaves (cursor.afterRead), and resetCursor
+// the cursor a write of the setting resets a row to (cursor.reset).
+//
+// The stream position's trigger (legion_event_cursors_stream_seq_stale) serves an earlier build,
+// whose writes name no stream position: it cannot tell c's position, where the row holds it
+// already, from such a write, and clears it where c takes the sequence back or names another store
+// or daemon. c's position is the one the read that leaves it verified (cursor.afterRead), so
+// writeCursor writes it again where the trigger cleared it, 0 included, in a statement that names
+// none of the columns the trigger fires on.
 func writeCursor(ctx context.Context, tx pgx.Tx, project string, c cursor) error {
-	_, err := tx.Exec(ctx, `
+	var cleared bool
+	if err := tx.QueryRow(ctx, `
 		insert into legion_event_cursors (project, state_url, run, last_seq, read_reasons, last_read_started_at, read_holder,
 			read_holds, state_id, schema_version, previous_state_id, previous_state_url, foreign_state_ids, released_holders,
-			skipped_state_ids, skipped_seqs, stream_seq, stream_subject)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+			skipped_state_ids, skipped_seqs, stream_seq, stream_subject, unplaced_seq)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 		on conflict (project) do update set
 			state_url = excluded.state_url, run = excluded.run, last_seq = excluded.last_seq,
 			read_reasons = excluded.read_reasons,
@@ -406,10 +437,19 @@ func writeCursor(ctx context.Context, tx pgx.Tx, project string, c cursor) error
 			schema_version = excluded.schema_version, previous_state_id = excluded.previous_state_id,
 			previous_state_url = excluded.previous_state_url, foreign_state_ids = excluded.foreign_state_ids,
 			released_holders = excluded.released_holders, skipped_state_ids = excluded.skipped_state_ids,
-			skipped_seqs = excluded.skipped_seqs, stream_seq = excluded.stream_seq, stream_subject = excluded.stream_subject
+			skipped_seqs = excluded.skipped_seqs, stream_seq = excluded.stream_seq, stream_subject = excluded.stream_subject,
+			unplaced_seq = excluded.unplaced_seq
+		returning stream_seq is null
 	`, project, c.stateURL, c.run, c.lastSeq, c.readReasons, c.lastReadStartedAt, c.readHolder, c.readHolds, c.stateID,
 		c.schemaVersion, c.previousStateID, c.previousStateURL, c.foreignStateIDs, c.releasedHolders, c.skippedStateIDs,
-		c.skippedSeqs, c.streamSeq, c.streamSubject)
+		c.skippedSeqs, c.streamSeq, c.streamSubject, c.unplacedSeq).Scan(&cleared); err != nil {
+		return err
+	}
+	if !cleared || c.streamSeq == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `update legion_event_cursors set stream_seq = $2, stream_subject = $3 where project = $1`,
+		project, c.streamSeq, c.streamSubject)
 	return err
 }
 
@@ -636,40 +676,64 @@ func lockPosition(ctx context.Context, tx pgx.Tx, project string) (source ReadSo
 // cursorMove is where moveCursor moves a project's cursor. seq is the sequence it moves to, with run
 // as its run, "" for none, and schemaVersion as its schema version where that is not nil; a nil seq
 // moves none of the three. streamSeq is the stream sequence of the message that moves it, with
-// subject as the state lane it came on, nil for none; 0 is a message with no JetStream metadata,
-// which moves no stream position.
+// subject as the state lane it came on; 0 is a message with no JetStream metadata, which moves no
+// stream position. unplaced is the replay's record of a message under the cursor's baseline, which
+// it keeps until the read's own record (Intake.replayOne): where the stream does not place that
+// baseline (baselineUnplaced), the position it moves to does not place it either, and moveCursor
+// keeps that position as the cursor's unplacedSeq.
 type cursorMove struct {
 	seq, schemaVersion *int64
 	run                string
 	streamSeq          int64
 	subject            *string
+	unplaced           bool
 }
 
 // moveCursor moves project's cursor inside tx, which holds the project's position (lockPosition), to
 // to: its sequence, run and schema version where to names a sequence, and its stream position to
 // to.streamSeq where it stands below or at none, with to.subject as its lane: the daemon publishes
-// its messages in sequence order, so every message past that one is stored after it. It is the one
-// move of where the cursor stands outside writeCursor: of a message taken (takeMessage), refused
-// for good (skipRefused) or passed by a fill at or below the cursor (Intake.fillOne); of a message
-// the replay takes under the cursor's own baseline, which moves only the stream position
-// (Intake.replayOne); and of the stream position a good read verified (recordWhole). No move takes
-// the sequence back or changes the store, so the stream position's trigger
-// (legion_event_cursors_stream_seq_stale) leaves it as it is.
-func moveCursor(ctx context.Context, tx pgx.Tx, project string, to cursorMove) error {
-	if _, err := tx.Exec(ctx, `
+// its messages in sequence order, so every message past that one is stored after it. It reports
+// whether it moved the stream position, which a scan of a cursor whose baseline the stream does not
+// place names its unplaced messages after (Intake.namePlacement), and which tells a fill's take
+// from a part held (fillTook). It is the one move of where the cursor stands outside writeCursor:
+// of a message taken (takeMessage), refused for good (skipRefused) or passed by a fill at or below
+// the cursor (Intake.fillOne); and of a message the replay records under the cursor's own baseline,
+// which moves only the stream position (Intake.replayOne, cursorMove.unplaced). No move takes the
+// sequence back or changes the store, so the stream position's trigger
+// (legion_event_cursors_stream_seq_stale) leaves it as it is; a move of the sequence or the run
+// clears unplacedSeq by its own trigger.
+func moveCursor(ctx context.Context, tx pgx.Tx, project string, to cursorMove) (bool, error) {
+	var moved bool
+	err := tx.QueryRow(ctx, `
+		with before as (select stream_seq from legion_event_cursors where project = $1)
 		update legion_event_cursors
 		set last_seq = coalesce($2, last_seq), run = case when $2::bigint is null then run else nullif($3::text, '') end,
 			schema_version = coalesce($4, schema_version), stream_seq = greatest(stream_seq, nullif($5::bigint, 0)),
-			stream_subject = case when $5::bigint = 0 then stream_subject else $6::text end
+			stream_subject = case when $5::bigint = 0 then stream_subject else $6::text end,
+			unplaced_seq = case when $7::boolean and (stream_seq is null or stream_seq = unplaced_seq)
+				then greatest(stream_seq, nullif($5::bigint, 0)) else unplaced_seq end
 		where project = $1
-	`, project, to.seq, to.run, to.schemaVersion, to.streamSeq, to.subject); err != nil {
-		return fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
+		returning stream_seq is distinct from (select stream_seq from before)
+	`, project, to.seq, to.run, to.schemaVersion, to.streamSeq, to.subject, to.unplaced).Scan(&moved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
+	}
+	return moved, nil
+}
+
+// baselineUnplaced reports whether nothing in the stream places the cursor's baseline: it has no
+// stream position, or the one it has is the one a whole read's replay gave it under that baseline
+// (unplacedSeq). A message of its store at or below its sequence, of another run, may then be a
+// late publish of a row the baseline holds (storeOrder).
+func (c cursor) baselineUnplaced() bool {
+	return c.streamSeq == nil || c.unplacedSeq != nil && *c.unplacedSeq == *c.streamSeq
 }
 
 // lockCursor is lockPosition for a write that needs the project's cursor row locked whether or not
-// the project has one yet (judgeCrowded, recordWhole). Where the project has no cursor, it inserts
+// the project has one yet (judgeCrowded, lockRecord). Where the project has no cursor, it inserts
 // one that follows no daemon (an empty state_url, as a write of the setting leaves it), does
 // nothing where another transaction inserted the row first, and locks the row again. So two such
 // writes of one project serialize on the row: neither computes what it writes from no row while the
@@ -691,7 +755,7 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSour
 }
 
 // afterRead is the cursor that read, made for owed, leaves (recordWhole), where it came to came on
-// c (cursor.outcomeOf) after its replay answered replay. c is the cursor as the read's record finds
+// c (readOutcome) after its replay answered replay. c is the cursor as the read's record finds
 // it, and read.source is the identity of the read source it was made of: the cursor left follows
 // that source's daemon. Every column that the rules below do not name keeps c's value,
 // released_holders among them. A read whose replay deferred the cutover (readDeferred) owes its
@@ -745,13 +809,15 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSour
 // and sets none where it does not.
 //
 // A good read that moves the cursor to its stateSeq sets the cursor's stream position to the latest
-// of the stream's last sequence on the state lanes before the read began (wholeRead.floor), the
-// last message its replay recorded or passed as the snapshot's (replayResult.floor) and, where
-// the snapshot is of the cursor's store, the position the cursor had, nil where none is known:
-// every message past the snapshot was committed after the daemon took it, so the stream stores it
-// after the floor, and the intake reads such messages back from there (Intake.fill). A read that
-// keeps the cursor, and a failed read, keep the stream position where c follows the same daemon,
-// and a failed read where it does not sets none, as it sets no sequence.
+// of the read's floor (wholeRead.floor), the last message its replay recorded or passed as the
+// snapshot's (replayResult.floor) and, where the snapshot is of the cursor's store, the position
+// the cursor had, nil where none is known: every message past the snapshot was committed after the
+// daemon took it, so the stream stores it after the floor, and the intake reads such messages back
+// from there (Intake.fill). Its read placed that baseline in the stream, so it clears the position
+// a replay gave the cursor under its old one (unplacedSeq), whatever the new baseline's values. A
+// read that keeps the cursor, a deferred read and a failed read keep the stream position, and that
+// mark, where c follows the same daemon, and a failed read where it does not sets none, as it sets
+// no sequence.
 // A good read that moves the cursor keeps the state lane the cursor's messages came on
 // (streamSubject) only where it finds the daemon and the store c followed, and sets none otherwise:
 // its store's messages may come on another lane.
@@ -781,7 +847,7 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead, came readOutcome, repl
 	next.exists, next.stateURL, next.lastReadStartedAt = true, read.source, &read.started
 	if !c.follows(read.source) {
 		next.run, next.lastSeq, next.stateID, next.schemaVersion = nil, nil, nil, nil
-		next.streamSeq, next.streamSubject = nil, nil
+		next.streamSeq, next.streamSubject, next.unplacedSeq = nil, nil, nil
 	}
 	since := owedSince(c.readReasons, owed.clears)
 	switch came {
@@ -801,6 +867,7 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead, came readOutcome, repl
 		seq = *c.lastSeq
 	} else {
 		next.lastSeq, next.stateID, next.schemaVersion, next.streamSeq = read.stateSeq, read.stateID, read.schemaVersion, read.floor
+		next.unplacedSeq = nil
 		if replay.floor > 0 && (next.streamSeq == nil || replay.floor > *next.streamSeq) {
 			next.streamSeq = &replay.floor
 		}

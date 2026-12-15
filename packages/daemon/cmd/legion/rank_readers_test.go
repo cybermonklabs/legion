@@ -24,7 +24,7 @@ func TestRankReaders(t *testing.T) {
 	const stale = `{"project":"B2","admission":{"rank":{"order":[]}},"observed_at":"2026-12-01T13:59:59Z"}`
 	list := func(projects ...string) string { return `{"projects":[` + strings.Join(projects, ",") + `]}` }
 	counts := func(projects, blocks int) string {
-		return fmt.Sprintf("listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", projects, blocks, since)
+		return fmt.Sprintf("listed %d projects whose Legion daemon Dispatch reads; read %d admission blocks; deploy time %s\n", projects, blocks, since)
 	}
 	for _, tc := range []struct {
 		name, body, want string
@@ -34,7 +34,7 @@ func TestRankReaders(t *testing.T) {
 		{"omitted", list(old, current, omitted), counts(3, 2) + "A: its admission block holds no rank object\nC: no admission block\nNAMED 2\n", 200, 1},
 		{"stale", list(current, stale), counts(2, 2) + "B2: its admission block was stored at 2026-12-01T13:59:59Z, before " + since + "\nNAMED 1\n", 200, 1},
 		{"clear", list(current), counts(1, 1) + "CLEAR\n", 200, 0},
-		{"no_list", list(), counts(0, 0) + "UNKNOWN: Dispatch listed no projects with a Legion setting\n", 200, 3},
+		{"no_list", list(), counts(0, 0) + "UNKNOWN: Dispatch listed no project whose Legion daemon it reads\n", 200, 3},
 		{"refused", `{"code":"PROJECT_SCOPE","error":"private ` + token + ` at https://dispatch.example"}`, "UNKNOWN: Dispatch returned HTTP 403 PROJECT_SCOPE\n", 403, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

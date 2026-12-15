@@ -29,12 +29,15 @@ const lineagePositionLine = "legion intake: a scan of a cursor with no stream po
 
 // dRun is run D of the rig's store, r0Run run R0 of the other store (otherStateID), whose run
 // otherRun is R1, and uRun run U of a third store, uStore, which neither the cursor nor any
-// snapshot of the matrix holds.
+// snapshot of the matrix holds. eRun, fRun and gRun are three more runs of the rig's store.
 const (
 	dRun   = "7b2e4d91-3c6a-4f08-a5d7-1e9c0b8f2a64"
 	r0Run  = "2d8f6a13-9e4b-4c71-b0a5-5f3e7c1d9b28"
 	uRun   = "c6f1a8d3-4b2e-4e97-9a05-8d3b6f2e1c74"
 	uStore = "e2b7c4f9-1a6d-4c38-b5e2-7f9d0a3c6b81"
+	eRun   = "0e1d2c3b-4a59-4687-9a1b-2c3d4e5f6a70"
+	fRun   = "1f2e3d4c-5b6a-4798-8b2c-3d4e5f6a7b81"
+	gRun   = "2a3b4c5d-6e7f-4809-9c3d-4e5f6a7b8c92"
 )
 
 // lineageRuns is the run and the store of each run letter of the matrix, and the lane token it
@@ -42,6 +45,7 @@ const (
 // move's phase is its letter and its sequence.
 var lineageRuns = map[string]struct{ run, store, lane string }{
 	"a": {rigRun, rigStateID, ""}, "b": {bRun, rigStateID, ""}, "c": {cRun, rigStateID, ""}, "d": {dRun, rigStateID, ""},
+	"e": {eRun, rigStateID, ""}, "f": {fRun, rigStateID, ""}, "g": {gRun, rigStateID, ""},
 	"t": {otherRun, otherStateID, ""}, "t0": {r0Run, otherStateID, ""}, "u": {uRun, uStore, ""},
 	"v": {otherRun, otherStateID, "infra-moved"},
 }
@@ -446,21 +450,29 @@ func lineageRows() []lineageRow {
 			stream: slices.Concat(lineageMoves("a", 50, 50), lineageMoves("b", 48, 49)),
 			snap:   lineagePoint{letter: "b", seq: 49}, want: []string{"b 48", "b 49"}, at: lineagePoint{letter: "b", seq: 49},
 			onR: true, by: []string{"cursor-run"}},
+		// Past a stream position that places the cursor's baseline, a lower row of another run is a
+		// restore's, not a late publish: every one is recorded, though the snapshot is of another run
+		// below the cursor's sequence and no row of its run comes first.
+		{num: 61, name: "a restore past a known position, by a run before the snapshot's",
+			keepsPosition: true, stream: slices.Concat(lineageBoot("c", 30), lineageMoves("c", 31, 32), lineageBoot("d", 33), lineageMoves("d", 34, 34)),
+			snap: lineagePoint{letter: "d", seq: 34}, want: []string{"c 31", "c 32", "d 34"}, at: lineagePoint{letter: "d", seq: 34}},
 	}
 }
 
 // TestTheLineageMatrix: INFRA's cursor stands at A 50 of the rig's store, made by a read or by a
 // delivery, and is a legacy one, with no stream position, when its intake starts and finds a row's
-// state messages retained. Each move a run's lineage places after the cursor's baseline is
-// recorded once, in its order, and the snapshot's values after them; the cursor catches up at the
-// snapshot's run, store and sequence owing nothing. A row is ordered where every retained message
-// is placed, and open where some are not: those are passed unapplied, named on a WARN line. Each row
-// runs with a typed take-over (T), retired-address deliveries (R), and independent address and gap
-// reads before any delivery. Where a replay commits messages, a separate path stops the intake after
-// those commits and before the snapshot's record, and a fresh intake makes the read the cursor
-// still owes before checking the same final history; for the floor rows, another stops it while
-// the daemon holds the read (held-restart). A row marked bus runs the typed take-over with a daemon
-// that answers it over the bus, holding the answer's body back (T-bus).
+// state messages retained, unless the row keeps the position its starting read gave it
+// (keepsPosition). Each move a run's lineage places after the cursor's baseline is recorded once,
+// in its order, and the snapshot's values after them; the cursor catches up at the snapshot's run,
+// store and sequence owing nothing. A row is ordered where every retained message is placed, and
+// open where some are not: those are passed unapplied, named on a WARN line. Each row runs with a
+// typed take-over (T), with retired-address deliveries (R) where the row asks for them (onR), and
+// with independent address and gap reads before any delivery. Where a replay commits messages, a
+// separate path stops the intake after those commits and before the snapshot's record, and a fresh
+// intake makes the read the cursor still owes before checking the same final history; for the floor
+// rows, another stops it while the daemon holds the read (held-restart). A row marked bus runs the
+// typed take-over with a daemon that answers it over the bus, holding the answer's body back
+// (T-bus).
 func TestTheLineageMatrix(t *testing.T) {
 	t.Parallel()
 	for _, row := range lineageRows() {

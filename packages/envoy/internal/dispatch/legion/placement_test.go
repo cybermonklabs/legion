@@ -43,10 +43,14 @@ func placeScan(current cursor, read *wholeRead, points []placePoint) retained {
 
 // TestThePlacementStep: the one placement step of the fill and the replay decides each retained
 // message of a cursor with no stream position, or past a known one, with no stream and no
-// database: the delivery fact is the case's. Each case lists the step's decisions in order, a
-// stepDelivery followed by what the fact decided, and stops where the scan stops: a fill at the
-// first message it starts or stops at, a replay at its live suffix, a deferral or its end. by is
-// what the decisions that place the baseline name.
+// database, driven by each scan's own loop with the delivery fact as the case's. A fill's case runs
+// placeFill, which answers where the fill starts to take the messages, or that it stops for the
+// read's replay, and whether it read the fact (asks). A replay's case runs the replay's pass
+// (replayPass) until it ends, and lists the steps the replay acts on in order, with stepDelivery
+// where it read the fact. by is what placed the baseline, "" for nothing. before, only and
+// unordered are the stream ranges the scan names, by reason: a fill that starts names them at its
+// first take, a replay at its end, and a fill that stops names nothing, since the read's replay
+// meets the same messages.
 func TestThePlacementStep(t *testing.T) {
 	t.Parallel()
 	five := int64(5)
@@ -56,86 +60,98 @@ func TestThePlacementStep(t *testing.T) {
 	snapshot := func(store, run string, seq int64, floor *int64) *wholeRead {
 		return &wholeRead{source: "http://daemon", stateID: &store, stateRun: &run, stateSeq: &seq, floor: floor}
 	}
+	// marked is the case's cursor with the stream position, 3, that a replay of an unrecorded read
+	// gave it under its baseline (cursor.unplacedSeq).
+	marked := placeCursor(&three)
+	marked.unplacedSeq = &three
 	for _, tc := range []struct {
 		name      string
 		current   cursor
 		read      *wholeRead // nil for a fill
 		points    []placePoint
 		delivered bool
+		start     int  // a fill's
+		stop      bool // a fill's
+		asks      bool // a fill's
 		want      []placeKind
-		by        []string
-		// before, only and unordered are the stream ranges the scan has to name, by reason.
+		by        string
+
 		before, only, unordered []streamRange
 	}{
 		{name: "a fill passes what is no state message and a store the cursor drops, and starts at another store",
 			current: placeCursor(nil, "T"),
 			points:  []placePoint{{part: true}, {run: "t", store: "T", seq: 3}, {run: "u", store: "U", seq: 7}},
-			want:    []placeKind{stepPassed, stepPassed, stepOtherStore}},
+			start:   2},
 		{name: "a replay passes a store that is neither the cursor's nor the snapshot's",
 			current: placeCursor(nil), read: snapshot("S", "a", 50, nil),
 			points: []placePoint{{run: "u", store: "U", seq: 7}, {run: "a", store: "S", seq: 50}},
-			want:   []placeKind{stepOtherStore, stepBaseline, stepEnd}, by: []string{placedCursorRun}},
+			want:   []placeKind{stepOtherStore, stepOwn, stepEnd}, by: placedCursorRun},
 		{name: "a boot at the next sequence between two messages of the cursor's run at or below its sequence is the baseline's",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "a", store: "S", seq: 48}, {run: "b", store: "S", seq: 51, boot: true}, {run: "a", store: "S", seq: 50}},
-			want:    []placeKind{stepOlder, stepOlder, stepBaseline}, by: []string{placedCursorRun}},
+			start:   2, by: placedCursorRun},
 		{name: "the replay too passes that boot as the baseline's, and records what follows the cursor's own message",
 			current: placeCursor(nil), read: snapshot("S", "b", 52, nil),
 			points: []placePoint{{run: "a", store: "S", seq: 48}, {run: "b", store: "S", seq: 51, boot: true}, {run: "a", store: "S", seq: 50},
 				{run: "b", store: "S", seq: 52}},
-			want: []placeKind{stepOlder, stepOlder, stepBaseline, stepAfter, stepEnd}, by: []string{placedCursorRun}},
+			want: []placeKind{stepOlder, stepOlder, stepOwn, stepAfter, stepEnd}, by: placedCursorRun},
 		{name: "another run above the cursor's sequence is lost to a fill until a message of the cursor's run places the baseline",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "b", store: "S", seq: 52}, {run: "a", store: "S", seq: 53}},
-			want:    []placeKind{stepLost, stepDelivery, stepPlaces}, by: []string{placedCursorRun},
+			start:   1, asks: true, by: placedCursorRun,
 			before: []streamRange{{from: 1, through: 1, count: 1}}},
 		{name: "another run above the cursor's sequence places a replay's baseline by the store's sequence",
 			current: placeCursor(nil), read: snapshot("S", "b", 53, nil),
 			points: []placePoint{{run: "b", store: "S", seq: 52}, {run: "b", store: "S", seq: 53}},
-			want:   []placeKind{stepPlaces, stepAfter, stepEnd}, by: []string{placedStoreSequence}},
-		{name: "a boot at the next sequence that the store's sequence steps down after places nothing",
+			want:   []placeKind{stepPlaces, stepAfter, stepEnd}, by: placedStoreSequence},
+		{name: "a boot at the next sequence that the store's sequence steps down after places nothing, and the fill stops for the read",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "b", store: "S", seq: 51, boot: true}, {run: "c", store: "S", seq: 30}},
-			want:    []placeKind{stepLost, stepUnordered, stepDelivery, stepEnd},
-			only:    []streamRange{{from: 1, through: 1, count: 1}}, unordered: []streamRange{{from: 2, through: 2, count: 1}}},
+			stop:    true},
 		{name: "a late row the baseline holds, then a late row after a step down that nothing orders",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "c", store: "S", seq: 45}, {run: "d", store: "S", seq: 30}, {run: "b", store: "S", seq: 51, boot: true}},
-			want:    []placeKind{stepLateHeld, stepUnordered, stepDelivery, stepPlaces}, by: []string{placedStoreSequence},
+			start:   2, asks: true, by: placedStoreSequence,
 			unordered: []streamRange{{from: 2, through: 2, count: 1}}},
 		{name: "a late row the store's order places after the baseline stops a fill",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "b", store: "S", seq: 48}, {run: "c", store: "S", seq: 48}},
-			want:    []placeKind{stepLateHeld, stepDelivery, stepRestored}, by: []string{placedStoreSequence}},
+			stop:    true, asks: true, by: placedStoreSequence},
 		{name: "late rows after a step down stored after the cursor's own message are recorded",
 			current: placeCursor(nil), read: snapshot("S", "b", 48, nil),
 			points: []placePoint{{run: "a", store: "S", seq: 50}, {run: "b", store: "S", seq: 46, boot: true}, {run: "b", store: "S", seq: 47},
 				{run: "b", store: "S", seq: 48}},
-			want: []placeKind{stepBaseline, stepRestored, stepRestored, stepRestored, stepEnd}, by: []string{placedCursorRun}},
+			want: []placeKind{stepOwn, stepRestored, stepRestored, stepRestored, stepEnd}, by: placedCursorRun},
 		{name: "a late row above the floor after the old history below it is recorded",
 			current: placeCursor(nil), read: snapshot("S", "b", 47, &one),
 			points: []placePoint{{run: "a", store: "S", seq: 50}, {run: "b", store: "S", seq: 46, boot: true}, {run: "b", store: "S", seq: 47}},
-			want:   []placeKind{stepBaseline, stepRestored, stepRestored, stepEnd}, by: []string{placedCursorRun}},
+			want:   []placeKind{stepOwn, stepRestored, stepRestored, stepEnd}, by: placedCursorRun},
 		{name: "late rows after a step down before a message of the cursor's run below its sequence are the baseline's",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "c", store: "S", seq: 48}, {run: "d", store: "S", seq: 30}, {run: "a", store: "S", seq: 49}},
-			want:    []placeKind{stepOlder, stepOlder, stepBaseline}, by: []string{placedCursorRun}},
+			start:   3, by: placedCursorRun},
 		{name: "the delivery places every message a replay passed, the late ones among them, and the replay scans again",
 			current: placeCursor(nil), read: snapshot("S", "a", 52, nil), delivered: true,
 			points: []placePoint{{run: "b", store: "S", seq: 52}, {run: "c", store: "S", seq: 30}, {run: "a", store: "S", seq: 51},
 				{run: "a", store: "S", seq: 52}},
-			want: []placeKind{stepLost, stepUnordered, stepDelivery, stepRestart, stepAfter, stepRestored, stepAfter, stepAfter, stepEnd},
-			by:   []string{placedDelivery}},
+			want: []placeKind{stepLost, stepUnordered, stepDelivery, stepAfter, stepRestored, stepAfter, stepAfter, stepEnd},
+			by:   placedDelivery},
 		{name: "a message of the snapshot's store above the floor places the baseline by the stream end",
 			current: placeCursor(nil), read: snapshot("T", "t", 4, &two),
 			points: []placePoint{{run: "t", store: "T", seq: 1, boot: true}, {run: "t", store: "T", seq: 2}, {run: "t", store: "T", seq: 3},
 				{run: "t", store: "T", seq: 4}},
-			want: []placeKind{stepLost, stepLost, stepDelivery, stepPlaces, stepAfter, stepEnd}, by: []string{placedStreamEnd},
+			want: []placeKind{stepLost, stepLost, stepDelivery, stepPlaces, stepAfter, stepEnd}, by: placedStreamEnd,
 			before: []streamRange{{from: 1, through: 2, count: 2}}},
 		{name: "the snapshot's run first places the baseline before it, and its late rows after it",
 			current: placeCursor(nil), read: snapshot("S", "b", 33, nil),
 			points: []placePoint{{run: "b", store: "S", seq: 30, boot: true}, {run: "b", store: "S", seq: 31}},
-			want:   []placeKind{stepPlaces, stepAfter, stepEnd}, by: []string{placedSnapshotRun}},
+			want:   []placeKind{stepPlaces, stepAfter, stepEnd}, by: placedSnapshotRun},
+		{name: "the snapshot's run met before the last message of the cursor's run at or below its sequence places nothing, so its late row is not recorded",
+			current: placeCursor(nil), read: snapshot("S", "b", 60, nil),
+			points: []placePoint{{run: "b", store: "S", seq: 45}, {run: "a", store: "S", seq: 48}, {run: "a", store: "S", seq: 51},
+				{run: "b", store: "S", seq: 49}},
+			want: []placeKind{stepOlder, stepBaseline, stepPlaces, stepUnordered, stepEnd}, by: placedCursorRun,
+			unordered: []streamRange{{from: 4, through: 4, count: 1}}},
 		{name: "nothing places the baseline",
 			current: placeCursor(nil), read: snapshot("T", "t", 2, nil),
 			points: []placePoint{{run: "t", store: "T", seq: 1, boot: true}, {run: "t", store: "T", seq: 2}},
@@ -144,63 +160,74 @@ func TestThePlacementStep(t *testing.T) {
 		{name: "a later message of the snapshot's run in the cursor's store ends the replay",
 			current: placeCursor(nil), read: snapshot("S", "a", 51, nil),
 			points: []placePoint{{run: "a", store: "S", seq: 50}, {run: "a", store: "S", seq: 51}, {run: "a", store: "S", seq: 52}},
-			want:   []placeKind{stepBaseline, stepAfter, stepLive}, by: []string{placedCursorRun}},
+			want:   []placeKind{stepOwn, stepAfter, stepLive}, by: placedCursorRun},
 		{name: "past a known position, a later run is left to its delivery and a newer move of the cursor's run defers the read",
 			current: placeCursor(&five), read: snapshot("S", "b", 52, &one),
 			points: []placePoint{{run: "b", store: "S", seq: 52}, {run: "c", store: "S", seq: 53, boot: true}, {run: "a", store: "S", seq: 51}},
 			want:   []placeKind{stepAfter, stepPastLive, stepDefer}},
+		{name: "past the live suffix, a move of the cursor's run that the replay placed already, published again, does not defer the read",
+			current: placeCursor(&five), read: snapshot("S", "b", 52, &one),
+			points: []placePoint{{run: "a", store: "S", seq: 51}, {run: "c", store: "S", seq: 53, boot: true}, {run: "a", store: "S", seq: 51}},
+			want:   []placeKind{stepAfter, stepPastLive, stepPastLive, stepEnd}},
 		{name: "with no floor, another run above a snapshot below the cursor's sequence defers the read",
 			current: placeCursor(nil), read: snapshot("S", "b", 40, nil),
 			points: []placePoint{{run: "a", store: "S", seq: 50}, {run: "c", store: "S", seq: 51, boot: true}, {run: "c", store: "S", seq: 52}},
-			want:   []placeKind{stepBaseline, stepNoFloor}, by: []string{placedCursorRun}},
+			want:   []placeKind{stepOwn, stepNoFloor}, by: placedCursorRun},
 		{name: "control: with the floor above it, the same run is recorded before the snapshot",
 			current: placeCursor(nil), read: snapshot("S", "b", 40, &three),
 			points: []placePoint{{run: "a", store: "S", seq: 50}, {run: "c", store: "S", seq: 51, boot: true}, {run: "c", store: "S", seq: 52}},
-			want:   []placeKind{stepBaseline, stepAfter, stepAfter, stepEnd}, by: []string{placedCursorRun}},
+			want:   []placeKind{stepOwn, stepAfter, stepAfter, stepEnd}, by: placedCursorRun},
 		{name: "with no floor and no restore shown, another run above the snapshot is left to its delivery",
 			current: placeCursor(nil), read: snapshot("S", "b", 52, nil),
 			points: []placePoint{{run: "a", store: "S", seq: 50}, {run: "b", store: "S", seq: 51, boot: true}, {run: "c", store: "S", seq: 53, boot: true}},
-			want:   []placeKind{stepBaseline, stepAfter, stepPastLive, stepEnd}, by: []string{placedCursorRun}},
+			want:   []placeKind{stepOwn, stepAfter, stepPastLive, stepEnd}, by: placedCursorRun},
+		{name: "past a position an unrecorded replay gave the cursor, the store's order counts the messages at or below it, so a late row after a step down there is unordered",
+			current: marked, read: snapshot("T", "t", 5, nil),
+			points: []placePoint{{run: "c", store: "S", seq: 60}, {run: "e", store: "S", seq: 30}, {run: "t", store: "T", seq: 4},
+				{run: "e", store: "S", seq: 31}},
+			want: []placeKind{stepPassed, stepPassed, stepPassed, stepUnordered, stepEnd}, by: placedReplay,
+			unordered: []streamRange{{from: 4, through: 4, count: 1}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			scan := placeScan(tc.current, tc.read, tc.points)
-			p := fillPlacer(tc.current, "http://daemon", scan)
-			stops := []placeKind{stepOtherStore, stepBaseline, stepPlaces, stepRestored, stepRestart}
-			if tc.read != nil {
-				p = replayPlacer(tc.current, tc.read, scan)
-				stops = []placeKind{stepLive, stepDefer, stepNoFloor}
-			}
 			var got []placeKind
-			var by []string
-			for at := 0; ; at++ {
-				var step placeStep
-				if at < len(scan.messages) {
-					step = p.step(at, scan.messages[at])
-				} else {
-					step = p.end()
+			fact := func() (bool, error) {
+				got = append(got, stepDelivery)
+				return tc.delivered, nil
+			}
+			var p *placer
+			if tc.read == nil {
+				p = fillPlacer(tc.current, "http://daemon", scan)
+				start, stop, err := placeFill(p, fact)
+				if err != nil || start != tc.start || stop != tc.stop {
+					t.Errorf("the fill starts at %d, stops %v, %v; want %d, %v", start, stop, err, tc.start, tc.stop)
 				}
-				got = append(got, step.kind)
-				if step.kind == stepDelivery {
-					step = p.delivery(tc.delivered)
+				if asks := len(got) > 0; asks != tc.asks {
+					t.Errorf("the fill read the delivery fact %v, want %v", asks, tc.asks)
+				}
+			} else {
+				p = replayPlacer(tc.current, tc.read, scan)
+				pass := newReplayPass(p)
+				for {
+					step, err := pass.settle(fact)
+					if err != nil {
+						t.Fatalf("the replay's pass answered %v", err)
+					}
 					got = append(got, step.kind)
+					if !pass.next() {
+						break
+					}
 				}
-				if step.by != "" && !slices.Contains(by, step.by) {
-					by = append(by, step.by)
-				}
-				if step.kind == stepRestart && tc.read != nil {
-					at = -1
-					continue
-				}
-				if step.kind == stepEnd || slices.Contains(stops, step.kind) {
-					break
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("the replay acted on %v, want %v", got, tc.want)
 				}
 			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("the step decided %v, want %v", got, tc.want)
+			if p.by != tc.by {
+				t.Errorf("%q placed the baseline, want %q", p.by, tc.by)
 			}
-			if !slices.Equal(by, tc.by) {
-				t.Errorf("the decisions that place the baseline name %v, want %v", by, tc.by)
+			if tc.stop {
+				return
 			}
 			for _, named := range []struct {
 				reason    string

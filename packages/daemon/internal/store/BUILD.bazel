@@ -46,9 +46,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/store",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -59,7 +61,6 @@ go_library(
         "//packages/daemon/internal/store/noticelog",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
-        "//packages/daemon/internal/tlsalert",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/pgdsn",
@@ -91,6 +92,7 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -105,7 +107,6 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/lockwaittest",
@@ -120,13 +121,8 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
+# The daemon's traced claims tests read the plan fixture's list of callers.
 exports_files(
-    [
-        "testdata/claims-statements-at-main.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
-    ],
+    ["testdata/claims-statements.txt"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

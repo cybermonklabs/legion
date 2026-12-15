@@ -14,14 +14,15 @@ body: >-
   under the state lane's message bound, starting no part later than 60 s after the
   listener took part 0; a lane that does not catch up in time is answered with an error
   naming the row it waits for and no body part. A second request while one answer runs
-  is answered `busy`, and a failed answer names its reason. It publishes no more than
+  is answered `busy`, and a failed answer is a sentence naming the step that failed,
+  while the error behind it goes to the daemon's log alone. It publishes no more than
   128 MiB of body parts for its project in any 72 hours, counted in the new table
   `state_snapshot_parts` across its restarts, and answers `budget` with no body part
   where an answer would pass that. `GET /legion/v1/state?view=observed`, which Dispatch
   reads at a project's address where no daemon accepted its request, waits for the
-  state lane the same way, up to 30 s from the request, and answers 503 with a
-  `Retry-After` of 30 where the lane has not caught up, rather than a body ahead of the
-  moves it covers.
+  state lane the same way, until the later of 30 s after the request and 1 s after the
+  body's own read ended, and answers 503 with a `Retry-After` of 30 where the lane has
+  not caught up by then, rather than a body ahead of the moves it covers.
 time: 2026-12-11T23:55:00Z
 custom:
     Issue: pr9062

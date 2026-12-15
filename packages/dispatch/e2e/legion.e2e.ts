@@ -94,7 +94,8 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
     // The refusal changed nothing: the project still reads the daemon it did.
     await expect(section).toContainText(DAEMON_URL);
 
-    // Remove stops the reading, and the section lists no daemon.
+    // Remove stops the reading. The row keeps its place and says the daemon is removed, and the
+    // section read again from the server lists no daemon.
     const removed = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" &&
@@ -104,6 +105,12 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
       .getByRole("button", { name: `Remove the Legion daemon of ${LEGION_PROJECT}` })
       .click();
     expect((await removed).status()).toBeLessThan(300);
+    await expect(
+      section.locator(
+        `[data-legion-daemon="${LEGION_PROJECT}"] [data-legion-daemon-removal="made"]`
+      )
+    ).toHaveText("Removed");
+    await page.reload();
     await expect(section.locator("[data-legion-daemons-empty]")).toBeVisible();
   } finally {
     await context.close();

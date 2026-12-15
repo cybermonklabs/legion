@@ -326,8 +326,10 @@ for test_name in "${tests[@]}"; do
   fi
 done
 if [ "$controls" = true ]; then
+  # The controls' mode runs one test, whose driver prints every CONTROL line.
+  controls_log="$(proof_dir "${tests[0]}")/proof.log"
   for check_id in k1 k2 k5 k6; do
-    if line=$(grep -m1 "^CONTROL $check_id " "$evidence/proof.log"); then
+    if line=$(grep -m1 "^CONTROL $check_id " "$controls_log"); then
       note "$line"
     else
       note "CONTROL $check_id: the driver printed no observed failure"

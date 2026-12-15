@@ -20,7 +20,7 @@ func newRankReadersCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rank-readers --since <RFC3339>",
 		Short: "check which project daemons have recorded delivery rank since the reader release deployed",
-		Long: `Read the latest admission blocks Dispatch stores for projects with a Legion setting.
+		Long: `Read the latest admission blocks Dispatch stores for every project it reads a Legion daemon of.
 Use a Dispatch bearer token that can list all projects. This command changes nothing.
 Exit 0 for CLEAR, 1 when it lists projects that need checking, 3 for UNKNOWN, or 2 for invalid usage.`,
 		Args: noArguments,
@@ -117,9 +117,9 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 			blocks++
 		}
 	}
-	fmt.Fprintf(stdout, "listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", len(answer.Projects), blocks, sinceText)
+	fmt.Fprintf(stdout, "listed %d projects whose Legion daemon Dispatch reads; read %d admission blocks; deploy time %s\n", len(answer.Projects), blocks, sinceText)
 	if len(answer.Projects) == 0 {
-		return unknown("Dispatch listed no projects with a Legion setting")
+		return unknown("Dispatch listed no project whose Legion daemon it reads")
 	}
 	named := 0
 	for _, project := range answer.Projects {

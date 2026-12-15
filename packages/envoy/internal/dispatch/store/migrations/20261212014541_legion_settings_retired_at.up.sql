@@ -12,11 +12,12 @@
 -- snapshot request. An address is retired only while updated_at equals retired_updated_at
 -- (legion's retiredAtColumn), since a write of the setting names an address again: this release's
 -- write (legion.PutSettings) clears both columns, and the release before it, which never names
--- them, moves updated_at off the one the retirement kept. That write dates updated_at at its
--- transaction's start, which can be before a retirement that committed while it waited for the
--- row, so no comparison of the two times orders them. A delete (legion.DeleteSettings) deletes
--- the row. Both columns are null for an address still typed, which is every row stored before this
--- migration.
+-- them, moves updated_at to its transaction's start. That start can be before a retirement that
+-- committed while the write waited for the row, so the rule compares the two values for equality
+-- and never orders the times: such a write leaves the row retired only where its transaction
+-- began in the same microsecond as the write whose updated_at the retirement kept. A delete
+-- (legion.DeleteSettings) deletes the row. Both columns are null for an address still typed, which
+-- is every row stored before this migration.
 --
 -- Expand only (cmd/dispatch/README.md, "Database migrations"): two nullable columns with no
 -- default are a catalog change that rewrites no row, under the ACCESS EXCLUSIVE the ALTER takes on

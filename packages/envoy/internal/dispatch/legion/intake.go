@@ -181,11 +181,12 @@ const refusedLine = "legion intake: the database refuses a state message for goo
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once
 // a ReadRetryAfter for each project that owes a read, and more often only where the message comes
 // back before the read is due. It names the read the message calls for (reason, "" for none), how
-// many times this durable has delivered the message (delivery, which a take-over starts again at
-// 1), and which of the hold's hand-backs this is as the cursor counts them (handBack, which a
-// take-over keeps; stateMaxHolds). It is logged only for a hand-back HandBackAfter admits
-// (delivery.HeldMessage.HandBackAfter), and such a delivery logs no line of reportEvery and no
-// refusedLine; a whole read it made logs its own line before it (finishWhole).
+// many times this durable has delivered the message (delivery, which a take-over that creates the
+// durable again starts again at 1), and which of the hold's hand-backs this is as the cursor counts
+// them (handBack, which every take-over keeps; stateMaxHolds). It is logged only for a hand-back
+// HandBackAfter admits (delivery.HeldMessage.HandBackAfter), once that hand-back is made, so the
+// message's next delivery can log its own line first. Such a delivery logs no line of reportEvery
+// and no refusedLine; a whole read it made logs its own line before it (finishWhole).
 const heldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
 
 // writeReleasedLine is the log line of a message whose hold of its project's owed whole read a
@@ -323,10 +324,6 @@ type Intake struct {
 	// cursor's position where it stopped (fillPosition): a fill finds the gap again with no scan
 	// while the cursor stands there (Intake.fill).
 	gapAt map[string]fillPosition
-	// named is, for each project whose last read deferred with its cursor at no stream position,
-	// where the cursor stood and what that read's replay named (namedAt): the read made again names
-	// none of it twice while the cursor stands there (Intake.replaySnapshot).
-	named map[string]namedAt
 }
 
 // reportKey is one line of reportEvery for one project.
@@ -407,7 +404,7 @@ func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
 		acceptBound: contracts.LegionStateSnapshotAccept, transferBound: RequestTimeout, maxReads: stateMaxReads, scanBudget: scanPayloadBudget,
 		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{},
-		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}, named: map[string]namedAt{}}
+		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}}
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now; AfterFunc for the

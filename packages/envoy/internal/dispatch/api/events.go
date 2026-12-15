@@ -164,7 +164,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // apart: a reader of the new issue would be answered 304, or written the bytes this server kept
 // for the old one. That is what the browser harness does between scenarios - it empties `issues`
 // and restarts each project's numbering, so every scenario's issues take the keys of the last
-// one's (packages/dispatch/e2e/seed.ts) - and it is the reading a restored database gives a
+// one's (packages/dispatch/e2e/reset.ts) - and it is the reading a restored database gives a
 // process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
@@ -380,7 +380,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
 // it read with created_at afterAt (0 and the zero time before the first): the page holds rows only
 // while that row still carries that created_at, in the statement's own snapshot. A reset of the log
-// (e2e/seed.ts's delete with the table's sequence restarted, or `truncate events restart
+// (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
 // identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
@@ -830,7 +830,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-// askEventShell is the ask attachAskPartIDs matches the stored parts against: its id and the
+// askEventShell is the ask refs.QueueAskPartIDs matches the stored parts against: its id and the
 // options and the answer this payload itself carries, as the write recorded them. Their text is
 // what identifies a part, so a payload the ask has moved past - an ask.opened whose options an
 // edit has since replaced, an ask.answered superseded by another answer - matches no part of the
@@ -847,11 +847,11 @@ func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
 	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
 }
 
-// attachAskEventPartIDs writes the part ids attachAskPartIDs read onto the payload's own options
+// attachAskEventPartIDs writes the part ids refs.QueueAskPartIDs read onto the payload's own options
 // and answer, with the ask's part revision beside them, so a payload names each option it shows
 // as every other read of the ask names it. An option or an answer no part of the ask stands for
 // now - an ask.opened of an ask whose options an edit has since replaced, a superseded answer -
-// carries no id, and an ask whose parts are not indexed yet no revision either: attachAskPartIDs
+// carries no id, and an ask whose parts are not indexed yet no revision either: that read
 // filled neither.
 func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
 	if ask.Revision > 0 {

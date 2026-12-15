@@ -190,9 +190,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       }
 
       // Record mode alone reaches the harness, so its modules are loaded only here: a replay run
-      // has no server, no database and no fakes, and `e2e/seed.ts` would spawn `psql` against a
+      // has no server, no database and no fakes, and `e2e/reset.ts` would spawn `psql` against a
       // database that does not exist.
-      const { resetDatabase } = await import("../seed");
+      const { resetDatabase } = await import("../reset");
       const { signIn } = await import("../users");
       await resetDatabase();
       await signIn(context, "alice");

@@ -90,7 +90,9 @@ import (
 // census. The second's is the gone step taken out of this build's create (api's storeArtifact): the
 // node then keeps the removed row's live statement, and the census names the new row gone.
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	removal := previousDocumentRemoval(t, builds)
 	t.Logf("the %s's delete of a document nobody wrote in %s", builds.previousName(), removal)
@@ -347,16 +349,19 @@ func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
 	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
 	for {
-		census := runTwoBuildStoreCensus(t, builds)
 		held := documentNodeState(t, builds, ref)
-		if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
-			return
+		expired := time.Now().After(deadline)
+		if held == graphstore.StateLive || expired {
+			census := runTwoBuildStoreCensus(t, builds)
+			if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
+				return
+			}
+			if expired {
+				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
+					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
-				ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
-		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(time.Second)
 	}
 }
 

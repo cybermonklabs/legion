@@ -13,6 +13,7 @@ go_library(
         "issue.go",
         "phase_work.go",
         "placement.go",
+        "read_record.go",
         "read_rule.go",
         "replay.go",
         "session_title.go",

@@ -535,9 +535,12 @@ function checkTrees(file: string): number {
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
     // A 200 alone: an error body carries no stored text of the issue the row reads, and the
-    // rows of the first describe are what hold every other status to its own schema. An entry
-    // this passes over - a route the contract does not cover, an answer that is no JSON - is one
-    // they have already refused, so nothing is left unguarded by the quiet `continue`s here.
+    // rows of the first describe are what hold every other status to its own schema. Every entry
+    // this passes over is one those rows read: a GitHub proxy read, which they hold to the proxy's
+    // contract; `/auth/whoami`, the one path they let through with no document; a 200 whose route
+    // declares no JSON body, or whose answer is no JSON; and an `/api/v2` read, which they hold to
+    // the `/api/v2` document's schema. That read is held to no tree here: the demand above is
+    // derived from the `/api/v1` document alone, whose schemas `TREE_PAIRS` names.
     if (entry.response.status !== 200) continue;
     const route = routeOf(new URL(entry.request.url).pathname);
     if (route === undefined) continue;

@@ -457,7 +457,7 @@ func TestWhatAReadLeavesOfTheCursorsStreamPosition(t *testing.T) {
 			if tc.reset {
 				left = current.reset(otherAddress)
 			} else {
-				left = current.afterRead(tc.owed, tc.read, current.outcomeOf(tc.owed, tc.read, replayResult{}, false, false), replayResult{})
+				left = current.afterRead(tc.owed, tc.read, current.outcomeOf(tc.owed, tc.read), replayResult{})
 			}
 			if orNone(left.streamSeq) != orNone(tc.seq) || orNone(left.streamSubject) != orNone(tc.lane) {
 				t.Errorf("the cursor's stream position is %s on %s, want %s on %s",
@@ -1226,7 +1226,7 @@ func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
 	source := ReadSource{Project: "INFRA"}
 	owed := readOf(source, ReadReasonStore)
 	failed := &wholeRead{source: BusIdentity, started: time.Now(), failure: errors.New("temporary daemon failure")}
-	after := current.afterRead(owed, failed, current.outcomeOf(owed, failed, replayResult{}, false, false), replayResult{})
+	after := current.afterRead(owed, failed, current.outcomeOf(owed, failed), replayResult{})
 	if !slices.Equal(after.readReasons, []string{ReadReasonStore}) {
 		t.Fatalf("failed store read owes %v, want store rather than retry", after.readReasons)
 	}
@@ -1234,7 +1234,7 @@ func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
 	good := &wholeRead{source: BusIdentity, started: failed.started.Add(ReadRetryAfter),
 		stateID: &stateID, stateSeq: &answerSeq}
 	retry := readOf(source, after.readReasons[0])
-	if after.outcomeOf(retry, good, replayResult{}, false, false) != readKept {
+	if after.outcomeOf(retry, good) != readKept {
 		t.Fatal("the store read's successful retry would move over retained transitions")
 	}
 }

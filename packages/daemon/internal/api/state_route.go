@@ -218,16 +218,14 @@ func (rs stateReads) bounded(ctx context.Context, failed string, read func(ctx c
 // http.TimeoutHandler is not the way to do this and must not be added: it buffers the whole
 // response into a buffer of its own before writing it, and the state's body is buffered once
 // already — encodeAnswer hands the body to json.Marshal, which materialises all of it before a
-// byte is written — so the handler would hold a second full copy of a body that measured
-// 4,055,424 bytes on the production deployment on 2026-11-12. One such copy per concurrent read
-// is a second resource failure inside the first one this bounds.
+// byte is written — so the handler would hold a second full copy of a body of several megabytes.
+// One such copy per concurrent read is a second resource failure inside the first one this bounds.
 func (rs stateReads) snapshot(reading context.Context, failed string, read func(ctx context.Context, tx pgx.Tx) error) error {
 	if rs.transactions == nil {
 		return &stateReadFailure{step: "api: state transaction source is unset", err: errors.New("the daemon gave the API no state transactions")}
 	}
-	// The step that failed names the line, as each did before the read ran through
-	// store.TransactWith: the begin, until the body runs; the statement bound; the read, which
-	// failed names; and the commit, for a failure after a body that succeeded.
+	// The step that failed names the line: the begin, until the body runs; the statement bound;
+	// the read, which failed names; and the commit, for a failure after a body that succeeded.
 	failure := "api: begin state transaction failed"
 	err := store.TransactWith(reading, rs.transactions, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
@@ -252,10 +250,10 @@ func (rs stateReads) snapshot(reading context.Context, failed string, read func(
 // observedLaneBound is how long the observed view waits for the daemon's state lane, from the
 // request's arrival (observedLaneSettled): half the window in which Dispatch's address read waits
 // for its answer, its RequestTimeout of 60 s (packages/envoy/internal/dispatch/legion/client.go),
-// which Dispatch holds equal to the snapshot request's age less its accept bound, the two bounds
-// subjectforms re-exports. So the refusal reaches Dispatch while its read still waits, wherever
-// the body's own read took less than the other half.
-const observedLaneBound = (subjectforms.LegionStateRequestMaxAge - subjectforms.LegionStateSnapshotAccept) / 2
+// which Dispatch holds equal to its transfer bound (subjectforms.LegionStateSnapshotTransfer). So
+// the refusal reaches Dispatch while its read still waits, wherever the body's own read took less
+// than the other half.
+const observedLaneBound = subjectforms.LegionStateSnapshotTransfer / 2
 
 // laneReadFloor is the least time the observed view gives its wait for the state lane, so a body
 // whose own read outlasted observedLaneBound is still served where the lane settles within it, and
@@ -314,9 +312,9 @@ func (s *server) observedLaneSettled(w http.ResponseWriter, r *http.Request, arr
 // stateRoute answers the whole state, or with `?view=observed` the observed view, which is what
 // Dispatch reads (ObservedState). Each is read in its own snapshot (projectState,
 // stateReads.observed) and served at the caller's contract (shaping.go's observedFor shapes the
-// observed view to it): the whole state through the one writer, and the observed view as the bytes
-// its read encoded, once the state lane has settled every row the body covers
-// (observedLaneSettled).
+// observed view to it): the whole state through writeAnswerFrom, and the observed view as the
+// bytes its read encoded, through the writer every body ends with (writeEncodedAnswer), once the
+// state lane has settled every row the body covers (observedLaneSettled).
 //
 // A request whose `view` is other than exactly one observedView (stateViewOf says which) gets the
 // whole state, as a daemon without the view serves it. The route warns of such requests, because a
@@ -342,8 +340,7 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		if !s.observedLaneSettled(w, r, arrived, view.StateSeq) {
 			return
 		}
-		noteWritten(r, AnswerObservedState)
-		writeEncoded(w, http.StatusOK, view.Body)
+		writeEncodedAnswer(w, r, AnswerObservedState, http.StatusOK, view.Body)
 		return
 	}
 	state, claims, ok := s.projectState(w, r)
