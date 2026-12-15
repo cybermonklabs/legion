@@ -119,14 +119,25 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9_]*)`)
 
+// requireOnlyRevisionTablesSQL holds a 304 to the sight gate's one resolve of its caller's viewer
+// (access.VisibleProjectsSQL, which the gate sends before any handler, since the route answers
+// RESTRICTED_MEMBER to a caller that does not see every row: holdUntilPrivate) and one statement
+// over the three revision tables, and nothing else: no row of the map is read.
 func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
 	t.Helper()
-	if len(stmts) != 1 {
-		var sqls []string
-		for _, st := range stmts {
-			sqls = append(sqls, st.SQL)
-		}
-		t.Fatalf("%s: 304 sent %d statements, want exactly 1: %q", what, len(stmts), sqls)
+	var sqls []string
+	for _, st := range stmts {
+		sqls = append(sqls, st.SQL)
+	}
+	resolves := slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool {
+		return !strings.HasPrefix(st.SQL, access.Marker+"VisibleProjectsSQL */")
+	})
+	stmts = slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool {
+		return strings.HasPrefix(st.SQL, access.Marker+"VisibleProjectsSQL */")
+	})
+	if len(resolves) != 1 || len(stmts) != 1 {
+		t.Fatalf("%s: 304 sent %d resolves of the caller's viewer and %d other statements, want the gate's 1 and 1 over the revision tables: %q",
+			what, len(resolves), len(stmts), sqls)
 	}
 	allowed := map[string]bool{
 		"question_document_revisions": true,
