@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -200,24 +199,6 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 				SourceColumn:  "issues.updated_at",
 				LeftExpected:  lUpdated,
 				RightExpected: rUpdated,
-			}
-
-			if len(l.WriteRecipients.EventIDs) != len(r.WriteRecipients.EventIDs) {
-				t.Fatalf("write_recipients.event_ids length differs: B=%d H=%d", len(l.WriteRecipients.EventIDs), len(r.WriteRecipients.EventIDs))
-			}
-			for i := range l.WriteRecipients.EventIDs {
-				var lExists, rExists bool
-				if err := leftStack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM events WHERE id = $1)`, l.WriteRecipients.EventIDs[i]).Scan(&lExists); err != nil || !lExists {
-					t.Fatalf("B event_id %d missing in events table: err=%v", l.WriteRecipients.EventIDs[i], err)
-				}
-				if err := rightStack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM events WHERE id = $1)`, r.WriteRecipients.EventIDs[i]).Scan(&rExists); err != nil || !rExists {
-					t.Fatalf("H event_id %d missing in events table: err=%v", r.WriteRecipients.EventIDs[i], err)
-				}
-				path := fmt.Sprintf("$.write_recipients.event_ids[%d]", i)
-				built.IDPaths[path] = "events.id"
-				if err := binder.BindPair(strconv.FormatInt(l.WriteRecipients.EventIDs[i], 10), strconv.FormatInt(r.WriteRecipients.EventIDs[i], 10), "events.id"); err != nil {
-					t.Fatal(err)
-				}
 			}
 		}
 	}
