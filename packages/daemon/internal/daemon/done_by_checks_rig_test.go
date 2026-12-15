@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -62,6 +63,9 @@ const (
 	doneByChecksBaseCommit  = "ba5e000000000000000000000000000000000000"
 	doneByChecksMergeCommit = "3e46e00000000000000000000000000000000000"
 	doneByChecksLaterCommit = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	// doneByChecksBranchLaterCommit is a commit pushed to the issue's branch after the head its
+	// pull request merged, which main does not hold (commitOnBranch).
+	doneByChecksBranchLaterCommit = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 	// doneByChecksAppToken is the installation token the stand-in mints for Dispatch's App.
 	doneByChecksAppToken = "ghs_done_by_checks_rig"
 	// doneByChecksRepoNodeID is the repository's node id, which the stand-in answers beside its
@@ -138,6 +142,10 @@ type doneByChecksIssueSpec struct {
 type doneByChecksRig struct {
 	*stepRecordsRig
 	standIn *doneByChecksGitHub
+	// controllerSession and controllerSecret are the project's registered controller's
+	// (registerController): its session holds the controller's role at the listener, and its
+	// registration secret mints the grant its requests take.
+	controllerSession, controllerSecret string
 }
 
 // newDoneByChecksRig is the rig of one issue, ACME-1, with doneByChecksVerification as its
@@ -274,7 +282,8 @@ func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
 // with it. The listener then names that session the controller role's live holder, as it does once
 // the controller claims the role, so a notice for the controller is published there (the outbox's
 // controllerNotice) rather than kept waiting. No controller process runs: what the daemon publishes
-// for it is read from the listener (controllerNotices).
+// for it is read from the listener (controllerNotices), and its requests are the rig's own, with the
+// grant its registration secret mints (controllerRequest).
 func (r *doneByChecksRig) registerController() {
 	t := r.t
 	t.Helper()
@@ -286,10 +295,10 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &capability); err != nil {
 		t.Fatalf("decode the controller's boot secret %s: %v", body, err)
 	}
-	session := "ses_controller_" + randomSuffix(t)
+	r.controllerSession = "ses_controller_" + randomSuffix(t)
 	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: capability.Secret, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		BootToken: capability.Secret, SessionID: r.controllerSession, OmpSessionFile: "/sessions/" + r.controllerSession + ".jsonl",
+		AgentID: r.controllerSession, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d %s, want 200", status, body)
@@ -298,8 +307,9 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
-	r.notices.holds(string(claim.ControllerToken(r.project)), session)
-	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", session, registered.ClaimToken)
+	r.controllerSecret = registered.Secret
+	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
+	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }
 
 // madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
@@ -367,8 +377,8 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 			if err != nil || seeded == nil {
 				return fmt.Errorf("read the seeded %s: %v", r.key, err)
 			}
-			seeded.Title, seeded.Phase, seeded.Status, seeded.DispatchStatus = issue.title, phase.Reviewing, "needs_review", "needs_review"
-			if err := r.records.PutIssue(ctx, tx, *seeded); err != nil {
+			seeded.Title, seeded.Status, seeded.DispatchStatus = issue.title, "needs_review", "needs_review"
+			if _, err := seedIssueAt(ctx, tx, r.records, *seeded, phase.Reviewing); err != nil {
 				return err
 			}
 		}
@@ -432,38 +442,42 @@ func (r *doneByChecksRig) walk(step string, run func()) {
 }
 
 // walkToMerging walks the walk's issue, a root, from its first step to merging on its pull request
-// number at head (walkToReviewing, then walkReviewingToMerging), each step's barrier the phase the
-// issue reaches.
+// number at head (walkToReview, then walkReviewToMerging), each step's barrier the phase the issue
+// reaches.
 func (r *doneByChecksRig) walkToMerging(number int, head string) {
 	r.t.Helper()
-	r.walkToReviewing(head)
-	r.walkReviewingToMerging(number, head)
+	r.walkToReview(head)
+	r.walkReviewToMerging(number, head)
 }
 
 // walkToMergingPassingBefore walks the walk's issue, a root, to merging on its pull request number
 // at head as walkToMerging does, with a pass of its check before the merge
-// (doneByChecksBeforeCheck) at head recorded once it reaches reviewing, before its review.
+// (doneByChecksBeforeCheck) at head recorded once its tester passed, before its review.
 // It answers that pass's real result ID, which a caller can retract through Dispatch.
 func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
 	r.t.Helper()
-	r.walkToReviewing(head)
+	r.walkToReview(head)
 	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
-	r.walkReviewingToMerging(number, head)
+	r.walkReviewToMerging(number, head)
 	return result
 }
 
-// walkToReviewing walks the walk's issue, a root, from its first step to reviewing at head: its
-// planning, its implementing and its testing.
-func (r *doneByChecksRig) walkToReviewing(head string) {
+// walkToReview walks the walk's issue, a root, from its first step to its review at head: its
+// planning, its implementing and its testing. On explicitly stored steps that join the tester and
+// reviewer, the issue then stands in testing, its reviewer started beside its tester at the
+// implementer's pass. On serial steps, including this release's default, it stands in reviewing
+// (walkTesting).
+func (r *doneByChecksRig) walkToReview(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
-	r.walkTesting()
+	r.walkTesting(head)
 }
 
-// walkReviewingToMerging walks the walk's issue from reviewing to merging on its pull request
-// number at head: its review, its sign-off and its retro.
-func (r *doneByChecksRig) walkReviewingToMerging(number int, head string) {
+// walkReviewToMerging walks the walk's issue from its review to merging on its pull request number
+// at head, its tester having passed at head: its review, which moves it to accepting, its sign-off
+// and its retro.
+func (r *doneByChecksRig) walkReviewToMerging(number int, head string) {
 	r.t.Helper()
 	r.walkReview(number, head)
 	r.walkSignOff()
@@ -487,14 +501,27 @@ func (r *doneByChecksRig) walkImplementing(head string) {
 	})
 }
 
-// walkTesting is one round of the tester, which passes.
-func (r *doneByChecksRig) walkTesting() {
+// walkTesting is one round of the tester, which passes at the implementation head it read. On
+// stored steps whose tester and reviewer run together, the pass moves nothing until the review is
+// in, so the issue stays in testing. On serial steps, including this release's default, the pass
+// moves it to reviewing (testedInto).
+func (r *doneByChecksRig) walkTesting(head string) {
 	r.t.Helper()
-	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, phase.Reviewing) })
+	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion(head), r.testedInto(r.key)) })
+}
+
+func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
+	r.t.Helper()
+	if r.runsTogetherOf(issue) {
+		return phase.Testing
+	}
+	return phase.Reviewing
 }
 
 // walkReview is the reviewer's round on pull request number at head, which it ends with its own
-// approval (reviewOf).
+// approval (reviewOf), and which moves the issue to accepting: its tester passed at head, so on
+// stored joined steps the approval is the last report of the join. On serial steps, including
+// this release's default, the issue stood in reviewing.
 func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.t.Helper()
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
@@ -667,14 +694,19 @@ func (r *doneByChecksRig) publishPull(number int, action string) string {
 	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
 }
 
-// publishPullAs publishes the observation under envelope ID event.
+// publishPullAs publishes the observation under envelope ID event, with the prose the stand-in
+// holds for the pull request, or the rig's title and no body where it holds none.
 func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
 	r.t.Helper()
 	pull, held := r.standIn.pullRequest(number)
 	if !held {
 		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
 	}
-	return publishRigPull(&r.liveProof, pull.rigGitHubPull, doneByChecksTitle, action, event)
+	title, body := doneByChecksTitle, ""
+	if pull.prose != nil {
+		title, body = pull.prose.title, pull.prose.body
+	}
+	return publishRigPull(&r.liveProof, pull.rigGitHubPull, title, body, action, event)
 }
 
 // record records verdict of doneByChecksCheck at commit (recordCheck).
@@ -1495,6 +1527,8 @@ type doneByChecksGitHub struct {
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
 	runs   map[string][]map[string]any // check runs by head SHA
+	// seenRequests is each request the stand-in was sent, in order, as its caller, method and path.
+	seenRequests []string
 }
 
 type doneByChecksGitHubOptions struct {
@@ -1511,6 +1545,23 @@ type doneByChecksGitHubOptions struct {
 type doneByChecksPullRequest struct {
 	rigGitHubPull
 	removals []doneByChecksRemoval
+	prose    *doneByChecksPullProse
+}
+
+type doneByChecksPullProse struct {
+	title, body string
+}
+
+// PR prose can change attribution without rewriting the commits that its first read saw.
+func (g *doneByChecksGitHub) setPullProse(number int, title, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull, held := g.pulls[number]
+	if !held {
+		g.t.Fatalf("set the prose of missing pull request #%d", number)
+	}
+	pull.prose = &doneByChecksPullProse{title: title, body: body}
+	pull.updatedAt = time.Now().UTC()
 }
 
 // doneByChecksRemoval is one removal from the merge queue, as GitHub's timeline answers it.
@@ -1557,6 +1608,9 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 		routes.HandleFunc("POST /graphql", g.graphql)
 		g.requests = &rigGitHubRequests{}
 		handle = func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			g.seenRequests = append(g.seenRequests, standInCaller(r)+" "+r.Method+" "+r.URL.Path)
+			g.mu.Unlock()
 			answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 			routes.ServeHTTP(answered, r)
 			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
@@ -1591,6 +1645,14 @@ func (g *doneByChecksGitHub) logRequests() {
 	}
 	g.t.Logf("github stand-in: %d requests, %d answered by a route, %d with no route, each answered 404: %s",
 		g.requests.served+len(g.requests.unserved), g.requests.served, len(g.requests.unserved), strings.Join(g.requests.unserved, "; "))
+}
+
+// requestsSince is each request the stand-in was sent after the first from, as its caller, method
+// and path, and the count it holds now, which a later call names as its from.
+func (g *doneByChecksGitHub) requestsSince(from int) ([]string, int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seenRequests[from:]), len(g.seenRequests)
 }
 
 // repository is GET /repos/{repo}: its name, its default branch, and its node id, which the move
@@ -1654,6 +1716,16 @@ func (g *doneByChecksGitHub) commitOnMain(commit string) string {
 	return commit
 }
 
+// commitOnBranch is a commit pushed to branch after its head, which branch stands at from now on.
+// It answers the commit.
+func (g *doneByChecksGitHub) commitOnBranch(branch, commit string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.parents[commit] = []string{g.refs[branch]}
+	g.refs[branch] = commit
+	return commit
+}
+
 // pullRequest is pull request number as GitHub holds it now, and whether GitHub holds it.
 func (g *doneByChecksGitHub) pullRequest(number int) (doneByChecksPullRequest, bool) {
 	g.mu.Lock()
@@ -1701,6 +1773,9 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 // The caller holds g.mu while reading the refs.
 func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
 	answer := pull.answer(g.options.pullTitle, g.options.pullLabels)
+	if pull.prose != nil {
+		answer["title"], answer["body"] = pull.prose.title, pull.prose.body
+	}
 	answer["base"].(map[string]any)["sha"] = g.refs[pull.base]
 	return answer
 }
@@ -1974,7 +2049,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
 		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err = recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {
