@@ -6,33 +6,26 @@ target's args. The Go test macros use it around their inner Go binary or their c
 runner; deadline_test adds the outer deadline without another test target. Tool packages and the
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
-bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
-which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
-from a workflow step. The go tool also holds //:go_work, the workspace and module files its go reads.
+
+Each tool is declared in a file of its own, declared/<name>.bzl, whose TOOL is a struct of the
+labels it puts on PATH (path), names in a variable each (files, dirs) and adds to the test's
+runfiles (data). TOOLS names each by one load line and one entry, both in sorted order, so a tool
+added later is a new file and two lines, each at its own place in that order.
 """
 
 load("//bazel/sh:defs.bzl", "deadline_test")
+load(":declared/bun.bzl", _bun = "TOOL")
+load(":declared/bun_checkout.bzl", _bun_checkout = "TOOL")
+load(":declared/go.bzl", _go = "TOOL")
+load(":declared/postgresql.bzl", _postgresql = "TOOL")
+load(":declared/postgresql_server.bzl", _postgresql_server = "TOOL")
 
 TOOLS = {
-    "bun": struct(path = ["@bun//:bun"]),
-    "bun_checkout": struct(
-        files = {
-            "LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
-            "LEGION_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
-        },
-        data = ["//:bun_install_inputs"],
-    ),
-    "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
-    "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
-    # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
-    # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
-    # in PGBIN, the server directory packages/daemon/docker/legion-testpg takes. Each of it and
-    # "postgresql" sets PGBIN, so tool_attributes refuses a target that names both.
-    "postgresql_server": struct(
-        path = ["//bazel/postgres:bin_postgres"],
-        dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
-        data = ["//bazel/postgres:postgres"],
-    ),
+    "bun": _bun,
+    "bun_checkout": _bun_checkout,
+    "go": _go,
+    "postgresql": _postgresql,
+    "postgresql_server": _postgresql_server,
 }
 
 def tool_attributes(tools):
