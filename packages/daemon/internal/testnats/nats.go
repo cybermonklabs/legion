@@ -28,12 +28,12 @@
 // later, as Image is, and the reset fails a test that takes an older server or one whose version
 // it cannot read (refuseOlderServer). On either kind of server each test also empties it again
 // when it ends (leaveEmpty), so an external server, which outlives the test binary, holds no
-// stream of it for what runs there next. The reset holds that server for one test of one test
-// binary at a time, waits for every client connection to it to end, and deletes each stream's
-// consumers and empties the stream before it deletes it, so the server is the tests' alone and the
-// packages using it run one after another (go test -p 1). The leak check at the end of each test
-// depends on that rule too: with one binary on a server and one test holding it, every connection
-// it holds is this binary's, so one that appeared while a test held the server is that test's own.
+// stream of it for what runs there next. A test holds that server, across every test binary on the
+// host, under a lock file keyed on its URL (lockExternal), from its take until its server is freed
+// after leaveEmpty. So one test of one binary holds it at a time, and test packages may use it at
+// once, under any -p. The reset waits for every client connection to it to end, and deletes each
+// stream's consumers and empties the stream before it deletes it. The leak check at the end of each
+// test depends on the lock: with one test holding the server, every connection on it is that test's.
 //
 // InProcessURL and InProcessJetStream opt into a separate pool that never reads those variables
 // or starts a container. Its servers run the linked nats-server through testnatsinprocess, listen
@@ -421,7 +421,12 @@ func take(t testing.TB, pool *serverPool) *server {
 	}
 	holders[t.Name()] = s
 	poolMu.Unlock()
+	// Registered before the lock is taken, so a lock that fails t still frees the server.
+	var unlock func()
 	t.Cleanup(func() {
+		if unlock != nil {
+			unlock()
+		}
 		poolMu.Lock()
 		delete(holders, t.Name())
 		pool.free = append(pool.free, s)
@@ -429,6 +434,9 @@ func take(t testing.TB, pool *serverPool) *server {
 		poolFreed.Broadcast()
 		poolMu.Unlock()
 	})
+	if s.container == nil && s.inProcess == nil {
+		unlock = lockExternal(t, s.url)
+	}
 	return s
 }
 

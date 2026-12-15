@@ -27,9 +27,10 @@ Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-
   as a service.
 - Export `LEGION_TEST_NATS_URL=nats://127.0.0.1:<port>` and
   `LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:<monitor port>`, both or neither (one alone fails
-  the test), then run `go test -p 1`. `testnats.URL` resets the server for each test: it waits for
-  `/connz` to show no client, then deletes every stream. So two test binaries on one server fail
-  each other's resets. Start a second server on other ports for a parallel run.
+  the test), then run `go test`. `testnats.URL` resets the server for each test: it waits for
+  `/connz` to show no client, then deletes every stream. Each test holds the server under a lock
+  file keyed on its URL, so test binaries sharing one server take it one test at a time, under any
+  `-p`.
 - The daemon's real-process rigs (`check_wake_test.go`'s boot of `run`) and the
   `intake`/`workflow` consume tests then run in the pod.
 - Seven `internal/daemon` tests still fail in a gVisor pod because of the environment. Skip them
