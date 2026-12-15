@@ -432,16 +432,19 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 		}
 	}
-	// The deliveries the listing may not name are read before it, so no read of them follows the
-	// head's writes. Deciding still reads (decide, openRedelivered), in the head and for each due
-	// delivery after it: a write lost with its connection leaves the sweep incomplete when it is
+	// The deliveries the listing may not name are read before it, so the read that finds them
+	// comes before the head's writes; decide reads each of their records again when it acts on it
+	// after the head. Deciding reads (decide, openRedelivered), in the head, for each due delivery
+	// and in the backlog: a write lost with its connection leaves the sweep incomplete when it is
 	// the sweep's last decision, and otherwise the next read through the dropped connection fails
-	// the sweep. Neither loses or repeats a request: the next sweep decides each delivery again and
-	// asks for it once. The running sweep reads the records the index says are due in its window;
-	// a sweep given a window of its own reads every record of its hook, since an operator asking
-	// what the sweep would do with a delivery must be answered for one not due for an hour too.
-	// They are acted on after the head, which decides the newest deliveries first, less those it
-	// decided.
+	// the sweep. A write lost before its request loses no request: a later sweep asks for the
+	// delivery once, after a landed claim ends (claimDeadline). One lost after its request leaves
+	// the claim standing, and the delivery may be asked for a second time once it ends
+	// (outcomeNotRecorded). The running sweep reads the records the index says are due in its
+	// window; a sweep given a window of its own reads every record of its hook, since an operator
+	// asking what the sweep would do with a delivery must be answered for one not due for an hour
+	// too. They are acted on after the head, which decides the newest deliveries first, less those
+	// it decided.
 	var unlisted []openRecord
 	if run.continuous {
 		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
