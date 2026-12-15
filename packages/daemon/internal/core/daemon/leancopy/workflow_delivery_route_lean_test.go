@@ -122,7 +122,9 @@ const bindingFault = "Daemon.Faults.WorkflowDeliveryBinding."
 
 var workflowDeliveryBinding = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.WorkflowDeliveryBinding",
 	bindingFault+"skip_binding_refutes", bindingFault+"outside_ready_refutes", bindingFault+"skip_binding_case",
-	bindingFault+"outside_ready_case", bindingFault+"shown_without_entry_leaves_binding")
+	bindingFault+"outside_ready_case", bindingFault+"shown_without_entry_leaves_binding",
+	bindingFault+"no_first_stop_refutes", bindingFault+"first_stop_case", bindingFault+"drop_stopless_refutes",
+	bindingFault+"stopless_case")
 
 func TestLean_skip_binding_refutes(t *testing.T) {
 	workflowDeliveryBinding.Check(t, bindingFault+"skip_binding_refutes")
@@ -138,6 +140,18 @@ func TestLean_outside_ready_case(t *testing.T) {
 }
 func TestLean_shown_without_entry_leaves_binding(t *testing.T) {
 	workflowDeliveryBinding.Check(t, bindingFault+"shown_without_entry_leaves_binding")
+}
+func TestLean_no_first_stop_refutes(t *testing.T) {
+	workflowDeliveryBinding.Check(t, bindingFault+"no_first_stop_refutes")
+}
+func TestLean_first_stop_case(t *testing.T) {
+	workflowDeliveryBinding.Check(t, bindingFault+"first_stop_case")
+}
+func TestLean_drop_stopless_refutes(t *testing.T) {
+	workflowDeliveryBinding.Check(t, bindingFault+"drop_stopless_refutes")
+}
+func TestLean_stopless_case(t *testing.T) {
+	workflowDeliveryBinding.Check(t, bindingFault+"stopless_case")
 }
 
 const noReady = "AcceptDaemon.NoReady."

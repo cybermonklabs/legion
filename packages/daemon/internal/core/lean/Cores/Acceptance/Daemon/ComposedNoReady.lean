@@ -189,7 +189,7 @@ theorem noReady_rejected : ¬ StopOnly noReady := by
 
 /-- The step that binds the stop fails `StepReadies`: it readies no notice for the new binding. -/
 theorem noReady_step_rejected : ¬ StepReadies defaultLimits initial stopEvent stranded := by
-  rintro ⟨hnew, -⟩
+  rintro ⟨hnew, -, -⟩
   obtain ⟨hs, hb, -, hd, -⟩ := no_ready_strands_notice
   obtain ⟨-, -, -, -, -, n, hn, -⟩ :=
     hnew binding (by rw [hs, hb]; exact List.mem_singleton_self _) (by simp [initial])

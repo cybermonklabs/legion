@@ -491,7 +491,8 @@ section
 attribute [local irreducible] stepWorkflow workflowDeliveryStop
 
 /-- The workflow-event case of `StopOnly`'s step clause: a routed workflow or table event whose
-stops are fresh binds each new stop with its notice readied, and keeps every other notice. -/
+stops are fresh is the workflow core's step, binds each stop whose obligation that step opens with
+its notice readied, binds nothing else, and keeps every other notice. -/
 theorem workflow_step_readies (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
     (e : WorkflowDeliveryEvent) (hb : BindInv s) (ht : Inv s.workflow.table) (hh : BindingsHeld s)
     (h1 : e.part = partWorkflow ∨ e.part = partTable)
@@ -505,18 +506,40 @@ theorem workflow_step_readies (l : Limits) (dl : Delivery.Limits) (s : WorkflowD
     obtain ⟨n, hn, hnid⟩ := List.mem_map.1 hm
     obtain ⟨b, hbm, hbind⟩ := hb.2.2.1 n hn
     exact (hfresh.2.2 g hg hgs).2 b hbm (hbind.1.trans hnid)
+  obtain ⟨-, hpref, hnew⟩ := hfresh
   unfold StepReadies
   simp only [stepWorkflowDelivery, h1, h2, ↓reduceIte]
-  generalize hp : stepWorkflow l s.workflow e.workflow = p at hinit hs0 ⊢
+  generalize hp : stepWorkflow l s.workflow e.workflow = p at hinit hs0 hpref hnew ⊢
   rcases p with ⟨w, wfx⟩
   have hfin : ∀ at_, ReadyFold s wfx []
       (wfx.foldl (workflowDeliveryStop l dl at_) ⟨{ s with workflow := w }, []⟩).s := fun at_ =>
     ready_fold l dl at_ _ s wfx hs0 wfx _ hinit
       ⟨hh, fun b hb hb0 => absurd hb hb0, fun n hn => List.mem_map_of_mem hn, fun g hg => hg⟩
-  refine ⟨(hfin _).held, (hfin _).readied, fun b _ _ n hn _ => ?_⟩
-  obtain ⟨n', hn', hk⟩ := List.mem_map.1 ((hfin _).kept n hn)
-  obtain ⟨e1, e2, e3, e4⟩ := noticeKey_eq hk
-  exact ⟨n', hn', e1, e4, e2, e3⟩
+  have hst : ∀ at_, StopFold w.table.entries []
+      (wfx.foldl (workflowDeliveryStop l dl at_) ⟨{ s with workflow := w }, []⟩).s := fun at_ =>
+    stop_fold l dl at_ _ wfx _ hinit
+  refine ⟨(hfin _).held, (hfin _).readied, fun b _ _ n hn _ => ?_,
+    fun _ => ⟨stops_workflow l dl _ wfx _, fun g hg hgs hT => ?_⟩⟩
+  · obtain ⟨n', hn', hk⟩ := List.mem_map.1 ((hfin _).kept n hn)
+    obtain ⟨e1, e2, e3, e4⟩ := noticeKey_eq hk
+    exact ⟨n', hn', e1, e4, e2, e3⟩
+  · rcases (hst _).opened (stopRef g) rfl hT with ⟨b, hbm, hbr⟩ | ⟨g', hg', -⟩
+    · have hbs : b ∉ s.notices := by
+        intro hbs
+        obtain ⟨issue, task, ep, href, -⟩ := hb.2.2.2.1 b hbs
+        have hkind : b.ref.kind = Workflow.ObligationNotice := by rw [href]
+        have hsome := (hb.2.2.2.2.1 b.ref hkind).1 ⟨b, hbs, rfl⟩
+        rw [hbr, (hnew g hg hgs).1] at hsome
+        exact absurd hsome (by decide)
+      obtain ⟨g', hg', hgs', hbeq, -, n, hn, hrf⟩ := (hfin _).readied b hbm hbs
+      have hgg : g' = g :=
+        eq_of_nodup_map stopRef hpref g' (List.mem_filter.2 ⟨hg', hgs'⟩) g (List.mem_filter.2 ⟨hg, hgs⟩)
+          ((congrArg WorkflowDeliveryNotice.ref hbeq).symm.trans hbr)
+      subst hgg
+      refine ⟨?_, n, hn, hrf⟩
+      rw [← hbeq]
+      exact hbm
+    · simp at hg'
 end
 
 /-- Every route step from a state with `BindInv`, the table's `Inv` and `BindingsHeld`, on an event
@@ -528,17 +551,18 @@ theorem route_step_readies (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeli
   by_cases h1 : e.part = partWorkflow ∨ e.part = partTable
   · by_cases h2 : e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"
     · rw [unrouted_unchanged l dl s e (Or.inr ⟨h1, h2⟩)]
-      exact ⟨hh, stepReadies_of_keeps l e (KeepsHeld.refl s)⟩
+      exact ⟨hh, stepReadies_of_keeps l e (fun h => h.2 h2) (KeepsHeld.refl s)⟩
     · exact workflow_step_readies l dl s e hb ht hh h1 h2 hfresh
   · by_cases h3 : e.part = partDelivery
     · have hk := delivery_keeps l dl s e h3 hb
-      exact ⟨bindingsHeld_of_keeps hh hk, stepReadies_of_keeps l e hk⟩
+      exact ⟨bindingsHeld_of_keeps hh hk, stepReadies_of_keeps l e (fun h => h1 h.1) hk⟩
     · rw [unrouted_unchanged l dl s e (Or.inl ⟨h1, h3⟩)]
-      exact ⟨hh, stepReadies_of_keeps l e (KeepsHeld.refl s)⟩
+      exact ⟨hh, stepReadies_of_keeps l e (fun h => h1 h.1) (KeepsHeld.refl s)⟩
 
 /-- The copy satisfies `StopOnly`: in every state it reaches from the empty state with fresh stops,
 `BindInv`, the table's `Inv` and `BindingsHeld` hold, and every step from it with fresh stops binds a
-stop only while it readies that stop's notice and keeps every kept binding's notice. -/
+stop only while it readies that stop's notice, keeps every kept binding's notice, and at a routed
+event is the workflow core's step and binds and readies every stop whose obligation it opens. -/
 theorem stop_only : StopOnly stepWorkflowDelivery := by
   intro l dl s hr
   have hinv : BindInv s ∧ Inv s.workflow.table ∧ BindingsHeld s := by

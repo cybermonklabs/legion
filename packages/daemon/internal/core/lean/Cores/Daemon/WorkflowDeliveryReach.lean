@@ -550,22 +550,41 @@ theorem readiedFor_of_key {g : WorkflowEffect} {m n : Delivery.Notice} (h : noti
   obtain ⟨h1, h2, h3, h4⟩ := noticeKey_eq h
   exact ⟨h1.symm.trans hr.1, h4.symm.trans hr.2.1, h2.symm.trans hr.2.2.1, h3.symm.trans hr.2.2.2⟩
 
+/-- A workflow or table event the route gives the workflow step: not an outside `notice_carried`,
+which the wrapper refuses (Go `route_workflow_delivery.go:82-89`). -/
+def RoutedEvent (e : WorkflowDeliveryEvent) : Prop :=
+  (e.part = partWorkflow ∨ e.part = partTable) ∧
+    ¬ (e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried")
+
+instance (e : WorkflowDeliveryEvent) : Decidable (RoutedEvent e) := by
+  unfold RoutedEvent; infer_instance
+
 /-- One route step from `s` on `e` to `t`. A binding new in `t` is a stop of the workflow step's
 answer to `e`, and the same step readies that stop's notice in delivery: a notice delivery did not
 hold, under the stop's binding id, to the stop's recipient, for its issue, telling. A binding `t`
-keeps keeps its delivery notice's id, recipient, issue and telling. -/
+keeps keeps its delivery notice's id, recipient, issue and telling. At a routed event the step is
+the workflow core's step (R8: the cores compose into one step; Go `route_workflow_delivery.go:89`,
+`:127-129`), and every stop of its answer whose notice obligation its table opened is bound by its
+own stop in that step, with its notice readied (README: "every stop-notice obligation the workflow
+opens is bound by its own stop in the same step"; Go `:134-152`). -/
 def StepReadies (l : Limits) (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent)
     (t : WorkflowDeliveryState) : Prop :=
   (∀ b ∈ t.notices, b ∉ s.notices →
     ∃ g ∈ (stepWorkflow l s.workflow e.workflow).2, isStop g = true ∧ b = ⟨stopId g, stopRef g⟩ ∧
       stopId g ∉ s.delivery.notices.map (·.id) ∧ ∃ n ∈ t.delivery.notices, ReadiedFor g n) ∧
   (∀ b ∈ s.notices, b ∈ t.notices → ∀ n ∈ s.delivery.notices, n.id = b.notice →
-    ∃ n' ∈ t.delivery.notices, n'.id = n.id ∧ n'.to = n.to ∧ n'.issue = n.issue ∧ n'.telling = n.telling)
+    ∃ n' ∈ t.delivery.notices, n'.id = n.id ∧ n'.to = n.to ∧ n'.issue = n.issue ∧ n'.telling = n.telling) ∧
+  (RoutedEvent e →
+    t.workflow = (stepWorkflow l s.workflow e.workflow).1 ∧
+    ∀ g ∈ (stepWorkflow l s.workflow e.workflow).2, isStop g = true →
+      (find? (stopRef g) (stepWorkflow l s.workflow e.workflow).1.table.entries).isSome = true →
+      ⟨stopId g, stopRef g⟩ ∈ t.notices ∧ ∃ n ∈ t.delivery.notices, ReadiedFor g n)
 
 /-- `stop_only`'s statement, R14 at the stop route ("No path refuses a notice, keeps it for an hour
 or drops it on its own"). In every state `route` reaches, `BindInv` and the table's `Inv` hold and
 every binding's notice is held by delivery (`BindingsHeld`); every step from it binds a stop only
-while it readies that stop's notice, and keeps each kept binding's notice (`StepReadies`). With
+while it readies that stop's notice, keeps each kept binding's notice, and at a routed event is the
+workflow core's step and binds and readies every stop whose obligation it opens (`StepReadies`). With
 `BindInv`'s correspondence, a stop's notice is in delivery, under the stop's id and recipient, from
 the step that binds it until the step that removes its obligation and binding, which
 `notice_carry_required_of_inv` puts at the notice's own carry. The Go states it at
@@ -575,7 +594,9 @@ notice only at its show, with its `notice_carried` (delivery `notices.go:83-84`)
 
 Its hypotheses are `FreshReached`'s. The runner starts with an empty table, no delivery notices or
 bindings and no owed workflow task: R8's runner contract (README, "What this copy does not cover"),
-whose test `TestRunnerKeepsObligations` does not exist yet (acceptance D10). `StopsFresh`: each
+whose test is `TestRunnerKeepsObligations` (`corerun/workflowcore/composed_points_test.go:146`). That
+test calls `Runner.Sweep` at each boot and after each point, as `corerun/doc.go:48-52` says the
+daemon does; the daemon has no caller of `Sweep` yet. `StopsFresh`: each
 issue's allocator never gives an identity twice (`corerun/workflowcore/load.go:73`,
 `corerun/apply.go:247`, `:335`, `mintedInOrder` at `:358-375`; test
 `TestAReloadsMintedIsNeverBelowTheHighestCommittedId`, `corerun/workflowcore/minted_test.go:15`). -/
@@ -584,11 +605,11 @@ def StopOnly (route : DeliveryRoute) : Prop :=
     BindInv s ∧ Inv s.workflow.table ∧ BindingsHeld s ∧
     ∀ e, StopsFresh l s e → StepReadies l s e (route l dl s e).1
 
-/-- A step that makes no binding and keeps every kept binding's notice by key readies as
-`StepReadies` asks. -/
+/-- A step that is not a routed event, makes no binding and keeps every kept binding's notice by key
+readies as `StepReadies` asks. -/
 theorem stepReadies_of_keeps (l : Limits) {s t : WorkflowDeliveryState} (e : WorkflowDeliveryEvent)
-    (hk : KeepsHeld s t) : StepReadies l s e t := by
-  refine ⟨fun b hb hb0 => absurd (hk.1 b hb) hb0, fun b _ hbt n hn hnb => ?_⟩
+    (hr : ¬ RoutedEvent e) (hk : KeepsHeld s t) : StepReadies l s e t := by
+  refine ⟨fun b hb hb0 => absurd (hk.1 b hb) hb0, fun b _ hbt n hn hnb => ?_, fun h => absurd h hr⟩
   obtain ⟨n', hn', hkey⟩ := List.mem_map.1 (hk.2 b hbt n hn hnb)
   obtain ⟨h1, h2, h3, h4⟩ := noticeKey_eq hkey
   exact ⟨n', hn', h1, h4, h2, h3⟩
