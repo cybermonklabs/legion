@@ -1174,6 +1174,7 @@ filegroup(
         "//packages/envoy/internal/listenertest:all_files",
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
+        "//packages/envoy/internal/lonecr:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
