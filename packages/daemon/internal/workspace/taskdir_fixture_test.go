@@ -23,15 +23,19 @@ type taskDirCase struct {
 
 // TestTheTaskDirFixture keeps the plugins' directory derivation tied to CopyDir, which derives an
 // agent session's working copy of a branch from the issue's own workspace, the branch and the
-// agent, here testAgent.
+// agent, here fixtureAgent.
 func TestTheTaskDirFixture(t *testing.T) {
 	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"
 	const review = "/state/reviews/acme/widgets/widgets-42"
 	const own = "legion/WIDGETS-42"
+	// fixtureAgent is the agent session every case's working copy is of, a numbered agent's name,
+	// which the plugins name as LEGION_AGENT.
+	const fixtureAgent = "implementer-2"
 	fixture := struct {
+		Agent string        `json:"agent"`
 		Cases []taskDirCase `json:"cases"`
-	}{Cases: []taskDirCase{
+	}{Agent: fixtureAgent, Cases: []taskDirCase{
 		{Name: "no branch", Workspace: workspace},
 		{Name: "the issue's own branch", Workspace: workspace, Branch: own},
 		{Name: "a slug's first give", Workspace: workspace, Branch: own + ".b"},
@@ -78,7 +82,7 @@ func TestTheTaskDirFixture(t *testing.T) {
 	var refused int
 	for i := range fixture.Cases {
 		row := &fixture.Cases[i]
-		dir, err := CopyDir(row.Workspace, row.Branch, testAgent)
+		dir, err := CopyDir(row.Workspace, row.Branch, fixtureAgent)
 		if err != nil {
 			row.Refused = true
 			refused++

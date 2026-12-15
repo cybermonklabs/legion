@@ -125,7 +125,8 @@ test("the implementer's round reports the newest implement record and the pushed
 });
 
 test("the step's working copy agrees with the daemon fixture", () => {
-  const { cases } = daemonFixture("task-dirs.json") as {
+  const { agent: session, cases } = daemonFixture("task-dirs.json") as {
+    agent: string;
     cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];
   };
   for (const [agent, phase] of [
@@ -135,7 +136,7 @@ test("the step's working copy agrees with the daemon fixture", () => {
     for (const row of cases) {
       const copy = () =>
         stepCopy(
-          { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
+          { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42", LEGION_AGENT: session },
           {
             phase: "implementing",
             tasks: [

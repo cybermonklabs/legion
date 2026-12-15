@@ -1994,6 +1994,7 @@ const stateAt = (phase: LegionPhase) => ({
 
 test("a reviewer of a task that stands behind the issue's phase reports its own step", async () => {
   const fixture = daemonFixture("task-dirs.json") as {
+    agent: string;
     cases: { name: string; workspace: string; branch: string; dir?: string }[];
   };
   const row = fixture.cases.find((row) => row.name === "a slug's first give");
@@ -2023,6 +2024,7 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
   const env = {
     LEGION_ISSUE: "LEGION-208",
     LEGION_WORKSPACE: row.workspace.replace("widgets-42", "legion-208"),
+    LEGION_AGENT: fixture.agent,
   };
   const reports: unknown[] = [];
   const tool = createLegionTool({
