@@ -870,7 +870,7 @@ func (b *bridge) restoredCard(d delivery) *restoredRow {
 	}
 	for i := range b.restored {
 		row := &b.restored[i]
-		if row.card != "" || row.words != words || row.at.Before(published.Add(-restoredSkew)) || linked(row.uuid) || linked(row.source) {
+		if row.card != "" || row.words != words || published.IsZero() || linked(row.uuid) || linked(row.source) {
 			continue
 		}
 		row.card = d.uuid
