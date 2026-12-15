@@ -331,7 +331,7 @@ func TestCloseRequiresKindSpecificOutcome(t *testing.T) {
 		"start": {"started"}, "deliver": {"started"},
 		"step": {"delivered", "advanced"},
 		"wait": {"woken", "task", "news", "new_wait"},
-		"save": {"saved"}, "notice": {}, "unknown": {},
+		"save": {}, "notice": {}, "unknown": {},
 	}
 	outcomes := []core.Outcome{"started", "delivered", "advanced", "woken", "task", "news", "new_wait", "saved", "", "published"}
 	for kind, valid := range kinds {

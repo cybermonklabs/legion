@@ -25,7 +25,7 @@ var (
 	genSubjects = []string{"LEG-1", "LEG-2", "LEG-3"}
 	genOwners   = []string{"LEG-1/architect", "LEG-2/architect", ""}
 	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, core.NoticeBound, "", "a bound no core names"}
-	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, core.Woken, core.Task, core.News, core.NewWait, core.Saved, "", "published"}
+	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, core.Woken, core.Task, core.News, core.NewWait, "saved", "", "published"}
 	genBys      = []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task stopped", "the reviewer answered", ""}
 	genPoints = []daemon.Point{daemon.PointWork, daemon.PointController, daemon.PointOutage, "a point no entry has"}
