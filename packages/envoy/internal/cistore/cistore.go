@@ -284,6 +284,17 @@ type State struct {
 	// its next write of the record, as it drops Schema, which costs at most one more verify read.
 	VerifiedRev    uint64 `json:"verified_rev,omitempty"`
 	VerifiedStream int64  `json:"verified_stream,omitempty"`
+	// VerifyHeldRev is the newest revision of this head's verify request that Dispatch's CI
+	// reconcile held its answer to: it read the head from GitHub whole, wrote what it read, and
+	// found a check suite GitHub still runs, so it wrote no answer and reads the head again
+	// (Writer.MarkHeld, cireconcile's judgeSuites). VerifyHeldAt is when it last held it, in Unix
+	// milliseconds on Dispatch's clock. The listener compares VerifyHeldAt only with an earlier value
+	// of its own reading, never with its own clock: a wait counts a verifyTimeout towards its ERROR
+	// only where Dispatch neither answered nor held its request since its last look (checkVerify).
+	// A hold is no answer, and Hash takes neither field. A listener of an earlier release ignores
+	// both and drops them at its next write of the record.
+	VerifyHeldRev uint64 `json:"verify_held_rev,omitempty"`
+	VerifyHeldAt  int64  `json:"verify_held_at,omitempty"`
 	// VerifyStopped is the snapshot (Hash) of the last settlement episode given up: by the summary
 	// loop (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
 	// bucket's TTL old, or by Dispatch (Writer.RetireVerify), which writes the same transition

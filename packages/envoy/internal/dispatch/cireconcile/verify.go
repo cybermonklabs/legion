@@ -166,7 +166,9 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
 // change (the latest of its updated_at and its runs' completed_at) or while one of those times
 // does not parse, and while a read finds a run in it that the read before did not
-// (judgeSuites). Only where a suite holds the answer, a fresh read of its own pull request may
+// (judgeSuites). A held answer writes the request's revision as the record's hold
+// (cistore.Writer.MarkHeld), which the waiting listener reads to log no ERROR of a head GitHub
+// still runs. Only where a suite holds the answer, a fresh read of its own pull request may
 // prove the episode obsolete and stop it without answering (retireObsolete). An answered request,
 // or one whose retirement stopped or found the episode ended, is deleted only where the key still
 // holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for
@@ -577,13 +579,18 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// GitHub may still be filling the head (judgeSuites). The runs read are written, and no
 		// answer is, so the head is not announced on runs GitHub is about to add to. This is no
 		// failure of the read; the head is read again at judged.readAgain, or at once when its
-		// request is written again.
+		// request is written again. The hold is written on the record (cistore.Writer.MarkHeld), so
+		// the listener waiting on the request logs no ERROR of a head GitHub still runs; where the
+		// hold does not land, the listener counts that look as one with no answer.
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
 		failed.retryAt = judged.readAgain
 		remember(&r.verifyFailed, key, failed)
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
+		if _, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); err != nil {
+			r.Logger.Warn("ci verify did not write its held answer", append(fields, "error", err)...)
+		}
 		retired, goesOn := r.retireObsolete(ctx, writer, request, pull, &c)
 		if retired {
 			delete(r.verifyFailed, key)

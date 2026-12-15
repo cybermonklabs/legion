@@ -141,6 +141,15 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("MarkHeld", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(streamInfo, "")
+		r.bound("MarkHeld", held, func() error {
+			_, err := r.writer.MarkHeld(context.Background(), ciHead, 1, 1)
+			return err
+		})
+	})
+
 	t.Run("ask", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()

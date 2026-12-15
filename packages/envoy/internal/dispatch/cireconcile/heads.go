@@ -27,8 +27,10 @@ const maxPages = 100
 // ReadHead is what the pass asks before it reads a head and after, and CarriesHead answers that
 // read's Carriage alone; ReadMarks is what the pass asks as it begins, to tell the listener it runs
 // beside (Pass). VerifyRequests, MarkVerified and DoneVerifying answer a listener holding a
-// settlement until a GitHub read. RetireVerify stops an obsolete request's episode without
-// answering it, and ClearVerifyStop restores a stopped head proved current after a whole read.
+// settlement until a GitHub read; MarkHeld tells that listener its request is held on a check
+// suite GitHub still runs, so the listener logs no ERROR for it. RetireVerify stops an obsolete
+// request's episode without answering it, and ClearVerifyStop restores a stopped head proved
+// current after a whole read.
 // ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
 // a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
@@ -40,6 +42,7 @@ type Writer interface {
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
+	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
 	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
 	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)

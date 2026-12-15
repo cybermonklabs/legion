@@ -774,6 +774,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 const (
 	verifyRetired        = "ci verify retired an obsolete episode"
 	verifyStillWaiting   = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
+	listenerVerifyHeld   = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
 	listenerVerifyGaveUp = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
 	namedPullPath        = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
 )
@@ -1033,8 +1034,10 @@ func TestAStaggeredHandoverStartsItsOwnCurrentnessReadBound(t *testing.T) {
 }
 
 // Current heads keep the same request past the earlier ten-minute give-up, with the existing
-// whole reads each minute and ERROR each ten minutes. An old request with no claim ID keeps that
-// same behavior even when GitHub says closed, and spends no named-pull read on a stop it cannot make.
+// whole reads each minute. Each read holds the answer and writes the hold on the record, so the
+// listener logs held lines and no ten-minute ERROR: GitHub still running the head's suite is no
+// failure of Dispatch's. An old request with no claim ID keeps that same behavior even when GitHub
+// says closed, and spends no named-pull read on a stop it cannot make.
 func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -1078,8 +1081,11 @@ func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	if got := h.verifyRequestWrites(writes); got != wantWrites {
 		t.Fatalf("the listener and legacy fixture wrote %d verify requests, want %d with no rewrites", got, wantWrites)
 	}
-	if got := strings.Count(h.loopLogs.String(), verifyStillWaiting); got != 3 {
-		t.Fatalf("the held request logged %d ten-minute errors, want three:\n%s", got, h.loopLogs.String())
+	if got := strings.Count(h.loopLogs.String(), verifyStillWaiting); got != 0 {
+		t.Fatalf("the held request logged %d ten-minute errors, want none:\n%s", got, h.loopLogs.String())
+	}
+	if got := strings.Count(h.loopLogs.String(), listenerVerifyHeld); got == 0 {
+		t.Fatalf("the listener logged no look at the request that found Dispatch's hold:\n%s", h.loopLogs.String())
 	}
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || len(h.lines(verifyRetired)) != 0 {
 		t.Fatalf("a held episode was given up or retired:\n%s\n%s", h.loopLogs.String(), h.logs.String())

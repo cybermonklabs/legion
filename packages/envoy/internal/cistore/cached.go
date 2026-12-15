@@ -33,6 +33,10 @@ type cachedRecord struct {
 	Claim          *SettlementClaim
 	VerifiedRev    uint64
 	VerifyRetryAt  int64
+	// VerifyHeldRev and VerifyHeldAt are the record's: Dispatch's last hold of a verify request
+	// (Writer.MarkHeld), which checkVerify reads.
+	VerifyHeldRev uint64
+	VerifyHeldAt  int64
 	// ready is settlementReady of the record.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
@@ -62,6 +66,8 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		Claim:          st.Claim,
 		VerifiedRev:    st.VerifiedRev,
 		VerifyRetryAt:  st.VerifyRetryAt,
+		VerifyHeldRev:  st.VerifyHeldRev,
+		VerifyHeldAt:   st.VerifyHeldAt,
 		ready:          settlementReady(st),
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
 		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
