@@ -1,6 +1,5 @@
 import Cores.Workflow.PullRequestRules
--- import Cores.Workflow.Proofs
--- import Cores.Acceptance.Workflow.Transport
+import Cores.Workflow.Proofs
 
 /-!
 # Acceptance at 4426a10b6bae: no statement says what a pull request event must do
@@ -28,17 +27,13 @@ the whole output of each case, and the copy meets it (`pull_request_event_rule`)
 `satisfies_all`, proves that `silentPR` does not meet it: at `synced` the rule moves task `a` on, and `silentPR`
 changes nothing (`silent_differs`).
 
-`Cores.Workflow.Proofs` and `Cores.Workflow.C5` do not build at 57f5eba35f98. The import of
-`Cores.Acceptance.Workflow.Transport` is dropped: its `AllC5` served only `satisfies_all`. The import of
-`Cores.Workflow.Proofs` is commented out: the fixtures `at_` and `implementer` come from
-`Workflow.PullRequestRules.Witness`, a copy of `Workflow.Witness`, and `held_pass_never_moves` reads Proofs'
-`Valid` and `HeldImplementation`, so its text stays below in a comment until Proofs builds again.
+The import of `Cores.Acceptance.Workflow.Transport` is dropped: its `AllC5` served only `satisfies_all`, which
+`refutes` replaces.
 -/
 
 namespace AccCoreWf.PullRequestSilent
 
--- At 4426a10b6bae: `open Workflow Workflow.Witness`.
-open Workflow Workflow.PullRequestRules.Witness
+open Workflow Workflow.Witness
 
 /-- The copy, but a pull request event changes nothing. -/
 def silentPR (s : State) (e : Event) : State × List Effect :=
@@ -60,8 +55,6 @@ def held : State := (step (at_ 2) (NewReport 200 implHeld)).1
 def synced : Event := NewPullRequest 300
   { task := "a", own := true, tells := false, pullRequest := { held.pullRequest with head := "h9" } }
 
-/- Waits on `Cores.Workflow.Proofs` (`Valid`, `HeldImplementation`), which does not build at 57f5eba35f98:
-
 /-- The pass is valid and held (clause 15's case), both steps hold it alike; then at the pull request's event the copy
 moves `a` from implementing (2) to testing (3) and owes the tester, and `silentPR` does nothing. -/
 theorem held_pass_never_moves :
@@ -77,7 +70,6 @@ theorem held_pass_never_moves :
 info: 'AccCoreWf.PullRequestSilent.held_pass_never_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms held_pass_never_moves
--/
 
 /-- At `synced`, task `a`'s own pull request event at the head of the held pass, `silentPR` changes nothing, where the
 copy moves `a` on. -/

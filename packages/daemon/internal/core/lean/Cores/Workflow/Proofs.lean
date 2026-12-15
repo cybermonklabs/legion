@@ -4,6 +4,7 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.RoundRules
+import Cores.Workflow.GateRules
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -707,15 +708,17 @@ whose step implements (`returnTarget`); else `T`'s own place, where its step run
 def targetOf (T : Task) (rt : Int64) : Int64 :=
   if rt > 0 then rt else if returnTarget T = 0 then T.«at» else returnTarget T
 
-/-- The fail runs `T`'s step again (doc.go "To return"): it names no step, and no step place before `T`'s
-implements. -/
-def againOf (T : Task) (rt : Int64) : Bool := !(decide (rt > 0)) && returnTarget T == 0
+/-- The return counts a review round (doc.go "To return", 575-579): a return to `rt`, a step the fail names, does not;
+a return to the first step place before `T`'s whose step implements counts where `T`'s own step implements (a failed
+fix); and where no such step stands before it, `T`'s step runs again, which counts. -/
+def countsOf (T : Task) (rt : Int64) : Bool :=
+  !(decide (rt > 0)) && (returnTarget T == 0 || (stepAt T T.«at»).1.implements)
 
 /-- The place a fail of the task `r` reports on returns to. -/
 def target (s : State) (r : Report) : Int64 := targetOf (Case.task s r) (failRt s r)
 
-/-- The fail counts a review round (doc.go "To return"): a fail at a review, or one whose step runs again. -/
-def recounts (s : State) (r : Report) : Bool := counts s r || againOf (Case.task s r) (failRt s r)
+/-- The fail counts a review round (doc.go "To return"): a fail at a review, or a return that counts. -/
+def recounts (s : State) (r : Report) : Bool := counts s r || countsOf (Case.task s r) (failRt s r)
 
 /-- The inputs a fail at the step's place reads as failed: its evidence of the step's entry. -/
 def failedOf (B : Stepping) (ti : Nat) : List String :=
@@ -2171,8 +2174,8 @@ theorem returnWork_defect {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} 
   simp only [Id.run, ↓reduceIte, emit_eq]
   rfl
 
-theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = (targetOf t rt, againOf t rt) := by
-  unfold returnPlace targetOf againOf
+theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = (targetOf t rt, countsOf t rt) := by
+  unfold returnPlace targetOf countsOf failedFix
   by_cases hp : rt > 0
   · simp [hp]
   · by_cases hr : returnTarget t = 0 <;> simp [hp, hr]
@@ -2182,14 +2185,14 @@ theorem defectOf_off {st : Stepping} {ti : Nat} {rt : Int64} (h : ¬ DefectAt st
   Prod.ext rfl ((defectOf_at st ti rt).1.trans (decide_eq_false h))
 
 /-- A fail that records no defect returns the task, its wait cleared, to its place, counting a review round where it
-counts one or runs its step again (doc.go "To return"). -/
+counts one or the return counts (doc.go "To return"). -/
 theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {round : Bool}
     {n : Notice} {w : StepRecord} (h : returnAttested st ti c round = (false, st)) (hd : ¬ DefectAt st ti rt)
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
     let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
-    let c' := if (round || againOf T rt) = true then countRound st.s T₂ st.s.pullRequest T.«at» else (T₂, [])
+    let c' := if (round || countsOf T rt) = true then countRound st.s T₂ st.s.pullRequest T.«at» else (T₂, [])
     returnWork st ti rt c reason round n w =
       (emit (emitAll (enter { st with s.tasks := st.s.tasks.set ti c'.1 } c'.1 true c reason n) c'.2)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
@@ -2198,7 +2201,7 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
   rw [defectOf_off hd, h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
   simp only [Bool.false_eq_true, ↓reduceIte, putTask, forIn_emit, returnPlace_eq, h0']
-  cases round <;> cases againOf (st.s.tasks.getD ti default) rt <;>
+  cases round <;> cases countsOf (st.s.tasks.getD ti default) rt <;>
     simp only [Bool.false_or, Bool.true_or, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 theorem attestedInputs_off {s : State} (h : s.attests = false) (t : Task) (p : Int64) : attestedInputs s t p = [] := by
@@ -6173,7 +6176,7 @@ def DefectMovesFrom (B : Stepping) (i : Nat) (s : State) (t : Core.Time) (r : Re
 
 /-- The return of a valid fail from the stepping `B` (doc.go "To return"): where the failure records a defect,
 `DefectMovesFrom`; otherwise `T` returns to its place (`targetOf`), its pass count raised, a review round counted where
-`round` or where its step runs again, and the place entered moved back. -/
+`round` or where the return counts (`countsOf`: a failed fix, or a step that runs again), and the place entered moved back. -/
 def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (round : Bool) (reason : String) (s : State) (t : Core.Time)
     (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
@@ -6182,8 +6185,8 @@ def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (round : Bool) (reason : S
   (DefectAt B i rt → DefectMovesFrom B i s t r s' effs) ∧
   (¬ DefectAt B i rt →
     let T₂ := { T with wait := "", «at» := n, pass := T.pass + 1 }
-    let c := if (round || againOf T rt) = true then countRound B.s T₂ B.s.pullRequest T.«at» else (T₂, [])
-    ((round || againOf T rt) = true → Counts B.s T₂ c.1 T.«at» c.2) ∧
+    let c := if (round || countsOf T rt) = true then countRound B.s T₂ B.s.pullRequest T.«at» else (T₂, [])
+    ((round || countsOf T rt) = true → Counts B.s T₂ c.1 T.«at» c.2) ∧
     EntersFrom B s t r s' effs c.1 true reason c.2 tail)
 
 /-- On an attesting plan, a valid fail: a test or step fail, or a review round the reviewer rejects whose rejection of
@@ -6706,7 +6709,7 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {round : Bool} {reaso
     rw [returnWork_back (hret hd) hd (targetOf_ne rt hat)]
     let T := B.s.tasks.getD (Case.index s r) default
     let T₂ := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }
-    let c := if (round || againOf T rt) = true then countRound B.s T₂ B.s.pullRequest T.«at» else (T₂, [])
+    let c := if (round || countsOf T rt) = true then countRound B.s T₂ B.s.pullRequest T.«at» else (T₂, [])
     have hid : c.1.id = T.id := by
       dsimp only [c]
       split
