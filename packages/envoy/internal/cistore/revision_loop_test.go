@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // fillStream makes the revisions stream take one message at most, and holds it with a message on
@@ -615,19 +616,21 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 					defer loop.mu.Unlock()
 					return true, len(loop.queued) == 2
 				})
-				if n := counted.attempts(); n != 1 {
+				// Each send reads the stream before it publishes, and a read that finds no stream
+				// ends the send there, so the reads count the sends.
+				if n := counted.streamReads(); n != 1 {
 					t.Fatalf("%d sends while the stream refused, want the one probe", n)
 				}
 				fake.AwaitArmedAt(t, "the minute's probe", probe)
 				fake.Advance(revisionProbeEvery / 2)
-				testwait.Eventually(t, "the minute's probe", func() bool { return counted.attempts() == 2 })
+				testwait.Eventually(t, "the minute's probe", func() bool { return counted.streamReads() == 2 })
 				testwait.Until(t, "the probe's failure", func() (bool, bool) {
 					loop.mu.Lock()
 					defer loop.mu.Unlock()
 					return true, len(loop.sending) == 0
 				})
-				if n := counted.attempts(); n != 2 {
-					t.Fatalf("%d sends after a minute of refusals, want two probes", n)
+				if n := counted.streamReads(); n != 2 || counted.attempts() != 0 {
+					t.Fatalf("%d sends after a minute of refusals, %d of them published, want two probes, none published", n, counted.attempts())
 				}
 			}
 			durable = recover()
@@ -689,6 +692,85 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 			t.Fatalf("the revision went out as %d, want the failed revision %d with its first text", got.revision.Seq, failed.seq)
 		}
 	})
+}
+
+// The revision loop runs under the webhook listener's grant (natsgrant.WebhookListener) against a
+// revisions stream no consumer reads yet. The grant holds the stream's info, so the loop reads that
+// the stream has no consumer, publishes nothing, and keeps the revision owed, its send failed for no
+// stream and the stream refusing revisions. Once Dispatch's durable is there, the next probe sends
+// the revision, and the durable takes it. A grant without that info read refuses the read, which
+// leaves the revision owed too, its send failed for no grant: a refused read never counts as a
+// stream that keeps the revision.
+func TestUnderTheWebhookListenersGrantARevisionWaitsForAConsumer(t *testing.T) {
+	info := "$JS.API.STREAM.INFO." + cievidence.RevisionsStream
+	for _, row := range []struct {
+		name string
+		// edit changes the grant's publish list.
+		edit func([]string) []string
+		// reason is why the send fails while the stream has no consumer.
+		reason string
+	}{
+		{name: "the grant", edit: func(publish []string) []string { return publish }, reason: failNoStream},
+		{name: "the grant without the stream's info", reason: failNoGrant, edit: func(publish []string) []string {
+			return slices.DeleteFunc(slices.Clone(publish), func(entry string) bool { return entry == info })
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			grant := natsgrant.WebhookListener("revision-grant")
+			seed, public := testnats.User(t)
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: row.edit(grant.Publish), Deny: grant.PublishDeny},
+				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+			}})
+			admin, err := testnats.ConnectSeed(t, server.AdminURL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(admin.Close)
+			user, err := testnats.ConnectSeed(t, server.URL(), seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(user.Close)
+			userJS, err := jetstream.New(user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := standingFake()
+			r := newRevisionRigOn(t, bustest.Fixture(admin), evidenceBucketConfig())
+			r.makeStream(t, nil)
+			r.startLoop(t, r.store, RevisionLoopConfig{Revisions: userJS, Send: true, Clock: fake})
+			o := capturedRunAt(t, "queued")
+			head := evidenceHead(o)
+			observeEvidence(t, r.store, o)
+			if row.reason == failNoGrant {
+				testwait.Eventually(t, "the server to refuse the stream's info", func() bool { return errors.Is(user.LastError(), natsgo.ErrPermissionViolation) })
+				fake.AwaitArmedAt(t, "the send's wait for the stream's info", fake.Now().Add(RevisionPublishWait))
+				fake.Advance(RevisionPublishWait)
+			}
+			failed := assertOwedAfterAFailure(t, r, head, row.reason)
+			if state := r.publishing(t); state.RefusingSince.IsZero() || !state.EligibleFrom.IsZero() {
+				t.Fatalf("the publishing state is %+v, want it refusing revisions and no eligibility boundary", state)
+			}
+			if seq := r.streamLastSeq(t); seq != 0 {
+				t.Fatalf("the stream stored up to %d, want no revision published while it had no consumer", seq)
+			}
+			if row.reason == failNoGrant {
+				return
+			}
+			probe := fake.Now().Add(revisionProbeEvery)
+			durable := r.durable(t)
+			fake.AwaitArmedAt(t, "the failed send's wait", fake.Now().Add(revisionRetry.Wait(0)))
+			fake.Advance(revisionRetry.Wait(0))
+			fake.AwaitArmedAt(t, "the minute's probe", probe)
+			fake.Set(probe)
+			got := r.receive(t, durable, 1)[0]
+			if got.revision.Seq != failed.seq || !bytes.Equal(got.Data, failed.text) {
+				t.Fatalf("the durable took %d, want the owed revision %d with its first text", got.revision.Seq, failed.seq)
+			}
+			r.awaitSnapshot(t, head, "the revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 && snap.acked() == failed.seq })
+		})
+	}
 }
 
 // failedRevision is the revision a failed send left owed: its sequence and its text.
@@ -1076,5 +1158,83 @@ func TestABucketMadeAgainUnderARunningLoopHoldsItsSettingAgain(t *testing.T) {
 	if line["setting"] != settingOn || num(line, "epoch") != int64(state.Epoch) || line["eligible_from"] != eligible.EligibleFrom.UTC().Format(time.RFC3339Nano) ||
 		line["complete"] != true || num(line, "changes") != 1 || published(line) != 1 {
 		t.Fatalf("the hour after the bucket was made again is %v, want the setting on in epoch %d, eligible from %s, complete, with the one change published", line, state.Epoch, eligible.EligibleFrom)
+	}
+}
+
+// The revisions stream keeps a message only for a consumer with interest in it, so a stream that no
+// consumer reads acknowledges a revision and drops it. A send counts its acknowledgement only where
+// the one stream it read before the publish, with a consumer, is the stream it reads after it, still
+// with one. A stream made again with no consumer, a consumer made only after the publish, and a
+// stream made again between that first read and the publish each leave the revision owed, its send
+// failed for no stream and the stream refusing revisions. The last send reached the stream, which
+// keeps a dropped message's id for its duplicate window and would take a send again inside it as a
+// duplicate and store nothing, so that send waits the window out. Once Dispatch's durable is
+// there, the next probe sends every revision the head owes, the kept one and the current one, and
+// the durable takes both.
+func TestARevisionCountsOnlyInAStreamWithAConsumer(t *testing.T) {
+	const window = 3 * time.Second
+	for _, row := range []struct {
+		name string
+		// remake has the test make the stream again, with no consumer, before the head's change.
+		remake bool
+		// before and after run around the publish of the head's change, the loop's second.
+		before, after func(r *revisionRig, t *testing.T)
+		// wait is how long the failed send waits on the loop's clock, and, where the send reached
+		// the stream, on the wall clock for the stream to forget its message id.
+		wait time.Duration
+	}{
+		{name: "a stream made again with no consumer", remake: true, wait: revisionRetry.Wait(0)},
+		{name: "a consumer made just after the publish", remake: true, after: (*revisionRig).makeDurable, wait: revisionRetry.Wait(0)},
+		{name: "a stream made again between the read and the publish", wait: window,
+			before: func(r *revisionRig, t *testing.T) { r.remakeStream(t, window) }, after: (*revisionRig).makeDurable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := standingFake()
+			r := newRevisionRig(t, evidenceBucketConfig())
+			r.makeStream(t, func(c *jetstream.StreamConfig) { c.Duplicates = window })
+			durable := r.durable(t)
+			handle := &revisionsHandle{JetStream: r.js}
+			hook := func(run func(*revisionRig, *testing.T)) func(context.Context, int) error {
+				return func(_ context.Context, n int) error {
+					if n == 2 && run != nil {
+						run(r, t)
+					}
+					return nil
+				}
+			}
+			handle.set(hook(row.before), hook(row.after))
+			r.startLoop(t, r.store, RevisionLoopConfig{Revisions: handle, Send: true, Clock: fake})
+			o := capturedRunAt(t, "queued")
+			head := evidenceHead(o)
+			observeEvidence(t, r.store, o)
+			r.receive(t, durable, 1)
+			r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+			if row.remake {
+				r.remakeStream(t, window)
+			}
+			probe := fake.Now().Add(revisionProbeEvery)
+			observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+			sent := r.awaitSnapshot(t, head, "the change's send to end", func(snap headSnapshot) bool { return snap.sent.Failures > 0 || len(snap.owed()) == 0 })
+			if owed := sent.owed(); len(owed) != 1 || sent.sent.Failure != failNoStream || sent.acked() == owed[0].Seq {
+				t.Fatalf("the send left %+v owing %+v, want its revision owed and its send failed for %q: no consumer took it", sent.sent, owed, failNoStream)
+			}
+			if state := r.publishing(t); state.RefusingSince.IsZero() {
+				t.Fatalf("the publishing state is %+v, want it refusing revisions while no consumer reads the stream", state)
+			}
+			fake.AwaitArmedAt(t, "the failed send's wait", fake.Now().Add(row.wait))
+			observeEvidence(t, r.store, capturedRunAt(t, "completed"))
+			owes := r.awaitSnapshot(t, head, "the head owing its kept revision and the current one", func(snap headSnapshot) bool { return len(snap.owed()) == 2 })
+			owing := owes.owed()
+			durable = r.durable(t)
+			testwait.Pause(2 * row.wait)
+			fake.Advance(row.wait)
+			fake.AwaitArmedAt(t, "the minute's probe", probe)
+			fake.Set(probe)
+			got := r.receive(t, durable, 2)
+			if got[0].revision.Seq != owing[0].Seq || got[1].revision.Seq != owing[1].Seq {
+				t.Fatalf("the durable took %d then %d, want the owed %d then %d", got[0].revision.Seq, got[1].revision.Seq, owing[0].Seq, owing[1].Seq)
+			}
+			r.awaitSnapshot(t, head, "every owed revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+		})
 	}
 }

@@ -156,7 +156,9 @@ It refuses:
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI revisions' subjects, `envoy.ci.revisions.>`,
-  on which its revision loop sends each head's revision into the stream `ENVOY_CI_REVISIONS`.
+  on which its revision loop sends each head's revision into the stream `ENVOY_CI_REVISIONS`, and
+  read that stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS`, which the loop reads around
+  each send to count a revision only while the stream has a consumer.
   Every other set denies that lane and holds none of those subjects, so the server refuses every
   GitHub event and every CI revision a webhook listener publishes as a user without the flag, its
   webhook deliveries and its CI settlements alike.
@@ -971,9 +973,9 @@ The same release adds the bucket's row to the `topology` table, so `natsgrant.To
 Run the topology Job's `envoy-infra topology apply` from that release only after the broker runs it.
 Until then the broker answers the Job with the older grant: the apply makes and checks the rows before the new one, in the table's order, and then ends at `$JS.API.STREAM.INFO.KV_envoy_ci_evidence`, its first call on the new row, which the server refuses (`internal/topology/apply.go`).
 On a hub with no auth callout, the Job's `permissions` user holds a copy of `natsgrant.Topology()`: render that copy again from the release before the apply.
-The release that lets the webhook listener publish the CI revisions adds `envoy.ci.revisions.>` to
-`WebhookListenerHostPermissions` alone, and to the auth service's `webhook-listener` kind; every
-other set is unchanged.
+The release that lets the webhook listener publish the CI revisions adds `envoy.ci.revisions.>` and
+`$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS` to `WebhookListenerHostPermissions` alone, and to the auth
+service's `webhook-listener` kind; every other set is unchanged.
 That changes the rendered user of every hub with a `listenerMachineId` user that sets
 `githubWebhook: true`: upgrading such a hub to it replaces its VM once, with the outage below, and
 a hub with none keeps its VM.

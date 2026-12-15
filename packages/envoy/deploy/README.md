@@ -398,6 +398,8 @@ The revision loop of the GitHub webhook listener logs these lines (`internal/cis
 
 - `ci revision send failed` at WARN, with `repo`, `sha`, `seq`, `lowest_seq`, `reason` (`no stream`, `no grant`, `full stream`, `timeout` or `error`), `error`, `failures` and `retry_in`.
   The revision stays owed, its next send waits 1 second after its first failure and twice as long after each further one, up to 5 minutes, and that send carries the same sequence, text and message id.
+  The stream `ENVOY_CI_REVISIONS` keeps a revision only for a consumer, so the loop reads the stream's info before and after each send, and a send fails for `no stream` where the stream has no consumer, or where it is not the same stream with a consumer after the stream's acknowledgement.
+  A send that fails after that acknowledgement waits at least the stream's duplicate window too, since the stream would take a send again of the same message id inside the window as a duplicate and store nothing.
 
 - `ci revisions refused` at WARN, with `refusing_since`, once a send fails for `no stream` or `no grant` where the publishing state records no refusal yet: the loop then sends one probe a minute and nothing else until a send is acknowledged.
   `ci revisions eligible` at INFO, with `eligible_from`, follows the first acknowledgement after a refusal or after the setting turned on.

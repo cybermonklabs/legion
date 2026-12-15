@@ -115,9 +115,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
 // the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
 // grant of the Job that makes its durable. The webhook listener's grants differ from the
-// listener's in that deny, in the CI revisions' subjects (cievidence.RevisionsSubjects) after
-// their publish list, and in the CI evidence calls and reply prefix that end their lists
-// (webhookEvidencePublish).
+// listener's in that deny, in the CI revisions' subjects (cievidence.RevisionsSubjects) and their
+// stream's info after their publish list, and in the CI evidence calls and reply prefix that end
+// their lists (webhookEvidencePublish).
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -141,7 +141,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},
 			"WebhookListenerHost": {natsgrant.ListenerHost(id), natsgrant.WebhookListenerHost(id)},
 		} {
-			require.Equal(t, slices.Concat(pair[0].Publish, []string{cievidence.RevisionsSubjects}, webhookEvidencePublish), pair[1].Publish, "%s(%q) publish", name, id)
+			require.Equal(t, slices.Concat(pair[0].Publish, []string{cievidence.RevisionsSubjects, "$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS"}, webhookEvidencePublish), pair[1].Publish, "%s(%q) publish", name, id)
 			require.Equal(t, slices.Concat(pair[0].Subscribe, []string{"_INBOX_envoy._listener_ci_evidence.>"}), pair[1].Subscribe, "%s(%q) subscribe", name, id)
 		}
 	}

@@ -558,10 +558,25 @@ func (l *RevisionLoop) sendNext(ctx context.Context, head cievidence.Head) (owes
 
 // publish publishes rev's text on head's subject of the revisions stream, with the message id of its
 // head and sequence, so the stream keeps one copy of a send again inside its duplicate window, and
-// waits RevisionPublishWait at most for the stream's acknowledgement.
+// waits RevisionPublishWait at most for the stream's acknowledgement and the two reads around it.
+//
+// The stream keeps a message only for a consumer that has interest in it when it stores it
+// (interest retention): one that no consumer reads acknowledges the revision and drops it. So the
+// stream is read before the publish, and must have a consumer, and again after the
+// acknowledgement, and must be the same stream, made at the same moment, with a consumer still:
+// a consumer made only after the publish, or a stream made again between the reads, is no proof
+// that one took the revision, and the send fails (errNoReader). The reads cannot see one consumer
+// deleted and another made between them. A send that fails once the stream acknowledged it is
+// unkept: the stream keeps the message id of a message it drops, and answers a send again of that
+// id inside its duplicate window as a duplicate and stores nothing, so the send again waits the
+// window out.
 func (l *RevisionLoop) publish(ctx context.Context, head cievidence.Head, rev pendingRevision) (*jetstream.PubAck, error) {
 	ctx, cancel := l.clock.WithTimeout(ctx, RevisionPublishWait)
 	defer cancel()
+	made, window, err := l.readable(ctx)
+	if err != nil {
+		return nil, err
+	}
 	ack, err := l.revisions.PublishMsg(ctx, &nats.Msg{Subject: cievidence.HeadSubject(head), Data: rev.text},
 		jetstream.WithMsgID(revisionMsgID(head, rev.Seq)), jetstream.WithExpectStream(cievidence.RevisionsStream))
 	if err != nil {
@@ -570,7 +585,47 @@ func (l *RevisionLoop) publish(ctx context.Context, head cievidence.Head, rev pe
 	if ack.Stream != cievidence.RevisionsStream {
 		return nil, fmt.Errorf("cistore: the revision %d of %s was stored in %s, not %s", rev.Seq, head, ack.Stream, cievidence.RevisionsStream)
 	}
+	again, current, err := l.readable(ctx)
+	window = max(window, current)
+	switch {
+	case err != nil:
+		return nil, &unkept{window: window, err: err}
+	case !again.Equal(made):
+		return nil, &unkept{window: window, err: fmt.Errorf("%w: %s was made again while the revision %d of %s was sent", errNoReader, cievidence.RevisionsStream, rev.Seq, head)}
+	}
 	return ack, nil
+}
+
+// errNoReader is a send whose revision no consumer of the revisions stream was sure to keep
+// (RevisionLoop.publish): a send that failed for no stream (sendFailure), whose revision stays owed.
+var errNoReader = errors.New("cistore: no consumer of the revisions stream keeps the revision")
+
+// unkept is a send that failed after the revisions stream acknowledged it (RevisionLoop.publish):
+// err is why, and window the stream's duplicate window, which the send again waits out.
+type unkept struct {
+	window time.Duration
+	err    error
+}
+
+func (u *unkept) Error() string { return u.err.Error() }
+func (u *unkept) Unwrap() error { return u.err }
+
+// revisionsInfo is the request of the revisions stream's info, which RevisionLoop.readable sends.
+const revisionsInfo = "$JS.API.STREAM.INFO." + cievidence.RevisionsStream
+
+// readable reads the revisions stream's info and answers when the stream was made, which tells it
+// from a stream made again in its place, and its duplicate window, or errNoReader, beside that
+// window, where it has no consumer.
+func (l *RevisionLoop) readable(ctx context.Context) (time.Time, time.Duration, error) {
+	stream, err := l.revisions.Stream(ctx, cievidence.RevisionsStream)
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	info := stream.CachedInfo()
+	if info.State.Consumers == 0 {
+		return time.Time{}, info.Config.Duplicates, fmt.Errorf("%w: %s has no consumer", errNoReader, cievidence.RevisionsStream)
+	}
+	return info.Created, info.Config.Duplicates, nil
 }
 
 // revisionMsgID is the message id of head's revision of sequence seq, the same on every send of it.
@@ -580,14 +635,18 @@ func revisionMsgID(head cievidence.Head, seq uint64) string {
 
 // failed records rev's failed send under the head fence, its reason read from err (sendFailure),
 // and answers how long the head waits before its next send: revisionRetry's wait for the failures so
-// far. A refusal of every revision (no stream, no grant) puts the loop in its probing mode and
-// records the refusal in the publishing state.
+// far, and at least the stream's duplicate window after an unkept send. A refusal of every revision
+// (no stream, no grant) puts the loop in its probing mode and records the refusal in the publishing
+// state.
 func (l *RevisionLoop) failed(ctx context.Context, head cievidence.Head, rev pendingRevision, err error) time.Duration {
 	reason := l.sendFailure(err)
 	mark, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 	failures, ferr := l.store.failSend(mark, head, rev, reason)
 	cancel()
 	wait := revisionRetry.Wait(max(int(failures), 1) - 1)
+	if u, ok := errors.AsType[*unkept](err); ok {
+		wait = max(wait, u.window)
+	}
 	l.log.Warn("ci revision send failed", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "seq", rev.Seq, "lowest_seq", rev.LowestSeq,
 		"reason", reason, "error", err.Error(), "failures", failures, "retry_in", wait.String())
 	if ferr != nil {
@@ -605,14 +664,16 @@ func (l *RevisionLoop) failed(ctx context.Context, head cievidence.Head, rev pen
 	return wait
 }
 
-// sendFailure is the reason of a failed send, err its publish's error: no stream takes the head's
-// subject, or another stream than the declared one does; the grant refuses the publish, which the
-// server answers on the connection, not the request; the stream is full and discards new
+// sendFailure is the reason of a failed send, err its publish's error or its stream read's: no
+// stream takes the head's subject, another stream than the declared one does, or no consumer of
+// the stream keeps the revision (errNoReader); the grant refuses the publish or the stream read,
+// which the server answers on the connection, not the request; the stream is full and discards new
 // messages; no acknowledgement came in time, an unknown outcome; or any other error.
 func (l *RevisionLoop) sendFailure(err error) string {
 	var api *jetstream.APIError
 	switch {
-	case errors.Is(err, jetstream.ErrNoStreamResponse), errors.Is(err, nats.ErrNoResponders):
+	case errors.Is(err, errNoReader), errors.Is(err, jetstream.ErrStreamNotFound),
+		errors.Is(err, jetstream.ErrNoStreamResponse), errors.Is(err, nats.ErrNoResponders):
 		return failNoStream
 	case errors.As(err, &api):
 		switch {
@@ -625,7 +686,8 @@ func (l *RevisionLoop) sendFailure(err error) string {
 	case errors.Is(err, nats.ErrPermissionViolation):
 		return failNoGrant
 	case unknownOutcome(err):
-		if last := l.revisions.Conn().LastError(); errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), cievidence.RevisionsSubjectPrefix) {
+		if last := l.revisions.Conn().LastError(); errors.Is(last, nats.ErrPermissionViolation) &&
+			(strings.Contains(last.Error(), cievidence.RevisionsSubjectPrefix) || strings.Contains(last.Error(), revisionsInfo)) {
 			return failNoGrant
 		}
 		return failTimeout
