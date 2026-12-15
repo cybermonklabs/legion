@@ -32,7 +32,9 @@ const positionLine = "legion intake: a scan of a cursor with no stream position"
 // them, and each message the scan places is still recorded as its own change. A late row of the
 // cursor's store the baseline holds (lateHeld) is not one of them. The scan names them right after
 // the first commit that moves the cursor's stream position past them, since no later scan meets
-// them again, and a read's replay at its end (Intake.namePlacement).
+// them again, and a read's replay at its end (Intake.namePlacement). A replay that a read makes
+// again, after its record failed or after it deferred while the cursor stands where it left it,
+// meets them again, and names only those it meets for the first time (placer.namedThrough).
 const unplacedLine = "legion intake: retained state messages that nothing places before or after the cursor's baseline are passed"
 
 // The scans positionLine names.
@@ -105,16 +107,20 @@ type streamRange struct {
 }
 
 // add counts the message at stream sequence seq, at place at of the scan, which a scan meets after
-// every message counted.
-func (u *unplaced) add(seq uint64, at int) {
-	if u.count > 0 && at == u.last+1 {
+// every message counted. named is a message an earlier replay named already (placer.namedThrough):
+// it is counted, and no range holds it.
+func (u *unplaced) add(seq uint64, at int, named bool) {
+	u.count++
+	if named {
+		return
+	}
+	if len(u.ranges) > 0 && at == u.last+1 {
 		r := &u.ranges[len(u.ranges)-1]
 		r.through, r.count = seq, r.count+1
 	} else {
 		u.ranges = append(u.ranges, streamRange{from: seq, through: seq, count: 1})
 	}
 	u.last = at
-	u.count++
 }
 
 // placeKind is what the placement step decides of one retained message (placer.step).
@@ -201,10 +207,13 @@ type placeStep struct {
 // what the scan met before past that nothing has placed yet, and late how many late rows the
 // baseline holds it passed before past; before and only are the lost messages it names as stored
 // before the message that placed the baseline, or as placed by nothing, and unordered the late rows
-// after a restore that nothing orders, until the scan names them (Intake.namePlacement). store is
-// whether it met a message of the cursor's store, logged whether the scan's position line was
-// logged. order, first, firstOfSnapshot, pastLive and lastCursor are one pass's (restart). waiting
-// is the message whose decision waits for the delivery fact.
+// after a restore that nothing orders, until the scan names them (Intake.namePlacement).
+// namedThrough is the highest stream sequence of a message the scan named, or an earlier replay of
+// the same read, or of a deferred read before it (namedAt): a message at or below it is counted, and
+// not named again. store is whether it met a message of the cursor's store, logged whether the
+// scan's position line was logged. order,
+// first, firstOfSnapshot, pastLive and lastCursor are one pass's (restart). waiting is the message
+// whose decision waits for the delivery fact.
 type placer struct {
 	current  cursor
 	scan     retained
@@ -218,6 +227,7 @@ type placer struct {
 	by                                        string
 	lost, before, only, unordered             unplaced
 	late                                      int
+	namedThrough                              uint64
 
 	order                            storeOrder
 	first, firstOfSnapshot, pastLive bool
@@ -313,7 +323,7 @@ func (p *placer) step(at int, m retainedMessage) placeStep {
 				}
 				return placeStep{kind: stepLateHeld, passes: !p.pastLive}
 			}
-			p.unordered.add(m.stored.Sequence, at)
+			p.unordered.add(m.stored.Sequence, at, m.stored.Sequence <= p.namedThrough)
 			return placeStep{kind: stepUnordered, passes: !p.pastLive}
 		}
 	}
@@ -353,7 +363,7 @@ func (p *placer) place(at int, m retainedMessage, f stepFacts) placeStep {
 		case f.first && p.firstOfSnapshot:
 			p.past, p.by, placed = true, placedSnapshotRun, true
 		default:
-			p.lost.add(m.stored.Sequence, at)
+			p.lost.add(m.stored.Sequence, at, m.stored.Sequence <= p.namedThrough)
 			return placeStep{kind: stepLost}
 		}
 	}
@@ -482,17 +492,23 @@ func (p *placer) unorderable() bool {
 // namePlacement logs, for project's scan, what placed the cursor's baseline (positionLine), once,
 // and each stream range of the unplaced messages p has not named yet (unplacedLine), with
 // attributes. A scan calls it right after a commit that moved the cursor's stream position, past
-// which no later scan meets those messages, and a read's replay at its end, so a commit that
-// failed, or a held part, which moves no position, names nothing, and the scan that next meets
-// them names them once.
+// which no later scan meets those messages, a message the database refused for good among them
+// (skipRefused), and a read's replay at its end, so a commit that failed, or a held part, which
+// moves no position, names nothing, and the scan that next meets them names them once.
 func (in *Intake) namePlacement(project, scan string, p *placer, attributes ...any) {
 	if !p.logged {
 		in.logPlaced(project, scan, p.label(), attributes...)
 		p.logged = true
 	}
-	in.warnUnplaced(project, unplacedBefore, p.before)
-	in.warnUnplaced(project, unplacedOnly, p.only)
-	in.warnUnplaced(project, unplacedRestore, p.unordered)
+	for _, named := range []struct {
+		reason string
+		lost   unplaced
+	}{{unplacedBefore, p.before}, {unplacedOnly, p.only}, {unplacedRestore, p.unordered}} {
+		in.warnUnplaced(project, named.reason, named.lost)
+		for _, r := range named.lost.ranges {
+			p.namedThrough = max(p.namedThrough, r.through)
+		}
+	}
 	p.before, p.only, p.unordered = unplaced{}, unplaced{}, unplaced{}
 }
 

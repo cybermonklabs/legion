@@ -261,7 +261,7 @@ func (g fillGate) beforeRead(read owedRead) bool {
 // is tried again in place, as every database step is.
 func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	if !attempt.readMade {
-		if err := in.skipRefused(ctx, attempt.message.Project, attempt.message, attempt.msg.Subject, attempt.seq); err != nil {
+		if _, err := in.skipRefused(ctx, attempt.message.Project, attempt.message, attempt.msg.Subject, attempt.seq); err != nil {
 			return outcomeDone, err
 		}
 	}
@@ -692,34 +692,42 @@ func recordMessage(ctx context.Context, tx pgx.Tx, project string, message state
 // those events, and owes a refused read on the same cursor. Later retained messages remain separate
 // changes; the read keeps its observations pending rather than merging those messages into them.
 // It rechecks the source, store and held parts under the cursor lock after the refused transaction
-// rolled back, so a settings reset cannot be undone by the refusal's recovery.
-func (in *Intake) skipRefused(ctx context.Context, project string, message stateMessage, subject string, streamSeq int64) error {
+// rolled back, so a settings reset cannot be undone by the refusal's recovery. It reports whether
+// it moved the cursor's stream position: it moves it with the cursor where the message follows it
+// and carries a stream sequence, and a scan of a cursor that had none names what it passed then
+// (Intake.namePlacement).
+func (in *Intake) skipRefused(ctx context.Context, project string, message stateMessage, subject string, streamSeq int64) (bool, error) {
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	source, current, found, err := lockPosition(ctx, tx, project)
 	if err != nil || !found {
-		return err
+		return false, err
 	}
 	if !current.follows(source.Identity()) || !current.holdsStore(message.StateID) {
-		return nil
+		return false, nil
 	}
 	held, err := heldParts(ctx, tx, project)
 	if err != nil {
-		return err
+		return false, err
 	}
+	moved := false
 	if current.lastSeq != nil && message.Seq > *current.lastSeq && message.unfollowed(current, held) == "" {
 		if err := moveCursor(ctx, tx, project, cursorMove{seq: &message.Seq, run: message.Run, streamSeq: streamSeq, subject: &subject}); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
-			return err
+			return false, err
 		}
+		moved = streamSeq != 0
 	}
 	if err := oweAgain(ctx, tx, project, source.Identity(), []string{ReadReasonRefused}); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return moved, nil
 }

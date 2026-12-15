@@ -91,11 +91,11 @@ func positionOf(c cursor) fillPosition {
 type fillStep int
 
 const (
-	// fillTook is a state message of the project that judge takes, taken (takeMessage), the
-	// cursor's stream position moved to it.
+	// fillTook is a state message of the project that judge takes, taken (takeMessage), or one the
+	// database refuses for good, passed (skipRefused), the cursor's stream position moved to it.
 	fillTook fillStep = iota
 	// fillHeld is a message taken that moved no stream position: a part of a split message, which
-	// is held (holdPart), or one the database refuses for good (skipRefused).
+	// is held (holdPart), or one the database refuses for good that does not follow the cursor.
 	fillHeld
 	// fillSkipped is a message the fill leaves to its own delivery: one of a store the cursor drops.
 	fillSkipped
@@ -353,7 +353,8 @@ func (s *fillSource) read(ctx context.Context, in *Intake, project string, curre
 //   - A message that does not follow the cursor stops at missing sequences or a counter
 //     rollback. A good snapshot later authorizes replay across that boundary.
 //   - A message refused for good advances the cursor without its events and owes refused via
-//     skipRefused (fillHeld). Later retained messages still run in order; the read keeps its
+//     skipRefused: fillTook where that moved the stream position, fillHeld where the message does
+//     not follow the cursor. Later retained messages still run in order; the read keeps its
 //     observations pending until those events reach its sequence.
 //
 // Any other failure of the database answers its error.
@@ -427,10 +428,15 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 		}
 	}
 	_ = tx.Rollback(ctx)
-	if err := in.skipRefused(ctx, project, message, stored.Subject, int64(stored.Sequence)); err != nil {
+	positioned, err = in.skipRefused(ctx, project, message, stored.Subject, int64(stored.Sequence))
+	switch {
+	case err != nil:
 		return fillMoved, err
+	case positioned:
+		return fillTook, nil
+	default:
+		return fillHeld, nil
 	}
-	return fillHeld, nil
 }
 
 // fillEnd locks the cursor and verifies its identity. With no gap owed it clears the stopped

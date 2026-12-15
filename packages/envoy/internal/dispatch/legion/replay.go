@@ -27,9 +27,50 @@ type replayResult struct {
 	// deferred is a read that records nothing: a newer message of the cursor's run past the live
 	// suffix, or a message of another run above the snapshot that nothing orders against it.
 	deferred bool
-	// named is whether the replay logged the read's position line, so a replay the read makes again
-	// after a record that failed names nothing twice (Intake.namePlacement).
-	named bool
+	// named is whether the replay logged the read's position line, and namedThrough the highest
+	// stream sequence of a message it named unplaced: a replay the read makes again, after a record
+	// that failed, logs the line no second time and names only what it meets for the first time
+	// (Intake.namePlacement).
+	named        bool
+	namedThrough uint64
+}
+
+// namedAt is where a project's cursor stood, with no stream position, when a read's replay that
+// deferred named the messages it passed unplaced, and the highest stream sequence it named
+// (Intake.named). A deferred read moves the cursor nowhere, so the read made again meets those
+// messages again while the cursor stands there, and names none of them twice. The first delivery's
+// fill can meet them first instead: it knows no snapshot, so it may see no restore and pass them as
+// late rows the baseline holds, which is why the deferred read names them itself.
+type namedAt struct {
+	position fillPosition
+	through  uint64
+}
+
+// namedBefore is the highest stream sequence of project's messages that a deferred read's replay
+// named while the cursor stood at current, as it stands now, 0 for none.
+func (in *Intake) namedBefore(project string, current cursor) uint64 {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	at, ok := in.named[project]
+	if !ok {
+		return 0
+	}
+	if at.position != positionOf(current) {
+		delete(in.named, project)
+		return 0
+	}
+	return at.through
+}
+
+// deferredNamed records that a deferred read's replay of project's cursor current named its
+// messages through stream sequence through (namedAt).
+func (in *Intake) deferredNamed(project string, current cursor, through uint64) {
+	if through == 0 {
+		return
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.named[project] = namedAt{position: positionOf(current), through: through}
 }
 
 // replaySnapshot replays, before read's snapshot is recorded, the state messages the notification
@@ -72,7 +113,9 @@ type replayResult struct {
 //
 // Each read of such a cursor logs positionLine once, and names the messages it passed unplaced
 // right after each commit that moves the cursor's stream position, past which no later scan reads
-// them, and at its end (Intake.namePlacement).
+// them, and at its end (Intake.namePlacement). A replay made again for the same read, or for the
+// read a deferral owes while the cursor stands where it stood, names only what it meets for the
+// first time (replayResult.namedThrough, namedAt).
 func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo.Msg, read *wholeRead, prior replayResult) (replayResult, error) {
 	result := prior
 	if in.stored == nil {
@@ -123,13 +166,16 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 		return result, err
 	}
 	p := replayPlacer(current, read, scan)
-	// An earlier replay of this read that named its messages ended, since a commit that moved the
-	// stream position leaves the cursor one with a position; this replay meets the same ones.
-	muted := result.named
+	if legacy {
+		// An earlier replay of this read that named messages ended with the cursor where it stood,
+		// since a commit that moved the stream position leaves the cursor one with a position, and so
+		// did a deferred read before it; this replay meets those messages again, and maybe more.
+		p.logged, p.namedThrough = result.named, max(result.namedThrough, in.namedBefore(project, current))
+	}
 	name := func() {
-		if legacy && !muted {
+		if legacy {
 			in.namePlacement(project, scanRead, p, "reasons", owed.joined)
-			result.named = true
+			result.named, result.namedThrough = p.logged, p.namedThrough
 		}
 	}
 	finish := func() (replayResult, error) {
@@ -137,6 +183,9 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 			return result, err
 		}
 		name()
+		if legacy && result.deferred {
+			in.deferredNamed(project, current, result.namedThrough)
+		}
 		return result, nil
 	}
 	progress := time.Now()
@@ -203,7 +252,8 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 
 // replayOne records message, which the replay of read places after the cursor's baseline, nil for
 // none, and completes the held parts the read covers, in one transaction that holds the project's
-// position, and reports whether it moved the cursor's stream position. result is what the replay
+// position, and reports whether it moved the cursor's stream position, a message the database
+// refuses for good among them (skipRefused). result is what the replay
 // recorded so far, which it moves on. A message of the cursor's run, or of its store where the
 // cursor names no run, is taken as any message (takeMessage). A message of the snapshot's run or of
 // another run is recorded with the cursor's baseline kept until the snapshot's record
@@ -296,7 +346,7 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 		if err := take(*message, len(stored.Data), held, stored.Subject, int64(stored.Sequence)); err != nil {
 			if refusedForGood(err) != nil {
 				_ = tx.Rollback(ctx)
-				return false, in.skipRefused(ctx, project, *message, stored.Subject, int64(stored.Sequence))
+				return in.skipRefused(ctx, project, *message, stored.Subject, int64(stored.Sequence))
 			}
 			return false, err
 		}

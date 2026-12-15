@@ -459,11 +459,13 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, msg *natsgo.Msg,
 		}
 		*pending = fetchedRead{read: read}
 	}
+	// A replay that fails part way has recorded what it answers so far: the replay made again goes on
+	// from it, past the stream position its commits moved.
 	replay, err := in.replaySnapshot(ctx, owed, msg, read, pending.replay)
+	pending.replay = replay
 	if err != nil {
 		return nil, readFailed, err
 	}
-	pending.replay = replay
 	if in.replayed != nil {
 		in.replayed()
 		if err := ctx.Err(); err != nil {

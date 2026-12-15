@@ -323,6 +323,10 @@ type Intake struct {
 	// cursor's position where it stopped (fillPosition): a fill finds the gap again with no scan
 	// while the cursor stands there (Intake.fill).
 	gapAt map[string]fillPosition
+	// named is, for each project whose last read deferred with its cursor at no stream position,
+	// where the cursor stood and what that read's replay named (namedAt): the read made again names
+	// none of it twice while the cursor stands there (Intake.replaySnapshot).
+	named map[string]namedAt
 }
 
 // reportKey is one line of reportEvery for one project.
@@ -403,7 +407,7 @@ func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
 		acceptBound: contracts.LegionStateSnapshotAccept, transferBound: RequestTimeout, maxReads: stateMaxReads, scanBudget: scanPayloadBudget,
 		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{},
-		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}}
+		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}, named: map[string]namedAt{}}
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now; AfterFunc for the
