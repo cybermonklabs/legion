@@ -85,9 +85,7 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 // that names the moved stream, sends nothing and keeps the claim in the watch, so the pause's hold
 // of a try, a held suspension's stop and the operator's stop each hold the process as running
 // still, and a relaunch goes on to its Resume, which replaces the pod
-// (TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod). Waiting for that
-// launcher refused the stop only after the boot timeout and the termination grace, and an answer
-// of nil told each of those callers that a running agent had stopped.
+// (TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod).
 func TestSuspendOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	g, loc := movedStreamRig(t)
