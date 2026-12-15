@@ -71,4 +71,28 @@ func TestRelaunchStartsOnlyADesiredSession(t *testing.T) {
 			t.Errorf("the pod loss's step starts %+v, an agent no open step, retro, merger, production check or notice wants", got)
 		}
 	})
+	// The pod goes while a turn of the architect is under way, after that turn showed notice N1 and
+	// before it ended: N1 is still owed, so the delivery core has not taken its need back, and the
+	// architect is the notice's recipient. Its owed work makes the death wait its backoff (2 s).
+	t.Run("an architect whose turn the pod loss cut while it carried a notice is started again", func(t *testing.T) {
+		t.Parallel()
+		architect := []sessions.Want{{Reason: sessions.ReasonArchitect, Ref: "I"}}
+		events := append(admittedWith("arch", architect), sessions.NewNeed(5, "arch", "N1"),
+			sessions.NewWork(5, "arch", sessions.Work{Busy: true, Owes: true}), podLoss("arch"))
+		l := sessions.Defaults()
+		var s sessions.State
+		var got []sessions.StartSession
+		for i, e := range append(events, sessions.NewTick(2006)) {
+			var fx []sessions.Effect
+			s, fx = sessions.Step(l, s, e)
+			for _, x := range fx {
+				if x.Kind == sessions.EffectStartSession && i >= len(events)-1 {
+					got = append(got, x.StartSession)
+				}
+			}
+		}
+		if len(got) != 1 || got[0].Agent != "arch" || got[0].Launch != 2 {
+			t.Errorf("after the pod loss the steps start %+v, want launch 2 of arch, the recipient of notice N1", got)
+		}
+	})
 }
