@@ -5,7 +5,7 @@ name: scratch INFRA-7414 E1 check
 
 on:
   push:
-    branches: ['scratch/infra-7414-e1-check']
+    branches: ['scratch/infra-7414-e1-check', 'scratch/infra-7414-e1-control-*', 'scratch/infra-7414-e1-measure']
 
 permissions:
   contents: read
@@ -51,9 +51,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Vet the packages E1 changes
+      - name: Seed at scale 1 and time VisibleProjectsSQL
         working-directory: packages/envoy
-        run: go vet ./internal/dispatch/api/... ./internal/dispatch/refs ./internal/dispatch/routes ./internal/dispatch/access
+        run: |
+          set -o pipefail
+          start=$(date -u +%s)
+          go run ./cmd/dispatch-seed --database-url "$DISPATCH_TEST_DATABASE_URL" --scale 1 2>&1 | tail -n 20
+          echo "seeded in $(( $(date -u +%s) - start )) s"
+          go run ./cmd/sight-measure --database-url "$DISPATCH_TEST_DATABASE_URL"
       - name: Write the OpenAPI entries and keep their diff
         if: always()
         working-directory: packages/envoy
