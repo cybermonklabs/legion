@@ -5,14 +5,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -80,8 +84,9 @@ func identifierDeclaredTables(req identifierBuiltRequest) []string {
 // request's observed answer (identifierObservedAnswer.RequestEffects) under its W-to-B and B-to-H
 // comparisons, with the effect bindings every request delta takes (compareIdentifierRequestEffects).
 // No table is left out, and no whole table is compared across stacks: only the rows the window
-// changed. The tables the rulings hold to their own side alone are judged there and leave the
-// delta once they pass (identifierJudgeR4Window), for which the window keeps the event_horizon
+// changed. The tables whose rows a stack writes for its own process alone, its renewals and its
+// event_horizon, which no row of another stack can match, are judged there on that side and leave
+// the delta once they pass (identifierJudgeR4Window), for which the window keeps the event_horizon
 // image and the count of credentials presented to its database as it opened.
 type identifierR4Window struct {
 	pool        *pgxpool.Pool
@@ -92,11 +97,15 @@ type identifierR4Window struct {
 }
 
 // beginR4Window opens a request's window on the database at pool just before the request, after
-// the case's own seeding.
+// the case's own seeding, and once every worker that passes each event in turn has passed every
+// event committed before it (r4AwaitCursors).
 func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label}
 	w.before = w.snapshot(t)
+	if r4AwaitCursors(t, pool, label, w.before) {
+		w.before = w.snapshot(t)
+	}
 	horizon, err := identifierWindowHorizonImage(pool.Config().ConnString(), w.before)
 	if err != nil {
 		t.Fatalf("%s R4 window event_horizon image: %v", label, err)
@@ -105,8 +114,49 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 	return w
 }
 
-// r4WindowSettleBound is how long a window's end waits for the request's own rows to settle. The
-// coverage counts loop folds its delta rows every 10 s (embedqueue.RunCounts).
+// r4AwaitCursors waits, before a window opens on pool, until each cursor worker that runs on the
+// stack (snap, the window's first snapshot, holds its cursor) has passed every event committed by
+// then, so that no pass an earlier write woke lands inside the window; it answers whether it
+// waited. A worker that does not pass them within r4WindowSettleBound fails the case, named.
+func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identifierEffectSnapshot) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	var newest int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&newest); err != nil {
+		t.Fatalf("%s R4 window: read the newest event: %v", label, err)
+	}
+	var owed []r4CursorWorker
+	for _, cursor := range r4CursorWorkers {
+		if position, runs := cursor.at(snap); runs && position < newest {
+			owed = append(owed, cursor)
+		}
+	}
+	if len(owed) == 0 {
+		return false
+	}
+	r4PreparedPoll(t, label+" R4 window's workers passing the events before it", r4WindowSettleBound, func() (string, bool) {
+		var behind []string
+		for _, cursor := range owed {
+			ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+			var passed bool
+			err := pool.QueryRow(ctx, "select "+cursor.passed("$1::bigint"), newest).Scan(&passed)
+			cancel()
+			if err != nil {
+				t.Fatalf("%s R4 window: read where the %s cursor stands: %v", label, cursor.worker, err)
+			}
+			if !passed {
+				behind = append(behind, cursor.worker)
+			}
+		}
+		return strings.Join(behind, ", "), len(behind) == 0
+	})
+	return true
+}
+
+// r4WindowSettleBound is how long a window's end waits for the request's own rows to settle, and
+// how long each of the window's statements may run. The coverage counts loop folds its delta rows
+// every 10 s (embedqueue.RunCounts).
 const r4WindowSettleBound = r4PreparedWait
 
 // end closes the window once every row the window wrote that a worker carries on has reached the
@@ -116,8 +166,10 @@ const r4WindowSettleBound = r4PreparedWait
 // side's schema lacks is no difference unless a row of it changed, less each table whose rows its
 // side alone answers for and whose judgment passed (identifierJudgeR4Window); a judgment that fails
 // fails the case. A row that does not settle within r4WindowSettleBound fails the case, named by
-// its table and a digest of its key. Every row a window's comparison or single-build oracle
-// (identifierOwnWriteProblems) reads passes through here.
+// its table, a digest of its key and its worker; so does a new row still to settle once the bound
+// has passed, so a stream of new rows each settled by its first reading cannot hold the window
+// open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
+// passes through here.
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -144,6 +196,13 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			}
 			return delta
 		}
+		if !time.Now().Before(deadline) {
+			names := make([]string, 0, len(waits))
+			for _, wait := range waits {
+				names = append(names, wait.name)
+			}
+			t.Fatalf("%s R4 window: rows still to settle %s after the window's end began: %s", w.label, r4WindowSettleBound, strings.Join(names, ", "))
+		}
 		r4PreparedPoll(t, w.label+" R4 window's own rows settling", time.Until(deadline), func() (string, bool) {
 			var unsettled []string
 			for _, wait := range waits {
@@ -159,7 +218,9 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
-	snap, err := captureSchemaRows(context.Background(), w.pool)
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	snap, err := captureSchemaRows(ctx, w.pool)
 	if err != nil {
 		t.Fatalf("%s R4 window snapshot: %v", w.label, err)
 	}
@@ -215,35 +276,103 @@ func r4HeldOf(pool *pgxpool.Pool) r4Held {
 }
 
 // r4SettleRule is how a row a worker carries on settles: unsettled reads the row as the window
-// left it, and settled is the SQL condition, on that row as it stands, of its settled state; a row
-// the worker deletes as it settles it (gone) settles once it is gone.
+// left it, beside the rest of the window's last snapshot (after), and settled is the SQL condition,
+// on that row as it stands, of its settled state; a row the worker deletes as it settles it (gone)
+// settles once it is gone. worker names the worker in a wait's name.
 type r4SettleRule struct {
+	worker    string
 	held      r4Held
-	unsettled func(row map[string]any) bool
+	unsettled func(row map[string]any, after identifierEffectSnapshot) bool
 	settled   string
 	gone      bool
 }
 
-// r4SettleRules are the request effects a worker carries on after the request answers: the
-// outbox's publication of an event (a pending event, or one backing off to a later attempt, is not
-// in flight, as for the core's settle), a delivery attempt's end, the search queue's indexing and
+// r4SettleRules are the request effects a worker carries on after the request answers, by the
+// table of the row that starts it: the outbox's publication of an event (a pending event, or one
+// backing off to a later attempt, is not in flight, as for the core's settle), each cursor worker
+// passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing and
 // the coverage counts' fold.
-var r4SettleRules = map[string]r4SettleRule{
-	"events": {held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
-		unsettled: func(row map[string]any) bool {
-			published, has := row["published_at"]
-			payload, _ := row["payload"].(map[string]any)
-			return has && published == nil && payload["pending"] != true
-		}},
-	"message_deliveries":     {held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending},
-	"comment_deliveries":     {held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending},
-	"search_items_queue":     {gone: true},
-	"search_coverage_deltas": {gone: true},
+var r4SettleRules = map[string][]r4SettleRule{
+	"events": {
+		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
+			unsettled: func(row map[string]any, _ identifierEffectSnapshot) bool {
+				published, has := row["published_at"]
+				payload, _ := row["payload"].(map[string]any)
+				return has && published == nil && payload["pending"] != true
+			}},
+		{worker: r4KeywordFillCursor.worker, unsettled: r4KeywordFillCursor.owes, settled: r4KeywordFillCursor.passed("events.id")},
+		{worker: r4LegionFactsCursor.worker, unsettled: r4LegionFactsCursor.owes, settled: r4LegionFactsCursor.passed("events.id")},
+	},
+	"message_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
+	"comment_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
+	"search_items_queue":     {{worker: "search index", gone: true}},
+	"search_coverage_deltas": {{worker: "coverage counts", gone: true}},
 }
 
-func r4DeliveryPending(row map[string]any) bool { return row["state"] == "pending" }
+func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
+	return row["state"] == "pending"
+}
 
-// r4SettleWait is one row a window's end waits for, named by its table and a digest of its key.
+// r4CursorWorker is a worker woken by each event's commit whose cursor, the row of table whose
+// keyColumn is key, passes every event up to the log's safe horizon in turn, its position column
+// naming the last event it passed.
+type r4CursorWorker struct {
+	worker, table, keyColumn, key, position string
+}
+
+// The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, B
+// d4ead431 and H) is woken by each event's commit (its Config.Events) and moves the one row of
+// search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
+// advanceCursorQuery, written at :544; the row is made at :658 and :700, at all three). The Legion
+// facts loop (legionfacts.Run, started at cmd/dispatch/startup_late_background.go:32 at all three)
+// is woken by the same commits (legionfacts/consumer.go:291 at W, :304 at B and H) and moves
+// issue_facts_cursor's events row over every event up to the safe horizon (legionfacts/feeds.go
+// readEventPage :271 at W, :280 at B and H; advanceCursors :948 at W, :981 at B and H).
+var (
+	r4KeywordFillCursor = r4CursorWorker{worker: "keyword fill", table: "search_text_versions_fill", keyColumn: "id", key: "1", position: "event_id"}
+	r4LegionFactsCursor = r4CursorWorker{worker: "Legion facts", table: "issue_facts_cursor", keyColumn: "name", key: "events", position: "position"}
+	r4CursorWorkers     = []r4CursorWorker{r4KeywordFillCursor, r4LegionFactsCursor}
+)
+
+// at is where the cursor stands in snap, and whether snap holds the cursor at all: a stack whose
+// snapshot holds none runs no such worker. A position that is no number stands at -1, before
+// every event, for the settled condition to read.
+func (c r4CursorWorker) at(snap identifierEffectSnapshot) (int64, bool) {
+	for _, row := range identifierSnapshotRowsOf(snap, c.table) {
+		if name, _ := identifierLeafText(row[c.keyColumn]); name != c.key {
+			continue
+		}
+		text, _ := identifierLeafText(row[c.position])
+		position, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return -1, true
+		}
+		return position, true
+	}
+	return 0, false
+}
+
+// owes is whether an event row stands past the cursor as after holds it: the worker has yet to
+// pass it.
+func (c r4CursorWorker) owes(row map[string]any, after identifierEffectSnapshot) bool {
+	text, ok := identifierLeafText(row["id"])
+	event, err := strconv.ParseInt(text, 10, 64)
+	if !ok || err != nil {
+		return false
+	}
+	position, runs := c.at(after)
+	return runs && position < event
+}
+
+// passed is the SQL condition that the cursor stands at or past the event id the expression event
+// names.
+func (c r4CursorWorker) passed(event string) string {
+	return fmt.Sprintf("exists (select from %s c where c.%s::text = '%s' and c.%s >= %s)",
+		pgx.Identifier{"public", c.table}.Sanitize(), pgx.Identifier{c.keyColumn}.Sanitize(), c.key, pgx.Identifier{c.position}.Sanitize(), event)
+}
+
+// r4SettleWait is one row a window's end waits for, named by its table, a digest of its key and
+// the worker that settles it.
 type r4SettleWait struct {
 	name   string
 	query  string
@@ -252,8 +381,10 @@ type r4SettleWait struct {
 
 func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
 	var settled bool
-	if err := pool.QueryRow(context.Background(), wait.query, wait.values...).Scan(&settled); err != nil {
+	if err := pool.QueryRow(ctx, wait.query, wait.values...).Scan(&settled); err != nil {
 		t.Fatalf("read whether %s settled: %v", wait.name, err)
 	}
 	return settled
@@ -264,32 +395,36 @@ func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
 func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held) []r4SettleWait {
 	var waits []r4SettleWait
 	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
-		rule, ok := r4SettleRules[table]
 		pk := after.Rows[table].PrimaryKey
-		if !ok || held&rule.held != 0 || len(pk) == 0 {
+		if len(pk) == 0 {
 			continue
 		}
-		for _, row := range delta.Tables[table] {
-			image, _ := row.Columns["after"].(map[string]any)
-			if image == nil || (!rule.gone && !rule.unsettled(image)) {
+		for _, rule := range r4SettleRules[table] {
+			if held&rule.held != 0 {
 				continue
 			}
-			var where []string
-			var values []any
-			for _, column := range pk {
-				text, ok := identifierLeafText(image[column])
-				if !ok {
+			for _, row := range delta.Tables[table] {
+				image, _ := row.Columns["after"].(map[string]any)
+				if image == nil || (!rule.gone && !rule.unsettled(image, after)) {
 					continue
 				}
-				values = append(values, text)
-				where = append(where, fmt.Sprintf("%s::text = $%d", pgx.Identifier{column}.Sanitize(), len(values)))
+				var where []string
+				var values []any
+				for _, column := range pk {
+					text, ok := identifierLeafText(image[column])
+					if !ok {
+						continue
+					}
+					values = append(values, text)
+					where = append(where, fmt.Sprintf("%s::text = $%d", pgx.Identifier{column}.Sanitize(), len(values)))
+				}
+				from := pgx.Identifier{"public", table}.Sanitize() + " where " + strings.Join(where, " and ")
+				query := "select not exists (select 1 from " + from + ")"
+				if !rule.gone {
+					query = "select coalesce((select " + rule.settled + " from " + from + "), true)"
+				}
+				waits = append(waits, r4SettleWait{name: fmt.Sprintf("%s row #%s (%s)", table, sha256HexString(row.Key)[:12], rule.worker), query: query, values: values})
 			}
-			from := pgx.Identifier{"public", table}.Sanitize() + " where " + strings.Join(where, " and ")
-			query := "select not exists (select 1 from " + from + ")"
-			if !rule.gone {
-				query = "select coalesce((select " + rule.settled + " from " + from + "), true)"
-			}
-			waits = append(waits, r4SettleWait{name: fmt.Sprintf("%s row #%s", table, sha256HexString(row.Key)[:12]), query: query, values: values})
 		}
 	}
 	return waits
@@ -426,44 +561,241 @@ func readColumnDefaults(ctx context.Context, pool *pgxpool.Pool) (map[string]map
 
 // identifierDefaulted answers a column's constant default where a row's stored value of it can be
 // the schema's and not the handler's: the default as the stack's own schema holds it
-// (readColumnDefaults), of a column the build at commit never writes (identifierBuildWrites).
-func identifierDefaulted(t *testing.T, pool *pgxpool.Pool, commit string) func(table, column string) (string, bool) {
+// (readColumnDefaults), of a column the stack's build never writes in its own source, src
+// (identifierBuildWrites).
+func identifierDefaulted(t *testing.T, pool *pgxpool.Pool, src identifierSourceTree) func(table, column string) (string, bool) {
 	t.Helper()
-	defaults, err := readColumnDefaults(context.Background(), pool)
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	defaults, err := readColumnDefaults(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return func(table, column string) (string, bool) {
 		def, ok := defaults[table][column]
-		if !ok || identifierBuildWrites(t, commit, table)[column] {
+		if !ok || identifierBuildWrites(t, src, table)[column] {
 			return "", false
 		}
 		return def, true
 	}
 }
 
+// identifierSourceTree is the source one role's build was built from, as the wrapper resolved it
+// (scripts/e2e/dispatch-identifier-refusals.sh, resolve_tree): Dir holds the files of the role's
+// commit and nothing else, and TreeID is the git tree id of that commit. Every read of it first
+// computes Dir's own git tree id from its files (identifierGitTreeID) and refuses a directory whose
+// id differs, so no reader of one build reads another build's source.
+type identifierSourceTree struct {
+	Dir    string
+	TreeID string
+}
+
+// requireSourceTree is the source tree the wrapper names under env (the directory) and env_ID (the
+// git tree id of owner's commit); a missing or malformed one fails before any case runs.
+func requireSourceTree(t *testing.T, env, owner string) identifierSourceTree {
+	t.Helper()
+	id := strings.TrimSpace(os.Getenv(env + "_ID"))
+	if !idRefFullCommitRe.MatchString(id) {
+		t.Fatalf("%s_ID=%q must be the full 40-char lowercase hex git tree id of %s's commit", env, id, owner)
+	}
+	raw := strings.TrimSpace(os.Getenv(env))
+	if raw == "" {
+		t.Fatalf("%s is required and must name the directory of %s's source", env, owner)
+	}
+	dir, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", env, err)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		t.Fatalf("%s=%s is not a directory (%v)", env, dir, err)
+	}
+	return identifierSourceTree{Dir: dir, TreeID: id}
+}
+
+type identifierSourceTreeCheck struct {
+	once sync.Once
+	err  error
+}
+
+var identifierSourceTreeChecks sync.Map
+
+// verify answers nil once Dir's git tree id is TreeID, computed once for each directory and id.
+func (s identifierSourceTree) verify() error {
+	v, _ := identifierSourceTreeChecks.LoadOrStore(s.Dir+"\x00"+s.TreeID, &identifierSourceTreeCheck{})
+	check := v.(*identifierSourceTreeCheck)
+	check.once.Do(func() {
+		id, err := identifierGitTreeID(s.Dir)
+		switch {
+		case err != nil:
+			check.err = fmt.Errorf("read the git tree of %s: %w", s.Dir, err)
+		case id != s.TreeID:
+			check.err = fmt.Errorf("%s holds git tree %s, not %s, the tree of the build it stands for", s.Dir, id, s.TreeID)
+		}
+	})
+	return check.err
+}
+
+// readFile is the file at path, slash-separated from the repository's root, of the verified tree.
+func (s identifierSourceTree) readFile(path string) ([]byte, error) {
+	if err := s.verify(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(s.Dir, filepath.FromSlash(path)))
+}
+
+// identifierGitTreeID is the git tree id of dir as git writes it for a commit of every file there
+// (git add -A -f, then git write-tree), with no git repository of its own: each regular file a blob
+// of mode 100644, or 100755 where its owner may execute it, each symbolic link a blob of its
+// target (120000), each directory that holds any of them a tree (40000), entries in git's order
+// (a directory's name sorts as though it ended in a slash), and no entry named .git.
+func identifierGitTreeID(dir string) (string, error) {
+	id, _, err := identifierGitTree(dir)
+	return hex.EncodeToString(id), err
+}
+
+func identifierGitTree(dir string) (id []byte, empty bool, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	type treeEntry struct {
+		name, sortName, mode string
+		id                   []byte
+	}
+	var list []treeEntry
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".git" {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, false, err
+		}
+		e := treeEntry{name: name, sortName: name}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return nil, false, err
+			}
+			e.mode, e.id = "120000", identifierGitObjectID("blob", []byte(target))
+		case info.IsDir():
+			sub, empty, err := identifierGitTree(path)
+			if err != nil {
+				return nil, false, err
+			}
+			if empty {
+				continue
+			}
+			e.mode, e.sortName, e.id = "40000", name+"/", sub
+		case info.Mode().IsRegular():
+			if e.id, err = identifierGitBlobID(path, info.Size()); err != nil {
+				return nil, false, err
+			}
+			e.mode = "100644"
+			if info.Mode()&0o100 != 0 {
+				e.mode = "100755"
+			}
+		default:
+			return nil, false, fmt.Errorf("%s is neither a file, a link nor a directory (%s)", path, info.Mode())
+		}
+		list = append(list, e)
+	}
+	slices.SortFunc(list, func(a, b treeEntry) int { return strings.Compare(a.sortName, b.sortName) })
+	var body bytes.Buffer
+	for _, e := range list {
+		fmt.Fprintf(&body, "%s %s\x00", e.mode, e.name)
+		body.Write(e.id)
+	}
+	return identifierGitObjectID("tree", body.Bytes()), len(list) == 0, nil
+}
+
+func identifierGitObjectID(kind string, content []byte) []byte {
+	h := sha1.New()
+	fmt.Fprintf(h, "%s %d\x00", kind, len(content))
+	h.Write(content)
+	return h.Sum(nil)
+}
+
+func identifierGitBlobID(path string, size int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", size)
+	if n, err := io.Copy(h, f); err != nil || n != size {
+		return nil, fmt.Errorf("read %s: %d of %d bytes: %v", path, n, size, err)
+	}
+	return h.Sum(nil), nil
+}
+
 var identifierBuildWritesSeen sync.Map
 
-// identifierBuildWrites is each column of table that the build at commit's own source writes: one
-// an INSERT into table names in its column list, or an UPDATE of table, or an INSERT's ON CONFLICT
-// DO UPDATE, sets, in any Go or SQL file of packages/envoy/internal/dispatch and
-// packages/envoy/cmd/dispatch but tests, migrations' trigger functions among them. A statement
-// whose table name and keyword stand on different lines, or a column list built at run time, is not
-// read.
-func identifierBuildWrites(t *testing.T, commit, table string) map[string]bool {
+// identifierBuildWriteDirs are the directories whose Go and SQL files the write scan reads.
+var identifierBuildWriteDirs = []string{"packages/envoy/internal/dispatch", "packages/envoy/cmd/dispatch"}
+
+// identifierBuildWrites is each column of table that the build's own source, src, writes
+// (identifierBuildWritesIn); a tree it cannot read, or one that is not its build's, fails t.
+func identifierBuildWrites(t *testing.T, src identifierSourceTree, table string) map[string]bool {
 	t.Helper()
-	if seen, ok := identifierBuildWritesSeen.Load(commit + "\x00" + table); ok {
+	key := src.Dir + "\x00" + src.TreeID + "\x00" + table
+	if seen, ok := identifierBuildWritesSeen.Load(key); ok {
 		return seen.(map[string]bool)
 	}
+	written, err := identifierBuildWritesIn(src, table)
+	if err != nil {
+		t.Fatalf("read the columns of %s its build writes: %v", table, err)
+	}
+	identifierBuildWritesSeen.Store(key, written)
+	return written
+}
+
+// identifierBuildWritesIn is each column of table that the source tree src writes: one an INSERT
+// into table names in its column list, or an UPDATE of table, or an INSERT's ON CONFLICT DO UPDATE,
+// sets, in any Go or SQL file of identifierBuildWriteDirs but tests (a _test.go file, or a file
+// under a testdata directory, which the go tool builds into nothing), migrations' trigger functions
+// among them. Each statement is read from the line that names its keyword and table to 40 lines
+// past the last such line within reach (identifierMatchContexts); one whose table name and keyword
+// stand on different lines, or a column list built at run time, is not read.
+func identifierBuildWritesIn(src identifierSourceTree, table string) (map[string]bool, error) {
+	if err := src.verify(); err != nil {
+		return nil, err
+	}
+	lineRe := regexp.MustCompile(`(?i)(insert\s+into|update)\s+(public\.)?"?` + regexp.QuoteMeta(table) + `"?([^a-z0-9_]|$)`)
+	var chunks []string
+	for _, dir := range identifierBuildWriteDirs {
+		err := filepath.WalkDir(filepath.Join(src.Dir, filepath.FromSlash(dir)), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			name := entry.Name()
+			switch {
+			case entry.IsDir() && name == "testdata":
+				return filepath.SkipDir
+			case !entry.Type().IsRegular() || strings.HasSuffix(name, "_test.go") || !(strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".sql")):
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			chunks = append(chunks, identifierMatchContexts(strings.Split(string(data), "\n"), lineRe, 40)...)
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", dir, src.Dir, err)
+		}
+	}
 	name := `(?:public\.)?"?` + regexp.QuoteMeta(table) + `"?`
-	output := identifierBuildGit(t, commit, "grep", "-h", "-i", "-E", "-A40",
-		`(insert[[:space:]]+into|update)[[:space:]]+(public\.)?"?`+regexp.QuoteMeta(table)+`"?([^a-z0-9_]|$)`, commit, "--",
-		"packages/envoy/internal/dispatch", "packages/envoy/cmd/dispatch", ":(exclude)*_test.go")
-	written := map[string]bool{}
 	insertRe := regexp.MustCompile(`(?is)insert\s+into\s+` + name + `\s*\(([^)]*)\)`)
 	setRe := regexp.MustCompile(`(?is)(?:update\s+` + name + `(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?|do\s+update)\s+set\s+(.*?)(?:\bwhere\b|\breturning\b|\bfrom\b|` + "`" + `|;|$)`)
 	setColumnRe := regexp.MustCompile(`(?is)(?:^|,)\s*(?:\(([^)]*)\)|"?([a-z_][a-z0-9_]*)"?)\s*=`)
-	for _, chunk := range strings.Split(output, "\n--\n") {
+	written := map[string]bool{}
+	for _, chunk := range chunks {
 		for _, match := range insertRe.FindAllStringSubmatch(chunk, -1) {
 			for _, column := range strings.Split(match[1], ",") {
 				written[strings.ToLower(strings.Trim(strings.TrimSpace(column), `"`))] = true
@@ -479,35 +811,30 @@ func identifierBuildWrites(t *testing.T, commit, table string) map[string]bool {
 			}
 		}
 	}
-	identifierBuildWritesSeen.Store(commit+"\x00"+table, written)
-	return written
+	return written, nil
 }
 
-// identifierBuildGit runs git on the repository the test runs in, with no configuration of the
-// user's or the system's, to read the build at commit's own source. git grep's exit 1, no line
-// found, answers nothing.
-func identifierBuildGit(t *testing.T, commit string, args ...string) string {
-	t.Helper()
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("read the test's directory: %v", err)
+// identifierMatchContexts is each run of lines from a line re matches to after lines past it, as
+// grep -A prints them: a match within or just past a run's lines extends that run.
+func identifierMatchContexts(lines []string, re *regexp.Regexp, after int) []string {
+	var chunks []string
+	start, end := -1, -1
+	for i, line := range lines {
+		if !re.MatchString(line) {
+			continue
+		}
+		if start < 0 || i > end+1 {
+			if start >= 0 {
+				chunks = append(chunks, strings.Join(lines[start:end+1], "\n"))
+			}
+			start = i
+		}
+		end = min(i+after, len(lines)-1)
 	}
-	home := t.TempDir()
-	cmd := exec.Command("git", append([]string{"-C", here}, args...)...)
-	cmd.Dir = home
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && args[0] == "grep" && exit.ExitCode() == 1 && stderr.Len() == 0 {
-		return ""
+	if start >= 0 {
+		chunks = append(chunks, strings.Join(lines[start:end+1], "\n"))
 	}
-	if err != nil {
-		t.Fatalf("read build %s's source: git %s: %v: %s", commit, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return string(out)
+	return chunks
 }
 
 // identifierKeyedLayerTables are the tables the keyed layer writes as it stores an answer under a
@@ -738,8 +1065,9 @@ func identifierWrittenValues(path string, v any, written func(path string, leaf 
 	}
 }
 
-// TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns holds main-control's oracle to the
-// architect's rule for a column's default: a row the request added may hold, in a column the build
+// TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns holds main-control's oracle to its rule
+// for a column's default, under which a stored value is the schema's and not the handler's only
+// where the handler never sets that column: a row the request added may hold, in a column the build
 // never writes, exactly that column's constant default; the same constant in a column the build
 // writes is the handler's and fails, a different constant in the defaulted column fails, and an
 // updated row takes no default.
@@ -787,8 +1115,178 @@ func TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns(t *testing.T) {
 // with the defaults of s's own build (identifierDefaulted).
 func r4RequireOwnWrites(t *testing.T, label string, s *identifierRoleStack, req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, storesRefusal bool) {
 	t.Helper()
-	defaulted := identifierDefaulted(t, s.Pool, s.Input.DispatchCommit)
+	defaulted := identifierDefaulted(t, s.Pool, s.Input.SourceTree)
 	for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, identifierMayChange(req, ans, storesRefusal), defaulted) {
 		t.Errorf("%s: %s", label, problem)
+	}
+}
+
+// TestIdentifierSourceTreesReadOnlyTheirOwnBuild holds the readers of a build's own source, the
+// write scan behind main-control's defaults and the comment-list ETag derivation, to the tree the
+// wrapper resolved for that build: the tree id computed from a directory's files is the one git
+// writes for them, each reader reads its own build's tree, and a reader handed another build's tree
+// under its own build's tree id refuses it rather than read another build's source.
+func TestIdentifierSourceTreesReadOnlyTheirOwnBuild(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write := func(tree, path, content string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(root, tree, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const dispatch = "packages/envoy/internal/dispatch/"
+	for _, build := range []struct {
+		tree, lines, insert string
+		parser              int
+	}{
+		{tree: "w", lines: r4PreparedCommentListLinesOld, parser: 8},
+		{tree: "b", lines: r4PreparedCommentListLinesRaised, parser: 9, insert: "\tinsert into widgets (id, colour)\n\tvalues ($1, $2)\n"},
+	} {
+		write(build.tree, dispatch+"pmdoc/display_tree_version.go", fmt.Sprintf("package pmdoc\n\nconst DisplayTreeVersion = %d\n", build.parser), 0o644)
+		write(build.tree, dispatch+"api/comment_queries.go", "package api\n\nconst lines = "+strconv.Quote(build.lines)+"\n", 0o644)
+		write(build.tree, dispatch+"api/list_answers.go", "package api\n\nconst closing = "+strconv.Quote(r4PreparedListETagLines)+"\n", 0o644)
+		write(build.tree, dispatch+"store/widgets.go", "package store\n\nconst widgets = `\n\tupdate widgets set size = $1 where id = $2\n"+build.insert+"`\n", 0o644)
+		write(build.tree, dispatch+"store/widgets_test.go", "package store\n\nconst shade = `insert into widgets (shade) values ($1)`\n", 0o644)
+		write(build.tree, dispatch+"store/testdata/seed.sql", "insert into widgets (tint) values (1);\n", 0o644)
+		write(build.tree, dispatch+"store/README.md", "insert into widgets (note) values (1)\n", 0o644)
+		write(build.tree, "packages/envoy/cmd/dispatch/main.go", "package main\n", 0o644)
+		write(build.tree, ".gitignore", "ignored.txt\n", 0o644)
+		write(build.tree, "ignored.txt", "committed although a .gitignore names it\n", 0o644)
+		write(build.tree, "bin/run.sh", "#!/bin/sh\n", 0o755)
+		write(build.tree, "a.go", "package a\n", 0o644)
+		write(build.tree, "a-b", "a dash sorts before a slash\n", 0o644)
+		write(build.tree, "a/x.txt", "a directory sorts as a/\n", 0o644)
+		if err := os.MkdirAll(filepath.Join(root, build.tree, "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("packages", filepath.Join(root, build.tree, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(root, "home")
+	gitTree := func(tree string) string {
+		t.Helper()
+		var id string
+		for _, args := range [][]string{{"init", "-q"}, {"add", "-A", "-f"}, {"write-tree"}} {
+			cmd := exec.Command("git", append([]string{"--git-dir=" + filepath.Join(root, tree+".git"), "--work-tree=" + filepath.Join(root, tree)}, args...)...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
+				"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1"}
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("git %s in %s: %v: %s", strings.Join(args, " "), tree, err, strings.TrimSpace(stderr.String()))
+			}
+			id = strings.TrimSpace(string(out))
+		}
+		return id
+	}
+	w := identifierSourceTree{Dir: filepath.Join(root, "w"), TreeID: gitTree("w")}
+	b := identifierSourceTree{Dir: filepath.Join(root, "b"), TreeID: gitTree("b")}
+	for _, src := range []identifierSourceTree{w, b} {
+		if got, err := identifierGitTreeID(src.Dir); err != nil || got != src.TreeID {
+			t.Fatalf("the tree id computed from %s's files is %s (%v), git writes %s", src.Dir, got, err, src.TreeID)
+		}
+	}
+	if w.TreeID == b.TreeID {
+		t.Fatal("the two builds' trees must differ")
+	}
+
+	bWrites, err := identifierBuildWritesIn(b, "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wWrites, err := identifierBuildWritesIn(w, "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bWrites["colour"] || !bWrites["size"] || wWrites["colour"] || !wWrites["size"] {
+		t.Fatalf("the write scan must find colour in B's tree alone and size in both: B=%v W=%v", bWrites, wWrites)
+	}
+	for _, column := range []string{"shade", "tint", "note"} {
+		if bWrites[column] {
+			t.Fatalf("the write scan must not read a test, a testdata file or a non-source file (%s): %v", column, bWrites)
+		}
+	}
+
+	bDerivation, err := r4PreparedCommentListDerivationIn(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wDerivation, err := r4PreparedCommentListDerivationIn(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bDerivation != (r4PreparedCommentListDerivation{parser: 9, raisedBy: true}) || wDerivation != (r4PreparedCommentListDerivation{parser: 8}) {
+		t.Fatalf("each derivation must be its own tree's: B=%+v W=%+v", bDerivation, wDerivation)
+	}
+	basis := r4PreparedCommentListBasis{watermark: 3, lastSeq: 7, createdMicros: 11, raisedBy: 5, epoch: 13, storage: "s"}
+	const commit = "1111111111111111111111111111111111111111"
+	if r4PreparedCommentListETag("R4AT-1", basis, commit, wDerivation) == r4PreparedCommentListETag("R4AT-1", basis, commit, bDerivation) {
+		t.Fatal("a tag derived as W's tree derives it must not stand for B's")
+	}
+
+	misplaced := identifierSourceTree{Dir: w.Dir, TreeID: b.TreeID}
+	if written, err := identifierBuildWritesIn(misplaced, "widgets"); err == nil {
+		t.Fatalf("B's write scan pointed at W's tree must refuse it, not read %v", written)
+	}
+	if derivation, err := r4PreparedCommentListDerivationIn(misplaced); err == nil {
+		t.Fatalf("B's ETag derivation pointed at W's tree must refuse it, not read %+v", derivation)
+	}
+}
+
+// TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents holds a window's end to the cursor
+// workers' rule: an event the window wrote is owed by each worker that runs on the stack until its
+// cursor stands at or past the event, a worker with no cursor row runs on no stack and owes
+// nothing, and a cursor whose position cannot be read is waited for.
+func TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents(t *testing.T) {
+	t.Parallel()
+	delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"events": {{Key: "id=5", Columns: map[string]any{
+		"operation": "added",
+		"after":     map[string]any{"id": json.Number("5"), "published_at": "2026-12-15T00:00:00+00:00", "payload": map[string]any{}},
+	}}}}}
+	after := func(fill, facts string) identifierEffectSnapshot {
+		snap := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"events": {PrimaryKey: []string{"id"}}}}
+		if fill != "" {
+			snap.Rows["search_text_versions_fill"] = identifierSnapshotTable{PrimaryKey: []string{"id"},
+				Rows: map[string]map[string]json.RawMessage{"1": {"id": json.RawMessage(`1`), "event_id": json.RawMessage(fill)}}}
+		}
+		if facts != "" {
+			snap.Rows["issue_facts_cursor"] = identifierSnapshotTable{PrimaryKey: []string{"name"},
+				Rows: map[string]map[string]json.RawMessage{"events": {"name": json.RawMessage(`"events"`), "position": json.RawMessage(facts)}}}
+		}
+		return snap
+	}
+	names := func(snap identifierEffectSnapshot) []string {
+		var out []string
+		for _, wait := range r4UnsettledRows(delta, snap, 0) {
+			out = append(out, wait.name)
+		}
+		return out
+	}
+	if got := names(after("4", "5")); len(got) != 1 || !strings.HasSuffix(got[0], "(keyword fill)") {
+		t.Fatalf("a fill cursor below the window's event must be waited for, and a facts cursor at it not: %v", got)
+	}
+	if got := names(after("5", "4")); len(got) != 1 || !strings.HasSuffix(got[0], "(Legion facts)") {
+		t.Fatalf("a facts cursor below the window's event must be waited for: %v", got)
+	}
+	if got := names(after("6", "5")); len(got) != 0 {
+		t.Fatalf("cursors at or past the window's event owe nothing: %v", got)
+	}
+	if got := names(after("", "")); len(got) != 0 {
+		t.Fatalf("a stack with no cursor row runs no cursor worker: %v", got)
+	}
+	if got := names(after(`null`, "5")); len(got) != 1 || !strings.HasSuffix(got[0], "(keyword fill)") {
+		t.Fatalf("a cursor whose position cannot be read must be waited for: %v", got)
+	}
+	for _, wait := range r4UnsettledRows(delta, after("4", "4"), 0) {
+		if !strings.Contains(wait.query, ">= events.id") || len(wait.values) != 1 || wait.values[0] != "5" {
+			t.Fatalf("each wait must read the cursor against the event's own id: %s %v", wait.query, wait.values)
+		}
 	}
 }

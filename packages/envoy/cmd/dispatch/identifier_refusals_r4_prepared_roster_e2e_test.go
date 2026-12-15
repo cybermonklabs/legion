@@ -959,7 +959,7 @@ func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observati
 }
 
 // r4PreparedRosterPrepareAgents is a v1 agents answer with each row's title, dir, window name and
-// layout written as spec v9's preparation writes them.
+// layout as H stores them, each lone CR written as LF.
 func r4PreparedRosterPrepareAgents(t *testing.T, body []byte) []byte {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(body))

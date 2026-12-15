@@ -320,6 +320,8 @@ func r4PreparedObserveRows(t *testing.T, obs *r4Observation, table string, keyCo
 
 // r4PreparedPermitCopies permits, at every answer and table location of obs that holds exactly
 // value, H to hold value with its lone CRs written as LF: the copies of one newly prepared value.
+// A copy in a row an answer's window changed (r4ObserveWindow) is permitted at that row of that
+// answer's window alone (r4PreparedWindowLocation), so it covers no other window's row.
 func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4PermittedTransform {
 	if !r4PreparedHoldsLoneCR(value) {
 		return nil
@@ -342,23 +344,40 @@ func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4P
 			}
 		}
 	}
+	walkRows := func(tables map[string][]r4TableRow, location func(table, key, path string) r4Location) {
+		for table, rows := range tables {
+			for _, row := range rows {
+				for column, member := range row.Columns {
+					walk(column, member, func(path string) {
+						out = append(out, r4PreparedLineFeedsAt(rule, location(table, row.Key, path)))
+					})
+				}
+			}
+		}
+	}
 	for name, answer := range obs.Answers {
 		if decoded, err := decodeStrictJSON(answer.Body); err == nil {
 			walk("$", decoded, func(path string) {
 				out = append(out, r4PreparedLineFeedsAt(rule, r4JSONLocation(name, path)))
 			})
 		}
-	}
-	for table, rows := range obs.Tables {
-		for _, row := range rows {
-			for column, member := range row.Columns {
-				walk(column, member, func(path string) {
-					out = append(out, r4PreparedLineFeedsAt(rule, r4TableLocation(table, row.Key, path)))
-				})
-			}
+		if answer.RequestEffects != nil {
+			walkRows(answer.RequestEffects.Tables, func(table, key, path string) r4Location {
+				return r4PreparedWindowLocation(name, table, key, path)
+			})
 		}
 	}
+	walkRows(obs.Tables, r4TableLocation)
 	return out
+}
+
+// r4PreparedWindowLocation is the column (a path below a row image, before.<column> or
+// after.<column>) of the row keyed key of table that answer's window changed: a table location
+// scoped to that one answer's window rows.
+func r4PreparedWindowLocation(answer, table, key, path string) r4Location {
+	location := r4TableLocation(table, key, path)
+	location.Answer = answer
+	return location
 }
 
 // r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under

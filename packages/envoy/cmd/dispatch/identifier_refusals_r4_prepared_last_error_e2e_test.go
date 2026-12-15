@@ -786,10 +786,11 @@ func r4PreparedLegacyLastError(raw string) string {
 	return raw[:r4PreparedLastErrorLimit] + fmt.Sprintf(" ... (truncated from %d bytes)", len(raw))
 }
 
-// r4PreparedPreparedLastError is spec v9 P10's value for raw, written from the spec: the legacy
-// text where Postgres stores it; otherwise raw repaired by text.StorableReplacement and, when
-// longer than the budget, cut there to whole characters with the marker naming the repaired
-// length (r4PreparedStoredBounds); and then each lone CR written as LF.
+// r4PreparedPreparedLastError is P10's value for raw, the last_error H stores, computed here apart
+// from H's own code so that a fault in H's preparation differs from it: the legacy text where
+// Postgres stores it; otherwise raw repaired by text.StorableReplacement and, when longer than the
+// budget, cut there to whole characters with the marker naming the repaired length
+// (r4PreparedStoredBounds); and then each lone CR written as LF.
 func r4PreparedPreparedLastError(raw string) string {
 	repaired, kept := r4PreparedStoredBounds(raw)
 	value := raw

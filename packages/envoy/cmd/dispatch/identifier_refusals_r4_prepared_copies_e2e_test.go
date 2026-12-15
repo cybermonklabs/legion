@@ -1288,7 +1288,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 		// The route's ETag stands on the list's basis as it read it, which the read itself moves
 		// nothing of; a basis that moved during the read is no input to bind. Each reader's tag is
 		// its own build's (r4PreparedCommentListDerivationOf).
-		derivation := r4PreparedCommentListDerivationOf(t, s.Input.DispatchCommit)
+		derivation := r4PreparedCommentListDerivationOf(t, s.Input.SourceTree)
 		basis := r4PreparedReadCommentListBasis(t, s, fixture.issueKey, derivation)
 		get("comments", "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments")
 		if after := r4PreparedReadCommentListBasis(t, s, fixture.issueKey, derivation); after != basis {
@@ -1523,38 +1523,63 @@ var (
 	r4PreparedDisplayTreeVersionRe   = regexp.MustCompile(`(?m)^const DisplayTreeVersion = ([0-9]+)$`)
 )
 
-// r4PreparedCommentListDerivationOf reads commit's derivation from that build's own source in the
-// checkout the test runs in, not from the constant this test was compiled with: its parser
-// version, and which of the two copied line formats its commentListETag writes. A source that holds
-// neither format, or a listETag that does not close with r4PreparedListETagLines, is a build whose
-// tag this test cannot derive, and fails the case.
-func r4PreparedCommentListDerivationOf(t *testing.T, commit string) r4PreparedCommentListDerivation {
+// r4PreparedCommentListDerivationOf is the derivation of the build whose own source is src
+// (r4PreparedCommentListDerivationIn); a tree it cannot read, or one that is not its build's,
+// fails t.
+func r4PreparedCommentListDerivationOf(t *testing.T, src identifierSourceTree) r4PreparedCommentListDerivation {
 	t.Helper()
-	if known, ok := r4PreparedCommentListDerivations.Load(commit); ok {
+	key := src.Dir + "\x00" + src.TreeID
+	if known, ok := r4PreparedCommentListDerivations.Load(key); ok {
 		return known.(r4PreparedCommentListDerivation)
 	}
-	source := func(path string) string {
-		return identifierBuildGit(t, commit, "show", commit+":packages/envoy/internal/dispatch/"+path)
+	derivation, err := r4PreparedCommentListDerivationIn(src)
+	if err != nil {
+		t.Fatal(err)
 	}
-	match := r4PreparedDisplayTreeVersionRe.FindStringSubmatch(source("pmdoc/display_tree_version.go"))
+	r4PreparedCommentListDerivations.Store(key, derivation)
+	return derivation
+}
+
+// r4PreparedCommentListDerivationIn reads a build's derivation from its own source tree, src, not
+// from the constant this test was compiled with: its parser version, and which of the two copied
+// line formats its commentListETag writes. A source that holds neither format, or a listETag that
+// does not close with r4PreparedListETagLines, is a build whose tag this test cannot derive.
+func r4PreparedCommentListDerivationIn(src identifierSourceTree) (r4PreparedCommentListDerivation, error) {
+	source := func(path string) (string, error) {
+		data, err := src.readFile("packages/envoy/internal/dispatch/" + path)
+		if err != nil {
+			return "", fmt.Errorf("read the source of the build at %s: %w", src.Dir, err)
+		}
+		return string(data), nil
+	}
+	version, err := source("pmdoc/display_tree_version.go")
+	if err != nil {
+		return r4PreparedCommentListDerivation{}, err
+	}
+	match := r4PreparedDisplayTreeVersionRe.FindStringSubmatch(version)
 	if match == nil {
-		t.Fatalf("build %s's pmdoc/display_tree_version.go declares no DisplayTreeVersion constant", commit)
+		return r4PreparedCommentListDerivation{}, fmt.Errorf("the build at %s: pmdoc/display_tree_version.go declares no DisplayTreeVersion constant", src.Dir)
 	}
 	parser, err := strconv.Atoi(match[1])
 	if err != nil {
-		t.Fatalf("build %s's DisplayTreeVersion %q: %v", commit, match[1], err)
+		return r4PreparedCommentListDerivation{}, fmt.Errorf("the build at %s: DisplayTreeVersion %q: %v", src.Dir, match[1], err)
 	}
-	queries := source("api/comment_queries.go")
+	queries, err := source("api/comment_queries.go")
+	if err != nil {
+		return r4PreparedCommentListDerivation{}, err
+	}
 	old, raised := strings.Contains(queries, strconv.Quote(r4PreparedCommentListLinesOld)), strings.Contains(queries, strconv.Quote(r4PreparedCommentListLinesRaised))
 	if old == raised {
-		t.Fatalf("build %s's commentListETag writes neither copied line format, or both (old=%t raised=%t)", commit, old, raised)
+		return r4PreparedCommentListDerivation{}, fmt.Errorf("the build at %s: commentListETag writes neither copied line format, or both (old=%t raised=%t)", src.Dir, old, raised)
 	}
-	if !strings.Contains(source("api/list_answers.go"), strconv.Quote(r4PreparedListETagLines)) {
-		t.Fatalf("build %s's listETag does not close with the copied lines", commit)
+	answers, err := source("api/list_answers.go")
+	if err != nil {
+		return r4PreparedCommentListDerivation{}, err
 	}
-	derivation := r4PreparedCommentListDerivation{parser: parser, raisedBy: raised}
-	r4PreparedCommentListDerivations.Store(commit, derivation)
-	return derivation
+	if !strings.Contains(answers, strconv.Quote(r4PreparedListETagLines)) {
+		return r4PreparedCommentListDerivation{}, fmt.Errorf("the build at %s: listETag does not close with the copied lines", src.Dir)
+	}
+	return r4PreparedCommentListDerivation{parser: parser, raisedBy: raised}, nil
 }
 
 // r4PreparedCommentListETag is the ETag a build of derivation answers an issue's whole comment list

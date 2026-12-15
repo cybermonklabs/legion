@@ -138,7 +138,8 @@ func r4PreparedGitHubReadLogged(level, msg string) bool {
 
 // r4PreparedCauseRejectedWrite is the line delivery's pass logs where the database refuses its
 // write of last_error (delivery's Reconcile.fail). B's write of a diagnostic holding NUL or invalid
-// UTF-8 is refused, and H's corrected one is stored (spec v9 P10), so it is a stream of its own.
+// UTF-8 is refused, and H's, which H makes storable before it writes it (P10), is stored, so it is
+// a stream of its own.
 const r4PreparedCauseRejectedWrite = "dispatch delivery: record reconcile error"
 
 // r4PreparedCauseLogged is, for each loop, whether a line is one its pass writes: every line of the
@@ -626,9 +627,10 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 }
 
 // r4PreparedCauseRejectedView is B's observation as H's contract expects it where the database
-// refused B's write of a mode's last_error and stored H's corrected one (spec v9 P10): B's line
-// naming the refused write is left out of that mode's stream, and nothing else changes. Every other
-// mode keeps it, so a refused write H logs too, or one H logs and B does not, still differs.
+// refused B's write of a mode's last_error and stored H's, made storable before it was written
+// (P10): B's line naming the refused write is left out of that mode's stream, and nothing else
+// changes. Every other mode keeps it, so a refused write H logs too, or one H logs and B does not,
+// still differs.
 func r4PreparedCauseRejectedView(t *testing.T, b, h *r4Observation, hWritten map[r4PreparedCauseBodyMode]bool, modes []r4PreparedCauseBodyMode) *r4Observation {
 	t.Helper()
 	view := *b

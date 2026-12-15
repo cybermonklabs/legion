@@ -567,6 +567,28 @@ resolve_tree() {
   fail "cannot locate commit $commit for role $role (not HEAD, not RT_SECOND_ROOT, not in local git history or remote)"
 }
 
+# source_tree_of ROLE COMMIT TREE sets source_tree_dir to a directory that holds COMMIT's files and
+# no others, from which the test reads the role's own source and which it checks against the git
+# tree of COMMIT: TREE itself where resolve_tree extracted COMMIT there, or, for a checkout, whose
+# directory also holds files no commit names (its .git, the packages bun installed), COMMIT's
+# archive extracted under $work/trees, once for each commit.
+source_tree_dir=""
+source_tree_of() {
+  local role=$1 commit=$2 tree=$3
+  source_tree_dir=$tree
+  if [ -e "$tree/.git" ]; then
+    source_tree_dir="$work/trees/source-$commit"
+    if [ ! -d "$source_tree_dir" ]; then
+      local archive="$work/trees/source-$commit.tar"
+      mkdir -p "$source_tree_dir"
+      git -C "$tree" archive --format=tar "$commit" -o "$archive" || fail "git archive of $role's source ($commit) failed"
+      tar -xf "$archive" -C "$source_tree_dir" || fail "extracting $role's source ($commit) failed"
+      rm -f "$archive"
+    fi
+  fi
+  [ -d "$source_tree_dir" ] || fail "$role's source tree $source_tree_dir is not a directory"
+}
+
 build_dispatch_bin() {
   local tree=$1 commit=$2 out=$3
   local ldflags="-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
@@ -678,6 +700,8 @@ w_archive_sha="" b_archive_sha="" h_archive_sha=""
 w_tree_id="" b_tree_id="" h_tree_id="" prestage_tree_id="" prod_w_seed_tree_id=""
 historical_base_seed_tree_id="" historical_warning_seed_tree_id=""
 w_tree="" b_tree="" h_tree=""
+w_src_dir="" b_src_dir="" h_src_dir="" prestage_src_dir="" prod_w_seed_src_dir=""
+historical_base_seed_src_dir="" historical_warning_seed_src_dir=""
 w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
 w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
 prestage_tree="" prestage_archive_sha="" prestage_src_sha="" prestage_rev=""
@@ -692,6 +716,8 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   h_tree=$resolved_tree
   h_archive_sha=$resolved_archive_sha
   h_tree_id=$resolved_tree_id
+  source_tree_of head "$dispatch_commit" "$h_tree"
+  h_src_dir=$source_tree_dir
   if [ -z "$dispatch_bin" ]; then
     dispatch_bin="$work/bin/envoy-dispatch-head"
     build_dispatch_bin "$h_tree" "$dispatch_commit" "$dispatch_bin"
@@ -725,6 +751,7 @@ if [ "$mode" = "complete" ]; then
     b_tree=$h_tree
     b_archive_sha=$h_archive_sha
     b_tree_id=$h_tree_id
+    b_src_dir=$h_src_dir
     base_bin="$work/bin/envoy-dispatch-base"
     base_listener_bin="$work/bin/envoy-listener-base"
     base_apihost_bin="$work/bin/apihost-harness-base"
@@ -739,6 +766,8 @@ if [ "$mode" = "complete" ]; then
     b_tree=$resolved_tree
     b_archive_sha=$resolved_archive_sha
     b_tree_id=$resolved_tree_id
+    source_tree_of base "$base_commit" "$b_tree"
+    b_src_dir=$source_tree_dir
     if [ -z "$base_bin" ]; then
       base_bin="$work/bin/envoy-dispatch-base"
       build_dispatch_bin "$b_tree" "$base_commit" "$base_bin"
@@ -773,6 +802,8 @@ if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
   w_tree=$resolved_tree
   w_archive_sha=$resolved_archive_sha
   w_tree_id=$resolved_tree_id
+  source_tree_of warning "$warning_commit" "$w_tree"
+  w_src_dir=$source_tree_dir
   if [ -z "$warning_bin" ]; then
     warning_bin="$work/bin/envoy-dispatch-warning"
     build_dispatch_bin "$w_tree" "$warning_commit" "$warning_bin"
@@ -806,6 +837,8 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   prestage_tree=$resolved_tree
   prestage_archive_sha=$resolved_archive_sha
   prestage_tree_id=$resolved_tree_id
+  source_tree_of prestage-seed "$prestage_seed_commit" "$prestage_tree"
+  prestage_src_dir=$source_tree_dir
   prestage_src_sha=$(go_package_source_sha256 "$prestage_tree" "./cmd/dispatch") ||
     fail "hashing ./cmd/dispatch source at $prestage_seed_commit failed"
   if [ -z "$prestage_seed_bin" ]; then
@@ -822,6 +855,8 @@ if [ "$mode" = "production" ]; then
   prod_w_seed_commit=$warning_commit
   prod_w_seed_archive_sha=$resolved_archive_sha
   prod_w_seed_tree_id=$resolved_tree_id
+  source_tree_of warning-seed "$warning_commit" "$resolved_tree"
+  prod_w_seed_src_dir=$source_tree_dir
   if [ -z "$warning_apihost_bin" ]; then
     warning_apihost_bin="$work/bin/apihost-seeder-warning"
     prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 1
@@ -839,6 +874,8 @@ if [ "$mode" = "production" ]; then
   historical_base_seed_tree=$resolved_tree
   historical_base_seed_archive_sha=$resolved_archive_sha
   historical_base_seed_tree_id=$resolved_tree_id
+  source_tree_of historical-base-seed "$historical_base_seed_commit" "$historical_base_seed_tree"
+  historical_base_seed_src_dir=$source_tree_dir
   if [ -z "$historical_base_seed_bin" ]; then
     historical_base_seed_bin="$work/bin/envoy-dispatch-historical-base-seed"
     build_dispatch_bin "$historical_base_seed_tree" "$historical_base_seed_commit" "$historical_base_seed_bin"
@@ -861,6 +898,8 @@ if [ "$mode" = "production" ]; then
   historical_warning_seed_tree=$resolved_tree
   historical_warning_seed_archive_sha=$resolved_archive_sha
   historical_warning_seed_tree_id=$resolved_tree_id
+  source_tree_of historical-warning-seed "$historical_warning_seed_commit" "$historical_warning_seed_tree"
+  historical_warning_seed_src_dir=$source_tree_dir
   if [ -z "$historical_warning_seed_bin" ]; then
     historical_warning_seed_bin="$work/bin/envoy-dispatch-historical-warning-seed"
     build_dispatch_bin "$historical_warning_seed_tree" "$historical_warning_seed_commit" "$historical_warning_seed_bin"
@@ -883,6 +922,7 @@ elif [ "$mode" = "complete" ]; then
   historical_base_seed_tree=$b_tree
   historical_base_seed_archive_sha=$b_archive_sha
   historical_base_seed_tree_id=$b_tree_id
+  historical_base_seed_src_dir=$b_src_dir
   historical_base_seed_bin=$base_bin
   historical_base_seed_listener_bin=$base_listener_bin
   historical_base_seed_cli=$base_cli
@@ -890,6 +930,7 @@ elif [ "$mode" = "complete" ]; then
   historical_warning_seed_tree=$w_tree
   historical_warning_seed_archive_sha=$w_archive_sha
   historical_warning_seed_tree_id=$w_tree_id
+  historical_warning_seed_src_dir=$w_src_dir
   historical_warning_seed_bin=$warning_bin
   historical_warning_seed_listener_bin=$warning_listener_bin
   historical_warning_seed_cli=$warning_cli
@@ -934,7 +975,8 @@ python3 - "$manifest" \
   "$historical_base_seed_listener_bin" "$historical_base_seed_listener_src_sha" "$historical_base_seed_listener_rev" "$historical_base_seed_cli" \
   "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_tree_id" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
   "$historical_warning_seed_listener_bin" "$historical_warning_seed_listener_src_sha" "$historical_warning_seed_listener_rev" "$historical_warning_seed_cli" \
-  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" <<'PY'
+  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" \
+  "$w_src_dir" "$b_src_dir" "$h_src_dir" "$prestage_src_dir" "$prod_w_seed_src_dir" "$historical_base_seed_src_dir" "$historical_warning_seed_src_dir" <<'PY'
 import hashlib, json, os, sys
 
 def sha(path):
@@ -955,17 +997,19 @@ def sha(path):
  pw_c, pw_arch, pw_tree, pw_bin, pw_src, pw_rev,
  hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
  hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
- ah_harness_src, issuer, build_s, go_timeout, diff_inventory) = sys.argv[1:]
+ ah_harness_src, issuer, build_s, go_timeout, diff_inventory,
+ w_src_dir, b_src_dir, h_src_dir, pre_src_dir, pw_src_dir, hb_src_dir, hw_src_dir) = sys.argv[1:]
 
 harness_sha = sha(ah_harness_src)
 
-def role_obj(commit, dbin, lbin, cli, arch, tree, ah_bin, ah_src_sha, ah_rev):
+def role_obj(commit, dbin, lbin, cli, arch, tree, src_dir, ah_bin, ah_src_sha, ah_rev):
     if not commit or not dbin:
         return None
     return {
         "commit": commit,
         "archive_source": arch,
         "source_tree": tree,
+        "source_tree_dir": src_dir,
         "dispatch_bin": dbin,
         "dispatch_sha256": sha(dbin),
         "listener_bin": lbin,
@@ -990,6 +1034,7 @@ def prestage_seeder_obj():
         "commit": pre_c,
         "archive_source": pre_arch,
         "source_tree": pre_tree,
+        "source_tree_dir": pre_src_dir,
         "source_sha256": pre_src,
         "harness_bytes_sha256": None,
         "executable_path": pre_bin,
@@ -1005,6 +1050,7 @@ def prod_warning_seeder_obj():
         "commit": pw_c,
         "archive_source": pw_arch,
         "source_tree": pw_tree,
+        "source_tree_dir": pw_src_dir,
         "source_sha256": pw_src,
         "harness_bytes_sha256": harness_sha,
         "executable_path": pw_bin,
@@ -1012,7 +1058,7 @@ def prod_warning_seeder_obj():
         "go_version_m_revision": pw_rev,
     }
 
-def native_seeder_obj(name, commit, arch, tree, dbin, src, rev, listener, listener_src, listener_rev, cli):
+def native_seeder_obj(name, commit, arch, tree, src_dir, dbin, src, rev, listener, listener_src, listener_rev, cli):
     if not dbin:
         return None
     return {
@@ -1020,6 +1066,7 @@ def native_seeder_obj(name, commit, arch, tree, dbin, src, rev, listener, listen
         "commit": commit,
         "archive_source": arch,
         "source_tree": tree,
+        "source_tree_dir": src_dir,
         "package": "./cmd/dispatch",
         "source_sha256": src,
         "harness_bytes_sha256": None,
@@ -1065,15 +1112,15 @@ doc = {
     "apihost_harness_bytes_sha256": harness_sha,
     "issuer_sha256": sha(issuer),
     "roles": {
-        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_ah, w_ah_src, w_ah_rev),
-        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_tree, b_ah, b_ah_src, b_ah_rev),
-        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_tree, h_ah, h_ah_src, h_ah_rev),
+        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_src_dir, w_ah, w_ah_src, w_ah_rev),
+        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_tree, b_src_dir, b_ah, b_ah_src, b_ah_rev),
+        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_tree, h_src_dir, h_ah, h_ah_src, h_ah_rev),
     },
     "seeding_builds": {
         "pre_first_stage_dispatch": prestage_seeder_obj(),
         "warning_apihost_seeder": prod_warning_seeder_obj(),
-        "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
-        "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
+        "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_tree, hb_src_dir, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
+        "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_tree, hw_src_dir, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
     },
 }
 with open(out, "w", encoding="utf-8") as f:
@@ -1128,6 +1175,18 @@ fi
     IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_COMMIT="$historical_warning_seed_commit" \
     IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_LISTENER_BIN="$historical_warning_seed_listener_bin" \
     IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_CLI="$historical_warning_seed_cli" \
+    IDENTIFIER_REFUSALS_E2E_HEAD_TREE="$h_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_HEAD_TREE_ID="$h_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_BASE_TREE="$b_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_BASE_TREE_ID="$b_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_TREE="${w_src_dir:-$prod_w_seed_src_dir}" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_TREE_ID="${w_tree_id:-$prod_w_seed_tree_id}" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_TREE="$prestage_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_TREE_ID="$prestage_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_TREE="$historical_base_seed_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_TREE_ID="$historical_base_seed_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_TREE="$historical_warning_seed_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_TREE_ID="$historical_warning_seed_tree_id" \
     IDENTIFIER_REFUSALS_E2E_ISSUER_BIN="$issuer_bin" \
     IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \

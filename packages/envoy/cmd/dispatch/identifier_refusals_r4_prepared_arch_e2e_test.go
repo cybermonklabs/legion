@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -766,6 +767,236 @@ func r4PreparedArchTitleView(name string, base *r4Observation) *r4Observation {
 	return &view
 }
 
+// r4PreparedArchTitleEngineKey is the engine component's row key in components and in
+// component_facts, as a window names a changed row.
+const r4PreparedArchTitleEngineKey = "project_key=" + r4PreparedArchTitleProject + ",id=engine"
+
+// r4PreparedArchTitleWindowView sets view's windows, B's observation (r4PreparedArchTitleView), as
+// H's contract expects them where only the facts predicate's input differs, from factsFound,
+// component_facts as each of B's syncs found it. H judges a change on the digest of the component
+// it stores, its title prepared (architecture/importer.go displayLineFeeds, applied at :655 at H),
+// where B digests the title as parsed (componentDigest; recordComponentFacts at :750 at B d4ead431
+// and :744 at H). So in raw-digest the engine's facts row that B's first sync left at its seed,
+// because B's digest equalled the seeded one, takes H's change-time update: B's own digest, and
+// as its changed_at the moment of the sync's import transaction, which each facts row that
+// transaction made holds as made_at (the insert's now(), :847 at B and :840 at H). And in
+// cr-lf-equivalent, the update B's second sync made to that row because the engine's title changed
+// only from a lone CR to LF, each digest B's own, is one H never makes. Any other row stays as B
+// observed it, and a row that is not exactly such a case stays too, for the comparison to judge.
+func r4PreparedArchTitleWindowView(name string, view *r4Observation, factsFound map[string]r4PreparedSourceCatalog) error {
+	answerName := map[string]string{"raw-digest": "sync-1", "cr-lf-equivalent": "sync-2"}[name]
+	if answerName == "" {
+		return nil
+	}
+	answer, ok := view.Answers[answerName]
+	if !ok || answer.RequestEffects == nil {
+		return fmt.Errorf("B's %s answer holds no window", answerName)
+	}
+	delta := *answer.RequestEffects
+	delta.Tables = maps.Clone(delta.Tables)
+	facts := delta.Tables["component_facts"]
+	index := slices.IndexFunc(facts, func(row r4TableRow) bool { return row.Key == r4PreparedArchTitleEngineKey })
+	switch name {
+	case "raw-digest":
+		if index >= 0 {
+			return nil
+		}
+		var seeded map[string]any
+		for _, row := range factsFound[answerName]["component_facts"] {
+			if row["project_key"] == r4PreparedArchTitleProject && row["id"] == "engine" {
+				seeded = row
+			}
+		}
+		if seeded == nil {
+			return fmt.Errorf("B's engine facts row as its %s found it was not read", answerName)
+		}
+		component := r4PreparedWindowImage(view, answerName, "components", r4PreparedArchTitleEngineKey, "after")
+		if component == nil {
+			return fmt.Errorf("B's %s window holds no engine component", answerName)
+		}
+		digest, err := r4PreparedStoredComponentDigest(component)
+		if err != nil {
+			return fmt.Errorf("B's engine component after %s: %w", answerName, err)
+		}
+		var moment any
+		for _, row := range facts {
+			after, _ := row.Columns["after"].(map[string]any)
+			if row.Columns["operation"] != "added" || after == nil {
+				continue
+			}
+			if moment != nil && after["made_at"] != moment {
+				return fmt.Errorf("the facts rows B's %s made hold more than one made_at", answerName)
+			}
+			moment = after["made_at"]
+		}
+		if moment == nil {
+			return fmt.Errorf("B's %s made no facts row to read its import transaction's moment from", answerName)
+		}
+		updated := maps.Clone(seeded)
+		updated["digest"], updated["changed_at"] = digest, moment
+		delta.Tables["component_facts"] = append(slices.Clone(facts), r4TableRow{Key: r4PreparedArchTitleEngineKey,
+			Columns: map[string]any{"operation": "changed", "before": seeded, "after": updated}})
+	case "cr-lf-equivalent":
+		if index < 0 {
+			return nil
+		}
+		before := r4PreparedWindowImage(view, answerName, "components", r4PreparedArchTitleEngineKey, "before")
+		after := r4PreparedWindowImage(view, answerName, "components", r4PreparedArchTitleEngineKey, "after")
+		title, _ := before["title"].(string)
+		if before == nil || after == nil || !r4PreparedHoldsLoneCR(title) || after["title"] != r4StringLoneCRToLF(title) {
+			return nil
+		}
+		for _, column := range []string{"prose", "parent", "external", "paths"} {
+			if !jsonEqualExact(before[column], after[column]) {
+				return nil
+			}
+		}
+		for image, component := range map[string]map[string]any{"before": before, "after": after} {
+			stored, _ := facts[index].Columns[image].(map[string]any)
+			digest, err := r4PreparedStoredComponentDigest(component)
+			if err != nil || stored == nil || stored["digest"] != digest {
+				return nil
+			}
+		}
+		if facts = slices.Delete(slices.Clone(facts), index, index+1); len(facts) == 0 {
+			delete(delta.Tables, "component_facts")
+		} else {
+			delta.Tables["component_facts"] = facts
+		}
+	}
+	answer.RequestEffects = &delta
+	view.Answers = maps.Clone(view.Answers)
+	view.Answers[answerName] = answer
+	return nil
+}
+
+// r4PreparedWindowImage is the image (before or after) of the row keyed key of table that obs's
+// answer's window changed, nil where it changed no such row or the row has no such image.
+func r4PreparedWindowImage(obs *r4Observation, answer, table, key, image string) map[string]any {
+	effects := obs.Answers[answer].RequestEffects
+	if effects == nil {
+		return nil
+	}
+	for _, row := range effects.Tables[table] {
+		if row.Key == key {
+			columns, _ := row.Columns[image].(map[string]any)
+			return columns
+		}
+	}
+	return nil
+}
+
+// r4PreparedStoredComponentDigest is componentDigest (architecture/importer.go:874 at W 6cece6d2,
+// :877 at B d4ead431 and :870 at H, the same function at all three) of a component as its stored
+// row holds it, the component each build digests as it stores it. The case's notes give no
+// component a parent, an external flag or a dependency, so a row that holds one is no component of
+// the case.
+func r4PreparedStoredComponentDigest(component map[string]any) (string, error) {
+	title, titled := component["title"].(string)
+	prose, prosed := component["prose"].(string)
+	if !titled || !prosed {
+		return "", fmt.Errorf("the component row holds no title or no prose text")
+	}
+	if parent := component["parent"]; parent != nil && parent != "" {
+		return "", fmt.Errorf("the component row names a parent")
+	}
+	if external := component["external"]; external != nil && external != false {
+		return "", fmt.Errorf("the component row is marked external")
+	}
+	var paths []string
+	if raw, ok := component["paths"].([]any); ok {
+		paths = []string{}
+		for _, path := range raw {
+			text, ok := path.(string)
+			if !ok {
+				return "", fmt.Errorf("a path of the component row is no text")
+			}
+			paths = append(paths, text)
+		}
+	}
+	return r4PreparedComponentDigest(title, prose, paths), nil
+}
+
+// r4PreparedArchTitleSources is each title B's components rows held: as the case read them at its
+// end, and in each image of each row a window changed, since a later sync replaces a title an
+// earlier window stored.
+func r4PreparedArchTitleSources(obs *r4Observation) []string {
+	seen := map[string]bool{}
+	add := func(columns map[string]any) {
+		if title, ok := columns["title"].(string); ok {
+			seen[title] = true
+		}
+	}
+	for _, row := range obs.Tables["components"] {
+		add(row.Columns)
+	}
+	for _, answer := range obs.Answers {
+		if answer.RequestEffects == nil {
+			continue
+		}
+		for _, row := range answer.RequestEffects.Tables["components"] {
+			for _, image := range []string{"before", "after"} {
+				if columns, ok := row.Columns[image].(map[string]any); ok {
+					add(columns)
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// r4PreparedArchTitleDigestPermissions permits each component_facts digest in a window of b, B's
+// observation as H's contract expects it, whose component's image in the same window holds a
+// title with a lone CR (a P13 copy, whose digest each build takes over the title it stores) to
+// differ, at that window's row alone: each side's digest must be the digest of that side's own
+// component image in the same window and image (r4PreparedStoredComponentDigest), so a digest
+// that matches neither recomputation, or only the other side's, fails.
+func r4PreparedArchTitleDigestPermissions(b, h *r4Observation) []r4TablePermission {
+	var out []r4TablePermission
+	for _, answer := range slices.Sorted(maps.Keys(b.Answers)) {
+		effects := b.Answers[answer].RequestEffects
+		if effects == nil {
+			continue
+		}
+		for _, row := range effects.Tables["component_facts"] {
+			key := row.Key
+			for _, image := range []string{"before", "after"} {
+				if _, ok := row.Columns[image].(map[string]any); !ok {
+					continue
+				}
+				if title, _ := r4PreparedWindowImage(b, answer, "components", key, image)["title"].(string); !r4PreparedHoldsLoneCR(title) {
+					continue
+				}
+				out = append(out, r4TablePermission{
+					RuleID:   "P13-title-digest",
+					Location: r4PreparedWindowLocation(answer, "component_facts", key, image+".digest"),
+					Check: func(left, right any) error {
+						for _, side := range []struct {
+							name string
+							obs  *r4Observation
+							got  any
+						}{{"B", b, left}, {"H", h, right}} {
+							component := r4PreparedWindowImage(side.obs, answer, "components", key, image)
+							if component == nil {
+								return fmt.Errorf("%s's %s window holds no %s image of components[%s] to derive the digest from", side.name, answer, image, key)
+							}
+							want, err := r4PreparedStoredComponentDigest(component)
+							if err != nil {
+								return fmt.Errorf("%s's components[%s] %s image: %w", side.name, key, image, err)
+							}
+							if side.got != want {
+								return fmt.Errorf("%s's digest is not the digest of its own component's %s image", side.name, image)
+							}
+						}
+						return nil
+					},
+				})
+			}
+		}
+	}
+	return out
+}
+
 func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewArchGitHub(t)
@@ -774,9 +1005,11 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	engine := r4PreparedArchTitleComponents()[0]
 
 	// run answers each write's own appended event ids beside the observation, which compatibility
-	// list v1's WB-1 holds B's write_recipients to.
-	run := func(role r4PreparedRole) (*r4Observation, string, map[string][]int64) {
+	// list v1's WB-1 holds B's write_recipients to, and component_facts as each sync found it
+	// (r4PreparedArchTitleWindowView).
+	run := func(role r4PreparedRole) (*r4Observation, string, map[string][]int64, map[string]r4PreparedSourceCatalog) {
 		obs := r4PreparedNewObservation(role.Name)
+		factsFound := map[string]r4PreparedSourceCatalog{}
 		gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{
 			commit: idRefGitHubCommit, treeSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: r4PreparedArchTitleFiles(""),
 		})
@@ -815,6 +1048,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		// recordComponentFacts), inside the request.
 		facts := r4PreparedArchWatch{table: "component_facts", selectors: map[string]any{"project_key": r4PreparedArchTitleProject}, columns: []string{"made_at", "changed_at"}}
 		factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
+		factsFound["sync-1"] = factsBefore
 		firstSync := time.Now()
 		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 			t.Fatalf("%s architecture title first sync status=%d code=%s", role.Name, ans.status, ans.code())
@@ -830,6 +1064,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			secondStep = time.Now()
 			before := r4PreparedLastEventID(t, s)
 			factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
+			factsFound["sync-2"] = factsBefore
 			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 				t.Errorf("%s architecture title second sync status=%d code=%s", role.Name, ans.status, ans.code())
 			}
@@ -865,18 +1100,19 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		r4PreparedObserveArchLog(obs, s)
 		r4PreparedObserveArchModel(t, obs, s, lastEvent, firstSync, secondStep)
 		r4PreparedEvidence(t, []string{"D22", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), "head="+r4PreparedShape(head))
-		return obs, head, answerEvents
+		return obs, head, answerEvents, factsFound
 	}
 
 	var wObs, bObs *r4Observation
 	var bEvents map[string][]int64
+	var bFacts map[string]r4PreparedSourceCatalog
 	if roles.Warning != nil {
-		wObs, _, _ = run(*roles.Warning)
+		wObs, _, _, _ = run(*roles.Warning)
 	}
 	if roles.Base != nil {
-		bObs, _, bEvents = run(*roles.Base)
+		bObs, _, bEvents, bFacts = run(*roles.Base)
 	}
-	hObs, hHead, _ := run(roles.Head)
+	hObs, hHead, _, _ := run(roles.Head)
 
 	var engineRow, factsRow map[string]any
 	for _, row := range hObs.Tables["components"] {
@@ -930,13 +1166,12 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	}
 
 	baseline := r4PreparedArchTitleView(name, bObs)
+	if err := r4PreparedArchTitleWindowView(name, baseline, bFacts); err != nil {
+		t.Errorf("architecture-title/%s: B's windows as H's contract expects them: %v", name, err)
+	}
 	var permitted []r4PermittedTransform
-	seen := map[string]bool{}
-	for _, row := range bObs.Tables["components"] {
-		if title, _ := row.Columns["title"].(string); !seen[title] {
-			seen[title] = true
-			permitted = append(permitted, r4PreparedPermitCopies("P13-title", baseline, title)...)
-		}
+	for _, title := range r4PreparedArchTitleSources(baseline) {
+		permitted = append(permitted, r4PreparedPermitCopies("P13-title", baseline, title)...)
 	}
 	var wToB r4ComparisonConfig
 	if wObs != nil {
@@ -948,7 +1183,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			wToB.AnswerConfigs[answer] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}
 		}
 	}
-	bToH := r4ComparisonConfig{Permitted: permitted}
+	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: r4PreparedArchTitleDigestPermissions(baseline, hObs)}
 	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {
 		t.Errorf("architecture-title/%s: B-to-H generated values do not pair: %v", name, err)
 	}
