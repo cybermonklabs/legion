@@ -11,35 +11,108 @@ import (
 	"strings"
 )
 
-// sourceListings is the line of each call in the Go source that lists the directory its test runs
-// in: os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir of "." or "./", fs.WalkDir or
-// fs.ReadDir of it in an os.DirFS of it, or filepath.Glob there, or fs.Glob in an os.DirFS of it,
-// of a pattern that, as filepath.Match reads it, names one of leftOut (the files of the package a
-// Go test's data leaves out). A root or a pattern is a string constant: a literal, a name the file
-// binds to one and never writes again (a constant, a variable, a :=), or a constant of another
-// file of its Go package (packageConstants, each name with every value a file gives it, so a
-// variant of another build constraint counts too). A root computed when the test runs is not seen.
+// A listing is a call that lists the directory a test runs in:
+//   - os.ReadDir or ioutil.ReadDir of it, filepath.Walk or filepath.WalkDir of it, fs.WalkDir or
+//     fs.ReadDir of it in an os.DirFS of it;
+//   - ReadDir, Readdir or Readdirnames of the *os.File that os.Open or os.OpenFile of it returned;
+//   - filepath.Glob there, or fs.Glob in an os.DirFS of it, of a pattern that, as filepath.Match
+//     reads it, names one of leftOut (the files of the package a Go test's data leaves out);
+//   - a call of a function of the same Go package with it at a root parameter: one that, given
+//     ".", makes the function's body list the directory where it would not otherwise
+//     (rootParameters), through any depth of such helpers.
+//
+// The directory is a string constant "." or "./": a literal, a name the file binds to one and
+// never writes again (a constant, a variable, a :=, the first result of a call), a constant of
+// another file of its Go package, os.Getwd's first result, or filepath.Join, filepath.Abs or
+// filepath.Clean of such values. A root computed when the test runs from anything else, a helper
+// of another package, a method or a function value is not seen.
+
+// sourceListings is the line of each listing in the Go source, read as a package of its own with
+// packageConstants, the constants of its package's other files.
 func sourceListings(name string, source []byte, leftOut []string, packageConstants map[string][]string) ([]int, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, source, 0)
 	if err != nil {
 		return nil, err
 	}
-	c := checker{imports: imports(file), constants: packageConstants, written: written(file)}
-	lines := map[int]bool{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if ok && c.lists(call, leftOut) {
-			lines[fset.Position(call.Pos()).Line] = true
-		}
-		return true
-	})
-	out := make([]int, 0, len(lines))
-	for line := range lines {
-		out = append(out, line)
+	return packageListings(fset, []*ast.File{file}, leftOut, packageConstants)[file], nil
+}
+
+// packageListings is the line of each listing in each file of one Go package, whose constants
+// across its files are constants (each name with every value a file gives it).
+func packageListings(fset *token.FileSet, files []*ast.File, leftOut []string, constants map[string][]string) map[*ast.File][]int {
+	facts := make(map[*ast.File]fileFacts, len(files))
+	for _, file := range files {
+		facts[file] = fileFacts{imports: imports(file), written: written(file)}
 	}
-	slices.Sort(out)
-	return out, nil
+	roots := rootParameters(files, facts, leftOut, constants)
+	out := make(map[*ast.File][]int, len(files))
+	for _, file := range files {
+		c := checker{fileFacts: facts[file], constants: constants, roots: roots}
+		lines := map[int]bool{}
+		for pos := range c.listingCalls(file, leftOut) {
+			lines[fset.Position(pos).Line] = true
+		}
+		sorted := make([]int, 0, len(lines))
+		for line := range lines {
+			sorted = append(sorted, line)
+		}
+		slices.Sort(sorted)
+		out[file] = sorted
+	}
+	return out
+}
+
+// rootParameters is, for each function of the package by name, the index of each parameter that,
+// given ".", makes the function's body list the directory at a call where it would not list it
+// otherwise. It runs to a fixed point, so a function that hands such a parameter on to another
+// helper counts too.
+func rootParameters(files []*ast.File, facts map[*ast.File]fileFacts, leftOut []string, constants map[string][]string) map[string]map[int]bool {
+	roots := map[string]map[int]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, file := range files {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Body == nil {
+					continue
+				}
+				var without map[token.Pos]bool
+				for i, param := range parameters(fn) {
+					if param == nil || param.Obj == nil || roots[fn.Name.Name][i] {
+						continue
+					}
+					if without == nil {
+						without = checker{fileFacts: facts[file], constants: constants, roots: roots}.listingCalls(fn.Body, leftOut)
+					}
+					with := checker{fileFacts: facts[file], constants: constants, roots: roots, assumed: param.Obj}.listingCalls(fn.Body, leftOut)
+					for pos := range with {
+						if !without[pos] {
+							if roots[fn.Name.Name] == nil {
+								roots[fn.Name.Name] = map[int]bool{}
+							}
+							roots[fn.Name.Name][i] = true
+							changed = true
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return roots
+}
+
+// parameters is each parameter of the function by its index, nil for one with no name.
+func parameters(fn *ast.FuncDecl) []*ast.Ident {
+	var out []*ast.Ident
+	for _, field := range fn.Type.Params.List {
+		if len(field.Names) == 0 {
+			out = append(out, nil)
+		}
+		out = append(out, field.Names...)
+	}
+	return out
 }
 
 // fileConstants is the Go package the source is of, and each package-level string constant it
@@ -49,7 +122,12 @@ func fileConstants(name string, source []byte) (string, map[string]string, error
 	if err != nil {
 		return "", nil, err
 	}
-	c := checker{written: written(file)}
+	return file.Name.Name, constantsOf(file), nil
+}
+
+// constantsOf is each package-level string constant the file declares, by name.
+func constantsOf(file *ast.File) map[string]string {
+	c := checker{fileFacts: fileFacts{imports: imports(file), written: written(file)}}
 	out := map[string]string{}
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -67,7 +145,7 @@ func fileConstants(name string, source []byte) (string, map[string]string, error
 			}
 		}
 	}
-	return file.Name.Name, out, nil
+	return out
 }
 
 // imports is the import path of each name the file imports a package as.
@@ -112,10 +190,31 @@ func written(file *ast.File) map[*ast.Object]bool {
 	return out
 }
 
+// fileFacts is what a checker reads of its file once: the names of its imports and the objects it
+// writes again.
+type fileFacts struct {
+	imports map[string]string
+	written map[*ast.Object]bool
+}
+
 type checker struct {
-	imports   map[string]string
+	fileFacts
 	constants map[string][]string
-	written   map[*ast.Object]bool
+	roots     map[string]map[int]bool
+	// assumed is a parameter taken to be "." (rootParameters), or nil.
+	assumed *ast.Object
+}
+
+// listingCalls is the position of each listing under n.
+func (c checker) listingCalls(n ast.Node, leftOut []string) map[token.Pos]bool {
+	out := map[token.Pos]bool{}
+	ast.Inspect(n, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && c.lists(call, leftOut) {
+			out[call.Pos()] = true
+		}
+		return true
+	})
+	return out
 }
 
 // lists says whether the call lists the directory the test runs in.
@@ -132,6 +231,35 @@ func (c checker) lists(call *ast.CallExpr, leftOut []string) bool {
 		return c.globNames(args[0], leftOut)
 	case pkg == "io/fs" && fn == "Glob" && len(args) == 2:
 		return c.hereFS(args[0], 0) && c.globNames(args[1], leftOut)
+	case pkg != "":
+		return false
+	}
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		// A function of the package: declared in this file (a Fun object) or in another of its
+		// files (no object). A local of the same name is another value.
+		if fun.Obj != nil && fun.Obj.Kind != ast.Fun {
+			return false
+		}
+		for i := range c.roots[fun.Name] {
+			if i < len(args) && c.here(args[i]) {
+				return true
+			}
+		}
+	case *ast.SelectorExpr:
+		switch fun.Sel.Name {
+		case "ReadDir", "Readdir", "Readdirnames":
+			x, ok := ast.Unparen(fun.X).(*ast.Ident)
+			if !ok || x.Obj == nil {
+				return false
+			}
+			opened, ok := ast.Unparen(c.boundValue(x)).(*ast.CallExpr)
+			if !ok {
+				return false
+			}
+			pkg, fn := c.callee(opened)
+			return pkg == "os" && (fn == "Open" || fn == "OpenFile") && len(opened.Args) >= 1 && c.here(opened.Args[0])
+		}
 	}
 	return false
 }
@@ -188,9 +316,10 @@ func (c checker) globNames(e ast.Expr, leftOut []string) bool {
 	return false
 }
 
-// strs is each value a string constant expression can have: a literal, a concatenation of them,
-// a name bound to one, or a constant of another file of the package, with each value a file of it
-// gives the name. It is empty where e is not such an expression.
+// strs is each value a string expression can have: a literal, a concatenation, a name bound to
+// one, a constant of another file of the package with each value a file of it gives the name,
+// os.Getwd (the directory the test runs in, "."), or filepath.Join, filepath.Abs or
+// filepath.Clean of such values. It is empty where e is none of these.
 func (c checker) strs(e ast.Expr, depth int) []string {
 	if depth > 8 {
 		return nil
@@ -204,47 +333,92 @@ func (c checker) strs(e ast.Expr, depth int) []string {
 		}
 	case *ast.BinaryExpr:
 		if x.Op == token.ADD {
-			var out []string
-			for _, a := range c.strs(x.X, depth+1) {
-				for _, b := range c.strs(x.Y, depth+1) {
-					out = append(out, a+b)
-				}
-			}
-			return out
+			return c.combine([]ast.Expr{x.X, x.Y}, depth, func(parts []string) string { return parts[0] + parts[1] })
 		}
 	case *ast.Ident:
 		if x.Obj == nil {
 			return c.constants[x.Name]
 		}
+		if x.Obj == c.assumed && !c.written[x.Obj] {
+			return []string{"."}
+		}
 		if value := c.boundValue(x); value != nil {
 			return c.strs(value, depth+1)
+		}
+	case *ast.CallExpr:
+		pkg, fn := c.callee(x)
+		switch {
+		case pkg == "os" && fn == "Getwd" && len(x.Args) == 0:
+			return []string{"."}
+		case pkg == "path/filepath" && (fn == "Abs" || fn == "Clean") && len(x.Args) == 1:
+			return c.combine(x.Args, depth, func(parts []string) string { return filepath.Clean(parts[0]) })
+		case pkg == "path/filepath" && fn == "Join" && len(x.Args) > 0 && x.Ellipsis == token.NoPos:
+			return c.combine(x.Args, depth, func(parts []string) string { return filepath.Join(parts...) })
 		}
 	}
 	return nil
 }
 
+// combine is join of each choice of a value of each expression, or none where one has no value; at
+// most 64 choices, past which it gives none.
+func (c checker) combine(exprs []ast.Expr, depth int, join func([]string) string) []string {
+	choices := [][]string{{}}
+	for _, e := range exprs {
+		values := c.strs(e, depth+1)
+		if len(values) == 0 || len(choices)*len(values) > 64 {
+			return nil
+		}
+		var next [][]string
+		for _, choice := range choices {
+			for _, value := range values {
+				next = append(next, append(slices.Clone(choice), value))
+			}
+		}
+		choices = next
+	}
+	out := make([]string, 0, len(choices))
+	for _, choice := range choices {
+		if s := join(choice); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // boundValue is the one value the declaration of the name binds it to, where nothing writes it
-// again: a constant or variable declared with a value, or a := of one value. A parameter, a range
-// variable, a name of a declaration of several values from one call, or a name written again has
-// none.
+// again: a constant or variable declared with a value, a := of one value, or the first result of
+// the one call a declaration of several names binds. A parameter, a range variable, a later result
+// of a call or a name written again has none.
 func (c checker) boundValue(x *ast.Ident) ast.Expr {
 	if x.Obj == nil || c.written[x.Obj] {
 		return nil
 	}
+	var names []*ast.Ident
+	var values []ast.Expr
 	switch decl := x.Obj.Decl.(type) {
 	case *ast.ValueSpec:
-		for i, name := range decl.Names {
-			if name.Name == x.Name && i < len(decl.Values) {
-				return decl.Values[i]
-			}
-		}
+		names, values = decl.Names, decl.Values
 	case *ast.AssignStmt:
-		if decl.Tok == token.DEFINE && len(decl.Lhs) == len(decl.Rhs) {
-			for i, lhs := range decl.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && id.Name == x.Name {
-					return decl.Rhs[i]
-				}
-			}
+		if decl.Tok != token.DEFINE {
+			return nil
+		}
+		for _, lhs := range decl.Lhs {
+			id, _ := lhs.(*ast.Ident)
+			names = append(names, id)
+		}
+		values = decl.Rhs
+	default:
+		return nil
+	}
+	for i, name := range names {
+		if name == nil || name.Name != x.Name {
+			continue
+		}
+		switch {
+		case len(values) == len(names):
+			return values[i]
+		case i == 0 && len(values) == 1:
+			return values[0]
 		}
 	}
 	return nil

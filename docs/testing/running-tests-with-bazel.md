@@ -24,7 +24,7 @@ the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.s
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents, so an edit to one of those alone runs none of the package's Go tests again.
-A Go test that reads its BUILD file or a top-level document names it in `data`, and one that lists the directory it runs in (`os.ReadDir(".")`, a `filepath.Glob` that can name either) holds `:all_files`, which `bazel/test-inventory.sh` checks.
+A Go test that reads its BUILD file or a top-level document names it in `data`. One that lists the directory it runs in, directly or through a helper of its package (`os.ReadDir(".")`, `os.Open(".")` and a read of its names, a `filepath.Glob` that can name either), globs `*.go` when it reads only Go files, or else holds `:all_files`; `bazel/test-inventory.sh` checks it.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.

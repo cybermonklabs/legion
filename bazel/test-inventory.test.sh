@@ -144,7 +144,7 @@ case " $* " in
     if [ -e "$STUB_DIR/own-listings" ]; then
       cat "$STUB_DIR/own-listings"
     else
-      echo "read 1 Go files; parsed 0 that name a listing call"
+      echo "read 1 Go files; parsed 0 in directories that name a listing call"
     fi ;;
   *" --output=streamed_jsonproto "*)
     if [ -e "$STUB_DIR/query-fails" ]; then
@@ -532,7 +532,7 @@ echo "a Go test lists its own directory"
 walk_listings='listing pkg/walk_test.go:3
 listing pkg/walk_test.go:9
 listing pkg/glob_test.go:4
-read 3 Go files; parsed 2 that name a listing call'
+read 3 Go files; parsed 3 in directories that name a listing call'
 pair > "$(case_dir walk)/rules.jsonl"
 printf '%s\n' "$walk_listings" > "$work/walk/own-listings"
 printf '//pkg:walk_test.go //pkg:x_test_inner\n//pkg:glob_test.go //pkg:x_test_inner\n' > "$work/walk/walkers"
@@ -554,7 +554,7 @@ check "it counts the listings and the Go files read" \
 
 echo "no Go file read"
 pair > "$(case_dir nogo)/rules.jsonl"
-echo "read 0 Go files; parsed 0 that name a listing call" > "$work/nogo/own-listings"
+echo "read 0 Go files; parsed 0 in directories that name a listing call" > "$work/nogo/own-listings"
 run nogo
 check "a tool that read no Go file fails the check" "$(is "$(cat "$work/nogo.status")" 1)"
 check "it says no Go file was read" \

@@ -88,6 +88,60 @@ import (
 )
 func f() { fs.Glob(os.DirFS("."), "*.md") }
 `, []int{6}},
+		{"a helper called with \".\"", `package p
+import "os"
+func a() { root := "."; _ = root }
+func census(root string) { os.ReadDir(root) }
+func g() { census(".") }
+`, []int{5}},
+		{"a helper of a helper", `package p
+import "os"
+func inner(dir string) { os.ReadDir(dir) }
+func outer(_ int, root string) { inner(root) }
+func f() { outer(1, "./") }
+`, []int{5}},
+		{"a helper's glob of every name", `package p
+import "path/filepath"
+func names(dir string) { filepath.Glob(filepath.Join(dir, "*")) }
+func f() { names(".") }
+`, []int{4}},
+		{"a helper that lists its own root, not its parameter", `package p
+import "os"
+func h(dir string) { os.ReadDir("."); _ = dir }
+func f() { h(".") }
+`, []int{3}},
+		{"the directory os.Getwd names", `package p
+import "os"
+func f() {
+	wd, _ := os.Getwd()
+	os.ReadDir(wd)
+}
+`, []int{5}},
+		{"filepath.Join of \".\"", `package p
+import "path/filepath"
+func f() { filepath.Glob(filepath.Join(".", "*")) }
+`, []int{3}},
+		{"filepath.Abs of \".\"", `package p
+import "path/filepath"
+func f() {
+	abs, _ := filepath.Abs(".")
+	filepath.WalkDir(abs, nil)
+}
+`, []int{5}},
+		{"os.Open of \".\" and a read of its names", `package p
+import "os"
+func f() {
+	dir, _ := os.Open(".")
+	dir.Readdirnames(-1)
+	dir.Readdir(-1)
+	dir.ReadDir(-1)
+}
+`, []int{5, 6, 7}},
+		{"os.Open of a helper's parameter", `package p
+import "os"
+func names(root string) []string { dir, _ := os.Open(root); n, _ := dir.Readdirnames(-1); return n }
+func f() { names(".") }
+`, []int{4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := sourceListings("p.go", []byte(tc.source), leftOut, nil)
@@ -116,10 +170,35 @@ func f() { filepath.Glob("testdata/*") }
 import "path/filepath"
 func f() { filepath.Glob("[X]*.bazel") }
 `},
-		{"a parameter named as a local elsewhere", `package p
-import "os"
-func a() { root := "."; _ = root }
+		{"a helper called with a temporary directory", `package p
+import (
+	"os"
+	"testing"
+)
 func census(root string) { os.ReadDir(root) }
+func g(t *testing.T) { census(t.TempDir()); census("testdata") }
+`},
+		{"a helper whose glob names only Go files", `package p
+import "path/filepath"
+func sources(dir string) { filepath.Glob(filepath.Join(dir, "*.go")) }
+func f() { sources(".") }
+`},
+		{"a helper that lists a directory under its parameter", `package p
+import (
+	"os"
+	"path/filepath"
+)
+func fixtures(dir string) { os.ReadDir(filepath.Join(dir, "testdata")) }
+func f() { fixtures(".") }
+`},
+		{"a local function value named as a helper", `package p
+import "os"
+func names(dir string) { os.ReadDir(dir) }
+func f() { names := func(string) {}; names(".") }
+`},
+		{"os.Open of a file, not the directory", `package p
+import "os"
+func f() { file, _ := os.Open("go.mod"); file.Readdirnames(-1) }
 `},
 		{"a subdirectory", `package p
 import "os"
@@ -225,6 +304,22 @@ func TestFindsAListingThroughItsOwnPackagesConstants(t *testing.T) {
 		if !reflect.DeepEqual(result.listings, []string{"pkg/walk.go:5"}) || len(result.failures) != 0 {
 			t.Fatalf("find = %+v, want the one listing pkg/walk.go:5 and no failure", result)
 		}
+	}
+}
+
+// A helper of another file of the package, called with "." from a file that names no listing call
+// itself, is a listing at the call; the same name in the external test package p_test is another
+// function, and a call of it is none.
+func TestFindsAListingThroughAHelperOfAnotherFile(t *testing.T) {
+	dir, tracked := checkout(t, map[string]string{
+		"pkg/BUILD.bazel":      "",
+		"pkg/helper.go":        "package p\n\nimport \"os\"\n\nfunc names(dir string) { os.ReadDir(dir) }\n",
+		"pkg/use_test.go":      "package p\n\nfunc use() {\n\tnames(\".\")\n}\n",
+		"pkg/external_test.go": "package p_test\n\nfunc names(string) {}\n\nfunc use() { names(\".\") }\n",
+	})
+	result := find(dir, tracked)
+	if !reflect.DeepEqual(result.listings, []string{"pkg/use_test.go:4"}) || len(result.failures) != 0 {
+		t.Fatalf("find = %+v, want the one listing pkg/use_test.go:4 and no failure", result)
 	}
 }
 

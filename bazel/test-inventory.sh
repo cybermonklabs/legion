@@ -71,16 +71,20 @@
 # data holds its package's test_files (bazel/go/defs.bzl): every file but the BUILD file and the
 # top-level documents, so a test that lists the directory it runs in would see fewer files than the
 # package holds and could pass having read less. //tools/bazelci/cmd/own-listings, which it runs
-# with `bazel run`, reads every Go file git tracks, under testdata too, as Go source (go/parser):
-# a listing is a call of os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir of "." or
-# "./" (a literal, or a constant or local declared as one), of fs.WalkDir or fs.ReadDir of it in an
-# os.DirFS of it, or a glob there (filepath.Glob, or fs.Glob in an os.DirFS of it) whose pattern,
-# as filepath.Match reads it, names the package's BUILD file or one of its top-level .md files;
-# "*.go" names neither. A root computed when the test runs it cannot see. For each file with a
-# listing, one query names the go_tests of its package that compile it (their srcs hold it, or they
-# depend on the go_library whose srcs do) and reach no //<package>:all_files, directly or through
-# a tree; each fails, naming the file, the line and the test. It fails as UNKNOWN where the tool
-# read no Go file, and names the tool's failure where it could not run.
+# with `bazel run`, reads every Go file git tracks, under testdata too, as Go source (go/parser).
+# A listing is a call of os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir of the
+# directory, of fs.WalkDir or fs.ReadDir of it in an os.DirFS of it, of ReadDir, Readdir or
+# Readdirnames on the file os.Open of it returned, or a glob there (filepath.Glob, or fs.Glob in an
+# os.DirFS of it) whose pattern, as filepath.Match reads it, names the package's BUILD file or one
+# of its top-level .md files ("*.go" names neither); or a call of a function of the same Go package
+# that lists the directory it is given, given it. The directory is "." or "./" as a literal, a
+# constant of the package, a name bound once, os.Getwd, or filepath.Join, Abs or Clean of those. It
+# cannot see a root built at run time from anything else, a helper of another package, a method or
+# a function value. For each file with a listing, one query names the go_tests of its package that
+# compile it (their srcs hold it, or they depend on the go_library whose srcs do) and reach no
+# //<package>:all_files, directly or through a tree; each fails, naming the file, the line and the
+# test. It fails as UNKNOWN where the tool read no Go file, and names the tool's failure where it
+# could not run.
 #
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
