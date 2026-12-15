@@ -31,19 +31,21 @@ type Request struct {
 // Server is a SOCKS5 server on a loopback port. Started with Start, it serves every request from
 // one target, whatever address the request names, so a name that resolves nowhere is served; started
 // with StartRefusing, it answers every request with one reply code and relays nothing; started with
-// StartClosed, it refuses every dial until Open, then serves as Start's does. However it started, it
-// records each request (Requests) and counts every connection it accepts (Accepted).
+// StartClosed, it refuses every dial until Open, then serves as Start's does. A server that serves
+// answers as StartRefusing's does from Refuse until Relay. However it started, it records each
+// request (Requests) and counts every connection it accepts (Accepted).
 type Server struct {
 	// Addr is the server's host:port, the value an ENVOY_NATS_SOCKS5_PROXY names.
 	Addr string
 
 	target   string
-	reply    byte
 	accepted atomic.Int64
 
-	// mu guards the fields below while the server runs. start and StartClosed set listener or held
-	// before any other goroutine has the server.
+	// mu guards the fields below while the server runs. start and StartClosed set listener or held,
+	// and StartRefusing reply, before any other goroutine has the server.
 	mu sync.Mutex
+	// reply is the code the server answers every request with, or 0 to relay it to target.
+	reply byte
 	// listener is the one the server serves: start's, or Open's once it listened on held.
 	listener net.Listener
 	// held is StartClosed's socket, bound and never listening, until Open listens on it or Close
@@ -138,6 +140,22 @@ func (s *Server) Open(t testing.TB) {
 	go s.serve(listener)
 }
 
+// Refuse answers every request from then on with reply, as StartRefusing's server does, until
+// Relay. The server goes on listening on its port, so the dials it refuses and the ones it relays
+// after Relay reach the same server, and no other program can take the port between them.
+func (s *Server) Refuse(reply byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reply = reply
+}
+
+// Relay relays every request from then on to target, as Start's server does, after Refuse.
+func (s *Server) Relay() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reply = 0
+}
+
 // Requests returns every request the server has received, oldest first.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
@@ -201,9 +219,10 @@ func (s *Server) handle(client net.Conn) {
 	_ = client.SetDeadline(time.Time{})
 	s.mu.Lock()
 	s.requests = append(s.requests, request)
+	reply := s.reply
 	s.mu.Unlock()
-	if s.reply != 0 {
-		_, _ = client.Write([]byte{0x05, s.reply, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	if reply != 0 {
+		_, _ = client.Write([]byte{0x05, reply, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		_ = client.Close()
 		return
 	}
