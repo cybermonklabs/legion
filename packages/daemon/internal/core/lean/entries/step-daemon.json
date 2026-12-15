@@ -1,6 +1,6 @@
 {
   "id": "step-daemon",
-  "protocol": "the composed step's obligation table, workflow core, and workflow stop-notice delivery route (internal/core/daemon)",
+  "protocol": "the composed step: the workflow core's step with its obligations routed to the table (internal/core/daemon)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
