@@ -353,13 +353,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	// A stopped task's reviewer row is no round and its conflict is decided by no one
-	// (TaskScope.stopped): the read above keeps the conflict on the record, and a later version
-	// that starts the task again tells it at the task's place, and asks GitHub's merge state anew
-	// where a read decides a conflict there (restartTask, readConflictAgain).
-	if s.stopped() {
-		return intake.Result{}, nil
-	}
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
 	var reviewer record.PhaseRow
@@ -820,23 +813,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			continue
 		}
 		if err := tell(step.Task, step.Role); err != nil {
-			return err
-		}
-	}
-	// A stopped task's step is no running step, and its agent is told as it would be at that step:
-	// the task the settlement selected, else the first stopped task of an issue whose tasks are each
-	// stopped, done or left.
-	stoppedTask := task
-	if stoppedTask == "" && issue.TasksStopped && stored != nil {
-		for _, row := range stored.Tasks {
-			if row.State == record.TaskStopped {
-				stoppedTask = row.Task
-				break
-			}
-		}
-	}
-	if role, ok := stored.StoppedRole(stoppedTask); ok {
-		if err := tell(stoppedTask, role); err != nil {
 			return err
 		}
 	}
@@ -1752,9 +1728,6 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
 // decides the issue.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
-	if s.stopped() {
-		return nil
-	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return err
@@ -1784,9 +1757,6 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 }
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
-	if s.stopped() {
-		return false, nil
-	}
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(at, row, pulls)
 	switch r.outcome {
@@ -2135,8 +2105,8 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // the task standing s gives, with reviewer its reviewer's row (nil reads as no technical handoff):
 // the read's answer confirms or clears a conflict round, no ask of it is owed already, and the
 // decision at that standing reads the head's checks the read brings
-// (classify.ConflictReadsHeadChecks). Two places ask a read by it: a CI settlement of the
-// recorded head (mergeStateOwed) and a stopped task's restart (restartTask, readConflictAgain).
+// (classify.ConflictReadsHeadChecks). A CI settlement of the recorded head asks a read by it
+// (mergeStateOwed).
 //
 // A rollup read can remain in flight while the last CI settlement commits, then record running
 // checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
@@ -2191,6 +2161,11 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	}
 	counts.Pass++
 	if openMergeForHead(pr) {
+		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
+	}
+	// A failed step's return to itself (Walk.MovesBack) moves from a phase to the same phase, which
+	// no pair of phase.MovePairs names but step-step: its pass counts, and no pair and no hook does.
+	if !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {

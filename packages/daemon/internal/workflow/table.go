@@ -131,8 +131,8 @@ var stepRows = []struct {
 // into done once the checks of the goal pass; and a backward row from each position of the line to
 // each position before it (backwardRows). A head that conflicts with its base moves no phase
 // (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
-// implementation before it (Walk.returnTarget), or to the earlier step its completion names
-// (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
+// implementation before it, or to itself where none is (Walk.returnTarget), or to the earlier step
+// its completion names (StoredTableOf). Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
 // deployment defines, has a row for each; the merge's two rows and verifying's close are each at
 // the merge, where the merge leaves the task done. In verifying the task stays where it stands,
@@ -195,9 +195,11 @@ func TableOf(line []phase.Phase) []Row {
 // StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with
 // its places, then, for each step of the line whose phase has a return (stepRows: the tester's
 // fail, a review's request for changes, the fail of a step that runs as step), one row of that
-// return to each step before it that TableOf's return to implementing does not reach, in the
-// order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
+// return to each step before it that TableOf's return to implementing does not reach, and one to
+// the step itself, in the order of the line. So the work of a failed step goes back to whichever
+// earlier step its report or its plan names (returnTarget, returnStep), the step before an
+// implementer included, and a failed step with no step of the type implementation before it runs
+// again itself (returnTarget).
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
 	type move struct {
@@ -218,7 +220,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 			if step.from != from || step.to == "" {
 				continue
 			}
-			for back := range at {
+			for back := range at + 1 {
 				to := placeAt(line, back)
 				if held[move{fromPlace, to, step.trigger}] {
 					continue
