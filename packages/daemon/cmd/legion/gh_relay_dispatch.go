@@ -166,25 +166,44 @@ func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *g
 
 // refusedForKey says whether status is a 422 to a keyed dispatch. GitHub answers 422 to a dispatch
 // carrying an input its workflow does not declare, which the relay's request_id is where its kept
-// read of the workflow has gone stale, and to other faults of the dispatch the relay cannot tell
-// from that one, so it treats every such 422 as possibly its key's (refused).
+// read of the workflow has gone stale, and to faults of the agent's own dispatch (staleKey tells
+// them apart).
 func (k *ghKeyedWrite) refusedForKey(status int) bool {
 	return k != nil && k.dispatch != nil && status == http.StatusUnprocessableEntity
 }
 
-// refused answers a 422 to a keyed dispatch (refusedForKey), whose send started no run. It drops
-// the kept read of the workflow and sends the agent's own body once, unkeyed, answering with
-// GitHub's answer to it, which the relay gives gh in place of the 422: where the key caused the
-// 422 the dispatch goes through, and where the agent's own dispatch did, GitHub answers it again.
-// The attempt stays open until that send's own answer (answered), marked Unkeyed and stamped as
-// sent now: a run of the dispatch again after a lost answer is told that a run may have started
-// that no look can find (recover), and starts no second one. A send of its own that fails before
-// GitHub answers ends the handler, as the relay ends it for a transport failure of its own: that
-// send may have reached GitHub, and gh must see the call fail rather than a 422 that may name an
-// input the agent never wrote.
+// staleKey says whether a 422 to a keyed dispatch (refusedForKey) may be its key's fault. It drops
+// the kept read of the workflow and reads the workflow's file at the ref again (declares), which
+// keeps the new read. Where the workflow still takes the key, the 422 is the agent's own, and gh is
+// handed it as GitHub wrote it, with nothing sent again. Where the workflow no longer takes the
+// key, or the journal or the file cannot be read, the key may be the fault, and the dispatch goes
+// again without it (refused).
+func (k *ghKeyedWrite) staleKey(r *ghRelay, upstream *http.Request) bool {
+	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, _ time.Time) {
+		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
+	}); err != nil {
+		fmt.Fprintf(r.owner.stderr, "legion gh: could not drop the kept read of the workflow, so the refused dispatch is sent again without its key: %v\n", err)
+		return true
+	}
+	declared, err := k.writes.declares(r, upstream, k.dispatch)
+	if err != nil {
+		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether the workflow still takes a request_id, so the refused dispatch is sent again without it: %v\n", err)
+		return true
+	}
+	return !declared
+}
+
+// refused answers a 422 to a keyed dispatch whose key may be its fault (staleKey), whose send
+// started no run. It sends the agent's own body once, unkeyed, answering with GitHub's answer to
+// it, which the relay gives gh in place of the 422: the dispatch goes through, or GitHub answers
+// the agent's own fault. The attempt stays open until that send's own answer (answered), marked
+// Unkeyed and stamped as sent now: a run of the dispatch again after a lost answer is told that a
+// run may have started that no look can find (recover), and starts no second one. A send of its
+// own that fails before GitHub answers ends the handler, as the relay ends it for a transport
+// failure of its own: that send may have reached GitHub, and gh must see the call fail rather than
+// a 422 that may name an input the agent never wrote.
 func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Response {
 	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, now time.Time) {
-		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
 		attempts := journal.Writes[k.key]
 		for i := range attempts {
 			if attempts[i].ID == k.attempt.ID {
@@ -229,11 +248,13 @@ func (w *ghKeyedWrites) lostResend(ctx context.Context, key string) bool {
 }
 
 // ghDeclaresRequestID says whether workflow, a workflow file, takes a keyed dispatch: it declares
-// the input request_id under `on.workflow_dispatch.inputs`, and its top-level run-name carries
-// `inputs.request_id` into the run's title, where a run of the dispatch again looks for it
-// (recoverDispatch). A workflow that declares the input without such a run-name is no keyed one:
-// its run could never be found, and the input may mean something of its own. A file that does not
-// parse takes none.
+// the input request_id under `on.workflow_dispatch.inputs` as a string, its type left out or
+// string, and its top-level run-name carries `inputs.request_id` into the run's title, where a run
+// of the dispatch again looks for it (recoverDispatch). A workflow that declares the input without
+// such a run-name is no keyed one: its run could never be found, and the input may mean something
+// of its own. Nor is one that declares it of another type, a choice or a number: GitHub would
+// refuse the attempt's id with a 422 that names request_id, an input the agent never wrote. A file
+// that does not parse takes none.
 func ghDeclaresRequestID(workflow []byte) bool {
 	var document yaml.Node
 	if yaml.Unmarshal(workflow, &document) != nil || len(document.Content) != 1 {
@@ -249,7 +270,8 @@ func ghDeclaresRequestID(workflow []byte) bool {
 			return false
 		}
 	}
-	return true
+	kind := ghYAMLMember(node, "type")
+	return kind == nil || kind.Kind == yaml.ScalarNode && kind.Value == "string"
 }
 
 // ghYAMLMember is the value of mapping's member name, or nil where mapping is no mapping or holds
