@@ -668,6 +668,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	if input.Labels != nil && takesLegionLabelOff(before.Labels, labels) {
+		if err := refuseLegionLabelRemoval(ctx, tx, call.writer, before.Project, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	afterParent := before.Parent
 	if parentProvided {
 		afterParent = parent

@@ -340,16 +340,20 @@ var (
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
-	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
-	MessageIDInput           = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
-	MessageInput             = both("MESSAGE_INPUT", http.StatusBadRequest)
-	MessageNotFound          = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
-	MessageTargetChanged     = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
-	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
-	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
+	// LegionLabelWriter refuses a write that takes the legion label off an issue from an agent
+	// session that is not its project's registered controller: only a person and the controller
+	// stop Legion's work that way (INFRA-3570 design row 31).
+	LegionLabelWriter     = both("LEGION_LABEL_WRITER", http.StatusForbidden)
+	LegionNotConfigured   = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput    = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	MentionInput          = both("MENTION_INPUT", http.StatusBadRequest)
+	MessageIDInput        = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
+	MessageInput          = both("MESSAGE_INPUT", http.StatusBadRequest)
+	MessageNotFound       = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	MessageTargetChanged  = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
+	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
+	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest)
 	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
 	// before_merge check whose input carries an empty negative_control, or one of whitespace
 	// alone: a passing before_merge result states the negative control that would have caught its
