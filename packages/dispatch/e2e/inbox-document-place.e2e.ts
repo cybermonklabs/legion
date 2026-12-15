@@ -34,7 +34,8 @@ import {
 } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { setModelRules } from "./fake-model-helpers";
-import { inboxPane, paneScroller } from "./inbox-pane";
+import { inboxPane, paneScroller, readingView } from "./inbox-pane";
+import { waitOutPlacement } from "./inbox-pane-scroll";
 import {
   asSession,
   holdReadMarks,
@@ -42,6 +43,7 @@ import {
   replyRowId,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { isPhone } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1020,6 +1022,72 @@ test("a decision far below its section's heading has its card in the column on o
     await keyTo(page, seeded.near, seeded.far);
     await expect(farCard).toBeVisible();
     await expect.poll(() => inColumn(farCard)).toBe(true);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** Where the elements `selector` names start in the open row's reading view, against the band
+ *  over its column's top - the strip's foot on a phone, the column's own top where nothing lies
+ *  over it - and the column's foot, and whether the strip has slid away. */
+function belowTheStrip(page: Page, selector: string) {
+  return readingView(page).evaluate((view, wanted) => {
+    const scroller = view.querySelector('[data-testid="inbox-pane-scroller"]');
+    const targets = [...view.querySelectorAll(wanted)];
+    if (scroller === null || targets.length === 0) throw new Error(`${wanted} is not drawn`);
+    const strip = view.querySelector("[data-inbox-reading-bar]");
+    const column = scroller.getBoundingClientRect();
+    return {
+      band: strip === null ? column.top : strip.getBoundingClientRect().bottom,
+      foot: column.bottom,
+      stripHidden: strip?.hasAttribute("data-inbox-strip-hidden") === true,
+      top: Math.min(...targets.map((target) => target.getBoundingClientRect().top)),
+    };
+  }, selector);
+}
+
+// Below 1280 px the row is read in place of the list. On a phone the strip lies over the column's
+// top and stays in place through the placement's own scroll, so what the placement brings to the
+// column's top - a comment's mark, a decision's question - stands at or below the strip's foot,
+// never under it; at 1024 px nothing lies over the column.
+// SLOW(>=2s): a spec thread and two decisions seeded, each opened and left until the placement's
+// own limit has passed.
+test("below 1280 px the placed comment's mark and the placed decision's question stand under the strip's foot, with the strip in place @phone", async ({
+  browser,
+}) => {
+  const thread = await seedSpecThread(["One hour, then it gives up."]);
+  const markId = thread.root.anchor?.mark_id;
+  if (markId === undefined || markId === null) throw new Error("the root comment has no mark");
+  const decisions = await seedFarDecision();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    if (!isPhone(page)) await page.setViewportSize({ height: 768, width: 1024 });
+    await holdReadMarks(page);
+    const pane = inboxPane(page);
+    for (const [row, placed, target] of [
+      [
+        replyRowId(thread.root.id),
+        placedThread(pane, thread.blockId, thread.root.id),
+        `[data-id="${markId}"]`,
+      ],
+      [
+        decisions.far,
+        placedDecision(pane, "far-order", decisions.far),
+        '[data-dispatch-ask-block="far-order"] [data-proof-block-content]',
+      ],
+    ] as const) {
+      await page.goto("/");
+      await selectInboxRow(page, row);
+      await expect(placed).toBeVisible();
+      await waitOutPlacement(page);
+      const place = await belowTheStrip(page, target);
+      expect(place.stripHidden, `the strip over ${target}`).toBe(false);
+      expect(place.top, `${target} against the strip's foot`).toBeGreaterThanOrEqual(
+        place.band - 1
+      );
+      expect(place.top, `${target} against the column's foot`).toBeLessThan(place.foot);
+    }
   } finally {
     await alice.close();
   }

@@ -149,6 +149,15 @@ export interface PairedPressSetup {
   }[];
 }
 
+/** One paired page's RUM at the release: whether the page holds the configuration its server
+ *  writes (`dispatch-rum-config`) and whether the RUM SDK has loaded (`window.DD_RUM`). The SDK
+ *  works on every read a page makes, so two pages that load it unequally do not get the same
+ *  update under the same conditions. */
+export interface PairRumState {
+  config: boolean;
+  sdk: boolean;
+}
+
 export interface ConversationReadSetup {
   readStart: "quiescent" | "scheduled";
   minimumIntervalMs: number;
@@ -156,6 +165,7 @@ export interface ConversationReadSetup {
   selected: ConversationReadActivity;
   control: ConversationReadActivity;
   press?: PairedPressSetup;
+  rum?: { selected: PairRumState; control: PairRumState };
 }
 export interface ConversationInteraction {
   draft: string | null;
@@ -772,6 +782,13 @@ function pairDeliveryDifferences(pair: PaintedPair, at: string, out: string[]): 
         out.push(`${at}.${side}: prepared row has no matching real pointer input`);
     }
   }
+  const rum = pair.readSetup?.rum;
+  if (rum === undefined)
+    out.push(`${at}: comparative proof unavailable: missing each page's RUM state at the release`);
+  else if (rum.selected.config !== rum.control.config || rum.selected.sdk !== rum.control.sdk)
+    out.push(
+      `${at}: comparative proof unavailable: the pages load RUM unequally (selected ${JSON.stringify(rum.selected)}, control ${JSON.stringify(rum.control)})`
+    );
   if (
     !Number.isFinite(pair.releasedAt) ||
     pair.selected.releasedAt !== pair.releasedAt ||
