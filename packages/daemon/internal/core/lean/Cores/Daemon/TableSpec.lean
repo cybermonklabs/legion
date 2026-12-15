@@ -42,12 +42,20 @@ def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
     (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true) ∨
     (e.kind = "notice_carried" ∧ e.ref = x.id ∧
       (x.id.kind = noticeKind ∨ x.ownerTold = true ∨ x.controllerTold = true))
-/-- A held notice can leave only through its carry or a valid withdrawal. -/
+
+/-- `notice_discharge`: a held notice obligation leaves the table only at its carry, a
+`notice_carried` naming it, or at a Moot naming it by one of the shared leaf's withdrawals
+(`LeafWithdrawal`, `core.go:98-119`). R7's table of kinds gives a notice no work outcome ("none:
+only telling closes it"), and R7 "Discharge" adds the withdrawals ("closed as moot when the event
+that created it is undone by a named withdrawing event of its producer"); `table.go:27-29`: "Notice
+obligations have no valid Close: they end on carry or withdrawal". Tests: `TestStepTable` "notice
+close is refused and its carry ends it without escalation" (`table_test.go:152`) and "notice can
+end by withdrawal" (`table_test.go:165`). -/
 def NoticeDischarge (step : StepFn) : Prop :=
   ∀ l t e id x, id.kind = noticeKind → find? id t.entries = some x →
     find? id (step l t e).1.entries = none →
     (e.kind = "notice_carried" ∧ e.ref = id) ∨
-      (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)
+      (e.kind = "moot" ∧ mootID e.moot = id ∧ LeafWithdrawal e.moot.by_)
 
 /-- R7's permitted ends of entry `x` at event `e`, from the rules, not from the copy (INFRA-6532
 R7, "Discharge": "The obligation closes at one of its work outcomes, or when a turn of its owner's or
@@ -85,12 +93,6 @@ def HighestKept (t t' : Table) : Prop :=
 /-- Each entry's episode is at or below the Highest of its kind and subject. -/
 def EpisodesBelow (t : Table) : Prop :=
   ∀ x ∈ t.entries, ∃ h, highestOf x.id.kind x.id.subject t.highest = some h ∧ x.id.episode ≤ h
-
-/-- An invalid Close is refused without changing the entries or their episode records. -/
-def InvalidCloseRefused (step : StepFn) : Prop :=
-  ∀ l t e, e.kind = "close" → validOutcome e.close.kind e.close.outcome = false →
-    (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
-    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_close", ref := closeID e.close }]
 
 /-- `obligation_kept` (R9: "each obligation keeps its identity, deadline and points until a
 permitted outcome that names it"), with R7's permitted ends stated by `RuleEnd`. It takes no
@@ -275,9 +277,16 @@ def DeadlineMetInt64 (step : StepFn) : Prop :=
 
 /-- `owner_told_at_check`: the owner notice of an entry goes only at an owner check of it, while the
 entry is in the table, after a point event of its work point at or after that point, and when no
-Close of it and no withdrawing Moot of it was applied before: each one that came before the owner
-check came before the entry existed. That the opening core's step comes between the work point and
-the owner check is the composed step's, which gives the table both. -/
+Close of it by one of its kind's work outcomes (`R7Outcome`) and no Moot of it by one of the leaf's
+withdrawals (`LeafWithdrawal`) was applied before: each one that came before the owner check came
+before the entry existed. R7, "Escalation points": "At the work point the composed step first gives
+the core that opened the obligation a work-point event naming it, and applies that core's step, its
+`Close` or `Moot` included; only then, if the obligation is still open, it tells its owner";
+`table.go:23-26`. Tests: `TestStepTable` "the work point goes to the core first, and its owner check
+tells the owner once" (`table_test.go:184`) and "an entry its core closes at the work point leaves
+its owner untold" (`table_test.go:199`). Per the ruling on kinds, the work outcomes are stated only
+for the kinds a core opens. That the opening core's step comes between the work point and the owner
+check is the composed step's, which gives the table both. -/
 def OwnerToldAtCheck (step : StepFn) : Prop :=
   ∀ l evs k a, a ∈ effectsAt step l evs k → a.kind = "owner_notice" →
     ∃ ev, evs[k]? = some ev ∧ ev.kind = "owner_check" ∧ ev.ref = a.ref ∧
@@ -285,8 +294,8 @@ def OwnerToldAtCheck (step : StepFn) : Prop :=
         ∃ i ep, i < k ∧ evs[i]? = some ep ∧ ep.kind = "point" ∧ ep.ref = a.ref ∧
           ep.point = pointWork ∧ x.workPoint ≤ ep.at_) ∧
       ∀ i ei, i < k → evs[i]? = some ei →
-        ((ei.kind = "close" ∧ closeID ei.close = a.ref ∧ validOutcome a.ref.kind ei.close.outcome = true) ∨
-          (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ withdrawing ei.moot.by_ = true)) →
+        ((ei.kind = "close" ∧ closeID ei.close = a.ref ∧ R7Outcome a.ref.kind ei.close.outcome) ∨
+          (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ LeafWithdrawal ei.moot.by_)) →
         find? a.ref (stateAt step l evs i).entries = none
 
 /-- `effects_emitted`: the step that acts on an entry emits the effect of its act. At or after its

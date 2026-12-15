@@ -704,7 +704,12 @@ theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x 
   rw [hs, prune_entries]
   exact find?_removeAll_same _ _
 
-theorem invalid_close_refused : InvalidCloseRefused stepTable := by
+/-- The copy refuses a Close whose outcome its `validOutcome` rejects, changing nothing. -/
+theorem invalid_close_refused : ∀ (l : Limits) (t : Table) (e : TableEvent), e.kind = "close" →
+    validOutcome e.close.kind e.close.outcome = false →
+    (stepTable l t e).1.entries = t.entries ∧ (stepTable l t e).1.highest = t.highest ∧
+    (stepTable l t e).2 =
+      [{ id := t.lastEffect + 1, kind := "refuse_close", ref := closeID e.close }] := by
   intro l t e hk hv
   have hs : stepTable l t e = emit t [] { kind := "refuse_close", ref := closeID e.close } := by
     simp [stepTable, hk, stepClose, hv]
@@ -1624,7 +1629,13 @@ theorem owner_told_at_check : OwnerToldAtCheck stepTable := by
   · rename_i ek hek
     obtain ⟨hc, href, x, hx, hdue⟩ := owner_notice_from_check l _ ek a ha hk
     refine ⟨ek, hek, hc, href, ⟨x, hx, workDue_from_point l evs a.ref k x hx hdue⟩, ?_⟩
-    intro i ei hik hei hclose
+    intro i ei hik hei hend
+    have hclose : (ei.kind = "close" ∧ closeID ei.close = a.ref ∧
+        validOutcome a.ref.kind ei.close.outcome = true) ∨
+        (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ withdrawing ei.moot.by_ = true) := by
+      rcases hend with ⟨hk', hc, ho⟩ | ⟨hk', hm, hw⟩
+      · exact Or.inl ⟨hk', hc, r7Outcome_valid ho⟩
+      · exact Or.inr ⟨hk', hm, (withdrawing_iff_leaf _).mpr hw⟩
     cases hy : find? a.ref (stateAt stepTable l evs i).entries with
     | none => rfl
     | some y =>
@@ -1668,7 +1679,7 @@ theorem notice_discharge : NoticeDischarge stepTable := by
     rcases hp with ⟨_, _, hvalid⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, _⟩
     · rw [hid, hn] at hvalid
       simp [validOutcome, noticeKind] at hvalid
-    · exact Or.inr ⟨hk, by simpa [hid] using hm, hw⟩
+    · exact Or.inr ⟨hk, by simpa [hid] using hm, (withdrawing_iff_leaf _).mp hw⟩
     · exact Or.inl ⟨hk, by simpa [hid] using hr⟩
 
 theorem notice_carried_ends (l : Limits) (t : Table) (id : ID) (x : Entry) (at_ : Time)
