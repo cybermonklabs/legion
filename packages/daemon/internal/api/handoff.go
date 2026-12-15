@@ -74,6 +74,8 @@ import (
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID        string     `json:"grantId"`
+	OwnerRunID     string     `json:"ownerRunId,omitempty"`
+	OwnerJoinAttempt int64    `json:"ownerJoinAttempt,omitempty"`
 	Summary        string     `json:"summary"`
 	Verdict        string     `json:"verdict"`
 	Commit         string     `json:"commit,omitempty"`
@@ -204,6 +206,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	_, running := s.supervisor.Machine(grant.Claim)
 	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
+		return
+	}
+	if grant.Role == claim.RoleSubOwner {
+		s.completeOwnerRun(w, r, grant, req)
+		return
+	}
+	if req.OwnerRunID != "" || req.OwnerJoinAttempt != 0 {
+		s.writeFailure(w, r, http.StatusForbidden, "OWNER_RUN_CALLER", "Only a sub-owner can report an owner run.")
 		return
 	}
 	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
@@ -600,6 +610,46 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// completeOwnerRun sends a sub-owner's report to the workflow. The workflow checks the
+// authenticated claim and current attempt in the transaction that records the report.
+func (s *server) completeOwnerRun(w http.ResponseWriter, r *http.Request, grant credential.Grant, req HandoffCompleteRequest) {
+	if !s.requireFailureFields(w, r, field{"ownerRunId", req.OwnerRunID}, field{"commit", req.Commit}) {
+		return
+	}
+	if _, err := record.ParseOwnerRunID(req.OwnerRunID); err != nil {
+		s.writeFailure(w, r, http.StatusBadRequest, "OWNER_RUN_ID_INVALID", "ownerRunId is invalid.")
+		return
+	}
+	if req.OwnerJoinAttempt <= 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "OWNER_JOIN_ATTEMPT_REQUIRED", "Give the positive ownerJoinAttempt from the join notice.")
+		return
+	}
+	if req.Verdict != "pass" {
+		s.writeFailure(w, r, http.StatusBadRequest, "OWNER_RUN_VERDICT", "A sub-owner report must give verdict pass.")
+		return
+	}
+	if req.HandoffID != "" || req.HandoffVersion != 0 || req.WakeAt != nil || req.CheckOpenedAt != nil ||
+		req.LookID != "" || req.PlanRating != nil || req.PlanReason != nil || req.ReturnTo != nil || len(req.FailedTasks) != 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "OWNER_RUN_FIELDS", "A sub-owner report cannot include phase, check or retro fields.")
+		return
+	}
+	issue, err := s.recordedIssue(r.Context(), grant.Issue)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "Could not read the issue record.")
+		return
+	}
+	if issue == nil {
+		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "The issue is not recorded.")
+		return
+	}
+	fact := intake.OwnerRunCompleted{OwnerRunID: req.OwnerRunID, JoinAttempt: req.OwnerJoinAttempt,
+		Caller: grant.Claim, Issue: grant.Issue, Generation: issue.Generation,
+		Verdict: req.Verdict, Summary: req.Summary, Commit: req.Commit}
+	if s.factTaken(w, r, requestFactID("owner-run/complete"), fact) {
+		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+	}
 }
 
 func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Request, role claim.Role, task string, at phase.Phase, pass int, received string) {

@@ -1,4 +1,4 @@
-import { roleToken } from "@legion/contracts";
+import { DISPATCH_KEY_PATTERN, isLegionProjectToken } from "@legion/contracts";
 import type {
   LegionActivityRequestBody,
   LegionSessionActivityBody,
@@ -109,15 +109,8 @@ export function sameSessionActivity(
 }
 
 /**
- * The body of `POST /legion/v1/claims/activity` for this session's report, or undefined when the
- * claim token cannot be spelled — no project on the pane's environment, or an issue key the token
- * rule refuses — which is a report not sent rather than a throw inside a host's hook.
- *
- * The claim token is the role token of the claim's project, issue and role, which is how the
- * daemon minted it (`claim.NewToken`) and how the phase reminder already spells the architect's
- * (`tellArchitect` in `src/phase-reminder.ts`). An architect reports as a phase worker does
- * (pi-legion), since the daemon releases a pod only when each of its live roles has reported;
- * claude-envoy runs phase workers alone, so its reports are theirs.
+ * The body of `POST /legion/v1/claims/activity` uses the registered claim token.
+ * A missing project or invalid issue leaves the report unsent.
  */
 export function sessionActivityRequest(input: {
   readonly project: string | undefined;
@@ -125,15 +118,10 @@ export function sessionActivityRequest(input: {
   readonly report: SessionActivityReport;
 }): LegionActivityRequestBody | undefined {
   const { claim, project } = input;
-  if (project === undefined || project === "") return undefined;
-  let claimToken: string;
-  try {
-    claimToken = roleToken(project, claim.issue, claim.role);
-  } catch {
-    return undefined;
-  }
+  if (project === undefined || !isLegionProjectToken(project) ||
+      !DISPATCH_KEY_PATTERN.test(claim.issue) || claim.claimToken === "") return undefined;
   return {
-    claimToken,
+    claimToken: claim.claimToken,
     sessionId: claim.sessionID,
     secret: claim.secret,
     activity: input.report,

@@ -760,7 +760,7 @@ test("a session never publishes to the role its own session holds", async () => 
   // its own role as the owner would hand it its own message.
   const rig = tellerRig({
     session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1300" },
-    claim: claimOf({ issue: "INFRA-1300", role: "architect", sessionID: "ses_sub" }),
+    claim: claimOf({ issue: "INFRA-1300", role: "architect", sessionID: "ses_sub", claimToken: "legion-legion-infra-1300-architect" }),
   });
   rig.owed = owedNaming("legion-legion-infra-1300-architect");
   await rig.teller.tellOverdue(evidenceOf());
@@ -771,7 +771,7 @@ test("a session never publishes to the role its own session holds", async () => 
   expect(
     stallNoticeTopic({
       session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1000" },
-      claim: claimOf({ issue: "INFRA-1000", role: "architect" }),
+      claim: claimOf({ issue: "INFRA-1000", role: "architect", claimToken: "legion-legion-infra-1000-architect" }),
       project: "legion",
       owner: "legion-legion-infra-1000-architect",
       notice: "overdue",
@@ -780,6 +780,14 @@ test("a session never publishes to the role its own session holds", async () => 
     kind: "none",
     why: "this session holds the only architect role its notice could reach",
   });
+
+  expect(stallNoticeTopic({
+    session: { kind: "phase-worker", role: "sub-owner", tree: "INFRA-1000", issue: "INFRA-1300" },
+    claim: claimOf({ issue: "INFRA-1300", role: "sub-owner", claimToken: "legion-legion-infra-1300-sub-owner-2" }),
+    project: "legion",
+    owner: "legion-legion-infra-1300-sub-owner-2",
+    notice: "overdue",
+  })).toEqual({ kind: "topic", topic: "notifications.role.legion-legion-infra-1000-architect" });
 
   // And the controller's own session, which holds the only role its notice could reach.
   expect(

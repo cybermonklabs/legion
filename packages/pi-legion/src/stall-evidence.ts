@@ -612,7 +612,7 @@ export function stallNoticeTopic(input: StallNoticeInput): StallNotice {
     }
     return { kind: "daemon" };
   }
-  const own = roleToken(project, claim.issue, claim.role);
+  const own = claim.claimToken;
   const treeArchitect = roleToken(project, claim.tree, "architect");
   const token = input.owner !== undefined && input.owner !== own ? input.owner : treeArchitect;
   if (token === own) {

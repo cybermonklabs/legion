@@ -157,7 +157,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
  * it takes no field stands. */
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
-  register_plan: ["issue", "artifactId", "version"],
+  register_plan: ["issue", "artifactId", "version", "owner_run_id"],
   stop_task: ["issue", "task"],
   set_child_todo: ["issue"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
@@ -663,6 +663,8 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
     summary: phaseOp.summary,
+    owner_run_id: phaseOp.owner_run_id,
+    owner_join_attempt: phaseOp.owner_join_attempt,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
     waiting_on: phaseOp.waiting_on,
@@ -1040,6 +1042,7 @@ export function createLegionTool(deps: {
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
+        "A sub-owner gives owner_run_id from its task and changes only its own parts. " +
         "Its `steps` lists the roles in execution order: built-in step roles, deployment roles or roles its `plan_role` blocks define. " +
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
@@ -1394,12 +1397,13 @@ export function createLegionTool(deps: {
       try {
         const active = session(context);
         const operation = requiredString(parameters, "legion", "op");
-        if (!OPERATIONS[active.kind].includes(operation)) {
+        if (!OPERATIONS[active.kind].includes(operation) &&
+            !(active.kind === "phase-worker" && active.role === "sub-owner" && operation === "register_plan")) {
           throw new Error(
             `${operation} is not available to ${active.kind === "architect" ? "an" : "a"} ${active.kind} session`
           );
         }
-        if (active.kind !== "controller" && isPhaseOp(operation)) {
+        if (active.kind !== "controller" && operation !== "register_plan" && isPhaseOp(operation)) {
           const answer = await executePhaseOp(
             {
               daemon: daemon(),
@@ -1645,6 +1649,9 @@ export function createLegionTool(deps: {
             if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
               throw new Error("register_plan requires a positive integer version");
             }
+            const ownerRunId = parameters.owner_run_id === undefined
+              ? undefined
+              : requiredString(parameters, operation, "owner_run_id");
             const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
             // The daemon judges every give against its store: a repeat of a registration it
             // applied is answered as taken while that version is in force, and writes nothing.
@@ -1656,6 +1663,7 @@ export function createLegionTool(deps: {
                   issue,
                   artifactId,
                   version,
+                  ...(ownerRunId === undefined ? {} : { ownerRunId }),
                 }),
               restart
             );

@@ -123,6 +123,7 @@ function runtime(
     "/legion/v1/state": state,
     "/legion/v1/grants": daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": daemonFixture("handoff-complete.json"),
+    "/legion/v1/plans/register": daemonFixture("plan-register.json"),
   };
   const stub = (async (input, init) => {
     const url = new URL(input.toString());
@@ -192,6 +193,56 @@ function runtime(
   };
   return { ops, routes, bytes, posted, lookups, claims };
 }
+
+test("a sub-owner reports its joined head and owner run without reading a phase handoff", async () => {
+  const { ops, routes, posted, lookups } = runtime({
+    ...implementer,
+    role: "sub-owner",
+    claimToken: "legion-legion-legion-208-sub-owner-2",
+  });
+  const head = "b".repeat(40);
+  await executePhaseOp(ops, {
+    op: "handoff_complete",
+    summary: "Parts joined.",
+    verdict: "pass",
+    owner_run_id: "owner-run-id",
+    owner_join_attempt: 3,
+    head,
+  });
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Parts joined.",
+    verdict: "pass",
+    ownerRunId: "owner-run-id",
+    ownerJoinAttempt: 3,
+    commit: head,
+  });
+  expect(lookups).toEqual([]);
+  expect(routes).not.toContain("/legion/v1/issues/LEGION-208/record");
+});
+
+test("a sub-owner registers its plan through the shared client", async () => {
+  const { ops, posted } = runtime({
+    ...implementer,
+    role: "sub-owner",
+    claimToken: "legion-legion-legion-208-sub-owner-2",
+  });
+  const artifactId = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
+  await executePhaseOp(ops, {
+    op: "register_plan",
+    issue: "LEGION-208",
+    artifactId,
+    version: 2,
+    owner_run_id: "owner-run-id",
+  });
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    issue: "LEGION-208",
+    artifactId,
+    version: 2,
+    ownerRunId: "owner-run-id",
+  });
+});
 
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
@@ -322,6 +373,10 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       op: { enum: [...PHASE_OPS] },
       issue: { type: "string" },
       since: { type: "string" },
+      artifactId: { type: "string" },
+      version: { type: "integer", minimum: 1 },
+      owner_run_id: { type: "string" },
+      owner_join_attempt: { type: "integer", minimum: 1 },
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
@@ -574,9 +629,9 @@ test("each op refuses its arguments whole before any daemon request, naming ever
     ],
     [
       { op: "set_status" },
-      "op is one of read_record, read_release_records, handoff_complete, request_backward_move",
+      "op is one of read_record, read_release_records, register_plan, handoff_complete, request_backward_move",
     ],
-    [{}, "op is one of read_record, read_release_records, handoff_complete, request_backward_move"],
+    [{}, "op is one of read_record, read_release_records, register_plan, handoff_complete, request_backward_move"],
   ] as const;
   for (const [input, message] of refusals) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
@@ -1190,7 +1245,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, owner_run_id, owner_join_attempt, head, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1250,7 +1305,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, owner_run_id, owner_join_attempt, head, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks',
     ],
   ] as const;
   for (const [input, message] of refusals) {
