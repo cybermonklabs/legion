@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -530,6 +531,82 @@ func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *
 	}
 	if len(results) != 1 || results[0].Number != 99 {
 		t.Fatalf("results = %+v, want exactly the PR found under the second installation", results)
+	}
+}
+
+// An installation of more repositories than one search query names is searched in queries of at
+// most 2,000 repo: qualifiers each, which together name each repository once. Each window is
+// visited once, with what every query found in it, so the progress a caller records at the window
+// holds for every repository of the installation.
+func TestAnInstallationOfManyRepositoriesIsSearchedInQueriesOfAtMostTwoThousand(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	repos := make([]string, 4500)
+	for i := range repos {
+		repos[i] = fmt.Sprintf("acme/repo-%04d", i)
+	}
+	fake.installationRepos = repos
+	var mu sync.Mutex
+	named := map[string]int{}
+	queries := 0
+	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return
+		}
+		q, _ := variables["q"].(string)
+		var inQuery []string
+		for _, field := range strings.Fields(q) {
+			if repo, ok := strings.CutPrefix(field, "repo:"); ok {
+				inQuery = append(inQuery, repo)
+			}
+		}
+		if len(inQuery) == 0 || len(inQuery) > 2000 {
+			refuseRequest(t, w, "a search query names %d repositories, want 1 to 2000", len(inQuery))
+			return
+		}
+		mu.Lock()
+		queries++
+		for _, repo := range inQuery {
+			named[repo]++
+		}
+		mu.Unlock()
+		first, _ := strconv.Atoi(strings.TrimPrefix(inQuery[0], "acme/repo-"))
+		node := searchNodeJSON(first+1, "feat: a change", "alice", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
+		mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
+	})
+	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	var visits [][]int
+	err := SearchMergedPullRequestsAcrossInstallation(t.Context(), clock.Real(), fake.newTestClient(), []string{"alice"},
+		func(int64) (time.Time, error) { return since, nil }, until, nil,
+		func(_ githubapp.Installation, windowUntil time.Time, prs []FetchedPullRequest) error {
+			numbers := make([]int, len(prs))
+			for i, pr := range prs {
+				numbers[i] = pr.Number
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !windowUntil.Equal(until) {
+				t.Errorf("a window ends at %s, want %s", windowUntil, until)
+			}
+			visits = append(visits, numbers)
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("SearchMergedPullRequestsAcrossInstallation: %v", err)
+	}
+	twice := 0
+	for _, count := range named {
+		if count != 1 {
+			twice++
+		}
+	}
+	if queries != 3 || len(named) != len(repos) || twice != 0 {
+		t.Fatalf("made %d queries naming %d of the %d repositories, %d of them more than once; want 3 queries naming each once", queries, len(named), len(repos), twice)
+	}
+	if len(visits) != 1 || !slices.Equal(visits[0], []int{1, 2001, 4001}) {
+		t.Fatalf("visited windows %v, want one window holding the pull request each query found: [[1 2001 4001]]", visits)
 	}
 }
 

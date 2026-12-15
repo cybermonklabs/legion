@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -241,6 +242,184 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				t.Fatalf("listing returned %d items after %d pages: %v; want %d items from %d pages", items, got, err, wantItems, wantCalls)
 			}
 		})
+	}
+}
+
+// A Link relation whose page number or cursor go-github cannot read fails the listing: ending
+// there would hand on the pages read so far as the whole listing.
+func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	const comments = "/repos/acme/widgets/issues/7/comments"
+	const deliveries = "/app/hook/deliveries"
+	const events = "/repos/acme/widgets/issues/7/events"
+	listComments := func(c *Client) error {
+		_, err := c.ListIssueCommentsSince(ctx, "test-installation-token", "acme", "widgets", 7, now)
+		return err
+	}
+	closeEvent := func(c *Client) error {
+		_, _, err := c.NewestIssueCloseEventSince(ctx, "test-installation-token", "acme", "widgets", 7, now, func(IssueEvent) bool { return true })
+		return err
+	}
+	for _, row := range []struct {
+		name, path, refusal string
+		// first and second are the Link header values of the first and the second answer.
+		first, second []string
+		body          string
+		list          func(*Client) error
+	}{
+		{name: "a next page that is no number", path: comments, refusal: "the next page link names no page number",
+			first: []string{`<{origin}` + comments + `?page=two>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
+		{name: "a next link with no page", path: comments, refusal: "the next page link names no page number",
+			first: []string{`<{origin}` + comments + `?per_page=100>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
+		{name: "a next link with a cursor where the listing reads a page", path: comments, refusal: "the next page link names no page number",
+			first: []string{`<{origin}` + comments + `?cursor=v1_7>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
+		{name: "a next link in a second Link header", path: comments, refusal: "the next page link names no page number",
+			first: []string{`<{origin}` + comments + `?page=9>; rel="last"`, `<{origin}` + comments + `?page=2>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
+		{name: "a delivery next link with no cursor", path: deliveries, refusal: "the next page link names no cursor",
+			first: []string{`<{origin}` + deliveries + `?page=2>; rel="next"`}, body: fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)),
+			list: func(c *Client) error {
+				_, err := c.Deliveries(ctx, now.Add(-time.Hour), nil)
+				return err
+			}},
+		{name: "a last page that is no number", path: events, refusal: "the last page link names no page number",
+			first: []string{`<{origin}` + events + `?page=last>; rel="last"`}, body: `[]`, list: closeEvent},
+		{name: "a previous page that is no number", path: events, refusal: "the prev page link names no page number",
+			first: []string{`<{origin}` + events + `?page=7>; rel="last"`}, second: []string{`<{origin}` + events + `?page=six>; rel="prev"`}, body: `[]`, list: closeEvent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var calls atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != row.path {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				links := row.first
+				switch calls.Add(1) {
+				case 1:
+				case 2:
+					if row.second == nil {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					links = row.second
+				default:
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				for _, link := range links {
+					w.Header().Add("Link", strings.ReplaceAll(link, "{origin}", "http://"+r.Host))
+				}
+				_, _ = fmt.Fprint(w, row.body)
+			}})
+			err := row.list(pageTestClient(t, base))
+			wantCalls := int32(1)
+			if row.second != nil {
+				wantCalls = 2
+			}
+			if got := calls.Load(); err == nil || !strings.Contains(err.Error(), row.refusal) || got != wantCalls {
+				t.Fatalf("the listing ended with %v after %d requests; want an error naming %q after %d", err, got, row.refusal, wantCalls)
+			}
+		})
+	}
+}
+
+// An Actions listing ends where the items it holds reach the total GitHub counts, or at an empty
+// page, whatever page its Link names next: a Link that repeats or goes back would otherwise
+// never end it. A listing read whole that ends short of that total fails.
+func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
+	ctx := t.Context()
+	const repoPath = "/repos/acme/widgets"
+	const runPath = repoPath + "/actions/runs/7"
+	now := time.Now().UTC().Truncate(time.Second)
+	count := func(list func(ActionsPageDecode) error) (int, error) {
+		var items int
+		err := list(func(body []byte) (int, int, error) {
+			var answer struct {
+				Items []json.RawMessage `json:"items"`
+				Total int               `json:"total_count"`
+			}
+			err := json.Unmarshal(body, &answer)
+			items += len(answer.Items)
+			return len(answer.Items), answer.Total, err
+		})
+		return items, err
+	}
+	for _, listing := range []struct {
+		name, path string
+		whole      bool
+		list       func(*Client) (int, error)
+	}{
+		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", false, func(c *Client) (int, error) {
+			return count(func(decode ActionsPageDecode) error {
+				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, decode)
+				return err
+			})
+		}},
+		{"workflow runs at a head", repoPath + "/actions/workflows/ci.yaml/runs", true, func(c *Client) (int, error) {
+			return count(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunsAtHead(ctx, "acme", "widgets", "ci.yaml", "merge_group", "c0ffee", nil, decode)
+			})
+		}},
+		{"run jobs", runPath + "/jobs", false, func(c *Client) (int, error) {
+			return count(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunJobs(ctx, "acme", "widgets", 7, 40, nil, decode)
+			})
+		}},
+		{"attempt jobs", runPath + "/attempts/2/jobs", true, func(c *Client) (int, error) {
+			return count(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunAttemptJobs(ctx, "acme", "widgets", 7, 2, 40, nil, decode)
+			})
+		}},
+		{"run artifacts", runPath + "/artifacts", true, func(c *Client) (int, error) {
+			return count(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, decode)
+			})
+		}},
+	} {
+		for _, end := range []struct {
+			name                  string
+			pages                 []string
+			items                 int
+			refusalOfWholeListing string
+		}{
+			{"a next link after the items GitHub counts", []string{`{"items":[1,2],"total_count":2}`}, 2, ""},
+			{"an empty page that names a next page", []string{`{"items":[1],"total_count":3}`, `{"items":[],"total_count":3}`}, 1, "with 1 of the 3 items GitHub counts listed"},
+		} {
+			t.Run(listing.name+"/"+end.name, func(t *testing.T) {
+				var calls atomic.Int32
+				base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case repoPath + "/installation":
+						_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","metadata":"read"}}`)
+					case "/app/installations/7/access_tokens":
+						w.WriteHeader(http.StatusCreated)
+						_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, now.Add(time.Hour).Format(time.RFC3339))
+					case listing.path:
+						page := int(calls.Add(1))
+						if page > len(end.pages) {
+							githubtest.Unexpected(t, w, r)
+							return
+						}
+						githubtest.LinkNextPage(w, r, page+1)
+						_, _ = fmt.Fprint(w, end.pages[page-1])
+					default:
+						githubtest.Unexpected(t, w, r)
+					}
+				}})
+				items, err := listing.list(pageTestClient(t, base))
+				got := calls.Load()
+				if listing.whole && end.refusalOfWholeListing != "" {
+					if err == nil || !strings.Contains(err.Error(), end.refusalOfWholeListing) || got != int32(len(end.pages)) {
+						t.Fatalf("the listing ended with %v after %d pages; want an error naming %q after %d", err, got, end.refusalOfWholeListing, len(end.pages))
+					}
+					return
+				}
+				if err != nil || items != end.items || got != int32(len(end.pages)) {
+					t.Fatalf("the listing returned %d items after %d pages: %v; want %d items from %d pages", items, got, err, end.items, len(end.pages))
+				}
+			})
+		}
 	}
 }
 

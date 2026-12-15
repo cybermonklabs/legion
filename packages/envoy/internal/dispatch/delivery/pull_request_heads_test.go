@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -879,6 +880,43 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 	}
 	if _, err := client.CommitOnBranch(ctx, token, "acme", "hidden", "main", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("CommitOnBranch on an unreadable repository = %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
+// The pull requests of a commit are every page GitHub's Link names, not its first page alone.
+func TestCommitPullsReadEveryPageTheLinkNames(t *testing.T) {
+	t.Parallel()
+	const sha = "6666666666666666666666666666666666666666"
+	fake := newFakeGitHub(t)
+	var pages atomic.Int32
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		number := 3
+		switch pages.Add(1) {
+		case 1:
+			githubtest.LinkNextPage(w, r, 2)
+		case 2:
+			if page := r.URL.Query().Get("page"); page != "2" {
+				t.Errorf("the second request asks page %q, want the page the Link names, 2", page)
+			}
+			number = 4
+		default:
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{
+			"number": number, "title": "A change", "body": "b", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"state": "open", "updated_at": "2026-02-02T00:00:00Z",
+			"head": map[string]any{"ref": "topic", "sha": sha}, "base": map[string]any{"ref": "main"},
+		}})
+	})
+	client := fake.newTestClient()
+	token, err := client.RepositoryToken(t.Context(), "acme", "widgets")
+	if err != nil {
+		t.Fatalf("mint a token: %v", err)
+	}
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), client, token, "acme", "widgets", sha)
+	if err != nil || len(pulls) != 2 || pulls[0].Number != 3 || pulls[1].Number != 4 || pages.Load() != 2 {
+		t.Fatalf("the pull requests of a commit = %+v after %d pages, %v; want #3 and #4 from 2 pages", pulls, pages.Load(), err)
 	}
 }
 
