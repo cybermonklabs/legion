@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "interrupt_unanswered": {
-      "type": "boolean"
-    },
     "outcome": {
       "enum": [
         "stopped",

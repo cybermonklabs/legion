@@ -275,33 +275,6 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
   }
 })
 
-// A turn's stop whose interrupt Claude Code never answered keeps its withdrawals and says so.
-// Control: the same stop answered keeps no such field.
-for (const unanswered of [true, false]) {
-  test(`a turn's stop ${unanswered ? "passes on an interrupt Claude Code never answered" : "whose interrupt was answered passes on no such field"}`, async () => {
-    const stop = stopController(async () => ({
-      outcome: "stopped",
-      withdrawn: [WITHDRAWN],
-      withdrawn_attempts: [1],
-      ...(unanswered ? { interrupt_unanswered: true as const } : {}),
-    }))
-    const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
-    try {
-      stop.report({ running: true, turn: TURN })
-      await live.control(SESSION, interruptRequest(), "_INBOX.frozen")
-      expect(wireAnswer(live.nats, "_INBOX.frozen")).toEqual({
-        v: AGENT_STREAM_PROTOCOL,
-        outcome: "stopped",
-        withdrawn: [WITHDRAWN],
-        withdrawn_attempts: [1],
-        ...(unanswered ? { interrupt_unanswered: true } : {}),
-      })
-    } finally {
-      live.runner.stop()
-    }
-  })
-}
-
 test("interrupts without a reply or with invalid versions or turn ids neither act nor arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })

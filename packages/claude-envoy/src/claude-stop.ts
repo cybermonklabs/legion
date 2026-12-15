@@ -18,8 +18,6 @@ export type ClaudeStopOutcome =
       readonly outcome: "stopped"
       readonly withdrawn: readonly string[]
       readonly withdrawn_attempts?: readonly (number | null)[]
-      /** Claude Code never answered the stop's interrupt: the turn may still run. */
-      readonly interrupt_unanswered?: true
     }
   | { readonly outcome: "nothing" }
   | { readonly outcome: "cannot_stop"; readonly reason: string }
@@ -34,9 +32,7 @@ export interface StopWithdrawal {
   readonly attempt?: number
 }
 
-function stoppedOutcome(
-  withdrawals: readonly StopWithdrawal[],
-): Extract<ClaudeStopOutcome, { readonly outcome: "stopped" }> {
+function stoppedOutcome(withdrawals: readonly StopWithdrawal[]): ClaudeStopOutcome {
   return {
     outcome: "stopped",
     withdrawn: withdrawals.map(({ id }) => id),
@@ -165,9 +161,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
         withdrawals.map(({ id }) => id),
         began,
       )
-      return result.interrupt_unanswered === true
-        ? { ...outcome, interrupt_unanswered: true }
-        : outcome
+      return outcome
     }
     log(session, turn, result.outcome, [], began)
     if (result.outcome === "nothing") return { outcome: "nothing" }

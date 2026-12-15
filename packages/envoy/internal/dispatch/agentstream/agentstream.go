@@ -108,10 +108,7 @@ type InterruptAnswer struct {
 	// session at the press for an entry of 0 and for every message of a nil list
 	// (api.recordWithdrawals).
 	WithdrawnAttempts []int32
-	// InterruptUnanswered marks a stopped answer whose host never answered the stop's interrupt:
-	// the turn may still run. It is display only.
-	InterruptUnanswered bool
-	Reason              string
+	Reason            string
 }
 
 // ParseInterruptAnswer mirrors the variant and field-presence rules of
@@ -123,8 +120,7 @@ type InterruptAnswer struct {
 // the most message_deliveries.attempt (an integer column) holds, or null for a withdrawal whose
 // attempt the session does not know; any other value makes the answer unreadable. A Dispatch
 // built before the field reads it as an extension and withdraws each message's newest attempt, so
-// a plugin that sends it still works against that server. interrupt_unanswered, only ever true,
-// follows the same presence rule.
+// a plugin that sends it still works against that server.
 func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(frame, &fields); err != nil {
@@ -139,7 +135,6 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	reason, hasReason := fields["reason"]
 	withdrawn, hasWithdrawn := fields["withdrawn"]
 	attempts, hasAttempts := fields["withdrawn_attempts"]
-	unanswered, hasUnanswered := fields["interrupt_unanswered"]
 	switch answer.Outcome {
 	case Stopped:
 		if hasReason {
@@ -169,17 +164,12 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 				return InterruptAnswer{}, false
 			}
 		}
-		if hasUnanswered {
-			if json.Unmarshal(unanswered, &answer.InterruptUnanswered) != nil || !answer.InterruptUnanswered {
-				return InterruptAnswer{}, false
-			}
-		}
 	case NothingToStop:
-		if hasReason || hasWithdrawn || hasAttempts || hasUnanswered {
+		if hasReason || hasWithdrawn || hasAttempts {
 			return InterruptAnswer{}, false
 		}
 	case CannotStop:
-		if hasWithdrawn || hasAttempts || hasUnanswered || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
+		if hasWithdrawn || hasAttempts || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
 			utf8.RuneCountInString(answer.Reason) > contracts.AgentStreamStopReasonChars {
 			return InterruptAnswer{}, false
 		}

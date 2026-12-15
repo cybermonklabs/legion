@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  A stopped AgentStreamInterruptAnswer may carry interrupt_unanswered, present only as true, where the host never answered the stop's interrupt, so the turn may still run. It is forbidden on nothing_to_stop and cannot_stop. A reader built before it reads it as an extension. fixtures/agent-stream-stop.json holds its valid and invalid rows.
-time: 2026-12-14T23:30:00Z
-custom:
-  Issue: pr7226

@@ -453,12 +453,7 @@ export function AgentConversationPage({
       switch (answer?.outcome) {
         case "stopped":
           void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
-          // The session withdrew what it names, but its host never answered the interrupt, so the
-          // turn may still run.
-          result =
-            answer.interrupt_unanswered === true
-              ? "Stop sent. The session has not answered, so the turn may still be running."
-              : "The turn stopped.";
+          result = "The turn stopped.";
           break;
         case "nothing_to_stop":
           result = "There was nothing to stop.";
