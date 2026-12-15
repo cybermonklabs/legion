@@ -65,9 +65,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      host go command, pack into legs of their own before the class's other tests. The two groups
      share the legs the class's tests would take together, each starting from its own leg count,
      and while the two counts exceed that number the group whose legs would carry the least work
-     each gives one up, so the split adds no leg. The split stands only where its longest leg is
-     no longer than the class's tests packed together plus the Go setup a leg without host-go saves
-     (HOST_GO_SECONDS); otherwise the class packs together, its legs that hold a host-go test
+     each gives one up, so the split adds no leg. The split stands only where its longest leg
+     finishes no later than the longest leg of the class packed together, each leg counted as its
+     test seconds plus the Go setup it pays (HOST_GO_SECONDS where its part holds a host-go test,
+     none otherwise); otherwise the class packs together, its legs that hold a host-go test
      first. Only a leg whose part holds a host-go test restores the host Go caches, and in every
      other leg the host go refuses to run (ci-leg.sh hostgo). A class that selects no test still
      takes one leg, with an empty part: GitHub fails a job whose matrix has no row, and no job's
@@ -162,15 +163,13 @@ USERNS_TAG = "requires-userns"
 # (go-daemon, go-envoy-test, go-envoy-race, go-envoy-infra); in every other leg of those classes
 # the host go refuses to run (ci-leg.sh hostgo), naming the tag. So each class packs its tagged
 # tests into legs of their own, its first legs, and its other tests into the rest, where that
-# lengthens its longest leg by no more than HOST_GO_SECONDS. A browser leg restores no Go cache, so
-# the tag places no browser test.
+# leaves its longest leg finishing no later than the class packed together. A browser leg restores
+# no Go cache, so the tag places no browser test.
 HOST_GO_TAG = "host-go"
 # The Go setup a leg without host-go saves, in seconds: setup-go, every cache restore step (the Go
 # caches, the elan restore that every test-arm64 leg makes, and the image leg's) and the chmod steps,
-# the median per leg of the host-go legs less that of the others. Run 49546740381 (test-arm64):
-# legs 1-5 121, 124, 161, 123 and 131 s, median 124, against legs 6-12 19-22 s, median 21. Run
-# 49546708557 (test-x86_64): legs 1-6 and the image leg 12, 53, 86, 70, 105, 64, 118 and 255 s,
-# median 86, against legs 7-11 7-9 s, median 8.
+# the median per leg of the host-go legs less that of the others, in runs 49546740381 (test-arm64)
+# and 49546708557 (test-x86_64).
 HOST_GO_SECONDS = {"test-arm64": 103, "test-x86_64": 78}
 # The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
@@ -602,13 +601,16 @@ def select(args):
         # would take together (leg_count over both), so the split adds no leg, each paying its own
         # setup: each group on its own would be held only to its own longest test, and the other
         # tests' group, without the longest tests, would take more legs. The split stands only
-        # where its longest leg is no longer than the class's tests packed together, plus the Go
-        # setup a leg without host-go saves (HOST_GO_SECONDS): a small host-go group can push the
-        # other tests onto one leg fewer. Otherwise, and where the shared legs are one, the class
-        # packs together, its legs that hold a host-go test first (a stable sort of pack's order),
-        # and each part's host_go fact still says whether that leg restores the caches. Either way
-        # test-arm64's leg 1, which runs the graph checks' `go list`, restores them whenever the
-        # class has a host-go test.
+        # where its longest leg finishes no later than the longest leg of the class packed
+        # together: a leg that holds a host-go test pays the Go setup (HOST_GO_SECONDS) in either
+        # layout, and a leg without one pays none, so each layout's longest leg is the longest of
+        # its legs' test seconds plus the setup that leg pays. Where every leg of the together
+        # packing holds a host-go test, the split saves no setup and only its own longest leg
+        # moves, so the class packs together. Otherwise, and where the shared legs are one, the
+        # class packs together too, its legs that hold a host-go test first (a stable sort of
+        # pack's order), and each part's host_go fact still says whether that leg restores the
+        # caches. Either way test-arm64's leg 1, which runs the graph checks' `go list`, restores
+        # them whenever the class has a host-go test.
         host = {label: seconds for label, seconds in others.items()
                 if job in HOST_GO_SECONDS and HOST_GO_TAG in tests[label]["tags"]}
         plain = {label: seconds for label, seconds in others.items() if label not in host}
@@ -625,7 +627,13 @@ def select(args):
                 packed, loads = pack(group, count)
                 split += packed
                 split_loads += loads
-            if max(split_loads) <= max(whole_loads) + HOST_GO_SECONDS[job]:
+            # Each layout's longest leg, in wall time: its test seconds plus the Go setup that leg
+            # pays, which is HOST_GO_SECONDS where the leg holds a host-go test and none otherwise.
+            split_wall = max(max(split_loads[:counts[0]]) + HOST_GO_SECONDS[job],
+                             max(split_loads[counts[0]:]))
+            whole_wall = max(load + (HOST_GO_SECONDS[job] if any(label in host for label in part) else 0)
+                             for part, load in zip(whole, whole_loads))
+            if split_wall <= whole_wall:
                 parts, predicted = split, split_loads
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.

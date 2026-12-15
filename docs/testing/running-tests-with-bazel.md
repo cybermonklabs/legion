@@ -17,6 +17,7 @@ A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test wit
 A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
 A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A test that starts the host `go` command (`go build`, `go list`, `go vet`, `go run`, a `go test` of its own), or Bazel's own go with the build cache `GOCACHE` names, carries `host-go`: in CI only a leg whose part holds such a test restores the host Go caches, and in every other leg the go fails at once, naming the test and this tag (`.github/ci-notes/ci-job-targets.md#host-go-legs`).
 The envoy-go legs and the document service's race legs still run natively, in the jobs `envoy-go-legs` and `envoy-go-race-docs`; no run selects a Bazel target tagged `native-envoy-go`, every test of which one of those jobs runs.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
