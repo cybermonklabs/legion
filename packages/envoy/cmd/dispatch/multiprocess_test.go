@@ -2787,18 +2787,14 @@ func storedCopiesOf(t *testing.T, js natsgo.JetStreamContext, head uint64, subje
 // request, made at boot - until release is closed, which is how a row makes one process hold that
 // sweep's lease long enough for the other to find it held. It counts those listings too: the
 // listing is the call the webhook-redelivery lease exists to make once however many processes
-// sweep, so a row about that lease reads the count rather than the log alone. It counts the pull
-// requests the processes fetch for the same reason: one envelope handed to one intake is one
-// fetch, and the count is the only thing that tells one bound subscriber from two
-// (TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce).
+// sweep, so a row about that lease reads the count rather than the log alone.
 type githubFake struct {
 	server  *httptest.Server
 	release chan struct{}
 	once    sync.Once
 
-	mu      sync.Mutex
-	listed  int
-	fetched int
+	mu     sync.Mutex
+	listed int
 }
 
 // startGitHubFake serves on loopback until the test ends.
@@ -2809,9 +2805,6 @@ func startGitHubFake(t *testing.T) *githubFake {
 		if strings.Contains(r.URL.Path, "/hook/deliveries") {
 			fake.countDeliveryListing()
 			fake.holdFirstDeliveryListing(r.Context())
-		}
-		if pullRequestPath.MatchString(r.URL.Path) {
-			fake.countPullRequestFetch()
 		}
 		status, body := githubFakeAnswer(r)
 		w.WriteHeader(status)
@@ -2883,26 +2876,6 @@ func (f *githubFake) deliveryListings() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.listed
-}
-
-// pullRequestPath is GitHub's path for one pull request, /repos/<owner>/<repo>/pulls/<number>,
-// and nothing under it: a pull request's commits and its files are calls of their own, made for
-// their own reasons, and a row counting how many processes fetched one pull request counts that
-// one path.
-var pullRequestPath = regexp.MustCompile(`^/repos/[^/]+/[^/]+/pulls/[0-9]+$`)
-
-// countPullRequestFetch records one pull-request fetch, whichever process made it.
-func (f *githubFake) countPullRequestFetch() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fetched++
-}
-
-// pullRequestFetches is how many pull requests the processes have fetched between them.
-func (f *githubFake) pullRequestFetches() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fetched
 }
 
 // githubHoldCap bounds the delivery listing's hold whatever the test does, well inside
@@ -3620,7 +3593,8 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	durable := bus.DispatchDeliveryDurable
 	// The merged pull request the row publishes. Its author has to be one the settings name: a
 	// merge by an author outside the population costs no GitHub call at all
-	// (Intake.handlePullRequestEnvelope), and the call is what this row counts.
+	// (Intake.handlePullRequestEnvelope), and only that call's 404 makes the handling log the line
+	// this row counts (intakeHandlings).
 	const (
 		owner  = "acme"
 		repo   = "widgets"
@@ -3720,7 +3694,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	deadline := publishedAt.Add(deliveryEnvelopeHandledWithin)
 	for intakeHandlings(pair, subject) == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the one envelope published on %s after the restore was handled by neither process's intake within %v, so no process delivered it:\n%s",
+			t.Fatalf("the one envelope published on %s after the restore had no failed handling logged by either process's intake within %v: either no process delivered it, or its handling no longer fails at the fake's 404:\n%s",
 				subject, deliveryEnvelopeHandledWithin, pair.buffers())
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -3735,7 +3709,6 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Errorf("the one envelope published on %s after the restore was handled %d times by the two processes' intakes, and a process standing by for %s handles nothing:\n%s",
 			subject, handlings, durable, pair.buffers())
 	}
-	t.Logf("the GitHub the two processes share answered %d fetches of the pull request by then; a delivery reconcile pass that reads it again is no handling of the envelope", fake.pullRequestFetches())
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		if errorLines := deliveryOutcomeFor(process, durable).errors; len(errorLines) > 0 {
@@ -3761,7 +3734,12 @@ const deliveryEnvelopeHandledWithin = 30 * time.Second
 
 // deliverySecondHandlingWindow is how long the handling count is watched after it has reached
 // one. A second bound subscriber is handed the envelope at the same moment as the first, so its
-// handling is milliseconds behind; a second of stillness is the margin, not the expectation.
+// handling is milliseconds behind; a second of stillness is the margin, not the expectation. No
+// redelivery lands in that second: each handling acknowledges the message, and one left
+// unacknowledged waits out the durable's ack wait before NATS hands it out again
+// (delivery.intakeTuning.ackWait: intakeMaxAckPending x intakeMessageTimeout + intakeAckLanding,
+// five minutes), so the exact count over the second counts first handlings alone
+// (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
 const deliverySecondHandlingWindow = time.Second
 
 // intakeHandlings is how many times the two processes' intakes have handled an envelope on subject
@@ -3779,8 +3757,8 @@ func intakeHandlings(pair *dispatchPair, subject string) int {
 // setting as it is: the row is read back and written whole, which is the write the Delivery page's
 // own save makes (delivery.PutSettings). seedDeliverySettings names no population author, and a
 // merge by an author outside the population costs no GitHub call
-// (Intake.handlePullRequestEnvelope), so a row that counts the fetch of a merged pull request puts
-// its author in the population before the processes start.
+// (Intake.handlePullRequestEnvelope), so a row that needs the intake to fetch a merged pull
+// request puts its author in the population before the processes start.
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
 	t.Helper()
 	settings, err := delivery.GetSettings(context.Background(), database.Pool)
