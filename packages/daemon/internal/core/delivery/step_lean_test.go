@@ -1,6 +1,7 @@
 package delivery_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -65,6 +66,33 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		t.Fatalf("the comparison failed as %v, want a difference at an event", err)
 	}
 	t.Logf("the faulted step first differs at event %d, %s, in the %s", d.Index, d.Event.Kind, d.Field)
+	if err := leancopy.Compare(delivery.Step, l, delivery.State{}, events); err != nil {
+		t.Fatalf("the unchanged step failed in the same run: %v", err)
+	}
+}
+
+// The comparison names the field that differs (R10, v-live-compare): a step that writes a provider
+// error's Note with another separator, and changes nothing else, first differs from the copy in that
+// task's Note, and the difference says so.
+func TestStepAgreesWithLean_NamesTheField(t *testing.T) {
+	linked(t)
+	l := delivery.Defaults()
+	note := func(l delivery.Limits, s delivery.State, e delivery.Event) (delivery.State, []delivery.Effect) {
+		next, effects := delivery.Step(l, s, e)
+		for i := range next.Tasks {
+			next.Tasks[i].Note = strings.Replace(next.Tasks[i].Note, ":", "/", 1)
+		}
+		return next, effects
+	}
+	events := leancopy.Generate(120, seeds[0])
+	err := leancopy.Compare(note, l, delivery.State{}, events)
+	d, ok := err.(*leancopy.Difference)
+	if !ok {
+		t.Fatalf("the comparison gave %v for a step that writes another Note, want a difference at an event", err)
+	}
+	if !strings.Contains(d.Field, "Tasks[") || !strings.Contains(d.Field, "Note") {
+		t.Errorf("the difference at event %d (%s) names %q, want the path of the task's Note", d.Index, d.Event.Kind, d.Field)
+	}
 	if err := leancopy.Compare(delivery.Step, l, delivery.State{}, events); err != nil {
 		t.Fatalf("the unchanged step failed in the same run: %v", err)
 	}
