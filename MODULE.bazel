@@ -226,6 +226,73 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+ci_tools_archive(
+    name = "docker_compose_2_12_2_linux_amd64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose-2.12.2",
+)
+
+ci_tools_archive(
+    name = "docker_compose_2_12_2_linux_arm64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose-2.12.2-aarch64",
+)
+
+ci_tools_archive(
+    name = "bazel_linux_amd64",
+    build_file_content = 'exports_files(["bazel"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazel",
+    row = "bazel",
+)
+
+ci_tools_archive(
+    name = "bazel_linux_arm64",
+    build_file_content = 'exports_files(["bazel"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazel",
+    row = "bazel-aarch64",
+)
+
+ci_tools_archive(
+    name = "crane_linux_amd64",
+    build_file_content = 'exports_files(["crane"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "crane",
+)
+
+ci_tools_archive(
+    name = "crane_linux_arm64",
+    build_file_content = 'exports_files(["crane"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "crane-aarch64",
+)
+
+# The Lean toolchain lean-toolchain names, whole: lean and lake find their library beside them.
+ci_tools_archive(
+    name = "lean_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+    pin_prefix = "leanprover/lean4:v",
+    row = "lean",
+    strip_prefix = "lean-{version}-linux",
+)
+
+ci_tools_archive(
+    name = "lean_linux_arm64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+    pin_prefix = "leanprover/lean4:v",
+    row = "lean-aarch64",
+    strip_prefix = "lean-{version}-linux_aarch64",
+)
+
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
 # .github/actions/install-omp holds it. The fork publishes a linux-x64 archive alone.
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")

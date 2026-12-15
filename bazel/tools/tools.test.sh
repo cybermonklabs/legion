@@ -61,7 +61,18 @@ names() {
 release=${version%%-*}
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
+  bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
+  crane) declared crane >/dev/null && prints "$release" crane version ;;
+  docker_compose_2_12_2)
+    case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
+    prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+    ;;
+  lean)
+    declared lean >/dev/null && declared lake >/dev/null
+    prints "$release" lean --version
+    prints "$release" lake --version
+    ;;
   claude)
     names LEGION_TEST_CLAUDE claude
     prints "$release" claude --version

@@ -22,27 +22,35 @@ Each repository writes ci_tools_row.txt at its root, one line naming what it hol
 def ci_tools_row(text, name):
     """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
 
-    The rows are flat `key: value` lines under `  - name: <name>`, which a line reader reads;
-    Starlark has no YAML reader, and a row of another shape fails its caller's fetch by name.
+    A row starts at a `  - ` line under `tools:` and holds flat `key: value` lines indented four
+    spaces; its `name:` may sit on the dash line or below it, as the manifest's first row, which
+    opens with a comment, has it. Starlark has no YAML reader, and a row of another shape fails its
+    caller's fetch by name.
     """
-    fields = None
+    rows = []
+    in_tools = False
     for line in text.splitlines():
-        if line.startswith("  - name: "):
-            if fields != None:
-                break
-            if line[len("  - name: "):].strip() == name:
-                fields = {}
+        if line.startswith("tools:"):
+            in_tools = True
             continue
-        if fields == None:
+        if not in_tools:
             continue
-        if line and not line.startswith(" "):
+        if line and not line.startswith(" ") and not line.startswith("#"):
             break
+        if line.startswith("  - "):
+            rows.append({})
+            line = "    " + line[len("  - "):]
+        if not rows:
+            continue
         stripped = line.strip()
         if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
             continue
         key, _, value = stripped.partition(":")
-        fields[key.strip()] = value.strip().strip("\"")
-    return fields
+        rows[-1][key.strip()] = value.strip().strip("\"")
+    for fields in rows:
+        if fields.get("name") == name:
+            return fields
+    return None
 
 def ci_tools_registry(text):
     """The value of the top-level `registry:` line of .github/ci-tools.yaml, or None.
@@ -60,7 +68,7 @@ _DOWNLOADS = "_ci_tools_downloads"
 
 # The archive kinds repository_ctx.extract reads by their file name, which is how an asset is told
 # from a single file: every other asset is the tool itself.
-_ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".zip", ".whl")
+_ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", ".whl")
 
 # The second sources a row reads at an address it writes out (`second_url`, with `second_member`).
 _URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
@@ -199,6 +207,12 @@ def _ci_tools_archive_impl(rctx):
     if not digest:
         fail("ci_tools_archive: the row %s of .github/ci-tools.yaml has no digest" % name)
     version = row.get("version", "")
+    if rctx.attr.pin_file:
+        # A row whose release another file of this repository names (Lean's lean-toolchain): the
+        # fetch refuses a row and a file that name two releases.
+        pinned = rctx.read(rctx.attr.pin_file).strip()
+        if pinned != rctx.attr.pin_prefix + version:
+            fail("ci_tools_archive: %s names %r, and the row %s of .github/ci-tools.yaml is %s%s: move the row, its -aarch64 row and the file together" % (rctx.attr.pin_file, pinned, name, rctx.attr.pin_prefix, version))
 
     # What the digest is of: a member, where a side of the row names one, which is then the tool
     # itself; else the asset whole, an archive or the tool by its file name.
@@ -232,6 +246,8 @@ ci_tools_archive = repository_rule(
         "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the asset's addresses and digest: //:.github/ci-tools.yaml."),
         "executable": attr.string(doc = "For a row whose digest is of one file (a single-file asset, or an archive's member): the path of the repository it is written at, executable; each {version} is the row's version."),
         "output": attr.string(doc = "For an archive: the directory of the repository it is extracted into, the root by default; each {version} is the row's version."),
+        "pin_file": attr.label(allow_single_file = True, doc = "A file of this repository that also names the row's release, which must hold pin_prefix and the row's version and nothing else."),
+        "pin_prefix": attr.string(doc = "What pin_file holds before the version."),
         "row": attr.string(mandatory = True, doc = "The name of that row."),
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },

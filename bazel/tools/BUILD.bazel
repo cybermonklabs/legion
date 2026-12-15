@@ -100,6 +100,44 @@ linux_tool(
 )
 
 linux_tool(
+    name = "bazel",
+    repository = "bazel",
+    target = "bazel",
+)
+
+linux_tool(
+    name = "crane",
+    repository = "crane",
+    target = "crane",
+)
+
+linux_tool(
+    name = "docker_compose_2_12_2",
+    repository = "docker_compose_2_12_2",
+    target = "docker-compose",
+)
+
+linux_tool(
+    name = "lean",
+    repository = "lean",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lake",
+    repository = "lean",
+    row = False,
+    target = "bin/lake",
+)
+
+linux_tool(
+    name = "lean_toolchain",
+    repository = "lean",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
     name = "quint",
     repository = "quint",
     target = "quint",
@@ -147,12 +185,16 @@ linux_tool(
     )
     for tool, row in [
         ("actionlint", True),
+        ("bazel", True),
         ("changie", True),
+        ("crane", True),
+        ("docker_compose_2_12_2", True),
         ("claude", True),
         ("codex", True),
         ("go", False),
         ("helm", True),
         ("jj", True),
+        ("lean", True),
         ("nats_servers", False),
         ("omp", True),
         ("pulumi", True),
