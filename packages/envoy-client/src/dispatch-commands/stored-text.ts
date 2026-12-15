@@ -191,8 +191,6 @@ export function uploadedFile(cwd: string, path: string, name: string | undefined
   });
 }
 
-/** `type`, or `application/octet-stream` for `text/markdown`, which only an upload
- *  uploadIsDocument holds as a document declares (uploadedFile). */
 function notMarkdown(type: string): string {
   return type.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown"
     ? "application/octet-stream"

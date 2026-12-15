@@ -36,8 +36,6 @@ async function askOwner(
   };
 }
 
-/** Why `dispatch answer` records no answer of an approval request. The person reviews the
- *  document on its page in Dispatch, which answers the request, so the refusal names no command. */
 function approvalRefusal(ask: AskWithTrees): string {
   const what =
     ask.approval === undefined

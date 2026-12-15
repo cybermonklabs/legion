@@ -14709,8 +14709,7 @@ describe("executeDispatchTool", () => {
     });
 
     test("a name of another extension goes up as its own type from a .md path", async () => {
-      // The reported case (dispatch://INFRA-2946/comment/723f3268-eb1f-487e-b51f-19748db8f585): a
-      // .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
+      // A .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
       // rewrote its text, and the bytes it kept were not the bytes sent.
       const cases = text("# Cases\n\n* one\n*  two \n");
       expect(await upload("cases.txt", "cases.md", cases)).toEqual({
@@ -14775,7 +14774,7 @@ describe("executeDispatchTool", () => {
       });
     });
 
-    // INFRA-4071 R15, review 6011588028: the type comes from the extension that decides
+    // The type comes from the extension that decides
     // (uploadExtensionOf), never from the whole name, so notes.txt.1 goes up as .txt's type.
     test("a name past a trailing extension of the digits 0 to 9 alone goes up as the type of the extension that decides", async () => {
       const notes = text("one\ntwo\n");
