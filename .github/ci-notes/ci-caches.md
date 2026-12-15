@@ -907,7 +907,7 @@ same reasons (cache-superseded.sh).
 
 Three readers restore the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
 formal-models calls, ci-results.yaml's job formal-models, where a program check names a Lean
-model, and both jobs of ci-job-lean-cores.yaml, which ci.yaml's lean-cores calls. The first two
+model, and the three jobs of ci-job-lean-cores.yaml, which ci.yaml's lean-cores calls. The first two
 hash the airlock's `lean-toolchain`, and lean-cores hashes the daemon cores'
 (packages/daemon/internal/core/lean/lean-toolchain), and ci-caches.yaml's elan job fills both keys.
 hashFiles hashes a file's bytes, not its path, so while the two pins name one toolchain the two
@@ -924,7 +924,7 @@ download outside the entry's limit.
 
 ## The Lake build of the daemon cores
 
-Both jobs of ci-job-lean-cores.yaml, which ci.yaml's lean-cores calls, restore
+The three jobs of ci-job-lean-cores.yaml (the harness, the legs and the models), which ci.yaml's lean-cores calls, restore
 packages/daemon/internal/core/lean/.lake/build, where `lake build` writes each module's .olean,
 .ilean, C file and object and each archive, before their first `lake build`: a leg restores it
 before its first timed check, so the restore is no part of the entry's limit. The key is the
@@ -945,7 +945,7 @@ project's path, as every job here checks the repository out at the same path.
 
 No job of ci.yaml's run saves it (#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main).
 ci-caches.yaml's lean-cores-lake job looks the key up, and on a miss installs elan, builds the
-harness's targets and each entry's modules and archive in one `lake build`, and saves under the key
+harness's targets, each entry's modules and archive and each model's modules (`entries/models/*.json`) in one `lake build`, and saves under the key
 its lookup computed (#why-a-lookups-save-takes-the-lookups-key). The key changes only when the
 toolchain, a Lean file, the manifest or an entry does, so a push that changes none of them builds
 nothing; one that does builds from nothing, since a lookup downloads no older entry to build on.
