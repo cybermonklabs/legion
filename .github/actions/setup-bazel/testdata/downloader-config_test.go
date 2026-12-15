@@ -25,7 +25,8 @@ import (
 // The repository's pinned Bazel fetches modules of a fixture registry with the ~/.bazelrc and the
 // downloader config that home-rc.sh writes, in a fixture repository's checkout and in a detached
 // worktree of its older commit, as `bazel-shards plan` hashes the base. Each case has a repository
-// cache and an output base of its own, so every byte is downloaded in that case.
+// cache, a repo contents cache and an output base of its own, so every byte is downloaded in that
+// case.
 //
 // The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
 // to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
@@ -184,13 +185,16 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fetch runs `bazel fetch` of repos with the case's own output base and repository cache; every
-// other option comes from the fixture home's ~/.bazelrc, which --announce_rc prints.
+// fetch runs `bazel fetch` of repos with the case's own output base, repository cache and repo
+// contents cache; every other option comes from the fixture home's ~/.bazelrc, which --announce_rc
+// prints. The home rc's repo contents cache is the job's shared one, where an earlier case's
+// fetch would serve this case's repository without a download.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
 		"--batch", "--output_base=" + filepath.Join(caseDir, "output-base"),
 		"fetch", "--announce_rc", "--lockfile_mode=off",
 		"--repository_cache=" + filepath.Join(caseDir, "repository-cache"),
+		"--repo_contents_cache=" + filepath.Join(caseDir, "repository-cache", "contents"),
 		"--registry=" + f.registry, "--registry=https://bcr.bazel.build",
 	}
 	for _, repo := range repos {

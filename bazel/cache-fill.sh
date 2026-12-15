@@ -23,9 +23,12 @@
 #       whose module archives no --nobuild analysis fetches, and `--nobuild` for every distinct
 #       --config=<x> set used by jobs on that platform (over the union of their units' patterns,
 #       covering manual targets and tag-gated dependencies), executing zero build actions. Any
-#       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
-#       only repository cache entries read or written by this run (newer than the moment this verb
-#       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
+#       failure exits 1, so the workflow saves nothing and keeps main's last good entry. It empties
+#       the repo contents cache (contents/, which setup-bazel's home rc names) before the first
+#       fetch, so the cache saves the repositories this fill fetched and no other, and afterwards
+#       keeps only the downloads (content_addressable/) read or written by this run (newer than the
+#       moment this verb started). It prints the cache's size (to $GITHUB_STEP_SUMMARY too where it
+#       is set).
 #       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
@@ -57,6 +60,10 @@ case "${1:-}" in
     trap 'rm -rf "$work"' EXIT
     # A first fill restores nothing, and a build that writes nothing there makes no directory.
     mkdir -p "$REPOSITORY_CACHE"
+    # No Bazel server of this job has linked a repository out of the restored contents yet: this
+    # verb runs the job's first Bazel command.
+    # why: .github/ci-notes/ci-caches.md#the-repo-contents-cache
+    rm -rf -- "$REPOSITORY_CACHE/contents"
     # The moment the fill starts: every entry older than it after the fetches is one they never read.
     touch "$work/stamp"
     failed=0
@@ -168,10 +175,13 @@ PY
     if [ "$failed" != 0 ]; then
       exit 1
     fi
-    find "$REPOSITORY_CACHE" -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
-      [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
-    done
-    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE after keeping what this fill used"
+    if [ -d "$REPOSITORY_CACHE/content_addressable" ]; then
+      find "$REPOSITORY_CACHE/content_addressable" -mindepth 2 -maxdepth 2 -type d | while IFS= read -r entry; do
+        [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
+      done
+    fi
+    contents=$(du -sh "$REPOSITORY_CACHE/contents" 2>/dev/null | cut -f1) || contents=0
+    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE, ${contents:-0} of it the repo contents cache, after keeping what this fill used"
     echo "$line"
     [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$line" >> "$GITHUB_STEP_SUMMARY"
     ;;
