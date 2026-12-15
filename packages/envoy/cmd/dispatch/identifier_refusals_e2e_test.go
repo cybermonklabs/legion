@@ -201,8 +201,9 @@ type identifierBuiltRequest struct {
 	// AfterWarningWrite runs on W's answer in warning-build.
 	AfterBaseWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
 	// AfterComparison binds the generated values of one comparison's two answers to each side's own
-	// rows. It runs on B and H, and on W and B under a soft handle (identifierRunSoftly), where a
-	// check that fails leaves values unbound rather than failing the case.
+	// rows. It runs on B and H, and under a soft handle (identifierRunSoftly) on W and B, and on W
+	// and H where AfterWToHComparison is nil, so a check that fails leaves values unbound rather than
+	// failing the case.
 	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
 	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
@@ -785,7 +786,7 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 			w.Header()["Date"] = nil
 		}
 		var request *identifierCapturedRequest
-		if identifierInventoryEnabled() {
+		if idRefEffectCapture.Load() {
 			request = captureIdentifierHTTPRequest(r)
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -1148,7 +1149,7 @@ func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) 
 			bf.mu.Lock()
 			bf.lastIntrospection = time.Now()
 			bf.introspectionCalls = append(bf.introspectionCalls, brokerRelayCall{
-				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierInventoryRequest(request),
+				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
 			})
 			bf.mu.Unlock()
 			return
@@ -1174,7 +1175,7 @@ func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) 
 			Path:       r.URL.Path,
 			BodySHA256: request.BodySHA256,
 			Status:     rec.status,
-			Request:    identifierInventoryRequest(request),
+			Request:    identifierEffectRequest(request),
 		})
 		bf.mu.Unlock()
 	}))
@@ -1939,7 +1940,7 @@ func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes
 			Path:       r.URL.Path,
 			BodySHA256: request.BodySHA256,
 			Status:     status,
-			Request:    identifierInventoryRequest(request),
+			Request:    identifierEffectRequest(request),
 		})
 	}})
 }
@@ -3303,7 +3304,6 @@ type identifierRefusalsHarness struct {
 	Upgraded         *identifierRoleStack
 	hookStacks       map[string]*identifierRoleStack
 	warningReadPools map[string]*pgxpool.Pool
-	githubWarnings   map[string]*identifierRoleStack
 	baseOnDB         map[string]*identifierRoleStack
 	warningMu        sync.Mutex
 	warningAnswers   map[string]identifierObservedAnswer
@@ -3397,71 +3397,94 @@ func (h *identifierRefusalsHarness) warningOnlyForms() []string {
 	return only
 }
 
-// recordRefusalBuildWToB compares the W answer warning-build stored for id/form with the B answer
-// this refusal-build case observed, for the difference inventory alone: the result is recorded,
-// never asserted. baseReq is B's request: its binder runs on W's stack and B's, W on the left,
-// under a soft handle, so a check of it that fails, or a database read that fails, leaves a value
-// unbound (a recorded difference) rather than failing the case.
-func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, form string, baseReq identifierBuiltRequest, bObs identifierObservedAnswer, base *identifierRoleStack) {
-	t.Helper()
-	if !identifierInventoryEnabled() {
-		return
-	}
-	wObs, ok := h.warningAnswer(id, form)
-	if !ok {
-		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
-		return
-	}
-	bObs.RequestEffects = baseReq.inventoryEffects
-	defer func() {
-		h.warningMu.Lock()
-		obs := h.warningAnswers[id+"/"+form]
+// releaseWarningEffects drops the request effects of W's stored answer for id/form once the form's
+// refusal-build comparisons have read them.
+func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if obs, ok := h.warningAnswers[id+"/"+form]; ok {
 		obs.RequestEffects = nil
 		h.warningAnswers[id+"/"+form] = obs
-		h.warningMu.Unlock()
-	}()
+	}
+}
+
+// compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
+// answer B (compareWToB) or H (compareWToH) gave req, the same form's request on that side, under
+// compatibility list v1's rules for the case and, W-to-H, the builder's own W-to-H rules and the
+// case's R4 permissions (Decision 1, dispatch://LINUX-3242/comment/1ac191f3-1da6-4e78-87a2-0b3a3c2ecbf2).
+// Outside collect mode each difference fails the case, and so does a form warning-build stored no
+// W answer for; in collect mode the comparison is recorded alone
+// (identifierWarningComparisonFailure). The binder runs on W's stack and the right side's, W on the
+// left: the builder's W-to-H binder where it has one, and otherwise its own binder under a soft
+// handle, so a check of it that fails, or a database read that fails, leaves a value unbound, a
+// difference, rather than failing the case by itself.
+func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode identifierComparisonMode, id, form string, req identifierBuiltRequest, right identifierObservedAnswer, rightStack *identifierRoleStack) {
+	t.Helper()
+	collect := identifierInventoryEnabled()
+	roles := identifierModeRoles[mode]
+	wObs, ok := h.warningAnswer(id, form)
+	switch {
+	case ok:
+	case !collect:
+		t.Errorf("%s (%s): warning-build stored no W answer, so its %s-to-%s comparison cannot run", id, form, roles[0], roles[1])
+		return
+	case mode == compareWToB:
+		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
+		return
+	default:
+		t.Logf("%s (%s): warning-build stored no W answer, so no %s-to-%s comparison is recorded", id, form, roles[0], roles[1])
+		return
+	}
+	right.RequestEffects = req.inventoryEffects
 	h.warningMu.Lock()
 	recorded := h.warningSources[id+"/"+form]
 	h.warningMu.Unlock()
 	wStack, wErr := h.sourceStack(t, recorded)
 	if wErr != nil {
-		t.Logf("W-to-B %s/%s reads no W row: %v", id, form, wErr)
+		t.Logf("%s-to-%s %s/%s reads no W row: %v", roles[0], roles[1], id, form, wErr)
 	}
 
-	built := baseReq
-	built.IDPaths = maps.Clone(baseReq.IDPaths)
+	built := req
+	built.IDPaths = maps.Clone(req.IDPaths)
 	if built.IDPaths == nil {
 		built.IDPaths = map[string]string{}
 	}
-	built.TimestampPaths = maps.Clone(baseReq.TimestampPaths)
+	built.TimestampPaths = maps.Clone(req.TimestampPaths)
 	if built.TimestampPaths == nil {
 		built.TimestampPaths = map[string]identifierTimestampBinding{}
 	}
 	binder := newIdentifierIDBinder()
-	if wErr == nil && base != nil && base.Pool != nil {
+	if wErr == nil && rightStack != nil && rightStack.Pool != nil {
 		wAns := httpAnswer{status: wObs.Status, header: wObs.Header, body: wObs.Body}
-		bAns := httpAnswer{status: bObs.Status, header: bObs.Header, body: bObs.Body}
-		if baseReq.AfterComparison != nil {
-			cbW, cbB := wAns, bAns
-			if wObs.PairedGET != nil && bObs.PairedGET != nil {
+		rAns := httpAnswer{status: right.Status, header: right.Header, body: right.Body}
+		switch {
+		case mode == compareWToH && req.AfterWToHComparison != nil:
+			cbW, cbH := wObs, right
+			if wObs.PairedGET != nil && right.PairedGET != nil {
+				cbW, cbH = *wObs.PairedGET, *right.PairedGET
+			}
+			req.AfterWToHComparison(t, &built, wStack, rightStack, cbW, cbH, binder)
+		case req.AfterComparison != nil:
+			cbW, cbR := wAns, rAns
+			if wObs.PairedGET != nil && right.PairedGET != nil {
 				cbW = httpAnswer{status: wObs.PairedGET.Status, header: wObs.PairedGET.Header, body: wObs.PairedGET.Body}
-				cbB = httpAnswer{status: bObs.PairedGET.Status, header: bObs.PairedGET.Header, body: bObs.PairedGET.Body}
+				cbR = httpAnswer{status: right.PairedGET.Status, header: right.PairedGET.Header, body: right.PairedGET.Body}
 			}
 			if failed := identifierRunSoftly(t, func(tb testing.TB) {
-				baseReq.AfterComparison(tb, &built, wStack, base, cbW, cbB, binder)
+				req.AfterComparison(tb, &built, wStack, rightStack, cbW, cbR, binder)
 			}); failed > 0 {
-				t.Logf("W-to-B binder of %s/%s: %d checks failed, so the values they bind stay unbound", id, form, failed)
+				t.Logf("%s-to-%s binder of %s/%s: %d checks failed, so the values they bind stay unbound", roles[0], roles[1], id, form, failed)
 			}
 		}
-		bindWriteRecipientRows(&built, wStack, base, wAns, bAns, wObs.Window, bObs.Window, binder)
-		bindFixtureTokenRows(t, wStack, base, binder)
+		bindWriteRecipientRows(&built, wStack, rightStack, wAns, rAns, wObs.Window, right.Window, binder)
+		bindFixtureTokenRows(t, wStack, rightStack, binder)
 	}
 	stored := func(side, source string, value any) bool {
 		table, expr, ok := identifierWToBSourceQuery(source)
-		if !ok || base == nil {
+		if !ok || rightStack == nil {
 			return false
 		}
-		pool := base.Pool
+		pool := rightStack.Pool
 		if side == "W" {
 			if wErr != nil {
 				return false
@@ -3480,14 +3503,21 @@ func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, for
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	rules := identifierRefusalBuildWToBRules(identifierWToBCase{
-		Method: baseReq.Method, Path: baseReq.Path, Keyed: baseReq.IdempotencyKey != "", Prefer: baseReq.Headers.Get("Prefer") == wbRecipientPreference,
-		W: wObs, B: bObs, BEffects: baseReq.inventoryEffects,
-	})
-	_ = compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, identifierRefusalBuildWToB{
-		Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, Rules: rules, DeriveETag: built.DeriveETag, Stored: stored,
-		Effects: h.effectConfig(t, baseReq),
-	}))
+	in := identifierRefusalBuildWToB{
+		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag, Stored: stored,
+		Rules: identifierRefusalBuildWToBRules(identifierWToBCase{
+			Method: req.Method, Path: req.Path, Keyed: req.IdempotencyKey != "", Prefer: req.Headers.Get("Prefer") == wbRecipientPreference,
+			W: wObs, B: right, BEffects: req.inventoryEffects,
+		}),
+		Effects: h.effectConfig(t, req),
+	}
+	if mode == compareWToH {
+		in.CompatRules, in.R4Permissions = req.WToHCompatRules, req.R4Permissions
+	}
+	res := compareIdentifierAnswers(wObs, right, identifierRefusalBuildWToBConfig(wObs, right, in))
+	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
+		t.Errorf("%s (%s) %s", id, form, failure)
+	}
 }
 
 // effectConfig is how the W-to-B comparison of req's case binds its request effects: by the keys
@@ -3805,24 +3835,6 @@ func (h *identifierRefusalsHarness) ensureHookStack(t *testing.T, role string) *
 	return stack
 }
 
-// Comparison callbacks need W's source columns even after W's process has stopped;
-// App-backed entries retain their own isolated database rather than restarting W.
-func (h *identifierRefusalsHarness) warningReadStack(t *testing.T, entryID string) *identifierRoleStack {
-	t.Helper()
-	w := h.Warning
-	if h.githubWarnings[entryID] != nil {
-		w = h.githubWarnings[entryID]
-	}
-	if w == nil {
-		return nil
-	}
-	s, err := h.sourceStack(t, w)
-	if err != nil {
-		t.Fatalf("open read pool on warning DB: %v", err)
-	}
-	return s
-}
-
 // readPool returns s's pool while s runs, and once s has stopped a pool on its database that the
 // top-level test owns. Every App-backed entry keeps a W database of its own, so each read pool
 // holds at most two connections and lets idle ones close.
@@ -3858,6 +3870,10 @@ func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStac
 
 func TestIdentifierRefusalsLive(t *testing.T) {
 	inputs := loadIdentifierRefusalsInputs(t)
+	if inputs.Mode == idRefModeComplete {
+		idRefEffectCapture.Store(true)
+		t.Cleanup(func() { idRefEffectCapture.Store(false) })
+	}
 	inv, inventorySHA256 := readIdentifierInventory(t)
 	coverage := newIdentifierCoverageTracker()
 	var rule *identifierEntryRule
@@ -3967,15 +3983,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				entryStack := w
 				if githubEntries[id] {
 					entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
-					if h.githubWarnings == nil {
-						h.githubWarnings = map[string]*identifierRoleStack{}
-					}
-					h.githubWarnings[id] = entryStack
 				}
 				for _, form := range reg.Forms {
 					spec := formSpecs[id][form]
 					t.Run(form, func(t *testing.T) {
-						identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer to B")
+						identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer to B and H")
 						caseStart := time.Now()
 						target := entryStack
 						if entry.TestHook && !githubEntries[id] {
@@ -3983,7 +3995,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						}
 						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
 						req := reg.Builder(t, env, entry, form)
-						if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
+						if inputs.Mode == idRefModeComplete {
 							req.inventoryEffects = &identifierRequestEffectDelta{}
 						}
 						if req.UserAgent == "" {
@@ -4151,6 +4163,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						t.Run(form, func(t *testing.T) {
 							if inputs.Mode == idRefModeComplete {
 								h.markRefusalForm(id, form)
+								defer h.releaseWarningEffects(id, form)
 							} else {
 								identifierInventoryNotComparedReason(t, "no-w-or-b-in-mode", "production mode runs P alone")
 							}
@@ -4216,9 +4229,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
-									if identifierInventoryEnabled() {
-										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
-									}
+									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									var basePairedGET *identifierObservedAnswer
@@ -4254,12 +4265,15 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if baseReq.AfterBaseWrite != nil {
 										baseReq.AfterBaseWrite(t, targetBase, ansBase)
 									}
-									h.recordRefusalBuildWToB(t, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
 								}
 
 							case formClassCompat:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								if inputs.Mode == idRefModeComplete {
+									req.inventoryEffects = &identifierRequestEffectDelta{}
+								}
 								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ansHead.status != spec.Compat.Status {
@@ -4279,6 +4293,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
 								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
 									Tokens:               req.SideTokens,
@@ -4290,9 +4305,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
-									if identifierInventoryEnabled() {
-										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
-									}
+									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
@@ -4314,7 +4327,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,
-										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)},
+										headObs,
 										identifierComparisonConfig{
 											Mode:           compareBToH,
 											IDBinder:       binder,
@@ -4327,10 +4340,17 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
-									h.recordRefusalBuildWToB(t, id, form, baseReq, baseObs, targetBase)
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, baseObs, targetBase)
+								}
+								if inputs.Mode == idRefModeComplete {
+									targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
+									h.compareWarningAnswer(t, compareWToH, id, form, req, headObs, targetHead)
 								}
 
 							case formClassOrdinary, formClassLineEndings:
+								if inputs.Mode == idRefModeComplete {
+									req.inventoryEffects = &identifierRequestEffectDelta{}
+								}
 								ansHead, _, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
 									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
@@ -4347,9 +4367,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
-									if identifierInventoryEnabled() {
-										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
-									}
+									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
@@ -4385,32 +4403,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
-									h.recordRefusalBuildWToB(t, id, form, baseReq, baseObs, targetBase)
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, baseObs, targetBase)
 								}
-								if inputs.Mode == idRefModeComplete && len(req.WToHCompatRules) > 0 {
-									if wObs, ok := h.warningAnswer(id, form); ok {
-										wBinder := newIdentifierIDBinder()
-										targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
-										if req.AfterWToHComparison != nil {
-											cbW, cbH := wObs, headObs
-											if wObs.PairedGET != nil && headObs.PairedGET != nil {
-												cbW, cbH = *wObs.PairedGET, *headObs.PairedGET
-											}
-											req.AfterWToHComparison(t, &req, h.warningReadStack(t, id), targetHead, cbW, cbH, wBinder)
-										}
-										wCmp := compareIdentifierAnswers(wObs, headObs, identifierComparisonConfig{
-											Mode:           compareWToH,
-											IDBinder:       wBinder,
-											IDPaths:        req.IDPaths,
-											TimestampPaths: req.TimestampPaths,
-											CompatRules:    req.WToHCompatRules,
-											R4Permissions:  req.R4Permissions,
-											DeriveETag:     req.DeriveETag,
-										})
-										if !wCmp.Equal {
-											t.Errorf("%s (%s) W-to-H comparison failed:\n  %s", id, form, strings.Join(wCmp.Differences, "\n  "))
-										}
-									}
+								if inputs.Mode == idRefModeComplete {
+									targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
+									h.compareWarningAnswer(t, compareWToH, id, form, req, headObs, targetHead)
 								}
 							}
 
@@ -5041,8 +5038,15 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 	return out
 }
 
-func identifierInventoryRequest(request *identifierCapturedRequest) *identifierCapturedRequest {
-	if identifierInventoryEnabled() {
+// idRefEffectCapture is on while a complete-mode run captures each request's effects, which its
+// refusal-build comparisons of W with B and with H compare (Decision 1): a stand-in keeps a call's
+// whole request only while it is on, so a run that compares no effects keeps no request bodies.
+var idRefEffectCapture atomic.Bool
+
+// identifierEffectRequest is request while effects are captured (idRefEffectCapture), and nil
+// otherwise.
+func identifierEffectRequest(request *identifierCapturedRequest) *identifierCapturedRequest {
+	if idRefEffectCapture.Load() {
 		return request
 	}
 	return nil
