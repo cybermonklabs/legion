@@ -963,8 +963,12 @@ type cardReadEnd struct {
 // the bridge withdrew, leaves there, whatever the journal lost. Once the record is read the card
 // is answered withdrawn where it shows the attempt the card's envelope names withdrawn, and
 // handed over as any card is where it does not (cardReadEnded). While it cannot be read the card
-// stays held and is read again on the clock: refused, the card would be lost, since that client's
-// relay gives a frame up at its third refusal. A stop never waits on the read.
+// stays held, with no limit, and is read again at a rate that backs off on the bridge's clock
+// (readBackoff): refused, the card would be lost, since that client's relay gives a frame up at
+// its third refusal and then writes its notice of a Send that may have been withdrawn. That client
+// writes none of its later deliveries while a line of it waits for an answer, so while Dispatch
+// cannot be read every later delivery of 7.3.0 waits behind the card. A stop never waits on the
+// read.
 func (b *bridge) readCardWithdrawal(d delivery, message string) {
 	b.retireHeld(d)
 	if c := b.cardReads[d.id]; c != nil {
@@ -999,9 +1003,9 @@ func (b *bridge) startCardRead(id, message string) {
 
 // cardReadEnded takes the end of a read of Dispatch's record for a held card, or of the wait
 // before it is read again: a record that cannot be read holds the card on, read again rereadDelay
-// later, doubling to unreadBound; one that shows the card's attempt withdrawn answers the card
-// withdrawn, and keeps the withdrawal as a stop's is kept (recordWithdrawal); and one that does
-// not hands the card over.
+// later, doubling to unreadBound (30 s) and staying there; one that shows the card's attempt
+// withdrawn answers the card withdrawn, and keeps the withdrawal as a stop's is kept
+// (recordWithdrawal); and one that does not hands the card over.
 func (b *bridge) cardReadEnded(end cardReadEnd) {
 	c := b.cardReads[end.id]
 	if c == nil {

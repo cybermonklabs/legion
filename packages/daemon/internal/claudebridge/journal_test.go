@@ -448,8 +448,6 @@ func TestJournalDamagedFinalLineSkippedDamageBeforeRecordRefused(t *testing.T) {
 		{name: "damaged final line", tail: "\x00\x00{\"seq\":3,\"kind\":\n"},
 		{name: "damaged line before a record", tail: "\x00\x00{\"seq\":3,\"kind\":\n" + later, refused: true},
 		{name: "mistyped field before a record", tail: `{"seq":3,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","claude_pid":"12"}` + "\n" + later, refused: true},
-		{name: "negative device before a record", tail: `{"seq":3,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","journal_dev":-1}` + "\n" + later, refused: true},
-		{name: "mistyped store seq before a record", tail: `{"seq":3,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","store_seq":"3"}` + "\n" + later, refused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -515,20 +513,47 @@ func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T
 	}
 }
 
-func TestJournalReplayWrittenSettlesNothingDecidedTakenAndFoldSettle(t *testing.T) {
+func TestJournalDecidedTakenAndAFoundRowSettle(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
-	replay := journalRow(JournalDecided, "replay")
-	replay.Outcome = JournalOutcomeWritten
 	taken := journalRow(JournalDecided, "taken")
 	taken.Outcome = JournalOutcomeTaken
-	journalAppend(t, j, journalFrame("replay"), replay, journalFrame("replay"), journalFrame("taken"), taken, journalFrame("fold"), JournalRecord{Kind: JournalTake, ID: "fold", UUID: "attempt-fold", Evidence: JournalEvidenceFold})
-	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "fold", nil }); err != nil {
+	journalAppend(t, j, journalFrame("open"), journalFrame("taken"), taken, journalFrame("found"),
+		JournalRecord{Kind: JournalTake, ID: "found", UUID: "attempt-found", Evidence: JournalEvidenceEcho})
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "found", nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := j.Records(); len(got) != 3 || got[0].ID != "replay" || got[1].Outcome != JournalOutcomeWritten || got[2].ID != "replay" {
-		t.Fatalf("the replay was settled, or the decided take or the fold was not: %+v", got)
+	if got := j.Records(); len(got) != 1 || got[0].ID != "open" {
+		t.Fatalf("the open delivery was settled, or the decided take or the found row was not: %+v", got)
+	}
+}
+
+// A journal an older build of this branch wrote may hold fields and values this build neither
+// writes nor reads: a hand-over's journal_boot_id, journal_dev, journal_ino and store_seq, a take's
+// fold evidence, a decided record's written outcome. Such a journal opens, and none of them settles
+// a delivery.
+func TestJournalOpensAnOlderBuildsFieldsAndReadsNoneOfThem(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
+	if err := os.MkdirAll(filepath.Dir(opts.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	older := `{"seq":1,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","journal_boot_id":"boot","journal_dev":64769,"journal_ino":1048577,"store_seq":17}` + "\n" +
+		`{"seq":2,"kind":"take","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","evidence":"fold"}` + "\n" +
+		`{"seq":3,"kind":"decided","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","outcome":"written"}` + "\n"
+	if err := os.WriteFile(opts.Path, []byte(older), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := journalOpen(t, opts)
+	if got := journalKinds(j.Records()); !slices.Equal(got, []JournalKind{JournalHandover, JournalTake, JournalDecided}) {
+		t.Fatalf("the older build's journal opened as %v", got)
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := journalKinds(j.Records()); !slices.Equal(got, []JournalKind{JournalHandover, JournalTake, JournalDecided}) {
+		t.Fatalf("a field this build does not read settled the delivery: %v", got)
 	}
 }
 
@@ -1380,14 +1405,13 @@ func TestJournalHandoverProcessFieldsRoundTrip(t *testing.T) {
 	j := journalOpen(t, JournalOptions{Path: path})
 	frame := journalFrame("process")
 	frame.ClaudePID, frame.ClaudeStart, frame.ClaudeVersion = 4242, "8a2c1f0e-boot:123456789", "2.1.311"
-	frame.JournalBootID, frame.JournalDev, frame.JournalIno, frame.StoreSeq = "8a2c1f0e-boot", 64769, 1048577, 17
 	journalAppend(t, j, frame, journalFrame("plain"))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
-	want := `"line":"c3RkaW4gcHJvY2Vzcwo=","claude_pid":4242,"claude_start":"8a2c1f0e-boot:123456789","claude_version":"2.1.311","journal_boot_id":"8a2c1f0e-boot","journal_dev":64769,"journal_ino":1048577,"store_seq":17}`
+	want := `"line":"c3RkaW4gcHJvY2Vzcwo=","claude_pid":4242,"claude_start":"8a2c1f0e-boot:123456789","claude_version":"2.1.311"}`
 	if len(lines) != 2 || !bytes.HasSuffix(lines[0], []byte(want)) {
 		t.Fatalf("handover line = %s, want suffix %s", lines[0], want)
 	}
@@ -1399,7 +1423,7 @@ func TestJournalHandoverProcessFieldsRoundTrip(t *testing.T) {
 	}
 	j = journalOpen(t, JournalOptions{Path: path})
 	got := j.Records()[0]
-	if got.ClaudePID != 4242 || got.ClaudeStart != frame.ClaudeStart || got.ClaudeVersion != frame.ClaudeVersion || got.JournalBootID != frame.JournalBootID || got.JournalDev != 64769 || got.JournalIno != 1048577 || got.StoreSeq != 17 {
+	if got.ClaudePID != 4242 || got.ClaudeStart != frame.ClaudeStart || got.ClaudeVersion != frame.ClaudeVersion {
 		t.Fatalf("process fields after a reopen = %+v", got)
 	}
 }
