@@ -4826,7 +4826,10 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
 
 // The count of claims the stale-plugin lane has left (contract 73): the golden counts the claims
 // the lane still relaunches without a task, the controller among them, and a state whose lane has
-// nothing left carries 0 rather than no key. The key is not required for
+// nothing left carries 0 rather than no key. state.json's LEGION-207 implementer began its turn
+// before the daemon started and runs below this daemon's plugin, so the lane counts it (the
+// daemon's TestThePopulatedStateFixtureIncludesAClaimAwaitingPluginRefresh); state-stage3.json's
+// lane has nothing left. The key is not required for
 // the same reason `wakesWaiting` is not: a daemon at this contract leaves it off the state it
 // serves a caller whose pod's plugin is older than 73, and off no other body it serves
 // (`api.stateFor`, `withoutClaimsToRefresh`). So a body without the key parses and a reader of
@@ -4834,7 +4837,7 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
 // refused is a count that is not a whole number of claims.
 test("the state golden counts the claims the stale-plugin lane has left, and the key may be absent", () => {
   const state = fixture("state.json") as Record<string, unknown>;
-  expect(LegionStateResponse.parse(state).claimsToRefresh).toBe(0);
+  expect(LegionStateResponse.parse(state).claimsToRefresh).toBe(1);
   expect(LegionStateResponse.parse(fixture("state-controller-claim.json")).claimsToRefresh).toBe(1);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).claimsToRefresh).toBe(0);
 
