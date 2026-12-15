@@ -69,6 +69,14 @@ import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-
 import type { PairReceiptReading } from "./inbox-thread-pair-observations";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
+import {
+  type AnsweredFrame,
+  endTrace,
+  type FrameSettlement,
+  recordFrameStall,
+  startTrace,
+  TRACE_CATEGORIES,
+} from "./native-paint-stall";
 import { hasReadingPane } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect } from "./test";
@@ -1690,6 +1698,7 @@ export async function frozenRegistryTitle(
 }
 
 export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
+const COMMAND_BOUND_MS = 5_000;
 export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] as const;
 
 export async function launchPaintBrowsers(
@@ -1722,6 +1731,8 @@ export interface PaintStages {
   ) => Promise<T>;
   observe: (key: string, value: unknown) => void;
   save: () => Promise<void>;
+  /** The output path of a file of this row's that belongs beside its stage records. */
+  artifactPath: (suffix: string) => string;
 }
 
 export function paintStages(info: TestInfo, name: string, budgetMs: number): PaintStages {
@@ -1744,6 +1755,7 @@ export function paintStages(info: TestInfo, name: string, budgetMs: number): Pai
       observed[key] = value;
     },
     save,
+    artifactPath: (suffix) => info.outputPath(`${name}-${suffix}`),
     run: async (stage, operation, milliseconds = 10_000, cleanup = false, persist = true) => {
       const record = {
         stage,
@@ -1871,56 +1883,6 @@ export interface ControlledPaintPair {
   stop: () => Promise<void>;
 }
 
-const TRACE_CATEGORIES = [
-  "toplevel",
-  "benchmark",
-  "devtools.timeline",
-  "disabled-by-default-devtools.timeline",
-  "disabled-by-default-devtools.timeline.frame",
-  "viz",
-  "cc",
-  "gpu",
-  "input",
-  "blink.user_timing",
-  "renderer.scheduler",
-  // Sampled JavaScript stacks, which the build's source maps name by function and file.
-  "disabled-by-default-v8.cpu_profiler",
-];
-// Chromium stops recording when its buffer fills, so a stalled renderer cannot grow a trace past
-// what an artifact set and the Job reading it hold; the read limit only guards a larger stream.
-const TRACE_BUFFER_KB = 65_536;
-const TRACE_LIMIT_BYTES = 128 * 1024 * 1024;
-
-/** Ends `root`'s trace and writes its gzip stream to `path`. */
-async function endTrace(
-  root: CDPSession,
-  path: string
-): Promise<{ path: string; bytes: number; truncated: boolean }> {
-  const complete = new Promise<string | undefined>((resolve) =>
-    root.once("Tracing.tracingComplete", (event) => resolve(event.stream))
-  );
-  await root.send("Tracing.end");
-  const handle = await complete;
-  if (handle === undefined) throw new Error("the trace ended with no stream");
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  let truncated = false;
-  for (;;) {
-    const chunk = await root.send("IO.read", { handle, size: 1 << 20 });
-    const data = Buffer.from(chunk.data, chunk.base64Encoded ? "base64" : "utf8");
-    if (bytes + data.length > TRACE_LIMIT_BYTES) {
-      truncated = true;
-      break;
-    }
-    chunks.push(data);
-    bytes += data.length;
-    if (chunk.eof) break;
-  }
-  await root.send("IO.close", { handle });
-  await writeFile(path, Buffer.concat(chunks));
-  return { path, bytes, truncated };
-}
-
 function isSelectedConversationRead(url: URL): boolean {
   return url.pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
 }
@@ -1944,6 +1906,7 @@ export async function controlledPaintPair(
     throw new Error(
       "comparative proof unavailable: paired native browsers have different versions"
     );
+  const inFlight = new Set<{ side: string; method: string; sentAt: number }>();
   const send = async <T>(
     side: string,
     method: string,
@@ -1955,8 +1918,16 @@ export async function controlledPaintPair(
       .run(
         `${side}/${method}`,
         async () => {
+          const call = { side, method, sentAt: Date.now() };
+          inFlight.add(call);
+          const sent = operation();
+          // A call past its bound stays listed until its answer comes, for a stall record to name.
+          void sent.then(
+            () => inFlight.delete(call),
+            () => inFlight.delete(call)
+          );
           try {
-            const answer = await operation();
+            const answer = await sent;
             const png = text(field(answer, "screenshotData"));
             stages.observe(side, {
               method,
@@ -1971,7 +1942,7 @@ export async function controlledPaintPair(
             throw new Error(`comparative proof unavailable: ${String(error)}`, { cause: error });
           }
         },
-        5_000,
+        COMMAND_BOUND_MS,
         false,
         persist
       )
@@ -2102,24 +2073,44 @@ export async function controlledPaintPair(
       })
     );
   };
+  const lastAnswered: (AnsweredFrame | null)[] = [null, null];
+  let stall: Promise<void> | undefined;
   const command = async (capture: boolean): Promise<NativePaintResult[] | undefined> => {
     if (failure !== undefined) throw failure;
     frameIndex += 1;
     const index = frameIndex;
     const frameTimeTicks = startTicks + index * PAINT_FRAME_INTERVAL_MS;
-    const values = await Promise.all(
-      targets.map(async ({ page, cdp, side }) => {
-        const commandedAt = Date.now();
+    const commands = targets.map(() => ({
+      commandedAt: 0,
+      settled: undefined as Promise<FrameSettlement> | undefined,
+      answered: false,
+    }));
+    const outcomes = await Promise.allSettled(
+      targets.map(async ({ page, cdp, side }, at) => {
+        const command = commands[at];
+        command.commandedAt = Date.now();
         const answer: unknown = await send(
           side,
           `HeadlessExperimental.beginFrame-${index}`,
-          () =>
-            cdp.send("HeadlessExperimental.beginFrame", {
+          () => {
+            const sent = cdp.send("HeadlessExperimental.beginFrame", {
               frameTimeTicks,
               interval: PAINT_FRAME_INTERVAL_MS,
               noDisplayUpdates: false,
               ...(capture ? { screenshot: { format: "png", optimizeForSpeed: true } } : {}),
-            }),
+            });
+            command.settled = sent.then(
+              (value): FrameSettlement => ({
+                at: Date.now(),
+                hasDamage: field(value, "hasDamage") === true,
+              }),
+              (error: unknown): FrameSettlement => ({ at: Date.now(), error: String(error) })
+            );
+            void command.settled.then(() => {
+              command.answered = true;
+            });
+            return sent;
+          },
           index === 1
         ).catch((error: unknown) => {
           if (capture) throw error;
@@ -2128,6 +2119,12 @@ export async function controlledPaintPair(
           });
         });
         const completedAt = Date.now();
+        lastAnswered[at] = {
+          index,
+          commandedAt: command.commandedAt,
+          completedAt,
+          hasDamage: field(answer, "hasDamage") === true,
+        };
         if (!capture) return undefined;
         const encoded = text(field(answer, "screenshotData"));
         if (encoded === null)
@@ -2150,7 +2147,7 @@ export async function controlledPaintPair(
           frame: {
             index,
             frameTimeTicks,
-            commandedAt,
+            commandedAt: command.commandedAt,
             completedAt,
             chromiumPostCompletionTimestamp: await timestamp(cdp, side),
             hasDamage: field(answer, "hasDamage") === true,
@@ -2161,6 +2158,48 @@ export async function controlledPaintPair(
           state,
         };
       })
+    );
+    const failed = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected"
+    );
+    if (failed !== undefined) {
+      // The record is read while the frame is still held, so it starts now and the row's failure
+      // is reported at once; `stop` waits for it before the sessions it reads through go.
+      if (
+        stall === undefined &&
+        commands.some((command) => command.settled !== undefined && !command.answered)
+      )
+        stall = stages
+          .run(
+            `stall/frame-${index}`,
+            () =>
+              recordFrameStall({
+                artifactPath: stages.artifactPath,
+                frame: { index, frameTimeTicks, intervalMs: PAINT_FRAME_INTERVAL_MS, capture },
+                boundMs: COMMAND_BOUND_MS,
+                sides: targets.map(({ cdp, side }, at) => ({
+                  side,
+                  root: roots[at],
+                  page: cdp,
+                  commandedAt: commands[at].commandedAt,
+                  answered: commands[at].answered,
+                  settled: commands[at].settled,
+                  lastAnswered: lastAnswered[at],
+                })),
+                pending: [...inFlight],
+                pairTraceRunning: tracing !== undefined,
+              }),
+            30_000,
+            true
+          )
+          .then(
+            (path) => stages.observe(`stall/frame-${index}`, path),
+            (error: unknown) => stages.observe(`stall/frame-${index}`, { error: String(error) })
+          );
+      throw failed.reason;
+    }
+    const values = outcomes.flatMap((outcome) =>
+      outcome.status === "fulfilled" ? [outcome.value] : []
     );
     return capture ? (values as NativePaintResult[]) : undefined;
   };
@@ -2207,16 +2246,7 @@ export async function controlledPaintPair(
       await Promise.all(
         roots.map((root, index) =>
           stages.run(`trace/${index === 0 ? "selected" : "control"}/start`, () =>
-            root.send("Tracing.start", {
-              transferMode: "ReturnAsStream",
-              streamFormat: "json",
-              streamCompression: "gzip",
-              traceConfig: {
-                recordMode: "recordUntilFull",
-                traceBufferSizeInKb: TRACE_BUFFER_KB,
-                includedCategories: TRACE_CATEGORIES,
-              },
-            })
+            startTrace(root, TRACE_CATEGORIES)
           )
         )
       );
@@ -2229,6 +2259,7 @@ export async function controlledPaintPair(
       clearTimeout(timer);
       for (const tracker of activity) tracker.stop();
       await stages.run("frames/stop-pending", () => pending, 6_000, true);
+      await stall;
       await stopTrace();
       await Promise.all(
         roots.map((root, side) =>
