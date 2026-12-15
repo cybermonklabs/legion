@@ -807,6 +807,10 @@
       "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
     },
     {
+      "script": "guest-power-loss.sh",
+      "needs": "Linux on x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; its launcher-restore case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP. It boots a pinned Debian kernel under QEMU without KVM and runs the daemon's test binary inside that kernel"
+    },
+    {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },
