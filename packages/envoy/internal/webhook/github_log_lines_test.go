@@ -479,14 +479,14 @@ func TestGitHubDeliveryIdentity(t *testing.T) {
 			keyPath: []string{"pull_request", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
 		{name: "check run recorded as CI", event: "check_run", action: "completed", body: fixture("check-run-first"), ci: true,
 			objectPath: []string{"check_run", "id"}, object: 2001, otherObject: 2002, wantObject: "2001", wantOtherObject: "2002",
-			keyPath: []string{"check_run", "status"}, key: "completed", otherKey: "in_progress", wantKey: "completed", wantOtherKey: "in_progress"},
+			keyPath: []string{"check_run", "status"}, key: "completed", otherKey: "in_progress", wantKey: "completed:success", wantOtherKey: "in_progress:success"},
 		{name: "check suite recorded as CI", event: "check_suite", action: "completed", body: func() map[string]any {
 			body := githubFixture(t, "check-suite-first")
 			setIdentityTestField(body, []string{"check_suite", "app", "id"}, 15368)
 			return body
 		}, ci: true,
 			objectPath: []string{"check_suite", "id"}, object: 1001, otherObject: 1002, wantObject: "1001", wantOtherObject: "1002",
-			keyPath: []string{"check_suite", "status"}, key: "completed", otherKey: "in_progress", wantKey: "completed", wantOtherKey: "in_progress"},
+			keyPath: []string{"check_suite", "status"}, key: "completed", otherKey: "in_progress", wantKey: "completed:success", wantOtherKey: "in_progress:success"},
 		{name: "merge group", event: "merge_group", action: "checks_requested", body: mergeGroupBody,
 			objectPath: []string{"merge_group", "head_sha"}, object: "2222222222222222222222222222222222222222", otherObject: "3333333333333333333333333333333333333333", wantObject: "2222222222222222222222222222222222222222", wantOtherObject: "3333333333333333333333333333333333333333",
 			keyPath: []string{"merge_group", "head_sha"}, key: "2222222222222222222222222222222222222222", otherKey: "3333333333333333333333333333333333333333", wantKey: "2222222222222222222222222222222222222222", wantOtherKey: "3333333333333333333333333333333333333333"},
@@ -605,12 +605,18 @@ func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
 		{name: "pull request missing timestamp", event: "pull_request", action: "opened", repository: "example-org/example-repo", object: "42", body: pullRequest, path: []string{"pull_request", "updated_at"}},
 		{name: "pull request missing number", event: "pull_request", action: "opened", repository: "example-org/example-repo", key: "2026-09-07T03:00:00Z", body: pullRequest, path: []string{"pull_request", "number"}},
 		{name: "missing repository full name", event: "pull_request", action: "opened", object: "42", key: "2026-09-07T03:00:00Z", body: pullRequest, path: []string{"repository", "full_name"}},
-		{name: "check run missing id", event: "check_run", action: "completed", repository: "example-org/example-repo", key: "completed", body: func() map[string]any {
+		{name: "check run missing id", event: "check_run", action: "completed", repository: "example-org/example-repo", key: "completed:success", body: func() map[string]any {
 			return githubFixture(t, "check-run-first")
 		}, path: []string{"check_run", "id"}},
 		{name: "check run missing status", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", body: func() map[string]any {
 			return githubFixture(t, "check-run-first")
 		}, path: []string{"check_run", "status"}},
+		{name: "check run conclusion changes", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", key: "completed:failure", body: func() map[string]any {
+			return githubFixture(t, "check-run-first")
+		}, path: []string{"check_run", "conclusion"}, value: "failure"},
+		{name: "check run missing conclusion", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", key: "completed:", body: func() map[string]any {
+			return githubFixture(t, "check-run-first")
+		}, path: []string{"check_run", "conclusion"}},
 		{name: "push missing after", event: "push", repository: "example-org/example-repo", object: "refs/heads/main", body: func() map[string]any {
 			return githubFixture(t, "push")
 		}, path: []string{"after"}},

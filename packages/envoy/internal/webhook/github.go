@@ -370,7 +370,10 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 		object = get("review", "id")
 		change = join(get("review", "state"), get("review", "submitted_at"))
 	case "check_run", "check_suite":
-		object, change = get(event, "id"), get(event, "status")
+		object = get(event, "id")
+		if status := get(event, "status"); status != "" {
+			change = status + ":" + get(event, "conclusion")
+		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")
 		change = object
