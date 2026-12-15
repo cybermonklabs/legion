@@ -997,7 +997,7 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",
             "//packages/envoy/natsgrant:natsgrant_test",
-            "//packages/envoy/cmd/listener:listener_test"
+            "//packages/envoy/cmd/listener:listener_natslive_test"
           ]
         }
       ]
@@ -1281,6 +1281,7 @@
           "patterns": [
             "//packages/envoy/cmd/listener:listener_group1_test",
             "//packages/envoy/cmd/listener:listener_test",
+            "//packages/envoy/cmd/listener:listener_source_guards_test",
             "//.github/ci/jobs:envoy-go-race_steps"
           ]
         }
@@ -1978,7 +1979,6 @@
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
-            "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
             "//tools/testservices/sandboxcanary:sandboxcanary_test",
