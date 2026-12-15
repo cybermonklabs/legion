@@ -69,7 +69,7 @@ var sharedFiles = []string{
 	"internal/cistore/statuses_test.go", "internal/cistore/suite_request_test.go",
 	"internal/cistore/summary_bench_test.go", "internal/cistore/summary_helpers_test.go",
 	"internal/cistore/summary_loop_test.go", "internal/cistore/summary_request_context_test.go",
-	"internal/cistore/verdict_app_suite_test.go",
+	"internal/cistore/verdict_app_suite_test.go", "internal/cistore/verify_held_test.go",
 	"internal/cistore/verify_retire_test.go", "internal/cistore/verify_stop_label_test.go",
 	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/writer_test.go",
