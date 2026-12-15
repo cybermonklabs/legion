@@ -1469,16 +1469,16 @@ async function runPreflight(flags: Flags): Promise<number> {
 
 /**
  * FILL_LEASES are the leased fill passes every server of the comparison starts at its boot, each
- * a duty.Exclusive lease named in the same file at the base, 605c67fb, and at the head:
- * embeddings-project-key-fill (api/embedding_project_key_fill.go:21), search-items-fill
- * (api/search_items.go:68) and text-tree-fill (texttreefill/texttreefill.go:60). Each pass
- * writes one of duty's lines when it ends: "leased pass ran" (duty/exclusive.go:431), "leased
- * pass skipped" with the period it found served (exclusive.go:390), or, where the process's
- * shutdown ended it, "leased pass cut short by shutdown" (exclusive.go:416), which leaves its
- * period unserved for the next boot to run whole. The first boot of a drive serves until each has
- * run or found its period served, so the measured boot owes none of them: the head's text-tree
- * fill reads every stored text again at its display parser version, and a first boot stopped in
- * the middle of it hands the whole pass to the measured window.
+ * a duty.Exclusive lease named in the same file at the base and at the head:
+ * embeddings-project-key-fill (api.embeddingProjectKeyFillLease), search-items-fill
+ * (api.searchItemsFillLease) and text-tree-fill (texttreefill.fillLease). Each pass writes one
+ * of duty.exclusiveOn's lines when it ends: "leased pass ran", "leased pass skipped" with the
+ * period it found served, or, where the process's shutdown ended it, "leased pass cut short by
+ * shutdown", which leaves its period unserved for the next boot to run whole. The first boot of
+ * a drive serves until each has run or found its period served, so the measured boot owes none
+ * of them: the head's text-tree fill reads every stored text again at its display parser
+ * version, and a first boot stopped in the middle of it hands the whole pass to the measured
+ * window.
  */
 const FILL_LEASES = ["embeddings-project-key-fill", "search-items-fill", "text-tree-fill"];
 
@@ -4301,6 +4301,18 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   every write of the list's comments, mentions and deliveries raises at its commit (the deferred
  *   watermark triggers' upsert, comment_list_mark), which the base's writers wait for there, and
  *   the owner the head's writers take before their transaction (writeHoldingCommentOwners);
+ * - comment-attempt-row: a comment's delivery attempt row (comment_deliveries), held `for no key
+ *   update` with no owner lock, as a mention sender of the release before holds it from its update
+ *   to its commit: the base's writer of the attempt waits for it in its own update, the head's
+ *   outside its transaction (commentAttemptWait);
+ * - comment-watermark-unowned: the same sender's hold of the list's watermark row with no owner
+ *   lock, `for update`, or its uncommitted insert of the row where the list had none (Site.rowMade):
+ *   the base's writer waits for it at its commit, the head's outside its transaction
+ *   (commentWatermarkWait, commentWatermarkMade);
+ * - publisher-hold-row: the outbox's publisher hold's row (duty_holds, `dispatch-outbox`), held
+ *   `for no key update` as a renewal of duty's holds it: the base's holder transaction waits for it
+ *   in its last statement, `for share` (lockPublisherHold), the head's outside its transaction
+ *   (waitForPublisherHoldRow);
  * - merge-bot-outcome-claim: a repository's merge bot outcome claim key, the hashtext of
  *   `merge_bot_outcome_claims:<repo>` (mergebotstore.outcomeClaimKey), which a bot's claim of the
  *   repository's outcome step holds before its transaction (ClaimOutcomeStep).
@@ -4340,6 +4352,9 @@ type LockKind =
   | "window-group-row"
   | "merge-bot-judgement-row"
   | "watermark-row"
+  | "comment-attempt-row"
+  | "comment-watermark-unowned"
+  | "publisher-hold-row"
   | "merge-bot-outcome-claim";
 
 /**
@@ -4448,11 +4463,13 @@ const HOLDS: Record<Exclude<LockKind, "cursor" | "claim" | RowLockKind>, HoldSta
  * it, each keyed by its columns' values in order: a Legion project's cursor row
  * (legion_event_cursors), which every write of the project's position locks, and its setting row
  * (legion_settings), each keyed by the project; an issue's row; a merge window pull request's
- * facts and checks rows and a merge group's row; a repository's merge bot judgement marker; and
- * an issue's comment-list watermark, keyed by the issue. The head's writers take them without
- * waiting and wait for them outside their transaction (legion's lockPosition, writeSetting,
- * awaitPosition; store.HoldStep.AwaitingRows, or a rollback-only probe of a busy insert); the
- * base's wait for them inside it.
+ * facts and checks rows and a merge group's row; a repository's merge bot judgement marker; an
+ * issue's comment-list watermark, keyed by the issue; a comment's delivery attempt, keyed by its
+ * comment, target and attempt; and the outbox's publisher hold, keyed by its name. The head's
+ * writers take them without waiting and wait for them outside their transaction (legion's
+ * lockPosition, writeSetting, awaitPosition; store.HoldStep.AwaitingRows and AwaitingEachRow,
+ * outbox.waitForPublisherHoldRow, or a rollback-only probe of a busy insert); the base's wait for
+ * them inside it.
  */
 type RowLockKind =
   | "legion-position"
@@ -4462,7 +4479,10 @@ type RowLockKind =
   | "window-checks-row"
   | "window-group-row"
   | "merge-bot-judgement-row"
-  | "watermark-row";
+  | "watermark-row"
+  | "comment-attempt-row"
+  | "comment-watermark-unowned"
+  | "publisher-hold-row";
 const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: string }> = {
   "legion-position": { table: "legion_event_cursors", columns: ["project"], mode: "update" },
   "legion-setting": { table: "legion_settings", columns: ["project"], mode: "update" },
@@ -4484,6 +4504,17 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
   },
   "merge-bot-judgement-row": { table: "merge_bot_judgements", columns: ["repo"], mode: "update" },
   "watermark-row": { table: "comment_watermarks", columns: ["issue_key"], mode: "update" },
+  "comment-attempt-row": {
+    table: "comment_deliveries",
+    columns: ["comment_id", "target", "attempt"],
+    mode: "no key update",
+  },
+  "comment-watermark-unowned": {
+    table: "comment_watermarks",
+    columns: ["issue_key"],
+    mode: "update",
+  },
+  "publisher-hold-row": { table: "duty_holds", columns: ["name"], mode: "no key update" },
 };
 
 function isRowLock(lock: LockKind): lock is RowLockKind {
@@ -4515,6 +4546,14 @@ export function rowHoldStatements(
     take,
   ];
 }
+
+/**
+ * The uncommitted insert of a comment list's watermark row that a writer of the release before
+ * makes at its commit where the list has none (the first branch of its deferred upsert), held for a
+ * site whose row is made rather than locked (Site.rowMade), on the row the setup removed.
+ */
+export const WATERMARK_MADE_HOLD =
+  "insert into comment_watermarks (issue_key, seq) values ($1, 1) returning 1";
 
 /**
  * The copy rule's read of a comment's owner's earlier unpublished events (model.MentionCopyHolderSQL,
@@ -4727,7 +4766,9 @@ type SetupName =
   | "merge-bot-judgement-row"
   | "merge-bot-outcome-claim"
   | "parked-mention"
-  | "owed-keyed-mention";
+  | "owed-keyed-mention"
+  | "owed-expiry"
+  | "unmarked-list";
 
 /**
  * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
@@ -4780,6 +4821,21 @@ interface Site {
   proofBeforeAnswer?: boolean;
   /** A state the holder waits for before it takes the lock, for work whose wait follows a pass. */
   holdWhen?: (c: SiteContext) => SiteProof;
+  /**
+   * The arm of a wait that follows its pass too soon for a hold taken ahead of the pass: the holder
+   * takes the site's issue's owner first, as a writer of the issue holds it, these steps are staged
+   * under it, and once a backend waits for that owner the holder takes the site's row lock and lets
+   * the owner go, so that backend's next wait is on the hold. Only a row lock site arms (the
+   * publisher hold's row, which no hold may keep from duty's renewals for long).
+   */
+  arm?: SetupName[];
+  /**
+   * The site's row is made rather than locked: just before the hold, the setup removes the
+   * comment list's watermark row (dropCommentWatermark), and the holder makes it again,
+   * uncommitted (WATERMARK_MADE_HOLD), as a writer of the release before makes a list's first row
+   * at its commit (comment-watermark-unowned).
+   */
+  rowMade?: true;
   /**
    * The server the request goes to: the auxiliary server (AuxServer), or the phase's intake
    * server (IntakeServer), whose throwaway GitHub App answers a delivery write's GitHub reads.
@@ -4840,6 +4896,11 @@ interface Site {
    * (watermarkVerdict, competitorProblems).
    */
   competitor?: { caller: string };
+  /**
+   * The outbox_role_copy_expiries row the site's writer settles (event and role): a publisher
+   * hold row wait pairs only with a settle of it (publisherHoldVerdict).
+   */
+  expiry?: (c: SiteContext) => { event_id: string; role: string };
 }
 
 interface ExpectedAnswer {
@@ -4983,6 +5044,67 @@ function mentioning(c: SiteContext, body: Record<string, unknown>): Record<strin
 function rowProof(what: string, sql: string, params: string[]): SiteProof {
   return { what, sql: `select exists (${sql}) as ok`, params };
 }
+
+/** mentionRetry is a mention's Retry of the site's comment (POST /api/v1/comments/{id}/deliveries). */
+function mentionRetry(c: SiteContext): SiteRequest {
+  return {
+    method: "POST",
+    path: `/api/v1/comments/${c.o.comment}/deliveries`,
+    as: "agent",
+    body: withActor(c, { delivery: "btw" }),
+  };
+}
+
+/** retryPinned is the proof of a Retry whose resolution's write committed after the hold. */
+function retryPinned(c: SiteContext): SiteProof {
+  return rowProof(
+    "the Retry's attempt records the session its resolution pinned after the release",
+    "select 1 from comment_deliveries where comment_id = $1::uuid and attempt > 1 and session_id is not null",
+    [c.o.comment ?? ""]
+  );
+}
+
+/**
+ * The role an owed expiry names (owed-expiry), and the stream sequence of the copy it names. No
+ * one publishes on the role's kept lane, so the notification stream holds nothing there: the
+ * expiry pass reads no copy back (readExpiredCopy, at the base and the head) and records the
+ * expiry as one whose copy cannot be kept again (recordCannotKeep, copy_gone).
+ */
+const EXPIRY_ROLE = "short-transactions-expiry";
+const EXPIRY_GONE_SEQUENCE = 999991;
+
+/**
+ * The bound of the expiry pass's record of a copy that cannot be kept again: the pass runs each
+ * such record under its own context of recordTimeout, at the base and the head.
+ */
+const EXPIRY_RECORD_BOUND: BaseBound = {
+  bound_ms: 5000,
+  bound:
+    "recordTimeout: the expiry pass records each copy that cannot be kept again under a 5 s context, at the base and at the head (outbox/publisher.go, keepExpiredCopiesAgain)",
+};
+
+/**
+ * expiryUndelivered is the proof of the record of an owed expiry whose copy is gone: the expiry
+ * settled undelivered, and its event's one role.undelivered record appended on the event's owner.
+ */
+function expiryUndelivered(c: SiteContext): SiteProof {
+  return rowProof(
+    "the owed expiry settled undelivered and its event's one role.undelivered record appended",
+    `select 1 from outbox_role_copy_expiries
+     where event_id = $1::bigint and role = $2 and keep_attempt = 1 and outcome = 'undelivered'
+       and (select count(*) from events where type = 'role.undelivered'
+              and payload ->> 'event_id' = $1 and payload ->> 'role' = $2) = 1`,
+    [c.o.expiryEvent ?? "0", c.o.expiryRole ?? ""]
+  );
+}
+
+/**
+ * The publisher hold's row read for share, which the expiry pass's holder transaction takes last,
+ * as pg_stat_activity holds it: at the base the transaction's own statement (lockPublisherHold),
+ * at the head the wait outside it (waitForPublisherHoldRow) and its no-wait take inside.
+ */
+export const PUBLISHER_HOLD_SHARE_STATEMENT =
+  "\\bfrom\\s+duty_holds\\s+where\\s+name\\s*=\\s*\\$1\\s+for\\s+share\\b";
 
 /**
  * deletedDocumentSQL is a proof statement, `select <before> <marked> <after>`, where <marked> is
@@ -6765,18 +6887,8 @@ export const SITES: Site[] = [
     // The Retry claims its attempt under the owner first, then looks the session up; the hold
     // comes during that lookup, so the resolution's write is the first to reach it.
     gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
-    request: (c) => ({
-      method: "POST",
-      path: `/api/v1/comments/${c.o.comment}/deliveries`,
-      as: "agent",
-      body: withActor(c, { delivery: "btw" }),
-    }),
-    proof: (c) =>
-      rowProof(
-        "the Retry's attempt records the session its resolution pinned after the release",
-        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt > 1 and session_id is not null",
-        [c.o.comment ?? ""]
-      ),
+    request: mentionRetry,
+    proof: retryPinned,
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-claim",
   },
@@ -8619,6 +8731,117 @@ export const SITES: Site[] = [
         [c.o.key ?? "", "An anchored comment behind a held list of terms."]
       ),
   },
+  // The writers of a comment's delivery attempt beside a mention sender of the release before,
+  // which holds no owner lock: it holds the attempt's row from its update to its commit, and the
+  // list's watermark row at its commit, where it inserts that row uncommitted if the list had none.
+  // The base's Retry waits for each inside its transaction (its update; its commit's deferred
+  // upsert); the head's waits for each outside it, holding the owner, one row a statement
+  // (writeHoldingCommentOwners: commentAttemptWait, commentWatermarkMade, commentWatermarkWait).
+  // Each holder holds its row alone. As delivery-resolution, the hold comes during the Retry's
+  // lookup of the session, after its claim committed, and each wait pairs only with a write of the
+  // site's own delivery (Site.delivery).
+  {
+    id: "delivery-attempt-row",
+    site: "api.recordCommentDeliveryResolution, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, the attempt's row held by a sender that holds no owner, on the auxiliary server",
+    lock: "comment-attempt-row",
+    key: (c) => c.o.comment ?? "",
+    // The mention step's first attempt settled, so the Retry claims and writes the second.
+    rowKey: (c) => [c.o.comment ?? "", `session:${listenerSession(c)}`, "2"],
+    setup: ["issue", "listener-session", "mention"],
+    on: "aux",
+    gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
+    request: mentionRetry,
+    proof: retryPinned,
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
+    timedLike: "delivery-resolution",
+  },
+  {
+    id: "delivery-watermark-unowned",
+    site: "api.recordCommentDeliveryResolution, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, the list's watermark row held by a sender that holds no owner, on the auxiliary server",
+    lock: "comment-watermark-unowned",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "mention"],
+    on: "aux",
+    gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
+    request: mentionRetry,
+    proof: retryPinned,
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
+    timedLike: "delivery-resolution",
+  },
+  {
+    id: "delivery-watermark-made",
+    site: "api.recordCommentDeliveryResolution, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, the list's first watermark row inserted uncommitted by a sender that holds no owner, on the auxiliary server",
+    lock: "comment-watermark-unowned",
+    key: (c) => c.o.key ?? "",
+    rowMade: true,
+    setup: ["issue", "listener-session", "mention"],
+    on: "aux",
+    gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
+    request: mentionRetry,
+    proof: retryPinned,
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
+    timedLike: "delivery-resolution",
+  },
+  // The expiry pass's record of a role's copy that cannot be kept again (keepExpiredCopiesAgain,
+  // recordCannotKeep), on the publisher hold's holder: an owed expiry of the first event of the
+  // site's issue, whose copy the stream holds nothing of (owed-expiry), so one holder transaction
+  // settles the expiry undelivered, appends the event's role.undelivered on its owner, and takes the
+  // publisher hold's row for share as its last statement. It runs under the record's own 5 s, at
+  // the base and the head (EXPIRY_RECORD_BOUND): a hold past 5 s ends that pass's record, and the
+  // next pass records it once the claim has lapsed (a minute, fallbackClaim), so the proof covers
+  // the next pass; each contention drive lets go inside the bound, so the waiting record commits.
+  {
+    id: "expiry-event-owner",
+    site: "outbox.recordCannotKeep, the expiry pass's record of a role's copy that cannot be kept again, holding the event's owner from before its transaction (eventOwnerHold; at the base its append takes the owner inside), on the auxiliary server with NATS",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    // Staged under the hold, so no pass records the expiry before the holder has the owner.
+    afterHold: ["owed-expiry"],
+    on: "aux",
+    nats: true,
+    reach: "pass",
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: expiryUndelivered,
+    baseBound: EXPIRY_RECORD_BOUND,
+    contention: {
+      release_after_ms: 2000,
+      deadline_ms: 5000,
+      reason:
+        "The holder lets go 2 s after the record is seen waiting, inside the record's own 5 s, so that record ends the event's delivery to the role.",
+    },
+    timedLike: "mention-claim-release",
+  },
+  {
+    id: "expiry-publisher-hold-row",
+    site: "outbox.recordCannotKeep, the same record's last statement, the publisher hold's row for share (lockPublisherHold; at the head its no-wait take, then waitForPublisherHoldRow outside), on the auxiliary server with NATS",
+    lock: "publisher-hold-row",
+    key: () => OUTBOX_PUBLISHER_HOLD,
+    setup: ["issue", "quiet-owner"],
+    // The record reaches the row a moment after its pass claims the expiry, and no hold may keep
+    // the row from duty's renewals until a pass comes: the holder holds the event's owner while
+    // the expiry is staged, and takes the row once the record waits for that owner.
+    arm: ["owed-expiry"],
+    on: "aux",
+    nats: true,
+    reach: "pass",
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: expiryUndelivered,
+    baseBound: EXPIRY_RECORD_BOUND,
+    contention: {
+      release_after_ms: 2000,
+      deadline_ms: 2750,
+      reason:
+        "The holder lets go 2 s after the record is seen waiting on the row. The row also stalls duty's renewals of the hold, which survives a stall of 2.75 s from any offset to its last renewal (outbox.publisherHoldOptions, measured in INFRA-1568), so the record still holds the hold when its take succeeds.",
+    },
+    // Duty's renewals and a standby's take wait on the row too; only the record's read is its
+    // reach and its pairing.
+    writer: [PUBLISHER_HOLD_SHARE_STATEMENT],
+    expiry: (c) => ({ event_id: c.o.expiryEvent ?? "", role: c.o.expiryRole ?? "" }),
+    timedLike: "mention-claim-release",
+  },
 ];
 
 function sessionGroupWriteSite(action: "create" | "rename" | "delete", version: 1 | 2): Site {
@@ -9918,14 +10141,20 @@ interface LockWaitSchedule {
  * siteResources names each phase path a site's drive uses that another site's drive could use at
  * the same time, from its setup, request and lock as Site declares them: a second boot or census,
  * the intake server and its NATS durables, the auxiliary server with its listener gate and
- * stand-in model, PostgreSQL's statement log, and each lock key another site or the load also takes
- * (the fixture's projects, person and session, and the global keys). "*" is a site that must run
- * alone: its holder takes a key every other lane's setup takes (the fixture project's owner and
- * rank locks, the fixture person's marks, the process registry), or its setup changes how every
- * route behaves (legacy-process). A site of none takes only its own issue's or document's locks.
+ * stand-in model, the outbox's publisher hold, PostgreSQL's statement log, and each lock key
+ * another site or the load also takes (the fixture's projects, person and session, and the global
+ * keys). "*" is a site that must run alone: its holder takes a key every other lane's setup takes
+ * (the fixture project's owner and rank locks, the fixture person's marks, the process registry),
+ * or its setup changes how every route behaves (legacy-process). A site of none takes only its own
+ * issue's or document's locks.
  */
 function siteResources(site: Site): string[] {
-  const steps = [...site.setup, ...(site.beforeHold ?? []), ...(site.afterHold ?? [])];
+  const steps = [
+    ...site.setup,
+    ...(site.beforeHold ?? []),
+    ...(site.afterHold ?? []),
+    ...(site.arm ?? []),
+  ];
   const resources = new Set<string>();
   const own = new Proxy<Record<string, string>>(
     {},
@@ -10025,6 +10254,13 @@ function siteResources(site: Site): string[] {
     )
   )
     resources.add("aux/listener-gate/model");
+  // The publisher hold's one row: a parked lane holds it for the recipe, an expiry drive needs a
+  // server's outbox to hold it, and the publisher hold row's holder keeps it from every renewal.
+  if (
+    site.lock === "publisher-hold-row" ||
+    steps.some((step) => ["parked-mention", "owed-keyed-mention", "owed-expiry"].includes(step))
+  )
+    resources.add("outbox-publisher-hold");
   if (site.readWitness !== undefined || site.id === "counts-reconcile")
     resources.add("postgres-statement-log");
   if (site.lock === "counts" || site.lock === "counts-part") resources.add("coverage-counts");
@@ -10609,11 +10845,19 @@ export interface WaitRecord {
    */
   row_lock?: { table: string; key: string; rows: CapturedRow[] } | null;
   /**
-   * A watermark row site's own delivery (Site.delivery) and every committed write of its
+   * A comment-list row site's own delivery (Site.delivery) and every committed write of its
    * comment_deliveries rows the row capture recorded from the hold on: the writer's protected
    * operation, which contentionVerdict pairs each waiting request with.
    */
   delivery_rows?: { comment_id: string; target: string; rows: CapturedRow[] } | null;
+  /**
+   * A publisher hold row site's expiry (Site.expiry) and every committed write of its
+   * outbox_role_copy_expiries row the row capture recorded, its staging on: the record's settle
+   * among them, its protected write, which publisherHoldVerdict pairs each waiting request with.
+   * The base's settle precedes its wait, in the same transaction, so the rows are not cut at the
+   * hold; the expiry is the drive's own (owed-expiry, on the drive's own issue's event).
+   */
+  expiry_rows?: { event_id: string; role: string; rows: CapturedRow[] } | null;
   /**
    * A competitor site's (Site.competitor) earliest attempt of its delivery, read from the
    * database once the drive ended: its created_at on the database's clock, and the claim lapse
@@ -10875,9 +11119,11 @@ const CAPTURE_ROW_FUNCTION = "short_transactions_capture_row";
  * suggestion outcome cursor and the suggestions it judges, the protected writes of the cursor's
  * no-wait drive, which no waiting backend makes; the delivery claims, whose wait is on another
  * transaction rather than on a lock the holder names; the rows the row lock sites hold
- * (ROW_HOLDS) but an issue's, whose waits are on the holder's transaction too; and comment
- * mentions' delivery attempts, the watermark row sites' protected writes (WaitRecord.delivery_rows),
- * which the load writes none of. Each is written a few times a minute at most.
+ * (ROW_HOLDS) but an issue's and the publisher hold's, whose waits are on the holder's transaction
+ * too; comment mentions' delivery attempts, the comment-list row sites' protected writes
+ * (WaitRecord.delivery_rows), which the load writes none of; and the expiries of roles' copies,
+ * the publisher hold row site's (WaitRecord.expiry_rows). Each is written a few times a minute at
+ * most; the publisher hold's row, which duty renews every second, is not captured.
  */
 const CAPTURE_ROW_TABLES = [
   "suggestion_outcome_cursor",
@@ -10891,6 +11137,7 @@ const CAPTURE_ROW_TABLES = [
   "merge_bot_judgements",
   "comment_watermarks",
   "comment_deliveries",
+  "outbox_role_copy_expiries",
 ];
 
 /** How many probe statements each of the capture's calibration's means is over. */
@@ -11909,8 +12156,9 @@ function allWaitDrives(record: WaitRecord): WaitRecord[] {
  * key is its own issue's, document's or project's, which nothing else writes during its drive, and
  * the capture records such a write while the key is watched. A write of the same pid under
  * another backend start is a reused pid, never paired. A claim's write is the server's committed
- * claim (WaitRecord.claim); a watermark row's waits pair by their own backend and delivery alone
- * (watermarkVerdict). The evidence counts only where the sampler read pg_locks before the
+ * claim (WaitRecord.claim); a comment-list row's waits pair by their own backend and delivery alone
+ * (watermarkVerdict), and the publisher hold row's by the record's own read and its expiry's
+ * settle (publisherHoldVerdict). The evidence counts only where the sampler read pg_locks before the
  * holder took the lock and on until the proof found the writes committed, with no two reads more
  * than MAX_GAP_US apart, and at least one request found its write.
  */
@@ -12106,8 +12354,14 @@ export function contentionVerdict(
           : "separate";
     return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
   }
-  if (record.holder.lock === "watermark-row")
+  if (
+    record.holder.lock === "watermark-row" ||
+    record.holder.lock === "comment-attempt-row" ||
+    record.holder.lock === "comment-watermark-unowned"
+  )
     return watermarkVerdict(record, requests, held, evidence, problems);
+  if (record.holder.lock === "publisher-hold-row")
+    return publisherHoldVerdict(record, requests, evidence, problems);
   // A claim's protected write is the server's committed claim of the delivery's effect, whichever
   // connection wrote it: a waiting request is a wait for the holder's transaction (transactionid).
   const claimed =
@@ -12188,11 +12442,14 @@ export function contentionVerdict(
 }
 
 /**
- * watermarkVerdict is contentionVerdict for a watermark row site, whose every waiting request
- * pairs by the identity of the backend that waited, never by the first later write of the issue.
- * A wait on the row inside the transaction that then wrote it (the base's: on the holder's
- * transaction, or the row's tuple) pairs with that backend's write of the row, where the same
- * transaction wrote the site's delivery (Site.delivery) too. A wait for the issue's owner before
+ * watermarkVerdict is contentionVerdict for a comment-list row site, a watermark row's or an
+ * attempt row's, whose every waiting request pairs by the identity of the backend that waited,
+ * never by the first later write of the issue. A wait on the held row (on the holder's
+ * transaction, or the row's tuple), inside the transaction that then wrote it (the base's) or
+ * outside it (the head's, which holds no row once its wait ends), pairs with that backend's write
+ * of the row in a transaction that wrote the site's delivery (Site.delivery) too: the head's wait
+ * that makes the watermark row writes it in its own statement, with no delivery, and is passed
+ * over for its backend's next transaction. A wait for the issue's owner before
  * the transaction (the head's, advisory) pairs with that backend's write of the delivery, or,
  * where it wrote none, with the one other backend's write of it after the request: a try that
  * rolled back and began again on another connection, told by the delivery it wrote. A request
@@ -12231,17 +12488,17 @@ function watermarkVerdict(
   for (const request of requests) {
     let write: CapturedRow | undefined;
     if (request.locktype === "transactionid" || request.locktype === "tuple") {
-      const row = (record.row_lock?.rows ?? []).find(
-        (candidate) => sameBackend(request, candidate) && candidate.at_us >= request.first_us
+      write = (record.row_lock?.rows ?? []).find(
+        (candidate) =>
+          sameBackend(request, candidate) &&
+          candidate.at_us >= request.first_us &&
+          deliveries.some(
+            (delivery) => sameBackend(request, delivery) && delivery.vxid === candidate.vxid
+          )
       );
-      write =
-        row !== undefined &&
-        deliveries.some((delivery) => sameBackend(request, delivery) && delivery.vxid === row.vxid)
-          ? row
-          : undefined;
       if (write === undefined) {
         problems.push(
-          `${named(request)} has no write of the watermark row and of its delivery in one transaction of its own backend`
+          `${named(request)} has no write of the ${record.row_lock?.table === "comment_deliveries" ? "attempt" : "watermark"} row and of its delivery in one transaction of its own backend`
         );
         continue;
       }
@@ -12291,6 +12548,86 @@ function watermarkVerdict(
       write_vxid: paired.vxid,
       write_at: isoOf(paired.at_us),
       relation: paired.relation,
+    });
+  }
+  const by = record.reached?.by;
+  if (by !== undefined && !pairs.some((pair) => pair.pid === by.pid))
+    problems.push(
+      `the intended writer that reached the site, pid ${by.pid}, has no protected write paired`
+    );
+  if (pairs.some((pair) => pair.request_vxid === "" || pair.write_vxid === "")) {
+    problems.push("a waiting request or its write has no virtualtransaction");
+  }
+  const verdict =
+    problems.length > 0 || record.completion?.ok !== true
+      ? null
+      : pairs.some((pair) => pair.request_vxid === pair.write_vxid)
+        ? "shared"
+        : "separate";
+  return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
+}
+
+/**
+ * publisherHoldVerdict is contentionVerdict for the publisher hold's row, which duty's renewals and
+ * a standby's take wait on as well: only a request of the intended writer, the expiry pass's
+ * record reading the row for share (Site.writer, by the statement its backend runs), is the
+ * site's, and it pairs with the one committed settle of the site's expiry (Site.expiry,
+ * WaitRecord.expiry_rows), the record's protected write. The base's settle stands in the
+ * transaction that waited, before its wait, since the row is that transaction's last statement:
+ * it pairs by that backend and virtualtransaction. The head's record rolled its first try back and
+ * waited outside, so its settle is the one at or after its request, in the transaction it began
+ * again; no other writer settles the expiry while the pass's claim holds it. No intended request,
+ * a request with no settle, a settle in more than one transaction, or an intended writer that
+ * reached the site (WaitRecord.reached.by) with no pair leaves the drive without a verdict.
+ */
+function publisherHoldVerdict(
+  record: WaitRecord,
+  requests: ContentionRequest[],
+  evidence: ContentionRecord,
+  problems: string[]
+): ContentionVerdict {
+  const writer = SITES.find((site) => site.id === record.id)?.writer ?? [];
+  const intended = requests.filter((request) =>
+    writer.some((pattern) => new RegExp(pattern, "i").test(request.query ?? ""))
+  );
+  if (intended.length === 0)
+    problems.push(
+      "no read of pg_locks saw the record's read of the publisher hold's row wait on the holder"
+    );
+  if (record.expiry_rows === undefined || record.expiry_rows === null)
+    problems.push(
+      "its drive recorded no writes of its expiry, so no waiting call's protected write is known"
+    );
+  const settles = (record.expiry_rows?.rows ?? []).filter(
+    (row) => row.row.settled_at !== null && row.row.settled_at !== undefined
+  );
+  const transactions = new Set(
+    settles.map((row) => `${row.pid}:${row.backend_start_us}:${row.vxid}`)
+  );
+  if (transactions.size > 1)
+    problems.push(`its expiry was settled in ${transactions.size} transactions, not once`);
+  const pairs: ContentionPair[] = [];
+  for (const request of intended) {
+    const write =
+      settles.find(
+        (row) =>
+          row.pid === request.pid &&
+          row.backend_start_us === request.backend_start_us &&
+          row.vxid === request.vxid
+      ) ?? settles.find((row) => row.at_us >= request.first_us);
+    if (write === undefined) {
+      problems.push(
+        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its expiry`
+      );
+      continue;
+    }
+    pairs.push({
+      pid: request.pid,
+      request_vxid: request.vxid,
+      request_first_seen: isoOf(request.first_us),
+      write_vxid: write.vxid,
+      write_at: isoOf(write.at_us),
+      relation: write.relation,
     });
   }
   const by = record.reached?.by;
@@ -13590,6 +13927,34 @@ export async function setupSite(
       });
     } else if (name === "quiet-owner") {
       await awaitQuietOwner(phase, c.o.key ?? "", record);
+    } else if (name === "owed-expiry") {
+      // An expiry of a role's copy of the issue's first event, owed a keep, as a listener's notice
+      // records one (outbox_role_copy_expiries): the copy's sequence holds nothing on the role's
+      // kept lane, so the publisher hold's holder's next expiry pass claims it, reads no copy and
+      // records it as a copy that cannot be kept again (recordCannotKeep).
+      const staged: { event_id: string }[] = await phase.stage`
+        insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
+        select e.id, ${EXPIRY_ROLE}, 1, ${EXPIRY_GONE_SEQUENCE}, 'dispatch-' || e.id,
+               now() - interval '2 hours', now() - interval '1 hour'
+        from events e where e.issue_key = ${c.o.key ?? ""} order by e.id limit 1
+        returning event_id::text`;
+      c.o.expiryEvent = id(staged[0]?.event_id, name);
+      c.o.expiryRole = EXPIRY_ROLE;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: event ${c.o.expiryEvent}'s copy for role ${EXPIRY_ROLE} expired at sequence ${EXPIRY_GONE_SEQUENCE}, which its kept lane does not hold, owed a keep`,
+      });
+    } else if (name === "unmarked-list") {
+      // Just before the hold, after the Retry's claim committed (dropCommentWatermark).
+      const dropped = await dropCommentWatermark(phase.stage, c.o.key ?? "");
+      if (dropped !== 1)
+        throw new Error(`the comment list of ${c.o.key} had ${dropped} watermark rows, not one`);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the watermark row of ${c.o.key}'s comment list removed, as a list of a release before watermarks has none`,
+      });
     } else if (name === "parked-mention" || name === "owed-keyed-mention") {
       // A comment mentioning the site's listener session whose send parks behind an earlier
       // comment's event (mentionHeldForOrder, model.MentionCopyHolderSQL): an event no outbox has
@@ -18340,6 +18705,50 @@ async function driveShutdown(
 }
 
 /**
+ * ownerAwaited is whether a backend of the run's database waits on holderPid for the owner lock of
+ * the lock key key (store.LockOwner's two keys: OWNER_LOCK_NAMESPACE and the key's hashtext), as
+ * an armed hold's writer does (Site.arm).
+ */
+export async function ownerAwaited(watch: SQL, holderPid: number, key: string): Promise<boolean> {
+  const rows: { waited: boolean }[] = await watch`
+    select exists (select 1 from pg_locks l
+                   where not l.granted and l.locktype = 'advisory'
+                     and l.classid::bigint = ${OWNER_LOCK_NAMESPACE}
+                     and l.objid::bigint = (hashtext(${key})::bigint & 4294967295)
+                     and l.objsubid = 2
+                     and ${holderPid}::int = any(pg_blocking_pids(l.pid))) as waited`;
+  return rows[0]?.waited === true;
+}
+
+/**
+ * dropCommentWatermark removes the watermark row of issue's comment list, as a list a release
+ * before watermarks wrote has none (Site.rowMade), and answers how many rows it removed. The row's
+ * guard refuses a delete (migration 20261213074229), so it is turned off and back on in its own
+ * mode, ENABLE ALWAYS, in the same transaction, where it stands: the base has no guard. The guard's
+ * ALTER takes the table's lock for that transaction alone, and waits at most 2 s for it.
+ */
+export async function dropCommentWatermark(stage: SQL, issue: string): Promise<number> {
+  return stage.begin(async (tx) => {
+    await tx`set local lock_timeout = '2s'`;
+    const guarded: { on: boolean }[] = await tx`
+      select exists (select 1 from pg_trigger where tgname = 'comment_watermarks_guard'
+                       and tgrelid = 'public.comment_watermarks'::regclass) as on`;
+    const guard = guarded[0]?.on === true;
+    if (guard)
+      await tx.unsafe(
+        "alter table public.comment_watermarks disable trigger comment_watermarks_guard"
+      );
+    const rows: unknown[] = await tx`
+      delete from public.comment_watermarks where issue_key = ${issue} returning 1`;
+    if (guard)
+      await tx.unsafe(
+        "alter table public.comment_watermarks enable always trigger comment_watermarks_guard"
+      );
+    return rows.length;
+  });
+}
+
+/**
  * driveSite drives one site: its setup, then the holder takes the site's lock, the real request
  * is sent, and for the cursor the newest event is read once that edit is answered, the event that
  * wakes the sweep. The watch then reads every poll_ms which transactions of the run's database
@@ -18761,7 +19170,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       record.holder.vxid = own[0]?.vxid ?? "";
     } else if (isRowLock(site.lock)) {
       // The row as another writer of it holds it, in a transaction of the holder's own, rolled
-      // back at the release (ROW_HOLDS, rowHoldStatements).
+      // back at the release (ROW_HOLDS, rowHoldStatements), or, where the site's row is made, the
+      // row inserted uncommitted after the setup removed it (Site.rowMade).
       const { table, columns } = ROW_HOLDS[site.lock];
       const key = site.key(c);
       const values = site.rowKey?.(c) ?? [key];
@@ -18769,7 +19179,9 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         throw new Error(
           `${site.id} gives ${values.length} values for ${table}'s ${columns.join(", ")}`
         );
-      const statements = rowHoldStatements(site.lock, values);
+      const statements = site.rowMade
+        ? [{ sql: WATERMARK_MADE_HOLD, args: values }]
+        : rowHoldStatements(site.lock, values);
       record.holder.statement = `begin; ${statements.map((statement) => statement.sql).join("; ")}`;
       record.holder.args = statements.flatMap((statement) => statement.args);
       if (site.lock === "owner-row") {
@@ -18781,7 +19193,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         const heldKey = keys[0];
         if (heldKey === undefined) throw new Error("the legacy row has no watched owner key");
         record.owner_row = { key, advisory: [heldKey.classid, heldKey.objid, heldKey.objsubid] };
-      } else {
+      } else if (CAPTURE_ROW_TABLES.includes(table)) {
         record.row_lock = {
           table,
           key: JSON.stringify(
@@ -18790,15 +19202,46 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           rows: [],
         };
       }
+      // An armed site holds its issue's owner while the arm's steps are staged, and takes the row
+      // once a backend waits for that owner; the owner goes once the row is held (Site.arm).
+      let disarm: (() => Promise<boolean>) | null = null;
+      if (site.arm !== undefined) {
+        const owner = `issue:${c.o.key ?? ""}`;
+        await holder`select pg_advisory_lock(${OWNER_LOCK_NAMESPACE}, hashtext(${owner}::text))`;
+        disarm = async () => {
+          const freed: { freed: boolean }[] = await holder`
+            select pg_advisory_unlock(${OWNER_LOCK_NAMESPACE}, hashtext(${owner}::text)) as freed`;
+          return freed[0]?.freed === true;
+        };
+        release = disarm;
+        await setupSite(phase, { ...site, setup: site.arm }, c, record, resources);
+        mark("staged under the arm");
+        const limitS = reachLimitS(plan, site.id, site.lock);
+        const by = performance.now() + limitS * 1000;
+        while (!(await ownerAwaited(watch, holderPid, owner))) {
+          if (performance.now() >= by)
+            throw new Error(`no work waited for ${owner}, the hold's arm, within ${limitS} s`);
+          await Bun.sleep(10);
+        }
+        mark("armed");
+      }
+      if (site.rowMade) {
+        await setupSite(phase, { ...site, setup: ["unmarked-list"] }, c, record, resources);
+      }
       await holder.unsafe("begin");
       release = async () => {
         await holder.unsafe("rollback");
-        return true;
+        return disarm === null || (await disarm());
       };
       let rows: unknown[] = [];
       for (const statement of statements) rows = await holder.unsafe(statement.sql, statement.args);
       if (rows.length !== 1)
         throw new Error(`${table} holds ${rows.length} rows of ${values.join(", ")}`);
+      if (disarm !== null) {
+        const freed = await disarm();
+        disarm = null;
+        if (!freed) throw new Error("the holder no longer held the issue's owner it armed with");
+      }
       const own: { vxid: string }[] = await holder`
         select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
                           and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
@@ -19152,6 +19595,21 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                 lapse_from: lapse === null ? "default" : "setting",
               };
       }
+    }
+    if (site.expiry !== undefined) {
+      const expiry = site.expiry(c);
+      record.expiry_rows = {
+        ...expiry,
+        rows: await phase.stage`
+          select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
+                 (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
+                 r.vxid, r.relation, r.operation, r.row
+          from public.short_transactions_rows r
+          where r.relation = 'outbox_role_copy_expiries'
+            and r.row->>'event_id' = ${expiry.event_id} and r.row->>'role' = ${expiry.role}
+          order by r.at
+          limit 100`,
+      };
     }
     if (changeFollow !== null) {
       record.change_log = {
