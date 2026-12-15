@@ -136,6 +136,7 @@ go_test(
         "ci_head_fast_response_test.go",
         "ci_head_retention_test.go",
         "ci_head_rows_rig_test.go",
+        "ci_head_text_test.go",
         "ci_head_unresolved_transition_test.go",
         "ci_results_test.go",
         "ci_revisions_rig_test.go",
