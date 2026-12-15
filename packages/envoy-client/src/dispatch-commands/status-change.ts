@@ -3,6 +3,7 @@ import type {
   IssueDetails,
   StatusChangeAnswer,
   StatusChangeEntry,
+  StatusChangeInput,
 } from "@legion/contracts";
 import {
   type DispatchClient,
@@ -17,7 +18,13 @@ import {
   optionalNumber,
   stringArg,
 } from "./context";
-import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./failures";
+import {
+  type ClosingNote,
+  closeAccount,
+  dispatchAnswered,
+  refusalWithCode,
+  withAccount,
+} from "./failures";
 import { notSubscribed, withWriteRecipients } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
@@ -68,6 +75,46 @@ export async function issuesBeforeStatusChange(
   return issues;
 }
 
+/** The body of the status change `dispatch issue-update` sends with `options`. */
+function statusChangeInput(
+  context: CommandContext,
+  options: readonly IssueStatusOption[]
+): StatusChangeInput {
+  const { args, actor } = context;
+  return {
+    status: stringArg(args, "status"),
+    ...(options.includes("include_children") ? { include_children: true } : {}),
+    ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
+    ...(options.includes("include_parent") ? { include_parent: true } : {}),
+    // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
+    ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
+    actor,
+  };
+}
+
+/**
+ * The route's dry run of the status change `dispatch issue-update` sends with `options`, asked
+ * before a close posts its reason, so a status change that Dispatch refuses leaves no reason on the
+ * issue: a build that refuses a close with include_children from a token refuses its dry run the
+ * same way. The dry run answers 409 PARENT_STATUS_CONFLICT as the rule is on, whatever Dispatch's
+ * setting, so that answer goes on to the reason and the call, whose own answer tells whether
+ * Dispatch takes it. Any other failure stops the command, and nothing has been written.
+ */
+export async function checkStatusChange(
+  context: CommandContext,
+  options: readonly IssueStatusOption[]
+): Promise<void> {
+  try {
+    await context.client.dryRunStatusChange(context.issue(), statusChangeInput(context, options));
+  } catch (error) {
+    if (dispatchAnswered(error, 409) && error.code === "PARENT_STATUS_CONFLICT") return;
+    const told =
+      "the status change's dry run did not pass, so the reason was not posted and the close was not sent";
+    if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
+    throw withAccount(error, told);
+  }
+}
+
 /**
  * The status change of `dispatch issue-update` with an option (`POST /api/v1/issues/{key}/status-change`),
  * sent after the closing reason, where the call has one, was posted. It prints one line for each
@@ -83,8 +130,7 @@ export async function statusChangeCommand(
   issuesBefore: ReadonlyMap<string, IssueBefore>,
   closingNote: ClosingNote | undefined
 ): Promise<DispatchToolResult> {
-  const { args, client, actor, input, issue } = context;
-  const status = stringArg(args, "status");
+  const { client, input, issue } = context;
   const change = (entry: StatusChangeEntry): string => {
     const was = issuesBefore.get(entry.key);
     if (entry.key !== before.key && entry.parent === null && was?.parent === before.key) {
@@ -96,15 +142,7 @@ export async function statusChangeCommand(
   };
   let answer: StatusChangeAnswer;
   try {
-    answer = await client.changeIssueStatus(issue(), {
-      status,
-      ...(options.includes("include_children") ? { include_children: true } : {}),
-      ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
-      ...(options.includes("include_parent") ? { include_parent: true } : {}),
-      // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
-      ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
-      actor,
-    });
+    answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
   } catch (error) {
     // The status change is this call's own last write: one that landed without its answer is
     // the call's landing, which the caller reports as done.

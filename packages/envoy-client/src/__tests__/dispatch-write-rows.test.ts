@@ -57,6 +57,7 @@ interface WriteRowCase {
 const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
   deliveryReply: true,
   nameArtifactVersion: true,
+  dryRunStatusChange: true,
 };
 
 const CASES: readonly WriteRowCase[] = [
@@ -108,6 +109,12 @@ const CASES: readonly WriteRowCase[] = [
     method: "changeIssueStatus",
     route: "POST /api/v1/issues/{key}/status-change",
     call: (client) => client.changeIssueStatus("ACME-1", { status: "in_progress", actor }),
+  },
+  {
+    method: "dryRunStatusChange",
+    route: "POST /api/v1/issues/{key}/status-change",
+    call: (client) =>
+      client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
   {
     method: "claimIssue",
@@ -600,10 +607,11 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(driven).toEqual(Object.keys(WRITE_ROWS).sort());
   });
 
-  test("the round trip, related-item check and dry-run result store nothing", () => {
+  test("the round trip, related-item check and both dry runs store nothing", () => {
     const stores = Object.entries(WRITE_ROWS).filter(([, row]) => !rowStores(row));
     expect(stores.map(([method]) => method).sort()).toEqual([
       "dryRunResult",
+      "dryRunStatusChange",
       "fileRoundTrip",
       "markdownRoundTrip",
       "related",

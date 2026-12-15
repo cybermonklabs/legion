@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch issue-update --status done --reason` with `--include-children`, `--unlink-children` or
+  `--include-parent` asks the status change route's dry run before it posts the reason, so a close
+  Dispatch refuses leaves no reason on the issue. A Dispatch release that refuses a close with
+  `--include-children` from a token (`403 BROWSER_SIGN_IN_REQUIRED`) used to get the reason posted
+  and the issue left open.
+time: 2026-12-15T05:24:05Z
+custom:
+  Issue: INFRA-9171
