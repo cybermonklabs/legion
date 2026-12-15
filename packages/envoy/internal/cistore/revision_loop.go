@@ -223,7 +223,7 @@ func StartRevisionLoop(ctx context.Context, store *Store, config RevisionLoopCon
 	if config.Send && config.Revisions == nil {
 		return nil, errors.New("cistore: a revision loop that sends needs the revisions stream's handle")
 	}
-	recording, cancel := context.WithTimeout(ctx, RecordWait)
+	recording, cancel := store.clock.WithTimeout(ctx, RecordWait)
 	_, err := store.recordSetting(recording, config.Send)
 	cancel()
 	if err != nil {
@@ -355,7 +355,7 @@ func (l *RevisionLoop) stop() {
 	}
 	l.mu.Unlock()
 	l.sends.Wait()
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := l.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	l.releaseLease()
 	<-l.accountsDone
@@ -639,7 +639,7 @@ type revisionLease struct {
 // puts every head its index holds in the queue; one that loses it starts no send. Each write is sent
 // under ctx, bounded by RecordWait (bus.KeyValue.CreateWithin and UpdateWithin).
 func (l *RevisionLoop) keepLease(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := l.store.evidence
 	now := l.clock.Now()
@@ -697,7 +697,7 @@ func (l *RevisionLoop) setLease(held bool, revision uint64) {
 // of a send reads it again before it marks the revision, so a holder whose lease moved marks
 // nothing.
 func (l *RevisionLoop) holds(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	entry, err := l.store.evidence.GetFromLeader(ctx, revisionLeaseKey)
 	if err != nil {
@@ -762,7 +762,7 @@ func (l *RevisionLoop) markPublishing(ctx context.Context, accepted bool, at tim
 	if known {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := l.store.evidence
 	for attempt := 0; attempt < 3 && ctx.Err() == nil; attempt++ {
@@ -868,7 +868,7 @@ func (l *RevisionLoop) keepPublishing(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-check.C():
-			refresh, cancel := context.WithTimeout(ctx, RecordWait)
+			refresh, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 			l.refreshPublishing(refresh)
 			cancel()
 			check.Reset(publishingCheck)

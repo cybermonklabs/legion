@@ -206,7 +206,7 @@ func (w *Writer) Asks(ctx context.Context) ([]AskedRead, error) {
 	if !w.store.evidence.Opened() {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	watcher, err := w.store.kv().WatchKeys(ctx, askKeys, jetstream.IgnoreDeletes())
 	if err != nil {

@@ -711,7 +711,7 @@ func (l *RevisionLoop) writeCut(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := l.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := l.store.evidence
 	for attempt := 0; attempt < 3 && ctx.Err() == nil; attempt++ {
