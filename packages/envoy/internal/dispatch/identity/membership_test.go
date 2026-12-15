@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -73,7 +74,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 	t.Helper()
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret", memberRedirect)
-	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", hostedDomain)
+	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	issuer.SignInAs(claims)
 	authURL, err := flow.AuthURL(context.Background(), memberRedirect, "state", "nonce")
 	if err != nil {
@@ -94,7 +95,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 	// rig.now is the people store's clock, which stands in for the database's: it dates each
 	// confirmation and measures its age. The refresh bound does not use this clock.
 	rig.people.now = func() time.Time { return rig.now }
-	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken); err != nil {
+	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken, session.Claims.Name); err != nil {
 		t.Fatalf("record sign-in: %v", err)
 	}
 	rig.membership = &Membership{
@@ -102,6 +103,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		Sessions: rig.sessions,
 		SignIn:   flow,
 		Rule:     rule,
+		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	return rig
 }
@@ -443,7 +445,7 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 	rig.now = rig.now.Add(2 * time.Hour)
 	var newGeneration int64
 	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
-		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B"); err != nil {
+		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
 			t.Errorf("the new account's sign-in: %v", err)
 		}
 		generation, err := rig.sessions.EnsureSession(ctx, memberEmail)

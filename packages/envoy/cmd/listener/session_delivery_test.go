@@ -39,7 +39,7 @@ type sessionConsumerRig struct {
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -54,8 +54,8 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 
 // newSessionConsumerRigWithConnections is newSessionConsumerRigOn with the session-consumer
 // connection on deliveryURL and the test's view of the session consumers on observerURL, each with
-// its options. Both connections' JetStream requests wait to the shared give-up (answeredRequests)
-// unless their options set a wait of their own.
+// its options. Both connections' JetStream requests wait to the shared give-up and their own bounds
+// are held (heldClient), unless their options set their own.
 func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
@@ -63,21 +63,27 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
 // harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+//
+// Its routes' bounds and its consumer calls' bounds are held (holdRouteBounds): a registration's
+// 3.5 s budget (sendRequestBudget) and each consumer call's bound would otherwise be armed on the
+// machine's clock, and the rows on this rig and the rigs built on it (the relay, edge,
+// known-session and sweep rigs) assert what the routes do, not how soon. A row that asserts one of
+// those bounds puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock
+// (TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget).
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
 	client := harness.client
-	answered := answeredRequests(t)
 	// The connection is opened with the threshold this listener's own windows derive, as main
 	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger, append([]bus.ConnectOption{answered}, deliveryOptions...)...)
+		client, harness.config.logger, append(heldClient(t), deliveryOptions...)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, append([]bus.ConnectOption{answered}, observerOptions...)...)
+	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, append(heldClient(t), observerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -85,10 +91,42 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	delivery.relay = &recordingRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
+}
+
+// A registration on the session-consumer rig that the machine stalls past its budget is answered
+// 200 and leaves the session its consumer, since the rig holds its routes' bounds
+// (newSessionConsumerRigOnHarness). The stall falls between the registration's consumer call and
+// its row write (afterRegisterFilter), and on the machine's clock it ends the budget there, which
+// answers 503. The budget is a tenth of a second, so the stall that outlasts it costs the row as
+// little.
+func TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_rig_stalled_past_budget"
+	const budget = 100 * time.Millisecond
+	rig := newSessionConsumerRig(t)
+	rig.deps.registrationBudget = budget
+	stalls := 0
+	var once sync.Once
+	rig.deps.consumers.afterRegisterFilter = func() {
+		// The budget was armed when the route took the request, before this hook, so a stall of
+		// the whole budget ends past it on the machine's clock.
+		once.Do(func() {
+			stalls++
+			time.Sleep(budget)
+		})
+	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.deps.consumers.afterRegisterFilter = nil
+	if stalls == 0 {
+		t.Fatal("the registration ran no stall after its consumer call, so this row stalled nothing past the budget")
+	}
+	if filters := rig.filters(t, sessionID); len(filters) == 0 {
+		t.Fatalf("the registration answered 200 and %s has a consumer with no filter", sessionID)
+	}
 }
 
 // subscribeAnswer is what a test reads of a registration's answer.
@@ -183,7 +221,7 @@ func (rig *sessionConsumerRig) streamID(t *testing.T) string {
 // filters is the filter set of sessionID's consumer, sorted.
 func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}

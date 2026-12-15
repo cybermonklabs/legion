@@ -11,6 +11,7 @@ import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
+import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -51,8 +52,7 @@ export interface ClaimSession {
  * What this pane's jj attribution overlay is written from
  * (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`): the Oh My Pi session id read
  * off the transcript (undefined for a subagent's, which owns no claim), the state directory the
- * daemon names, and the pane's own key, the repository of its workspace and its role
- * (`paneAttributionOptions`, which holds the rule both harnesses read those three variables by).
+ * daemon names, and what `paneAttributionOptions` gives.
  */
 export function attributionInputs(
   sessionFile: string,
@@ -127,6 +127,7 @@ export function createClaimSession(
   ): Promise<void> => {
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
+    const retryState = { conditioned: false, legacy: false };
     await bootLegionClaim({
       daemon,
       registration: {
@@ -149,7 +150,7 @@ export function createClaimSession(
       // replaces, is the claim's `previous_session_id`, so its unread messages come here.
       claimRole: async (role, replaces) => {
         try {
-          await claimEnvoyRole(sessionID, role, context, replaces);
+          await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {
           // Envoy refused the claim because the session's stop has begun: the stop is this
           // boot's too, so the failure ends the claim step quietly (`claimRoleAtFirstTurn`).
@@ -164,6 +165,10 @@ export function createClaimSession(
       // The pane's own bound, read from its environment as both watches of this entry read
       // theirs (`stallLimits` in `extensions/legion.ts`).
       firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
+      // The first wait before a role claim the listener answered 503 is made again, read from the
+      // pane's environment as the bound is: 1 s, the wait every deployment runs on, unless a test
+      // sets a shorter one.
+      roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
       // The tests' record of when the bound was armed and which path took the name, written only
       // where LEGION_CLAIM_RECORD_FILE names a file.
       recordClaimStep: claimStepRecord(process.env),

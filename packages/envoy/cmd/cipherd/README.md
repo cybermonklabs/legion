@@ -85,8 +85,14 @@ On a file it would serve it prints every field of each kind and each profile the
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
 source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
-rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
+rows, its GitHub accounts, repositories, permissions, value and operations selector, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
+`github.operations` accepts only `webhook-deliveries`, only with `github.value: app` on a `github-app` source.
+It replaces default `GET`/`HEAD` under `/app` with only the exact delivery list and bodyless redelivery pair.
+The list accepts only `per_page`, `cursor` and `status` query keys.
+The redelivery POST accepts only an ASCII decimal id, with no query or body.
+An omitted or empty selector preserves the default scope.
+The report names selector changes under `--against`, and the profile fingerprint binds approvals and grants to that selection.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
 each (`namespace "<name>": added` or `removed`), after the kinds and the profiles; and a file that
 declares namespaces gets, after the line that says it is valid, one line naming them all on every
@@ -274,6 +280,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

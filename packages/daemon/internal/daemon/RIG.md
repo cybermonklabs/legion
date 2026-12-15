@@ -16,7 +16,7 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built, with production's 5-minute session age (`rigSessionAge`) and its own NATS user | `testenvoy.PinnedBinary`, `testenvoy.Start`, `r.listener` |
+| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof instead builds the checkout's listener and checks its revision and dirty bit. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
@@ -29,7 +29,7 @@ Each file's header says what it holds.
 `lib/live-rig.sh` reads these:
 
 - `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, or the run is refused with exit 2 (`require_loopback_env`).
-  In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares (`skills/legion-worker/references/tools.md`).
+  In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares.
 
 - `LEGION_OMP_PATH`, required: an executable Oh My Pi, which every pane runs.
 
@@ -52,7 +52,7 @@ Every other input it cannot use fails the test with the reason.
 
 | Variable | Is | The driver |
 | --- | --- | --- |
-| `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | refuses a binary `testenvoy.CheckPinned` refuses |
+| `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | by default, refuses a binary `testenvoy.CheckPinned` refuses; the head-listener proof builds and verifies its own instead |
 | `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
 | `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
@@ -73,7 +73,7 @@ LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" bash
 
 ## How a proof runs
 
-A proof has an entry script under `scripts/e2e/` that sets `set -euo pipefail` and `root`, the checkout, sources `lib/live-rig.sh`, and calls `live_rig_proof` as its last command:
+A proof's entry script sets `set -euo pipefail` and `root`, the checkout, sources `lib/live-rig.sh`, and calls `live_rig_proof` as its last command:
 
 ```sh
 . "$root/scripts/e2e/lib/live-rig.sh"     # sourced, never run
@@ -81,6 +81,12 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
+The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+
+```sh
+bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
+```
+
 `PATTERN` is the driver's `-test.run`, `EXPECT` is `pass` (the default) or `fail`, and `MODEL` is `standin`, `gateway` or `either` (the default).
 Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 for every other failure.
 A failed `proof` is the one exception: it is printed, `teardown` still runs, and the run then exits 1.
@@ -154,6 +160,7 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 ```
 
 `startRig` calls `fixtureenv.Live(t)` first, then builds and starts everything but the daemon: the nats-server, the listener, the front, the store, the scratch Dispatch where `rigOptions.dispatch` asks for one, this checkout's `legion`, the profile with its model, the relay and the runtime.
+The role retry proof sets `rigOptions.headListener`; its build must name the checkout's commit and `vcs.modified=false`.
 `seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
 A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
 `boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`: inside a step, that step alone (`startDaemonLoggingFor`).
@@ -161,6 +168,13 @@ A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the sm
 A step that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL name at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text).
 While a step runs, the rig's reads fail that step rather than the whole run.
 `fails(assertion, format, args...)` ends the running step at the assertion it names, which a negative control reads back.
+
+A server a proof puts between the panes and a part they call, such as a proxy in front of the daemon (`r.rt.daemonURL`), closes in a cleanup the proof gives `r.cleanupAfterPanes`, never in its own `t.Cleanup`.
+`startRig` registers the runtime's cleanup, which stops every pane, before the proof registers any of its own, so a cleanup of the proof's runs while the panes still run, and `httptest.Server.Close` waits for every request it serves.
+A pane's request that nothing answers, one the proxy holds or one it forwards to the daemon's API socket after the daemon stopped (the rig holds that socket for the whole run), then holds the teardown until Oh My Pi gives up on it.
+`cleanupAfterPanes`'s cleanups run once the runtime's cleanup has stopped every pane, last added first.
+`TestTheRigStopsWorkersBeforeItsDaemonProxy` (`rig_cleanup_live_test.go`) holds that order: its proxy holds the worker's ready request unanswered and its cleanup reads that the worker has stopped.
+`scripts/e2e/live-rig-cleanup-order.sh` runs it ([its document](../../../../scripts/e2e/docs/live-rig-cleanup-order.md)), on the hosted runner and in the nightly run too.
 
 The reads a step makes:
 
@@ -177,7 +191,7 @@ The reads a step makes:
 - the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
 
-The reads that give them, which `pinned.go` names beside each:
+The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
 
 1. `envoyImage` in the deployment repository's `envoy-cluster/Pulumi.prod.yaml` is `PinnedImage`.
 
@@ -187,9 +201,18 @@ The reads that give them, which `pinned.go` names beside each:
 
 4. The `envoy-infra:` line of the deployment repository's `envoy-cluster/Pulumi.yaml` names `envoy-infra@<version>`, whose tag `envoy-infra-v<version>` is `PinnedGrantsRelease`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<that tag>` answers it with `PinnedGrantsRevision`.
 
-A proof on the rig makes these reads again before its checks run, and moves `pinned.go` in a pull request of its own where production moved.
+5. Read the session-age setting again whenever the pins move.
+   Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that production's listener uses.
+   The current fixture's declaration is in the deployment repository's `envoy-cluster/listener.go`.
+   If the deployment declares it elsewhere, read that declaration.
+   If no setting exists, read `session_max_age` from the running listener's `/healthz`.
+   This value is the session bucket's actual age.
+   Do not use `session.BucketMaxAge` at `PinnedRevision` alone.
+   A session bucket that already exists keeps its age until the setting changes it.
+
+A proof on the rig makes these reads again before its checks run, and moves `pinned.go` and `rigSessionAge` in a pull request of its own where production moved.
 Nothing else names a pin: `lib/live-rig.sh` reads each from its line of `pinned.go` (`live_rig_pin`) and refuses a revision that is not a full commit.
-`rigSessionAge`, 5 minutes, is `session.BucketMaxAge` at `PinnedRevision`, which the deployment repository sets nothing over, and the smoke's first step holds the listener to it.
+`rigSessionAge`, 2 hours, is the `ENVOY_SESSION_MAX_AGE` the deployment repository sets on production's listener, which is also `session.BucketMaxAge` at `PinnedRevision`, and the smoke's first step holds the listener to it.
 The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a hosted row holds no credential for that private repository.
 
 ## The seams the rig carries
@@ -239,10 +262,11 @@ The smoke's steps, in order:
 
 Each seam below is used by the checks of one piece alone, so that piece adds it.
 Every seam of a launch among them goes on `localRuntime.launch`, the one launch the rig runs and each later piece extends, as an optional field of `localRuntime` that leaves the launch as it is where a proof does not set it, as `secretFiles`, `stateHome` and `claimEnvironment` do.
+A seam of the daemon's boot goes on `rigOptions`, as an optional field that leaves every other proof's boot as it is, as `supervising` does.
 
 | Seam | The piece that adds it |
 | --- | --- |
-| A listener built from the checkout's own commit in place of production's pin, and the run's check that builds it | dispatch://INFRA-6995 |
+| A reusable entry-script check that builds the checkout's listener for proofs other than the role retry proof | dispatch://INFRA-6995 |
 | The listener's other two session windows (its live window and its gone horizon), an environment of the caller's for the listener, and the read of the shape of its session list | dispatch://INFRA-6998 |
 | The listener started again on its port each time it exits, as its Kubernetes Deployment starts it, and the count of those starts | dispatch://INFRA-6997 |
 | The nats-server stopped and started again on its own client port and store, the port held by the rig while the server is stopped | dispatch://INFRA-6997 |
@@ -255,6 +279,10 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
+| The supervisor each boot builds, with the function that applies a fact, handed to a proof that posts an event to a claim's machine as the daemon's own passes post one: `rigOptions.supervising`, of `overrides.supervising`'s own type, which `r.overrides()` sets as `overrides.supervising` | `message_refused_live_test.go`, the driver of `scripts/e2e/message-refused-rig.sh` |
+| A claim of a second role on a seeded issue, admitted mid-launch with its prompt written as `seed` admits its own worker's: `r.admitLaunching(issue, role)`, which `seed` calls too | `message_refused_live_test.go` |
+| The front's record of every publish and the real listener's answer to it: a pass-through `http.RoundTripper` (`rigPublishes`) the proof sets as `r.front.proxy.Transport` before `boot`, since no request reaches the front before the boot | `message_refused_live_test.go` |
+| The daemon's log with each record's level: a JSON handler beside the rig's recording log (`slog.NewMultiHandler` over `r.daemon.inner`), which the proof sets as `r.daemon` before `boot` | `message_refused_live_test.go` |
 
 ## The controls
 
@@ -286,3 +314,68 @@ Both sweeps run with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's positive read: run through bash from the driver, `marked_processes` names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read, so the teardown's read that no process is left is not blind.
 Step 11, `a-killed-process-group-leaves-no-process`, ends the process group of the implementer's current launch with `killGroup` and reads that within 10 seconds `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time.
 It reads nothing of how the daemon answers the death: each piece proves that for itself.
+
+## The Sandbox checker-wait proof
+
+`idleWakeRig` is the ordinary Go test rig for pod release, rather than the tagged local-runtime rig above.
+It runs the real daemon, Envoy listener, JetStream, Sandbox runtime and launchers against isolated PostgreSQL and a Kubernetes API stand-in.
+Its recording role processes receive actual relay payloads.
+`TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod` adds real scratch Dispatch comment routing to that stack.
+
+```sh
+go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
+  -run '^TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod$'
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
+go -C packages/daemon test -count=1 -v -timeout 10m ./internal/daemon \
+  -run '^(TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds|TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded)$'
+```
+
+Set `LEGION_TEST_PG_DSN` to an isolated test server.
+Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated JetStream server.
+Keep build output and caches under `TMPDIR`.
+Run only one test command at a time.
+A run longer than three minutes belongs in an external build Job, not an issue pod.
+CI runs these tests through `ci-job-daemon-go.yaml` in `daemon-go-race`.
+A pull request must select the slow daemon lane with `lane:daemon_go_tests` rather than assume its normal fast checks run the proof.
+
+The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
+Every resumed launch must name the retained session file in its actual `--resume` argument.
+The release trace must show stopped launcher processes and absence of both pod and Sandbox.
+The check's saved identity and schedule must remain unchanged by every message.
+Two checks of one role come due together while that role holds the turn of the first look it is sent: the other look waits as the claim's stored task, neither prompted nor delivered, and a message in that turn changes neither look's ownership.
+The role process records worker-stream prompt arrivals independently of its serial turn handler, before it acknowledges them, along with the delivery whose turn was running at each read.
+The queued look must have no wire arrival before the held turn ends and no arrival marked with another running turn, even if its send has not yet been acknowledged or persisted.
+Once the held turn ends, each look's fresh id reaches the role in exactly one prompt after the ones it held before, and both confirmed turns must finish and retire their tasks before the competing-look stage returns.
+Every other named look, and each last look at its bound, must reach the role in one prompt counted from a baseline taken before its timer was brought due, under a nonempty id of its own.
+The schedule stage advances the workflow and supervision clocks, while the outbox still reads wall time.
+It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
+A message must leave the issue's phase, status, generation and exact linger deadline as they were stored before it.
+The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
+In a done issue and a lingering tree, where only the open check makes the pod the release's, it also keeps the pod for the operator's or the controller's suspension of another role, until that holder resumes the role.
+The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
+A checker's wake queued while its claim was `released` and run after the claim failed or was stopped, a wake a pause held among them, leaves the claim's state, budgets, failed launches, session and last start as that end left them.
+An independent hold may keep the pod.
+A release that retains an otherwise idle checker pod, or relabels its claim without teardown, fails the process, pod or Sandbox assertion.
+A message that changes a check, or a scheduled look that is dropped, fails the saved-record or receiver assertion.
+The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
+
+`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
+It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.
+A retirement sends no clean stop of its session, so the listener would forward a message to the retired session as a live holder and report no wake; the retired and closed-check cases free that stale role claim through the listener's forced release first.
+In the `running-again` case, the new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.
+The `retro` and `running-again` cases first message the role on its topic and its session while it holds the turn of the retro's task, or of a task of the new run: each payload reaches the saved session, and the claim's stored task, the look and the retro its turns serve, and its turn stay as they were.
+The `running-again-open-look` case starts the new run while look 1 is still open.
+The new run's idle pod must still go through ordinary idle release: its launchers stop and its pod and Sandbox go.
+The earlier look's record and the new run's phase, status and generation must stay unchanged.
+The pause case enables wake pacing before boot, because a daemon with pacing disabled cannot pause its project.
+It then stops the released checker while the pause holds the message's wake, and resumes the project: the held row runs and finishes without acting, so the stop stands on the same session, no pod starts and no process takes the message.
+The protected-pod observer reads durable hold rows independently of the protected claim's credential, so an erroneous retirement cannot hide pod loss behind an authentication failure.
+It counts only a running streak of the one reason its stage names, and only the passes counted after the stage began.
+
+```sh
+go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
+  -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$'
+go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
+  -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$/^running-again-open-look$'
+```

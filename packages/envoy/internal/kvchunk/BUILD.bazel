@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kvchunk",
+    srcs = [
+        "chunks.go",
+        "kvchunk.go",
+        "markers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/kvchunk",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/kvwatch",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "kvchunk_test",
+    srcs = [
+        "kvchunk_handshake_test.go",
+        "kvchunk_read_test.go",
+        "kvchunk_test.go",
+        "purge_test.go",
+    ],
+    embed = [":kvchunk"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/kvchunk/kvchunktest",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The listener's list of session consumers (`bus.SessionConsumers.ListSessionConsumers`, and
+  `SessionConsumerSets`, which the session consumer sweep reads) now reads every page of the
+  stream's consumer list when the hub names consumers it could not read. A clustered nats-server
+  reports each position of a page in `consumers`, `missing` or `offline`, and a consumer all of
+  whose hosts are offline as a record with no name beside its name in `missing`.
+  The read used to move on by the page's records alone, so a page whose consumers were all missing
+  ended it: the consumers after that page were left out of that sweep pass and out of the list the
+  relays' start reads, so each of their relays read its own consumer instead; and a page of answered
+  and missing consumers moved it on too little, so the next page read some of them again. It now
+  moves on by the distinct names a page reports in any of the three fields, never counting the
+  unnamed record twice. A consumer the hub names missing or offline, and an unnamed record, are left
+  out of the list, as before for the unnamed record.
+time: 2026-12-12T04:44:37Z
+custom:
+    Issue: consumer-list-reads-past-missing

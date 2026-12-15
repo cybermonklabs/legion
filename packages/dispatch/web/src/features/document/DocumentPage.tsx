@@ -8,15 +8,17 @@ import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
-import { ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
+import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
+import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
-import { useAgentText } from "../refs/AgentName";
+import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { useProjectArtifact } from "./useProjectArtifact";
 
@@ -34,7 +36,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   // The press carries the document it unsubscribes from, its id and its name: the route takes the
   // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
   // render the write runs under.
@@ -102,6 +104,9 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  // Quote reply and Define on words of a comment or an ask in the document's margin
+  // (`threads/quote-reply.ts`).
+  useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
@@ -117,13 +122,31 @@ export function DocumentPage(): ReactNode {
     return null;
   }
   if (artifact.isPending || artifact.isError) {
+    const notFoundLinkText = `Back to ${documentRoute.project} documents`;
+    const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
+    // A deleted document answers `410 ARTIFACT_DELETED`, which no read retries, so a reload of its
+    // address draws its deleted page at once, and a delete or a restore made here or by another
+    // session moves the page between the two as the document's read answers again.
     return (
       <ArtifactQueryStates
+        deleted={
+          <DeletedDocumentRoute
+            missing={
+              <ArtifactNotFound
+                label="Document not found"
+                linkText={notFoundLinkText}
+                to={notFoundTo}
+              />
+            }
+            owner={{ project: documentRoute.project }}
+            slug={documentRoute.slug}
+          />
+        }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
         notFoundLabel="Document not found"
-        notFoundLinkText={`Back to ${documentRoute.project} documents`}
-        notFoundTo={buildProjectPath({ kind: "documents", project: documentRoute.project })}
+        notFoundLinkText={notFoundLinkText}
+        notFoundTo={notFoundTo}
         query={artifact}
       />
     );

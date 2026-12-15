@@ -163,6 +163,10 @@ type Outbox struct {
 	// at most every oldestUnsentReadEvery, so a send waiting for its acknowledgement does not stop
 	// the read. A test may replace its clock, which that ticker runs on, before Run starts.
 	unsent *oldestUnsent
+	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
+	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
+	// pass reads and writes it.
+	keptDeliveriesPrunedAt time.Time
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the

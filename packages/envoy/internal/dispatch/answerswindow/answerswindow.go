@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // personWordsEvent is the SQL predicate, on the event aliased e, that holds for a person's event
@@ -100,17 +101,10 @@ type Subjects struct {
 	Old, Most, Fewest Subject
 }
 
-// Queryer is the query surface that Read reads through: a pool (*store.Pool), which the seed
-// holds, or one connection (*pgx.Conn), which benchtime holds.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // Read reads the answers window's start by its one rule (StartQuery) and chooses the three
 // subjects over the deliveries that each session holds on either side of that start
 // (SessionsQuery), as Subjects states them.
-func Read(ctx context.Context, q Queryer) (Subjects, error) {
+func Read(ctx context.Context, q store.Queryer) (Subjects, error) {
 	var subjects Subjects
 	var since *time.Time
 	if err := q.QueryRow(ctx, StartQuery).Scan(&since); err != nil {

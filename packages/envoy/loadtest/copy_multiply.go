@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The copy's progress (Part B of the plan: `loadgen copy` is resumable). Every step writes its row
@@ -1342,7 +1343,7 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 }
 
 // copyRemapper rewrites the references of a copied text for its replica: it finds each with the
-// server's reference grammar (text.Mentions, the reader refs.Reader runs every write's text
+// server's reference grammar (mentions.Mentions, the reader refs.Reader runs every write's text
 // through), resolving bare keys against the copy's own issues, and rewrites the issue key, the
 // project document's slug, the uuid and the session id in it as the replica's rule maps them.
 type copyRemapper struct {
@@ -1352,7 +1353,7 @@ type copyRemapper struct {
 	projectDocs map[string]struct{}
 }
 
-// Issues is text.Resolver's: a bare key the copy holds is a mention.
+// Issues is mentions.Resolver's: a bare key the copy holds is a mention.
 func (x *copyRemapper) Issues(keys []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {
@@ -1362,16 +1363,16 @@ func (x *copyRemapper) Issues(keys []string) (map[string]bool, error) {
 	return out, nil
 }
 
-// Questions is text.Resolver's: the copy rewrites no `#id`, which names a block of the text's own
+// Questions is mentions.Resolver's: the copy rewrites no `#id`, which names a block of the text's own
 // document and so stays inside the replica as written.
 func (x *copyRemapper) Questions() (map[string]text.Ref, error) { return nil, nil }
 
-// Items is text.Resolver's: a short id stays as written.
-func (x *copyRemapper) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
+// Items is mentions.Resolver's: a short id stays as written.
+func (x *copyRemapper) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 // remapText is body with each reference the reader finds in it rewritten for replica r.
 func (x *copyRemapper) remapText(body string, r int) string {
-	located, err := text.Mentions(body, text.Origins{}, x)
+	located, err := mentions.Mentions(body, text.Origins{}, x)
 	if err != nil || len(located) == 0 {
 		return body
 	}

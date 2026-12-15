@@ -107,7 +107,17 @@ func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 		}
 		return found
 	}
-	packages, err := filepath.Glob(filepath.Join(venv, "lib", "python*", "site-packages", "demo"))
+	lib := filepath.Join(venv, "lib")
+	entries, err := os.ReadDir(lib)
+	var packages []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "python") {
+			candidate := filepath.Join(lib, entry.Name(), "site-packages", "demo")
+			if _, err := os.Stat(candidate); err == nil {
+				packages = append(packages, candidate)
+			}
+		}
+	}
 	if err != nil || len(packages) != 1 {
 		t.Fatalf("the .venv holds no installed demo package (%v, %v)", packages, err)
 	}

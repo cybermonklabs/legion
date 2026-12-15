@@ -315,10 +315,11 @@ const (
 // It owns the three things its callers would otherwise each repeat (refollow, registerSession,
 // narrowFormerHolder): the listener that holds no session-consumer connection, which only a test
 // builds and which writes nothing; the consumer-call budget (sessionConsumerCallTimeout) inside
-// any earlier deadline ctx carries, which here covers the whole loop and the wait for the
-// session's lock before it, as it covers a relay restart's calls and the corrections after them;
-// and the session's lock, which orders these writes against the registrations', the relay's
-// restart and the delete a reaper or a stop makes of the same session. A registration holds that
+// any earlier deadline ctx carries, armed on the session delivery's clock (sessionDelivery.clk),
+// which here covers the whole loop and the wait for the session's lock before it, as it covers a
+// relay restart's calls and the corrections after them; and the session's lock, which orders
+// these writes against the registrations', the relay's restart and the delete a reaper or a stop
+// makes of the same session. A registration holds that
 // lock across its consumer call and its writes, so a write that found the lock taken for the whole
 // budget gives up rather than wait on: the budget would be spent by then, and its own calls would
 // fail. A route whose client waits for the write passes its request's ctx, bounded by
@@ -329,14 +330,15 @@ const (
 //
 // It answers nil when the consumer filters on what the bucket's newest row asks, or there is no
 // consumer to filter, and otherwise why it may not: a listener with no session-consumer
-// connection, a lock that was not free within the budget, or the end the fence answered
-// (fenceFilterWrite). When its last pass could not write the filter because NATS is reconnecting
-// (bus.ErrReconnecting), the answer is that pass's failure, followed by the fence's end where the
-// fence answered one: the fence judges the revision a pass was built from, not whether the
-// pass's call reached the server, so it can answer nil for a write nats.go refused. The pass or
-// the fence has logged what it met (storedFilterStep, fenceFilterWrite). A caller whose client
-// waits answers the reconnect alone (refollow), and a caller that must say what the filter left
-// standing costs it logs that itself (narrowFormerHolder).
+// connection, a budget that had ended before the write began, a lock that was not free within the
+// budget, or the end the fence answered (fenceFilterWrite). When its last pass's consumer call
+// brought no answer because NATS is reconnecting or its request was lost with its connection
+// (unanswered), the answer is that pass's failure, followed by the fence's end where the fence
+// answered one: the fence judges the revision a pass was built from, not whether the pass's call
+// reached the server, so it can answer nil for an unanswered call.
+// The pass or the fence has logged what it met (storedFilterStep, fenceFilterWrite).
+// A caller whose client waits returns that unanswered failure (refollow), and a caller that must
+// say what the filter left standing costs it logs that itself (narrowFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {
@@ -344,6 +346,15 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(sessionConsumerCallTimeout))
 	defer cancel()
+	// A ctx that had ended before the write began says nothing of this write's wait for the lock:
+	// the write has no budget left to wait or call in, so it takes no lock and says the budget had
+	// ended. The settle of a registration this listener did not answer runs on that registration's
+	// own budget (registerSession), which the registration's own work has often spent.
+	if err := ctx.Err(); err != nil {
+		m.logger.Warn("session consumer filter left unchanged: the filter write's budget had ended before the write began; the session's next heartbeat sets it",
+			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
+		return fmt.Errorf("the filter write's budget had ended before the write began: %w", err)
+	}
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {
 		m.logger.Warn("session consumer filter left unchanged: the session's lock was not free within the filter write's budget; the session's next heartbeat sets it",
@@ -359,7 +370,7 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 		return revision, outcome
 	})
 	switch {
-	case !errors.Is(last, bus.ErrReconnecting):
+	case !unanswered(last):
 		return end
 	case end == nil:
 		return last
@@ -442,4 +453,11 @@ func consumerCallAnswered(err error) bool {
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
+}
+
+// unanswered reports whether a call brought no answer because its connection was reconnecting
+// or lost the request. A timeout or ended context is not enough: its error chain must contain
+// bus.ErrReconnecting or bus.ErrRequestLostWithConnection.
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }

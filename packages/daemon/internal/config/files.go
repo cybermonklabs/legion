@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -13,16 +14,27 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // DeploymentInstructionsFile is the copy of the operator's instructions every pane's prompt reads,
 // under the state directory.
 const DeploymentInstructionsFile = "deployment-instructions.md"
 
+// PlanGuidanceFile is the copy of the operator's plan guidance an owner's prompt reads, under the
+// state directory.
+const PlanGuidanceFile = "plan-guidance.md"
+
 // DeploymentInstructionsCopy is the copy of the operator's instructions under stateDir: the one
 // path WriteDeploymentInstructions writes and every launch's prompt reads.
 func DeploymentInstructionsCopy(stateDir string) string {
 	return filepath.Join(stateDir, DeploymentInstructionsFile)
+}
+
+// PlanGuidanceCopy is the copy of the operator's plan guidance under stateDir: the one path
+// WritePlanGuidance writes and every owner's launch reads.
+func PlanGuidanceCopy(stateDir string) string {
+	return filepath.Join(stateDir, PlanGuidanceFile)
 }
 
 // ExperimentsDir is the directory under the state directory holding the copies of every declared
@@ -221,7 +233,9 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 	}
 	target := DeploymentInstructionsCopy(stateDir)
 	body := fmt.Sprintf("# Deployment instructions (%s)\n\n%s", legionID, contents)
-	if err := writeAtomically(target, body); err != nil {
+	// The copy is the daemon's own: it composes every system prompt from it and no pane reads
+	// it, so it takes the zero Modes even under a pane user.
+	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the deployment instructions' copy in the state directory", err)
 	}
 	return nil
@@ -231,8 +245,8 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 // path has a path's shape (pathShape), what being `create state directory` or `write`, and
 // otherwise unshaped, which says what failed without its path, and the cause. The cause is err's
 // alone (osCause) in both, since an os error's own text repeats a path: the path, or the
-// temporary file writeAtomically renames onto it, `.<base>.<N>`, whose N is random digits that
-// can hold a token's run. The path holds the state directory, a path the operator writes, and a
+// temporary file writeAtomically renames onto it, `.<base>.<random text>`, whose random text can
+// hold a token's run. The path holds the state directory, a path the operator writes, and a
 // variant's copy's path its experiment's and its own name.
 func writeFailure(what, path, unshaped string, err error) error {
 	if pathShape(path) {
@@ -253,6 +267,101 @@ func osCause(err error) error {
 		return linkErr.Err
 	}
 	return err
+}
+
+// PlanGuidanceMaxBytes is the most a plan guidance file may hold. Every owner reads the whole
+// guidance at every launch, after Legion's own parts of the owner's prompt, which are about 90 KB
+// today; under Kubernetes the composed prompt travels in one launcher start frame of at most
+// shimwire.MaxFrameBytes (1 MiB) with the deployment's instructions and each arm's, and an owner
+// prompt past it is refused at every owner launch. 64 KiB keeps the guidance a small part of both,
+// about 16,000 tokens of standing text, which is far more than a guidance of a few points needs.
+const PlanGuidanceMaxBytes = 64 << 10
+
+// ReadPlanGuidance is the operator's plan guidance file the daemon's configuration names
+// (PlanGuidancePath), read as readPlanGuidance reads it: boot reads it, `legion config check`
+// with it, and the daemon again before every launch.
+func (c Config) ReadPlanGuidance() ([]byte, error) {
+	return readPlanGuidance(c.PlanGuidancePath, c.planGuidanceUnshaped)
+}
+
+// readPlanGuidance is the operator's plan guidance file at path (`plan_guidance`), refused when it
+// is missing, unreadable, or blank: a configured file with nothing in it is a misconfiguration, not
+// an empty guidance. A path that is not a regular file (a directory, a FIFO, a device such as
+// /dev/zero) and a file over PlanGuidanceMaxBytes are refused naming the key, so boot never reads
+// forever and no owner launch is refused for a prompt the guidance made too long. Each refusal
+// names the path, and a read's error, which repeats it, where the file writes `plan_guidance` in a
+// path's shape (pathShape); where it does not (unshaped), it names the key alone, with why in
+// fileerr's words for a file that could not be read (unreadable), never the path, since the loader
+// takes any word there, a token pasted where the path goes among them, as it does for
+// `instructions` (readDeploymentInstructions). It writes nothing, so boot reads it with every other
+// refusal before it writes anything, and `legion config check` refuses what boot refuses.
+func readPlanGuidance(path string, unshaped bool) ([]byte, error) {
+	cannotRead := func(err error) error {
+		if unshaped {
+			return unreadable("plan_guidance", err)
+		}
+		return fmt.Errorf("plan guidance file %s could not be read: %w", path, err)
+	}
+	// O_NONBLOCK so that the open of a FIFO with no writer returns, and the Stat below refuses it.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, cannotRead(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, cannotRead(err)
+	}
+	if !info.Mode().IsRegular() {
+		if unshaped {
+			return nil, errors.New("plan_guidance names a path that is not a regular file")
+		}
+		return nil, fmt.Errorf("plan_guidance names %s, which is not a regular file", path)
+	}
+	contents, err := io.ReadAll(io.LimitReader(f, PlanGuidanceMaxBytes+1))
+	if err != nil {
+		return nil, cannotRead(err)
+	}
+	if len(contents) > PlanGuidanceMaxBytes {
+		if unshaped {
+			return nil, fmt.Errorf("plan_guidance names a file that holds more than %d bytes, the most an owner's prompt takes of it", PlanGuidanceMaxBytes)
+		}
+		return nil, fmt.Errorf("plan_guidance names %s, which holds more than %d bytes, the most an owner's prompt takes of it", path, PlanGuidanceMaxBytes)
+	}
+	switch {
+	case strings.TrimSpace(string(contents)) != "":
+		return contents, nil
+	case unshaped:
+		return nil, errors.New("plan_guidance names a file that is empty")
+	}
+	return nil, fmt.Errorf("plan guidance file %s is empty", path)
+}
+
+// WritePlanGuidance writes `# Plan guidance of this deployment (<legionID>)`, a blank line,
+// Legion's sentence that the guidance binds no plan, a blank line, and contents, which
+// ReadPlanGuidance answered, verbatim to PlanGuidanceCopy. Boot writes it before the first pane
+// opens, so no launch reads the operator's own path, and the daemon writes it again whenever a
+// launch reads an edited file, as it does the instructions' copies (instructionsCopies in
+// internal/daemon). The copy is replaced whole, so an owner's launch composing its prompt while it
+// is written reads the old copy or the new one, never half of one. The path is no answer of its
+// own: a reader of the copy builds it with PlanGuidanceCopy. Under Kubernetes the copy is on the
+// daemon's own disk, which no pod reaches, and the composed prompt goes to the pod in its start
+// command. Under tmux with no pane user every pane runs as the daemon's Unix user, so a pane can
+// rewrite the copy, and the next owner launch reads what it wrote until the daemon next reads an
+// edit of the operator's file, as with the deployment instructions' copy. Under a pane user the
+// copy stays the daemon's own: the daemon composes the prompt, and no pane reads this file.
+// A failure names the path only where it has a path's shape (writeFailure), since the state
+// directory is a path the operator writes.
+func WritePlanGuidance(contents []byte, stateDir, legionID string) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return writeFailure("create state directory", stateDir, "create the state directory", err)
+	}
+	target := PlanGuidanceCopy(stateDir)
+	body := fmt.Sprintf("# Plan guidance of this deployment (%s)\n\nLegion requires none of this guidance and refuses no plan for a step it lacks.\n\n%s", legionID, contents)
+	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
+		return writeFailure("write", target, "write the plan guidance's copy in the state directory", err)
+	}
+	return nil
 }
 
 // ReadMemoryInstructions is the project's memory instructions file
@@ -340,7 +449,8 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	return readPromptFile(key, hook.PromptFile, hook.promptUnshaped)
+	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped, os.ReadFile)
+	return string(words), err
 }
 
 // ReadRolePrompt is the words of the prompt_file of role, a role of `roles` (Role.PromptFile),
@@ -348,30 +458,56 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 // `roles.<name>.prompt_file`: the role's name has passed the role grammar, so the key names it.
 // Boot reads it beside the hooks' (internal/daemon's readBoot), and so `legion config check` and
 // `legion probe-boot` do too.
-func ReadRolePrompt(role Role) (string, error) {
-	return readPromptFile(rolesKey+"."+string(role.Name)+".prompt_file", role.PromptFile, role.promptUnshaped)
+func ReadRolePrompt(role Role) ([]byte, error) {
+	return readPromptFile(definedRolePromptField(role.Name), role.PromptFile, role.promptUnshaped, os.ReadFile)
+}
+
+func definedRolePromptField(role claim.Role) string {
+	return rolesKey + "." + string(role) + ".prompt_file"
 }
 
 // readPromptFile is the words of the prompt file at path, which key names, refused naming key and
 // path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
 // no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
-// the path. It is the one reader of a prompt file: ReadHookPrompt's and ReadRolePrompt's.
-func readPromptFile(key, path string, unshaped bool) (string, error) {
-	contents, err := os.ReadFile(path)
+// the path. It is the one reader of hook and role prompt files.
+func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, error)) ([]byte, error) {
+	contents, err := read(path)
 	switch {
+	case err == errPromptNotRegular && unshaped:
+		return nil, fmt.Errorf("%s names a file that could not be read: %w", key, err)
 	case err != nil && unshaped:
-		return "", unreadable(key, err)
+		return nil, unreadable(key, err)
 	case err != nil:
-		return "", fmt.Errorf("%s %s could not be read: %w", key, path, err)
+		return nil, fmt.Errorf("%s %s could not be read: %w", key, path, err)
 	}
-	words := strings.TrimSpace(string(contents))
+	words := bytes.TrimSpace(contents)
 	switch {
-	case words != "":
+	case len(words) != 0:
 		return words, nil
 	case unshaped:
-		return "", fmt.Errorf("%s names a file that is empty", key)
+		return nil, fmt.Errorf("%s names a file that is empty", key)
 	}
-	return "", fmt.Errorf("%s %s is empty", key, path)
+	return nil, fmt.Errorf("%s %s is empty", key, path)
+}
+
+var errPromptNotRegular = errors.New("not a regular file")
+
+// readRegularPromptFile follows symlinks but does not wait for a writer on a named pipe.
+// Check and read the same descriptor so the source cannot change type between those operations.
+func readRegularPromptFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errPromptNotRegular
+	}
+	return io.ReadAll(f)
 }
 
 // WriteVariantInstructions writes the copy of contents ReadVariantInstructions answered (or, for
@@ -397,7 +533,8 @@ func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment st
 	if variant.MemoryBlock {
 		header = fmt.Sprintf("# Memory instructions (%s)", legionID)
 	}
-	if err := writeAtomically(target, header+"\n\n"+string(contents)); err != nil {
+	// The copy is the daemon's own, as the deployment's is (WriteDeploymentInstructions).
+	if err := writeAtomically(target, header+"\n\n"+string(contents), paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the instructions' copy of "+variantCopyNamed(experiment, variant), err)
 	}
 	return nil
@@ -417,34 +554,32 @@ func variantCopyNamed(experiment string, variant Variant) string {
 	return variantNamed(experiment, variant.Name)
 }
 
-// rolePromptsDir is the directory under the state directory holding the daemon's copy of the
-// prompt file of each role of `roles`, one `<name>.md` per role (RolePromptCopy).
+// rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
 const rolePromptsDir = "role-prompts"
 
-// RolePromptCopy is the daemon's copy under stateDir of the prompt file of the role of `roles`
-// named name: the one path WriteRolePrompt writes and a launch of the role reads
-// (internal/daemon's specs.rolePromptPaths), never the operator's file. A role's name holds no
-// `/`, so no two roles share a copy.
+// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role or a role the
+// deployment defines. The two cannot collide: `roles` reserves every built-in name, and role
+// names cannot hold `/`. WriteRolePrompt writes this copy, and the role's launch reads it.
 func RolePromptCopy(stateDir string, name claim.Role) string {
 	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
 }
 
-// WriteRolePrompt writes the copy of words, the prompt of the role of `roles` named name as
-// ReadRolePrompt answered it, at RolePromptCopy: a blank line, the words and a newline. A launch
-// joins the copy byte for byte to the end of mechanics/headless.md (runtime.ComposePrompt), whose
-// last line ends with a newline, so the blank line puts the role's words in a paragraph of their
-// own. Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
+// WriteRolePrompt writes the words read from a role's prompt file at RolePromptCopy, with a
+// blank line before them and a newline after. The blank line starts a new paragraph after the
+// part before the copy, mechanics/headless.md or the pod guidance, when a launch joins the parts
+// byte for byte (runtime.ComposePrompt).
+// Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
 // launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
 // its prompt while it is written reads the old copy or the new one, never half of one. A failure
 // names the role and the os error's cause alone (osCause), as writeFailure's does: an os
 // error repeats its path, and the temporary file writeAtomically renames onto the copy has
-// a new name at each try, whose random digits can hold a token's run (writeFailure's
-// reason).
+// a new name at each try, whose random text can hold a token's run (writeFailure's reason). No
+// pane reads the copy, so it is the 0600 file of the zero Modes under a pane user too.
 func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
 	target := RolePromptCopy(stateDir, name)
 	err := os.MkdirAll(filepath.Dir(target), 0o700)
 	if err == nil {
-		err = writeAtomically(target, "\n"+string(words)+"\n")
+		err = writeAtomically(target, "\n"+string(words)+"\n", paneuser.Modes{})
 	}
 	if err != nil {
 		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
 
 // helperName is the one function of this package that opens a transaction: inTransaction, whose
@@ -43,60 +44,6 @@ const constructorName = "ConnectURL"
 // whether it is closed, and run no statement.
 var connMethods = []string{"Close", "IsClosed"}
 
-// driverPackage reports whether path is a package whose methods and functions the check watches:
-// pgx and every package under it (pgconn, pgxpool, pgtype, pgproto3), and database/sql with its
-// driver package. Every method or function of these packages runs a statement, or may, unless
-// allowedMethods names it, or constructorFunctions names it in the constructor's body: the check
-// denies by default, so a method pgx adds, or one it has and nobody listed (LoadType, Prepare,
-// ExecStatement, StartPipeline, Hijack, a large object's Close), counts as a statement.
-func driverPackage(path string) bool {
-	return path == "github.com/jackc/pgx/v5" || strings.HasPrefix(path, "github.com/jackc/pgx/v5/") ||
-		path == "database/sql" || path == "database/sql/driver"
-}
-
-// allowedMethods are the methods of those packages, each by the type that declares it, that send
-// no statement the server resolves a name in, and so may be called anywhere: ending a handle
-// (closing a connection, releasing a pooled one, ending a transaction with COMMIT or ROLLBACK,
-// which name nothing, closing a result set or a result reader), saying whether a connection is
-// closed, handing out the PgConn under a connection (a statement on it is a method of its own,
-// which the check reads), and reading a result a statement already returned. A method of the same
-// name on another type is not allowed: a large object's Close runs select lo_close, and a PgConn's
-// Conn is the raw socket.
-var allowedMethods = []string{
-	"github.com/jackc/pgx/v5.Conn.Close",
-	"github.com/jackc/pgx/v5.Conn.IsClosed",
-	"github.com/jackc/pgx/v5.Conn.PgConn",
-	"github.com/jackc/pgx/v5.Tx.Commit",
-	"github.com/jackc/pgx/v5.Tx.Rollback",
-	"github.com/jackc/pgx/v5.Row.Scan",
-	"github.com/jackc/pgx/v5.Rows.Next",
-	"github.com/jackc/pgx/v5.Rows.Scan",
-	"github.com/jackc/pgx/v5.Rows.Close",
-	"github.com/jackc/pgx/v5.Rows.Err",
-	"github.com/jackc/pgx/v5/pgconn.CommandTag.RowsAffected",
-	"github.com/jackc/pgx/v5/pgconn.MultiResultReader.Close",
-	"github.com/jackc/pgx/v5/pgconn.ResultReader.Close",
-	"github.com/jackc/pgx/v5/pgxpool.Conn.Release",
-	"database/sql.Tx.Commit",
-	"database/sql.Tx.Rollback",
-	"database/sql.Row.Scan",
-	"database/sql.Rows.Close",
-}
-
-// constructorFunctions are the package functions of those packages that run no statement, and
-// that, outside the helper's body, where every driver call counts as the helper's own, the
-// constructor alone may call: pgx's Connect, ConnectConfig and ParseConfig, which read a URL and
-// open a connection with its startup packet alone, and database/sql's Open, which opens nothing
-// until a statement runs. Each answers a raw connection, so a call of one anywhere else is a
-// connection no Conn holds, which the package's code could hand to another package's; the
-// helper's reopen puts the one it opens straight into the Conn it holds.
-var constructorFunctions = []string{
-	"github.com/jackc/pgx/v5.Connect",
-	"github.com/jackc/pgx/v5.ConnectConfig",
-	"github.com/jackc/pgx/v5.ParseConfig",
-	"database/sql.Open",
-}
-
 // refusedImports are the packages the package's code may not import: reflect, which builds a
 // value of any type and sets one whole from a value of its shape, and unsafe, which reads and
 // writes any memory. Through either, code builds a pinned or a Conn, or sets the field of one,
@@ -114,9 +61,9 @@ type place struct {
 // it. A place is:
 //
 //   - a call of, or a method value taken from, a method or a function of a driver package
-//     (driverPackage) outside the helper's own body and the bodies of pinned's methods, unless
-//     allowedMethods names the method, or constructorFunctions the function and it is in the
-//     constructor's body;
+//     (claimwalk.DriverPackage) outside the helper's own body and the bodies of pinned's methods,
+//     unless claimwalk.AllowedDriverMethods names the method, or claimwalk.DriverConstructors
+//     names the function and it is in the constructor's body;
 //   - a pinned built, by a composite literal or a conversion, outside the helper's body, since
 //     only the transaction the helper pinned may be one, and a Conn built outside the
 //     constructor's body, since only the connection the constructor opened may be one. What is
@@ -266,11 +213,11 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 			continue
 		}
 		method, ok := selection.Obj().(*types.Func)
-		if !ok || method.Pkg() == nil || !driverPackage(method.Pkg().Path()) {
+		if !ok || method.Pkg() == nil || !claimwalk.DriverPackage(method.Pkg().Path()) {
 			continue
 		}
-		key, name := declaringType(method, selection)
-		if slices.Contains(allowedMethods, key+"."+method.Name()) {
+		key, name := claimwalk.DeclaringType(method, selection)
+		if slices.Contains(claimwalk.AllowedDriverMethods, key+"."+method.Name()) {
 			continue
 		}
 		if inAny(bodies, selector.Pos()) {
@@ -281,10 +228,10 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 	}
 	for ident, object := range info.Uses {
 		function, ok := object.(*types.Func)
-		if !ok || function.Pkg() == nil || !driverPackage(function.Pkg().Path()) || function.Type().(*types.Signature).Recv() != nil {
+		if !ok || function.Pkg() == nil || !claimwalk.DriverPackage(function.Pkg().Path()) || function.Type().(*types.Signature).Recv() != nil {
 			continue
 		}
-		if within(constructorBody, ident.Pos()) && slices.Contains(constructorFunctions, function.Pkg().Path()+"."+function.Name()) {
+		if within(constructorBody, ident.Pos()) && slices.Contains(claimwalk.DriverConstructors, function.Pkg().Path()+"."+function.Name()) {
 			continue
 		}
 		if inAny(bodies, ident.Pos()) {
@@ -427,7 +374,7 @@ func driverTypes(pkg *types.Package) []types.Type {
 			return
 		}
 		seen[imported] = true
-		if driverPackage(imported.Path()) {
+		if claimwalk.DriverPackage(imported.Path()) {
 			scope := imported.Scope()
 			for _, name := range scope.Names() {
 				typeName, ok := scope.Lookup(name).(*types.TypeName)
@@ -456,26 +403,6 @@ func driverTypes(pkg *types.Package) []types.Type {
 // its file and line, what runs there, and the helper's name.
 func describePlace(position token.Position, what, helper string) string {
 	return fmt.Sprintf("%s:%d: %s runs a statement outside %s", filepath.Base(position.Filename), position.Line, what, helper)
-}
-
-// declaringType is the named type that declares method, as a key of allowedMethods and as a
-// reader writes it (*pgx.Conn, pgx.Tx). A method an interface declares without naming it is read
-// from the selection's receiver.
-func declaringType(method *types.Func, selection *types.Selection) (key, name string) {
-	receiver := method.Type().(*types.Signature).Recv().Type()
-	if _, ok := types.Unalias(receiver).(*types.Interface); ok {
-		receiver = selection.Recv()
-	}
-	pointer := ""
-	if p, ok := types.Unalias(receiver).(*types.Pointer); ok {
-		receiver, pointer = p.Elem(), "*"
-	}
-	named, ok := types.Unalias(receiver).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return "", ""
-	}
-	object := named.Obj()
-	return object.Pkg().Path() + "." + object.Name(), pointer + object.Pkg().Name() + "." + object.Name()
 }
 
 // typeCheck parses files and type-checks them as one package, reading what they import from
@@ -553,9 +480,10 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // helper builds one; Connect and ConnectURL hand their caller a Conn, whose connection only the
 // helper, the constructor and Conn's Close and IsClosed reach, and only the constructor builds
 // one. So outside the helper's body and pinned's methods no method or function of pgx's or
-// database/sql's packages is called, or taken as a value, but the few allowedMethods, each named
-// with its type, and constructorFunctions in the constructor's body; no pinned or Conn is built
-// elsewhere, by a literal, a conversion or a value of its struct type written out, and no field of
+// database/sql's packages is called, or taken as a value, but the few claimwalk.AllowedDriverMethods,
+// each named with its type, and claimwalk.DriverConstructors in the constructor's body;
+// no pinned or Conn is built elsewhere, by a literal, a conversion or a value of its struct type
+// written out, and no field of
 // either is reached elsewhere; Conn exports and embeds no field; no interface the package declares
 // or writes is one a driver handle implements; and the package imports neither reflect nor unsafe
 // (statementsOutside). The check type-checks the package's own files, test files aside, since

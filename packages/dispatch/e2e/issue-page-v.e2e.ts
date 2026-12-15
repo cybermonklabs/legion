@@ -20,17 +20,27 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
   getArtifact,
   getIssueCoverage,
   getIssueResults,
   recordCheckResult,
+  recordDeploy,
   retractCheckResult,
 } from "./api";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
-import { requirementBlockId } from "./issue-layout-seed-text";
+import {
+  HEAD_SHA,
+  PLANNER,
+  PROJECT,
+  recorderActor,
+  STRAY_SHA,
+  seedLandedMerge,
+} from "./issue-layout-seed-support";
+import { requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase } from "./issue-page";
 import {
   DESKTOP,
@@ -65,7 +75,6 @@ import {
   refuseBlocksRead,
   STATEMENT_B_WORDS,
   seedLinkedChecks,
-  tabWalk,
   verificationBody,
   verificationCard,
   verificationCardBoxes,
@@ -85,12 +94,12 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * the view's cards through `e2e/issue-page-v.ts`, whose measures fail where the view draws no
  * card.
  *
- * The file holds eight rows. Rows 1 and 2 come from an earlier `e2e/issue-layout.e2e.ts`, and the
- * other six were written for this view; each runs under the title the Verification document
+ * The file holds nine rows. Rows 1 and 2 come from an earlier `e2e/issue-layout.e2e.ts`, and the
+ * other seven were written for this view; each runs under the title the Verification document
  * names it by.
  */
 
-/** The issue's results read, which row 1 rewrites to draw the seventh state. */
+/** The issue's results read, which row 1 rewrites to draw the `unreadable` state. */
 const RESULTS_ROUTE = "**/api/v1/issues/*/results";
 
 /** Records a pass of the whole issue's check 1 at the head commit, as the recorder's session,
@@ -116,10 +125,12 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
 
 // Row 1. The body the Verification view draws is `verification-filter/`: each statement with
 // the checks that serve it, each check beside its newest result, and its earlier results folded
-// to one line, as the approved picture draws one result for each check. Two of the seven states
+// to one line, as the approved picture draws one result for each check. Two of the eight states
 // the seed cannot make, so this row makes them: `retracted` by withdrawing every result of one
 // check, and `unreadable` by taking `pass_stands` out of the results answer in a route handler
-// of its own, which is the one way a page meets a server that does not send it. The seeded
+// of its own, which is the one way a page meets a server that does not send it. A third,
+// `not-yet-due`, needs a check that names branches, which no document holds before block schema
+// 19, so the row draws it in no card and reads only its legend count. The seeded
 // Verification document holds no picture, so the row records a result carrying the issue's own
 // uploaded shot. It reads too the view's measure at each break, the legend's counts, the facts
 // opening on the focus and not on hover, and the forced-colours marks.
@@ -328,8 +339,9 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the gap is not said in the page's own words at ${width} px`
       ).toBe(GAP_LINES.no_check);
 
-      // Each of the seven states a check can be in is told apart by a word and a shape. Six of
-      // them stand on the seeded checks; the seventh is below, on the rewritten answer.
+      // Each of the eight states a check can be in is told apart by a word and a shape. Six of
+      // them stand on the seeded checks; `unreadable` is below, on the rewritten answer, and
+      // `not-yet-due` needs a check that names branches, which no document holds before 19.
       const drawnChecks = cards.flatMap((card) => card.checks);
       const states = new Map(
         drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])
@@ -395,6 +407,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the line does not open the earlier result in place at ${width} px`
       ).toBe(2);
       await folded.click();
+      await page.mouse.move(0, 0);
       await expect
         .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
           message: `a second press on the line does not fold the earlier result at ${width} px`,
@@ -481,6 +494,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         rowBody(failing),
         `the pointer over check 2's words opened its facts at ${width} px`
       ).toHaveCount(0);
+      await page.mouse.move(0, 0);
 
       // Nothing the body draws is told apart by colour alone: with the colours forced, each
       // state's word and shape in the cards is still painted where a reader sees it.
@@ -515,10 +529,10 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await page.emulateMedia({ forcedColors: "none" });
     }
 
-    // The seventh state: a payload carrying no answer over a check's results at all, which is
+    // The `unreadable` state: a payload carrying no answer over a check's results at all, which is
     // an older build behind the same load balancer as the one this page came from. The page
     // says what is true of it - that it could not read how the check stands - and never one of
-    // the other six.
+    // the other seven.
     await page.route(RESULTS_ROUTE, async (route) => {
       const answer = await route.fetch();
       // The results answer as the server sends it, of which this handler reads two fields.
@@ -658,16 +672,17 @@ test("the Verification view draws a check's links, its agent's role and a child'
         6 * 24 + 1
       );
       const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const tabTo = tabWalk(page, 20);
+      const walk = tabWalk(page, 20);
       if (width === 1440) {
         await verificationChip(page, "all").focus();
-        await tabTo(
+        await walk(
           more,
           `Tab from the chip All does not reach statement A's "more" at ${width} px`
         );
         await page.keyboard.press("Enter");
       } else {
         await more.click();
+        await page.mouse.move(0, 0);
       }
       await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
         CONTROL_LABELS.read_less
@@ -687,7 +702,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `two pieces of text are drawn over each other with statement A opened at ${width} px`
       ).toEqual([]);
       if (width === 1440) {
-        await tabTo(
+        await walk(
           link,
           `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
         );
@@ -790,13 +805,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
   });
 });
 
-// Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
-// and the view's top on screen, and asks the server for nothing the first load did not; Tab
-// alone then reaches the chips, a check's words, the copy control its facts draw and its line of
-// earlier results, in reading order, and Enter works each one; the tree answers the outline's
-// keys, and a press on a result's cell or on a statement's words opens a check's facts; axe finds
-// no break of the tree's structure; `t k` from a row turns the view off; and the view's own
-// address leaves the focus on the issue's row.
 // SLOW(>=2s): a whole seeded issue loaded and waited out to a quiet window twice, a walk of up to
 // 40 Tabs and some twenty keys and presses each waited on, an axe pass, and a third load.
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
@@ -818,14 +826,11 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
-    // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves
-    // the focus on the issue's row inside it with the view's top on screen under the header's
-    // band, and asks the server for nothing the first load did not.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
     await expectIssuePageDrawn(page);
-    const loaded = new Set(traffic.requests.map((request) => request.path));
+    const loaded = new Set(traffic.requests.map((request) => `${request.method} ${request.path}`));
     traffic.reset();
     await expectOpeningLanded(page);
     await focusThePage(page);
@@ -856,20 +861,50 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       page.viewportSize()?.height ?? 0
     );
     await expectLoadSettled(traffic);
+    // An existing states request may recur on the poller's cadence; only new requests belong
+    // to the view switch.
+    const statesReads = traffic.requests.filter(
+      (request) =>
+        new URL(request.path, page.url()).pathname === "/api/v1/agents/states" &&
+        !loaded.has(`${request.method} ${request.path}`)
+    );
     expect(
       traffic.requests
-        .filter((request) => !loaded.has(request.path))
+        .filter((request) => {
+          const url = new URL(request.path, page.url());
+          return (
+            url.pathname !== "/api/v1/agents/states" &&
+            (url.pathname === "/api/v1/agents" || !loaded.has(`${request.method} ${request.path}`))
+          );
+        })
         .map((request) => `${request.method} ${request.path}`),
-      "t k sent a request under /api/ to a path the first load did not"
+      "t k sent a full-roster read or a new non-states request under /api/"
     ).toEqual([]);
+    for (const request of statesReads) {
+      const sent = `${request.method} ${request.path}`;
+      const query = new URL(request.path, page.url()).searchParams;
+      expect(request.method, `t k sent a non-GET states request: ${sent}`).toBe("GET");
+      expect(
+        [...query.keys()].sort(),
+        `t k sent states parameters other than two ids: ${sent}`
+      ).toEqual(["id", "id"]);
+      expect(
+        query.getAll("id").sort(),
+        `t k read states other than the drawn agents: ${sent}`
+      ).toEqual([PLANNER, recorderActor.id].sort());
+    }
+    expect(
+      statesReads.length,
+      "t k sent more than one new batched states request for the drawn agents"
+    ).toBeLessThanOrEqual(1);
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
-    const tabTo = tabWalk(page, 40);
+    const walk = tabWalk(page, 40);
     expect(
-      await tabTo(verificationChip(page, "all"), "Tab does not reach the chip All"),
+      await walk(verificationChip(page, "all"), "Tab does not reach the chip All"),
       "the first Tab after t k reaches another control than the chip All"
     ).toBe(1);
-    await tabTo(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
+    await walk(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => (await verificationCards(page)).map((card) => card.id), {
@@ -883,7 +918,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       })
       .toBe(statements.length);
     const check1 = verificationCheck(page, checkOf(1));
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-check-words]"),
       "Tab does not reach check 1's words"
     );
@@ -891,7 +926,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       rowBody(check1).first(),
       "the focus on check 1's words does not open its facts"
     ).toBeVisible();
-    await tabTo(
+    await walk(
       rowBody(check1)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.copy_command })
         .first(),
@@ -903,7 +938,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         message: "Enter on the copy control does not put check 1's whole command on the clipboard",
       })
       .toBe(command);
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"
     );
@@ -969,6 +1004,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       "false"
     );
     await rowWords(verificationCard(page, nodeOf(3))).click();
+    await page.mouse.move(0, 0);
     await expect(
       check3,
       "a click on statement 3's words does not open check 3's facts"
@@ -1425,5 +1461,138 @@ test("the Verification view keeps the focus in the view when Retry is pressed by
       ),
       "after Retry the tree does not answer j with a row"
     ).toBe(true);
+  });
+});
+
+/** The block ids of the live check's issue: its one statement and its one check. */
+const LIVE_BLOCKS = { check: "c-live", statement: "r-live" } as const;
+
+/** What `seedLiveCheck` wrote. */
+interface LiveCheckSeed {
+  /** The node id the view draws the check's row under. */
+  readonly check: string;
+  readonly key: string;
+  /** The id of the pass recorded at the merge. */
+  readonly pass: string;
+  /** The repository the issue's pull request merged in, which a deploy of its program names. */
+  readonly repository: string;
+}
+
+/** An issue whose pull request merged at `HEAD_SHA` (`seedLandedMerge`), with one statement, one
+ *  `after_merge` check of production that serves it and names the program `dispatch`, and one
+ *  pass of that check at the merge. The pass is recorded once the coverage read counts the check
+ *  for its statement, as `seedLinkedChecks` waits for it. */
+async function seedLiveCheck(): Promise<LiveCheckSeed> {
+  await createProject({ key: PROJECT, name: "Issue layout" });
+  const issue = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec: `:::requirement{#${LIVE_BLOCKS.statement}}\nThe deployed program answers its health check.\n:::\n`,
+    title: "A production check reads the deploy of its program",
+  });
+  const repository = await seedLandedMerge(issue.key);
+  const run = "curl -fsS https://dispatch.example/healthz";
+  const verification = await createIssueArtifact(issue.key, {
+    content:
+      "How production is proved.\n\n" +
+      `:::check{#${LIVE_BLOCKS.check} serves="${specBlockRef(issue.key, LIVE_BLOCKS.statement)}"` +
+      ` surface="api" run="${run}" when="after_merge" subject="production" program="dispatch"}\n` +
+      "The deployed program answers its health check.\n:::\n",
+    name: "verification.md",
+  });
+  await expect
+    .poll(
+      async () =>
+        ((await getIssueCoverage(issue.key)).requirements ?? []).map((one) => [
+          one.block_id,
+          one.checks,
+        ]),
+      { message: `${issue.key}'s coverage does not count the production check for its statement` }
+    )
+    .toEqual([[LIVE_BLOCKS.statement, 1]]);
+  const recorded = await recordCheckResult(
+    issue.key,
+    {
+      check: LIVE_BLOCKS.check,
+      commit: HEAD_SHA,
+      observed: "200 OK",
+      role: "tester",
+      run,
+      surface: "api",
+      verdict: "pass",
+    },
+    asRecorder
+  );
+  return {
+    check: blockNodeId(verification.artifact.slug, LIVE_BLOCKS.check),
+    key: issue.key,
+    pass: recorded.result.id,
+    repository,
+  };
+}
+
+/** What the results read answers of the live check and its pass: whether a pass of the check
+ *  stands and why not, where the pass's commit stands, and whether the pass counts. */
+async function liveAnswer(seeded: LiveCheckSeed) {
+  const block = ((await getIssueResults(seeded.key)).checks ?? []).find(
+    (one) => one.block_id === LIVE_BLOCKS.check
+  );
+  const pass = (block?.results ?? []).find((one) => one.id === seeded.pass);
+  return {
+    answer: block?.pass_stands.answer,
+    commit: pass?.commit_stands?.answer,
+    counted: pass !== undefined && pass.not_counted === undefined,
+    reason: block?.pass_stands.reason,
+  };
+}
+
+// A check of production run after the merge is decided by the current deploy of the program it
+// names, as the server reads it (`readsTheLiveDeploy`, `liveResultStands`), and never by a pass
+// at its basis. A pass at the merge reads Cannot tell with no deploy of `dispatch`, and again
+// once a deploy of it at another commit is recorded, against which the server counts the pass
+// for nothing. The server's answer is read before each load, so each load reads the page's reading
+// of that answer, and not a read that had not yet placed the merge.
+// SLOW(>=2s): an issue with a merged pull request, a check and a pass seeded and waited for in the
+// coverage and results reads, then the view loaded twice, around a recorded deploy.
+test("the Verification view reads a production check after the merge by the deploy of its program", async ({
+  browser,
+}) => {
+  await phase(browser, seedLiveCheck, async (page, seeded) => {
+    const drawn = verificationCheck(page, seeded.check);
+    await expect
+      .poll(() => liveAnswer(seeded), {
+        message: "the results read does not answer the pass at the merge as one with no deploy",
+      })
+      .toEqual({ answer: "unknown", commit: "at_basis", counted: true, reason: "no_deploy" });
+    await openPreset(page, seeded.key, "verification");
+    await expect(drawn, "the Verification view draws no row for the production check").toHaveCount(
+      1
+    );
+    await expect(
+      drawn,
+      "with no deploy of its program, the production check does not read Cannot tell"
+    ).toHaveAttribute("data-node-state", "unmarked");
+
+    await recordDeploy({ commit: STRAY_SHA, program: "dispatch", repo: seeded.repository });
+    await expect
+      .poll(() => liveAnswer(seeded), {
+        message:
+          "the results read does not count the pass at the merge for nothing after the deploy",
+      })
+      .toEqual({
+        answer: "unknown",
+        commit: "at_basis",
+        counted: false,
+        reason: "deploy_not_merged",
+      });
+    await openPreset(page, seeded.key, "verification");
+    await expect(
+      drawn,
+      "the Verification view draws no row for the production check after the deploy"
+    ).toHaveCount(1);
+    await expect(
+      drawn,
+      "after a deploy of its program at another commit, the production check does not read Cannot tell"
+    ).toHaveAttribute("data-node-state", "unmarked");
   });
 });

@@ -3,7 +3,9 @@ package api
 // v1_ask_bytes_test.go verifies that every /api/v1 ask read, every /api/v1 ask write answer and
 // GET /api/v1/references/questions with no tag keep their wire bytes. The goldens under
 // testdata/v1-ask-bytes/ were written by this test at the base commit of the change with -update;
-// putting scope_artifact_id on model.Ask fails it, naming each route whose bytes moved.
+// putting scope_artifact_id on model.Ask fails it, naming each route whose bytes moved. A write
+// answer's golden holds those bytes with the write_recipients member after them, which the
+// recipients layer adds to every write's answer (write_recipients.go).
 
 import (
 	"bytes"
@@ -25,6 +27,8 @@ var (
 	v1UUIDPattern          = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	v1TimePattern          = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z`)
 	v1OpenedEventIDPattern = regexp.MustCompile(`"opened_event_id":[0-9]+`)
+	v1EventIDsPattern      = regexp.MustCompile(`"event_ids":\[[0-9,]*\]`)
+	v1NumberPattern        = regexp.MustCompile(`[0-9]+`)
 	v1AgeSecondsPattern    = regexp.MustCompile(`"age_seconds":[0-9]+`)
 )
 
@@ -53,6 +57,9 @@ func (n *v1Normalizer) normalize(raw []byte) []byte {
 	})
 	text = v1TimePattern.ReplaceAllString(text, "<TIME>")
 	text = v1OpenedEventIDPattern.ReplaceAllString(text, `"opened_event_id":<EVENT_ID>`)
+	text = v1EventIDsPattern.ReplaceAllStringFunc(text, func(ids string) string {
+		return v1NumberPattern.ReplaceAllString(ids, "<EVENT_ID>")
+	})
 	text = v1AgeSecondsPattern.ReplaceAllString(text, `"age_seconds":<AGE>`)
 	return []byte(text)
 }

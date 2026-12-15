@@ -18,14 +18,14 @@
 #   The page's own examples (45 GB: shared_buffers 15085 MB, effective_cache_size 18537160 kB)
 #   compute from 45255 MB, a little less than 45 × 1024; the copy computes from the tier's MB, so
 #   its shared_buffers and effective_cache_size can be up to about 2% above the instance's.
-# Every other setting is PostgreSQL's default, except jit=off, which is Cloud SQL's (at the
-# argument below), and three of the copy's own:
+# Every other setting is PostgreSQL's default, except jit=off and pg_textsearch.compress_segments=off,
+# which are Cloud SQL's (at the arguments below), and three of the copy's own:
 #   - track_commit_timestamp=on: the delivery latency from commit (loadgen's commit rows);
 #     production runs with it off.
 #   - log_lock_waits=on: lock waits longer than deadlock_timeout go to the log.
-#   - shared_preload_libraries=pg_stat_statements: so the copy can run `create extension
-#     pg_stat_statements` and loadgen pg-statements can read it, as Cloud SQL (which preloads it)
-#     serves it on the real clone.
+#   - shared_preload_libraries=pg_stat_statements,pg_textsearch: so the copy can run `create
+#     extension pg_stat_statements` and loadgen pg-statements can read it, as Cloud SQL (which
+#     preloads it) serves it on the real clone; pg_textsearch, which the image preloads, stays.
 apiVersion: v1
 kind: Service
 metadata:
@@ -107,12 +107,20 @@ spec:
             # serves.
             - -c
             - jit=off
+            # Production's Cloud SQL sets the database flag pg_textsearch.compress_segments off:
+            # pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end
+            # (timescale/pg_textsearch#584, fixed in 1.6.0), and an index holding one refuses
+            # every search that reads it until REINDEX.
+            - -c
+            - pg_textsearch.compress_segments=off
             # pg_stat_statements, which loadgen's pg-statements reads: Cloud SQL preloads it, so
             # the in-cluster Postgres must too (it is no default library). The copy runs
             # `create extension pg_stat_statements` before seed renames the database to the
-            # template, so every reset from the template already holds the extension.
+            # template, so every reset from the template already holds the extension. The
+            # setting replaces the image's own list, so it names pg_textsearch, which the image
+            # preloads, beside it.
             - -c
-            - shared_preload_libraries=pg_stat_statements
+            - shared_preload_libraries=pg_stat_statements,pg_textsearch
           env:
             - name: POSTGRES_USER
               value: dispatch

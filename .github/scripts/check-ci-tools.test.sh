@@ -36,11 +36,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 # The digests the fixtures use. Made up: nothing fetches them, and what each case reads is the
 # row and the pin they match.
 TOOL=0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
@@ -62,10 +57,16 @@ UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 
+# pins <root> [bun] [ARG MISE_VERSION] [ARG MISE_SHA256] [ARG JJ_TOOL] [ARG UV_VERSION]
+#   [ARG UV_SHA256] [DockerPluginVersion] [ARG BAZELISK_VERSION] [ARG BAZELISK_SHA256]
+#   [ARG BAZEL_VERSION] [ARG BAZEL_SHA256]: writes the pins the rows answer to. The four Bazel
+#   ARGs default to the version and digest of the fixture's self-pinned row, so a fixture that
+#   names that row bazelisk or bazel agrees with them.
 pins() {
   local root=$1 bun=${2:-9.9.9} mise_version=${3:-v7.7.7} mise_sha256=${4:-$MISE} \
     jj_tool=${5:-github:example/jj@5.5.5} uv_version=${6:-6.6.6} uv_sha256=${7:-$UV_ARCHIVE} \
-    docker_plugin=${8:-4.4.4}
+    docker_plugin=${8:-4.4.4} bazelisk_version=${9:-1.0.0} bazelisk_sha256=${10:-$TOOL} \
+    bazel_version=${11:-1.0.0} bazel_sha256=${12:-$TOOL}
   printf '%s\n' "$bun" > "$root/.bun-version"
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
 # syntax=docker/dockerfile:1
@@ -74,6 +75,10 @@ ARG MISE_SHA256=$mise_sha256
 ARG JJ_TOOL=$jj_tool
 ARG UV_VERSION=$uv_version
 ARG UV_SHA256=$uv_sha256
+ARG BAZELISK_VERSION=$bazelisk_version
+ARG BAZELISK_SHA256=$bazelisk_sha256
+ARG BAZEL_VERSION=$bazel_version
+ARG BAZEL_SHA256=$bazel_sha256
 FROM scratch
 DOCKERFILE
   cat > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go" <<GO
@@ -447,6 +452,96 @@ check "fails" "$(is "$status" 1)"
 check "names the row and the base row it lacks" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
 
+echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
+root=$(fixture pin-bazel-agrees bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts both bazel rows with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 2 — the bazel row and .bazelversion disagree"
+root=$(fixture pin-bazel-version bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '2.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0")"
+
+echo "case: rule 2 — a bazel row and no .bazelversion"
+root=$(fixture pin-bazel-no-file bazel)
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the row that carries its version" \
+  "$(contains "$out" "^.bazelversion:1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins")"
+
+echo "case: rule 2 — a bazel row and an empty .bazelversion"
+root=$(fixture pin-bazel-empty-file bazel)
+: > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the pin file" "$(contains "$out" "^.bazelversion:1:")"
+
+echo "case: rule 2 — a .bazelversion and no bazel row"
+root=$(fixture pin-bazel-no-row)
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+
+echo "case: rule 2 — the bazelisk row and its two worker image ARGs agree"
+root=$(fixture pin-bazelisk-agrees bazelisk)
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — the bazelisk row and ARG BAZELISK_VERSION disagree"
+root=$(fixture pin-bazelisk-version bazelisk)
+pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 2.0.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazelisk row's version is 1.0.0 and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_VERSION=2.0.0.")"
+check "and says which to move" "$(contains "$out" "move this row to the ARG's version, or the ARG to the row's")"
+
+echo "case: rule 2 — the bazelisk row's digest and ARG BAZELISK_SHA256 disagree"
+root=$(fixture pin-bazelisk-digest bazelisk)
+pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$SOLO"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the bazelisk row's digest is $TOOL and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_SHA256=$SOLO")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — the bazel row and ARG BAZEL_VERSION disagree"
+root=$(fixture pin-bazel-arg-version bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 2.0.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_VERSION=2.0.0.")"
+
+echo "case: rule 2 — the bazel row's digest and ARG BAZEL_SHA256 disagree"
+root=$(fixture pin-bazel-arg-digest bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$SOLO"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the bazel row's digest is $TOOL and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_SHA256=$SOLO")"
+
+echo "case: rule 2 — the worker Dockerfile declares no ARG BAZEL_SHA256"
+root=$(fixture pin-bazel-arg-missing)
+sed -i '/^ARG BAZEL_SHA256=/d' "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the ARG it lacks" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG BAZEL_SHA256=<value>")"
+
 echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
 # bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the
 # clause above leaves it to the .bun-version one: a bun row at the pinned version is no orphan.
@@ -561,7 +656,7 @@ helm_row "$root" 3.3.3
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the row that answers to it" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file is missing or is not readable as text, and the helm row of .github/ci-tools.yaml carries the version its HELM= line pins\$")"
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh:1: this file is missing or is not readable as text, and the helm row of .github/ci-tools.yaml carries the version its HELM= line pins\$")"
 
 echo "case: rule 2 — a helm row and a render-nats.sh with no HELM= line"
 # A comment that names the pin is no pin: the line the gate reads is the assignment the script
@@ -572,7 +667,7 @@ render_nats "$root" '# HELM=helm.sh/helm/v3/cmd/helm@v3.3.3'
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh:1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
 
 quint_row() {
   local root=$1 name=$2 version=$3 digest=$4
@@ -2021,7 +2116,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the line the earlier entry is on" \
-  "$(contains "$out" "^.github/ci-tools.yaml${colon}94: this URL is also declined by the no_second_source entry on line 89, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
+  "$(contains "$out" "^.github/ci-tools.yaml:94: this URL is also declined by the no_second_source entry on line 89, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
 
 echo "case: rule 4 — a short reference to a tool blob"
 root=$(fixture short-reference)

@@ -1,21 +1,13 @@
 # @legion/proof-editor
 
-Dispatch's document editor: the Milkdown/ProseMirror entry point (`src/lib.ts`), the collab-free display entry (`src/display.ts`), the DOM-free parse and serialize engine (`src/lib-headless.ts`), the document's live connection and its store of unsent edits (`src/transport.ts`), the typed-block grammar and block ids.
-Its consumers are `packages/dispatch` and the pmdoc fixture generator.
-There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
+Dispatch's document editor.
+`ARCHITECTURE.md` holds its modules, its consumers and the rules that keep the code copied from the fork apart from legion's own.
 `docs/copied-files.md` says which files are copies and how they may change;
 `docs/upstream.md` says how the fork's modules are pinned and resolved, and names each editor and parser patch with the rows that fail without it.
 
 ## Rules
 
-- Most of `src/` is copied from the `sjawhar/proof-sdk` fork:
-  edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs;
-  put new behaviour in a module of legion's own that the copy imports.
-
 - Biome lints and formats every file under `packages/proof-editor/src`.
-
-- `src/` imports the fork's modules as `proof-sdk-upstream/src/…`, and no TypeScript program may open those sources:
-  each resolves through the packed tarball's `exports`, whose `types` condition gives tsc the declarations `scripts/build-upstream-tarball.ts` generated, never edited by hand, and a module the tarball does not export yet means repacking it (`docs/upstream.md`).
 
 - Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch;
   a new micromark must also keep the tokenizer's `_closeFlow` and `resolveAll`, which `src/directive-container.ts` relies on.

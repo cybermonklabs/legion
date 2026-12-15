@@ -1,0 +1,64 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "transform",
+    srcs = [
+        "goextract.go",
+        "goextract_analyze.go",
+        "goextract_rewrite.go",
+        "rename.go",
+        "split.go",
+        "transform.go",
+        "typescript.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/transform",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/tsbridge",
+    ],
+)
+
+go_test(
+    name = "transform_test",
+    srcs = [
+        "goextract_test.go",
+        "rename_test.go",
+        "root_module_scope_test.go",
+        "scoped_symbols_test.go",
+        "second_application_test.go",
+        "split_test.go",
+        "typescript_internal_test.go",
+        "typescript_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":transform"],
+    # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
+    # they extract, go test of each tree whose moved external test they carry, and go list -export
+    # of the standard library), which write the build cache that GOCACHE names: outside the
+    # sandbox, which mounts the runner's HOME read-only (.bazelrc). Its TypeScript tests start a
+    # bridge in Bun, which installs the bridge's TypeScript with `bun install --frozen-lockfile`
+    # from npm's registry.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/splittest",
+        "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/tsbridge",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_specifiers_all",
+    srcs = glob(["testdata/specifiers/**"]),
+    visibility = ["//tools/moves/cmd/legion-carry:__pkg__"],
+)

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "slug",
+    "name",
+    "primary"
+  ],
+  "type": "object"
+}

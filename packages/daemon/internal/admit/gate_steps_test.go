@@ -37,6 +37,7 @@ const criteriaDoc = "artifact-criteria"
 // the row it held in another tree, is not driven here. It starts once the step is registered and
 // approved.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
+	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	t.Run("the step nobody registered", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -94,6 +95,7 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 // a tree gated on several steps arrives approved on each of them as the old root was, and the new
 // root's phases run on from where the old tree left them.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -157,6 +159,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 // that wait (record.KeepsSlot). Reading the unregistered step as the step the person has would
 // leave this root with no wait left to answer while a person holds its approval request.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -180,6 +183,7 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 // the Verification document approved below its latest version, that architect is sent to the
 // Verification document at the Verification document's versions, not to the spec.
 func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
@@ -201,16 +205,7 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 
 	readmitRoot(t, pool, admission)
 
-	want := "A person approved version 2 of the Verification document, and the Verification document is now at version 3. " +
-		"Request approval of version 3, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. " +
-		"The other way is to write LEGION-ROOT as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says."
-	starts := architectStartRows(t, pool)
-	if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", want) {
-		t.Fatalf("architect starts %#v, want one whose task names %q", starts, want)
-	}
-	if kept := starts[0].Kept; kept == nil || kept.Step != record.DesignStepCriteria || kept.Approved != 2 || kept.Latest != 3 {
-		t.Fatalf("the start's kept record %#v, want the criteria step's own pair", kept)
-	}
+	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepCriteria, 2, 3)
 }
 
 // The deployment's step list is read at the boot, before the catch-up applies what Dispatch
@@ -226,6 +221,7 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 // list that names spec and not criteria still gates a tree on the criteria row its root
 // registered (record.TreeSteps), and no step joins a list that names criteria.
 func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// catchUp is whether the boot holds the root for the catch-up of its event window.

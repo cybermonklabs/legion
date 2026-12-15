@@ -132,9 +132,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
 		log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
-		},
+		}},
 	}
 	run := func(what string) {
 		t.Helper()
@@ -165,9 +165,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 
 	carry(func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil {
-			t.Fatalf("apply %s: %v", id, err)
-		}
+		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	})
 	var carried *record.Issue
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

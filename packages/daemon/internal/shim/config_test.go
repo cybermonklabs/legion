@@ -11,13 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shim"
 )
 
-// --connect names the daemon's worker stream in one of its two address families. Anything else
-// is refused naming the flag and the value, before the shim dials anything.
 func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, tc := range []struct {
 		value, network, address string
 	}{
 		{"unix:///run/legion/worker-stream.sock", "unix", "/run/legion/worker-stream.sock"},
+		{"unix:///run/s.sock?x=1", "unix", "/run/s.sock?x=1"},
+		{"unix:///tmp/tmp-q?x/state/worker-stream.sock", "unix", "/tmp/tmp-q?x/state/worker-stream.sock"},
+		{"unix:///tmp/a#b/worker-stream.sock", "unix", "/tmp/a#b/worker-stream.sock"},
+		{"unix:///tmp/100%25 done/worker-stream.sock", "unix", "/tmp/100%25 done/worker-stream.sock"},
 		{"tcp://legion-daemon.legion.svc:13371", "tcp", "legion-daemon.legion.svc:13371"},
 		{"tcp://127.0.0.1:1/", "tcp", "127.0.0.1:1"},
 		{"tcp://[::1]:65535", "tcp", "[::1]:65535"},
@@ -30,17 +32,19 @@ func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, value := range []string{
 		"",
 		"/run/legion/worker-stream.sock",
-		"unix://run/legion/worker-stream.sock", // a host, not an absolute path
+		"unix://run/legion/worker-stream.sock", // not an absolute path
 		"unix:/run/legion/worker-stream.sock",
 		"unix:///",
 		"unix:///run/legion/",
-		"unix:///run/s.sock?x=1",
+		"unix://",
 		"tcp://127.0.0.1",
 		"tcp://127.0.0.1:",
 		"tcp://127.0.0.1:0",
 		"tcp://127.0.0.1:65536",
 		"tcp://:13371",
 		"tcp://127.0.0.1:13371/path",
+		"tcp://127.0.0.1:13371?x=1",
+		"tcp://127.0.0.1:13371?",
 		"tcp://user@127.0.0.1:13371",
 		"tcp://127.0.0.1:13371#frag",
 		"http://127.0.0.1:13371",
@@ -76,6 +80,24 @@ func TestReadBootTokenRefusesAnUnreadableOrBlankFile(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "--boot-token-file "+path+" "+want) {
 			t.Errorf("ReadBootToken(%s) = %v; want a refusal naming the flag, the path, and %q", path, err, want)
 		}
+	}
+}
+
+// Under a pane user the daemon writes the pane's boot token 0640, owned by itself and readable
+// by the group the pane user is in (paneuser.Modes.File); the shim, which runs as that user,
+// reads it as it reads an owner-only one, since it holds no file to a mode.
+func TestReadBootTokenReadsAGroupReadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legion-omp-legion-42-tester")
+	if err := os.WriteFile(path, []byte("  the-token\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// The process umask clears bits of the mode os.WriteFile is given, as it does for every
+	// writer, so the mode the daemon applies is applied here too.
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := shim.ReadBootToken(path); err != nil || token != "the-token" {
+		t.Fatalf("ReadBootToken of a 0640 file = %q, %v; want the trimmed token", token, err)
 	}
 }
 

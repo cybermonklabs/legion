@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "copyrule",
+    srcs = ["copyrule.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "copyrule_test",
+    srcs = ["copyrule_test.go"],
+    data = [
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":copyrule"],
+)

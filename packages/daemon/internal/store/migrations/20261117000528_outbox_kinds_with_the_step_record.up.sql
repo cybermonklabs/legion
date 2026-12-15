@@ -12,8 +12,11 @@
 -- unrecorded migration in version order, so the list with the higher version is the last word on
 -- any database, and a list that left out role_holders_publish would refuse every publication of
 -- an issue's role sessions and fail the upgrade of a database that holds one pending. A rollback
--- leaves the name in the check, which refuses nothing an earlier release writes
--- (docs/kubernetes.md, "Rolling back the release that records each step").
+-- leaves the name in the check, which refuses nothing an earlier release writes.
+--
+-- It carries no way back of its own: a rollback needs no statement for its kind's rows, which an
+-- earlier release never runs, or for the check, and the way back of its release, which records
+-- each step, is the one 20261117064152_step_starts_roll_forward carries.
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

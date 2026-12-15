@@ -3,8 +3,10 @@
 # and the read-back of it from the running server that each such job's "Read the service's
 # settings back" step runs. --command prints the line; a server on every setting, with a 1 GiB
 # /dev/shm, passes and prints what it read; a server off any of them fails the step, naming the
-# service and every value that is off; a read docker cannot make, an empty container id and a
-# wrong call each fail it by name.
+# service and every value that is off; a step that names its data directory's tmpfs passes on a
+# container that mounts one there and fails, naming what docker reported, on one that mounts
+# none or another, and a step that names none asks docker nothing about tmpfs; a read docker
+# cannot make, an empty container id and a wrong call each fail it by name.
 #
 # The step names the workflow revision that defined the service in its own env:, as
 # WORKFLOW_REPOSITORY and WORKFLOW_SHA, and the read-back holds the server to that revision's
@@ -32,8 +34,10 @@
 # default, `default`) unless FAKE_PG_VALUES names another, and `docker inspect --format
 # {{.HostConfig.ShmSize}} <id>` with 1073741824 for the container c0ffee (unless FAKE_SHM says
 # otherwise) and with docker's default of 67108864 for any other, so an inspect of the wrong
-# container fails as it would on a runner. FAKE_DOCKER_FAIL=exec or =inspect makes that call fail,
-# and FAKE_PG_LINES=<n> keeps only the first n lines of the exec's answer.
+# container fails as it would on a runner. `docker inspect --format {{json .HostConfig.Tmpfs}}
+# <id>` answers FAKE_TMPFS, else docker's `null` for a container with no tmpfs mount.
+# FAKE_DOCKER_FAIL=exec or =inspect makes that call fail, and FAKE_PG_LINES=<n> keeps only the
+# first n lines of the exec's answer.
 #
 # The revision cases run on real git repositories in the test's scratch directory, with git's
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
@@ -77,8 +81,9 @@ case $1 in
       setting=${2#show }
       case $setting in
         fsync | full_page_writes | synchronous_commit) value=off ;;
-        max_connections) value=1023 ;;
+        max_connections) value=1038 ;;
         max_prepared_transactions) value=10 ;;
+        pg_textsearch.compress_segments) value=off ;;
         shared_memory_size) value=171MB ;;
         log_error_verbosity) value=default ;;
         *) echo "fake docker: no setting $setting" >&2; exit 2 ;;
@@ -93,8 +98,13 @@ case $1 in
     ;;
   inspect)
     [ "${FAKE_DOCKER_FAIL:-}" != inspect ] || { echo "Error: No such object: $4" >&2; exit 1; }
-    [ "$#" -eq 4 ] && [ "$2 $3" = "--format {{.HostConfig.ShmSize}}" ] || { echo "fake docker: unexpected inspect: $*" >&2; exit 2; }
-    if [ "$4" = c0ffee ]; then echo "${FAKE_SHM:-1073741824}"; else echo 67108864; fi
+    [ "$#" -eq 4 ] || { echo "fake docker: unexpected inspect: $*" >&2; exit 2; }
+    case "$2 $3" in
+      "--format {{.HostConfig.ShmSize}}")
+        if [ "$4" = c0ffee ]; then echo "${FAKE_SHM:-1073741824}"; else echo 67108864; fi ;;
+      "--format {{json .HostConfig.Tmpfs}}") echo "${FAKE_TMPFS:-null}" ;;
+      *) echo "fake docker: unexpected inspect: $*" >&2; exit 2 ;;
+    esac
     ;;
   *) echo "fake docker: unexpected call: $*" >&2; exit 2 ;;
 esac
@@ -114,7 +124,7 @@ run_script() {
   shift
   : > "$work/docker.log"
   set +e
-  out=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
+  out=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA -u DATA_TMPFS PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
     "${env[@]}" "$under_test" "$@" 2>&1)
   status=$?
   set -e
@@ -124,13 +134,13 @@ run_script() {
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
-all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1023 max_prepared_transactions=10 shm_size=1073741824"
+all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1038 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
 
 echo "case: --command prints the server's command line"
 run -- --command
 check "exits 0" "$(is "$status" 0)"
 check "prints postgres and one -c per setting, in the read-back's order" \
-  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1023 -c max_prepared_transactions=10")"
+  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1038 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
@@ -143,7 +153,7 @@ check "then prints the service, the container, each value as read and the shared
 check "reads every setting in one docker exec, and the shm size in one docker inspect" \
   "$(is "$(grep -c '' <<<"$calls")" 2)"
 check "asks the named container with show" \
-  "$(contains "$calls" '^exec c0ffee psql -U postgres -XAt -v ON_ERROR_STOP=1 -c show fsync .* -c show max_prepared_transactions -c show shared_memory_size$')"
+  "$(contains "$calls" '^exec c0ffee psql -U postgres -XAt -v ON_ERROR_STOP=1 -c show fsync .* -c show max_prepared_transactions -c show pg_textsearch.compress_segments -c show shared_memory_size$')"
 check "and inspects that container's /dev/shm" \
   "$(contains "$calls" '^inspect --format {{.HostConfig.ShmSize}} c0ffee$')"
 
@@ -168,10 +178,17 @@ check "names the setting, what it read and what it wants" \
   "$(contains "$out" '^::error::the Postgres service postgres reports synchronous_commit=on, not off$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
+echo "case: a server whose command: line leaves out pg_textsearch.compress_segments, so it compresses segments"
+run FAKE_PG_VALUES=pg_textsearch.compress_segments=on -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names the setting, what it read and what it wants" \
+  "$(contains "$out" '^::error::the Postgres service postgres reports pg_textsearch.compress_segments=on, not off$')"
+check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
 echo "case: a server off two settings, as a service with no command: line runs"
 run FAKE_PG_VALUES="max_connections=100 max_prepared_transactions=0" -- c0ffee db
 check "exits 1" "$(is "$status" 1)"
-check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1023$')"
+check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1038$')"
 check "names the second" "$(contains "$out" '^::error::the Postgres service db reports max_prepared_transactions=0, not 10$')"
 check "and no value that is as asked" "$(is "$(grep -c '::error::' <<<"$out")" 2)"
 
@@ -181,6 +198,32 @@ check "exits 1" "$(is "$status" 1)"
 check "names the service, what it read and what it wants" \
   "$(contains "$out" '^::error::the Postgres service postgres has a /dev/shm of 67108864 bytes, not 1073741824 (--shm-size=1g)$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a step that names the data directory's tmpfs, on a container that mounts it"
+run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' -- c0ffee postgres
+check "exits 0" "$(is "$status" 0)"
+check "prints the tmpfs it read after the /dev/shm" \
+  "$(is "$(sed 1d <<<"$out")" "postgres: c0ffee: $all data_tmpfs=/var/lib/postgresql (shared_memory_size=171MB)")"
+check "and inspects that container's tmpfs mounts" \
+  "$(contains "$calls" '^inspect --format {{json .HostConfig.Tmpfs}} c0ffee$')"
+
+echo "case: a step that names the data directory's tmpfs, on a container that mounts none"
+run DATA_TMPFS=/var/lib/postgresql -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the directory and what docker reported" \
+  "$(contains "$out" '^::error::the Postgres service postgres has no tmpfs at /var/lib/postgresql (--tmpfs /var/lib/postgresql); docker reports null$')"
+check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a step that names the data directory's tmpfs, on a container that mounts another"
+run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/tmp":"rw"}' -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names what docker reported" \
+  "$(contains "$out" '^::error::the Postgres service postgres has no tmpfs at /var/lib/postgresql (--tmpfs /var/lib/postgresql); docker reports {"/tmp":"rw"}$')"
+
+echo "case: a step that names no tmpfs"
+run 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' -- c0ffee postgres
+check "exits 0" "$(is "$status" 0)"
+check "asks docker about no tmpfs" "$(is "$(contains "$calls" 'HostConfig.Tmpfs')" false)"
 
 echo "case: a docker exec that fails"
 run FAKE_DOCKER_FAIL=exec -- c0ffee postgres
@@ -193,7 +236,7 @@ echo "case: an answer with a line missing"
 run FAKE_PG_LINES=3 -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "says how many lines it read for how many settings" \
-  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 6 settings')"
+  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 7 settings')"
 check "prints no read-back line" "$(is "$(contains "$out" '^postgres: c0ffee:')" false)"
 
 echo "case: a docker inspect that fails"
@@ -354,7 +397,7 @@ at checkout FAKE_PG_VALUES=max_connections=100 WORKFLOW_REPOSITORY=cybermonklabs
   c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the setting, what it read and what A's list wants" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1023$')"
+  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1038$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a revision that is the checkout's own commit (B), with no server to fetch from"

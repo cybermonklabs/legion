@@ -15,11 +15,11 @@
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the copy puts at the fixture root. It is a copy, not a symbolic link: Biome 2.5.15
-# panics on a file symlink that points outside the project (biomejs/biome#12984,
-# .github/ci-notes/ci.md#why-biome-is-pinned). Every case but the stand-in ones also links in
+# panics on a file symlink that points outside the project (biomejs/biome#12984). Every case but
+# the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
-# over this repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml,
-# "Check the whole tree with Biome"), on every change.
+# over this repository's own tree: ci.yaml's lint-fast job does (.github/workflows/ci-job-lint.yaml,
+# "Check the whole tree with Biome") on pull requests, merge groups and the daily run.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
 # CI runs it in ci.yaml's test job.
@@ -111,7 +111,7 @@ check "counts the findings" "$(contains "$out" '^check-biome-tree: Biome skipped
 check "names no other file" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 # The runner ends a workflow command's properties at `::` and splits them on `,`, so a file name
-# holding either must reach `file=` escaped, as ci_filter_coverage.py's escape_property writes it,
+# holding either must reach `file=` escaped, as check-workflow-files.sh's escape_property writes it,
 # or the annotation names another file.
 echo "case: a skipped file whose name holds ',' and '::' is annotated with that name escaped"
 root=$(fixture escaped)

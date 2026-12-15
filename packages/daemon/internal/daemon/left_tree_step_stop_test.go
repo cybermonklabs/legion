@@ -82,15 +82,13 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
 		log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
-		},
+		}},
 	}
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {
-			t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
-		}
+		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	}
 
 	// The child's implementer runs the first step of task a, in the root's tree.

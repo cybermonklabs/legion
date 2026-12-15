@@ -23,36 +23,52 @@
 # an added patch's header is not valid; 2 for a wrong argument.
 #
 # It is POSIX sh: it runs under Alpine's busybox ash and under Debian's and Ubuntu's dash.
-# scripts/e2e/lib/worker-tar.test.ts calls patch_header and check_header, and runs the whole script
-# over a copy of Ubuntu's series with a stand-in for patch.
 set -eu
 LC_ALL=C
 export LC_ALL
 
-# patch_header FILE: the lines of FILE before its first line that starts with `--- `, `diff ` or
-# `Index: `.
+# patch_header FILE [INDENT]: the lines of FILE before its first line that starts with `--- `,
+# `diff ` or `Index: `, each prefixed with INDENT (empty by default).
 patch_header() {
-  awk '/^(--- |diff |Index: )/ { exit } { print }' "$1"
+  INDENT="${2-}" awk '/^(--- |diff |Index: )/ { exit } { print ENVIRON["INDENT"] $0 }' "$1"
 }
 
 # check_header FILE: returns 0 when the header of FILE is valid. Otherwise it prints, on stderr,
 # the file and the part of the rule that its header breaks, and returns 1.
+# One awk reads the header, which ends where patch_header ends it. It prints the first of the two
+# rules that the header breaks, or valid. Any other output, such as none from an awk that cannot
+# read FILE, counts as no text. `[ \t\n\v\f\r]` is the C locale's [[:space:]]. A CVE id's digits
+# are written out, so the pattern needs no interval expression.
 check_header() {
-  header=$(patch_header "$1")
   rule="a header needs a Description: or Subject: line with text, and an 'Origin: upstream, https://...' line, a CVE-<year>-<number> id, or a Bug: or Bug-<Vendor>: line with an https:// address"
-  if ! printf '%s\n' "$header" | grep -Eq '^(Description|Subject):[[:space:]]*[^[:space:]]'; then
-    printf 'apply-patches: %s: the header has no Description: or Subject: line with text (%s)\n' "$1" "$rule" >&2
-    return 1
-  fi
-  if ! printf '%s\n' "$header" | grep -Eq '^Origin:[[:space:]]*upstream,[[:space:]]*https://[^[:space:]]|CVE-[0-9]{4}-[0-9]{4,}|^Bug(-[A-Za-z]+)?:[[:space:]]*https://[^[:space:]]'; then
-    printf 'apply-patches: %s: the header names no upstream commit, CVE or upstream report (%s)\n' "$1" "$rule" >&2
-    return 1
-  fi
+  case $(awk '
+    /^(--- |diff |Index: )/ { exit }
+    # Each rule reads a line as a $(patch_header FILE) capture holds it.
+    # dash and BusyBox ash drop each NUL byte from the output that $(...) captures.
+    # mawk 1.3.4 keeps each NUL byte in a line, so this gsub removes each one.
+    # BusyBox awk ends a line at a NUL byte, as at a newline, so this gsub finds no NUL to remove.
+    { gsub(/\0/, "") }
+    /^(Description|Subject):[ \t\n\v\f\r]*[^ \t\n\v\f\r]/ { text = 1 }
+    /^Origin:[ \t\n\v\f\r]*upstream,[ \t\n\v\f\r]*https:\/\/[^ \t\n\v\f\r]/ { source = 1 }
+    /CVE-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]/ { source = 1 }
+    /^Bug(-[A-Za-z]+)?:[ \t\n\v\f\r]*https:\/\/[^ \t\n\v\f\r]/ { source = 1 }
+    END { if (!text) print "no text"; else if (!source) print "no source"; else print "valid" }
+  ' "$1") in
+    valid) ;;
+    'no source')
+      printf 'apply-patches: %s: the header names no upstream commit, CVE or upstream report (%s)\n' "$1" "$rule" >&2
+      return 1
+      ;;
+    *)
+      printf 'apply-patches: %s: the header has no Description: or Subject: line with text (%s)\n' "$1" "$rule" >&2
+      return 1
+      ;;
+  esac
 }
 
-# print_header FILE: the header of FILE, each line indented.
+# An unreadable patch must reach apply_patch or check_header so the script reports exit 1.
 print_header() {
-  patch_header "$1" | sed 's/^/    /'
+  patch_header "$1" '    ' || :
 }
 
 # apply_patch FILE LEVEL: FILE applied to the source tree with -pLEVEL and no fuzz, or exit 1.

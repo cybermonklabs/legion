@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "by_project": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "count": {
+      "type": "integer"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/PriorityIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "count",
+    "by_project",
+    "issues"
+  ],
+  "type": "object"
+}

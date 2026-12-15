@@ -35,12 +35,12 @@ var thisChildsMigrations = []string{
 
 // TestTheTablesThisChildsMigrationsTouch prints, once each, the tables this child's migrations
 // lock above ACCESS SHARE as pgmigrate.TouchedTables reads them from each migration's text, one
-// `touched: <table>` line each, or `touched: none` when they touch no table, and the
-// `census_table_limit: <bytes>` every reading of one is held to (pgmigrate.CensusTableLimit, as
-// this branch holds it). It reads no git and no database, so it runs in CI with no tag. A name
-// that is no .up.sql file, or that migrations/ does not hold, fails it: a misspelled entry would
-// otherwise drop that migration's tables from the list without a word.
+// `touched: <table>` line each, or `touched: none` when they touch no table. It reads no git and
+// no database, so it runs in CI with no tag. A name that is no .up.sql file, or that migrations/
+// does not hold, fails it: a misspelled entry would otherwise drop that migration's tables from
+// the list without a word.
 func TestTheTablesThisChildsMigrationsTouch(t *testing.T) {
+	t.Parallel()
 	var tables []string
 	for _, name := range thisChildsMigrations {
 		if !strings.HasSuffix(name, ".up.sql") {
@@ -60,5 +60,4 @@ func TestTheTablesThisChildsMigrationsTouch(t *testing.T) {
 	for _, table := range tables {
 		t.Logf("touched: %s", table)
 	}
-	t.Logf("census_table_limit: %d", pgmigrate.CensusTableLimit)
 }

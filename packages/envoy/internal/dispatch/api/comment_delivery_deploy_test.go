@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // Round 9 of the review, the reviewer's reproduction. A recipient's host remembers the key a
@@ -83,7 +84,7 @@ func aMentionThePreviousBuildDelivered(
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := register(mux, next, deps)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stopNext()
 		waitBackgroundOf(t, deployed)
 	})

@@ -11,17 +11,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// apiV1EndRouter is a router with no store and the test hooks mounted, whose /api/v1 ends at end
-// (zero for no end) by a clock that reads *now, so a test moves the time without a restart.
-func apiV1EndRouter(t *testing.T, end time.Time, now *time.Time) http.Handler {
+// apiV1EndRouter is a router with the test hooks mounted, whose /api/v1 ends at end (zero for no
+// end) by a clock that reads *now, so a test moves the time without a restart. It serves over
+// database, which a test that serves a route reading the store passes - GET /api/v1/schema/blocks
+// reads the store's types and the lens catalogue on each request - and with no store where
+// database is nil, for a test whose requests reach none.
+func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *time.Time) http.Handler {
 	t.Helper()
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey:       testSigningKey,
 		People:           people,
 		Identity:         identity.HeaderIdentity{People: people},
+		Store:            database,
 		Lifetime:         t.Context(),
 		TestHooksEnabled: true,
 		APIV1End:         end,
@@ -31,7 +37,8 @@ func apiV1EndRouter(t *testing.T, end time.Time, now *time.Time) http.Handler {
 	}
 	standInEventLog(ctx, 0)
 	ctx.now = func() time.Time { return *now }
-	handler, _ := New(ctx)
+	handler, background := New(ctx)
+	cleanupRouterBackground(t, background)
 	return handler
 }
 
@@ -68,7 +75,7 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 // A /api/v1 answer, an unknown path's and a test hook's included, carries Deprecation dated
 // 00:00Z of the day apiV1DeprecatedAt names and a Link to its successor, and Sunset naming the
 // end while it is ahead (R3.1, R3.4); with the end unset it carries no Sunset, and an unknown path
-// still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of the three.
+// still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of these /api/v1 markers.
 func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
@@ -76,12 +83,14 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	}
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
+	// GET /api/v1/schema/blocks, the route of apiV1Requests, reads the store.
+	database := storetest.Open(t)
 	for _, end := range []time.Time{testAPIV1End, {}} {
 		var wantSunset []string
 		if !end.IsZero() {
 			wantSunset = []string{testSunset}
 		}
-		handler := apiV1EndRouter(t, end, &now)
+		handler := apiV1EndRouter(t, database, end, &now)
 		for _, request := range apiV1Requests {
 			response := serveAt(handler, request.method, request.path)
 			if response.Code != request.status || response.Header().Get("Deprecation") != deprecation ||
@@ -97,11 +106,7 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 		}
 		for _, path := range []string{"/api/v2/block-schema", "/api/v2/no-such-route"} {
 			v2 := serveAt(handler, http.MethodGet, path)
-			for _, header := range []string{"Deprecation", "Link", "Sunset"} {
-				if got := v2.Header().Values(header); got != nil {
-					t.Errorf("end %v: GET %s answered %d with %s %q, want none", end, path, v2.Code, header, got)
-				}
-			}
+			requireNoAPIV1Headers(t, path, v2.Header())
 		}
 	}
 }
@@ -116,7 +121,7 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
-	handler := apiV1EndRouter(t, testAPIV1End, &now)
+	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
 	for _, request := range []struct {
 		method string
 		status int
@@ -149,7 +154,7 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-24 * time.Hour)
-	handler := apiV1EndRouter(t, testAPIV1End, &now)
+	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/issues/CORE-1/comments?q=%00", bytes.NewReader(make([]byte, 2<<20)))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -171,7 +176,8 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)
-	handler := apiV1EndRouter(t, testAPIV1End, &now)
+	// GET /api/v1/schema/blocks, served before the end, reads the store.
+	handler := apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &now)
 	if before := serveAt(handler, http.MethodGet, "/api/v1/schema/blocks"); before.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/schema/blocks just before the end answered %d %s, want 200", before.Code, before.Body.String())
 	}
@@ -187,8 +193,26 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 				t.Errorf("at %v, %s: the 410 carries Link %q and Sunset %q, want the Link to /api/v2 and no Sunset", at, request.what, link, response.Header().Get("Sunset"))
 			}
 		}
-		if v2 := serveAt(handler, http.MethodGet, "/api/v2/block-schema"); v2.Code != http.StatusOK || v2.Header().Get("Link") != "" {
-			t.Errorf("at %v: GET /api/v2/block-schema answered %d with Link %q, want 200 and no Link", at, v2.Code, v2.Header().Get("Link"))
+		v2 := serveAt(handler, http.MethodGet, "/api/v2/block-schema")
+		if v2.Code != http.StatusOK {
+			t.Errorf("at %v: GET /api/v2/block-schema answered %d, want 200", at, v2.Code)
+		}
+		requireNoAPIV1Headers(t, "/api/v2/block-schema", v2.Header())
+	}
+}
+
+// requireNoAPIV1Headers checks that /api/v2 does not carry /api/v1's deprecation, end or
+// successor markers. Other Link relations describe the /api/v2 answer itself.
+func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
+	t.Helper()
+	for _, name := range []string{"Deprecation", "Sunset"} {
+		if got := headers.Values(name); len(got) != 0 {
+			t.Errorf("GET %s has %s %q, want none", path, name, got)
+		}
+	}
+	for _, link := range headers.Values("Link") {
+		if strings.Contains(link, `; rel="successor-version"`) {
+			t.Errorf("GET %s has a successor-version Link %q, want none", path, link)
 		}
 	}
 }
@@ -201,7 +225,7 @@ func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
 	// captureAccessLog).
 	now := testAPIV1End.Add(24 * time.Hour)
-	handler := apiV1EndRouter(t, testAPIV1End, &now)
+	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
 	for _, request := range []struct{ method, path, route string }{
 		{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
 		{http.MethodPost, "/api/v1/live/_test/disconnect", "/api/v1/live/_test/disconnect"},

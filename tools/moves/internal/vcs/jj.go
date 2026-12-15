@@ -91,11 +91,11 @@ func (j *jjCheckout) Refuse(ctx context.Context) error {
 	case conflict:
 		return &refuse.Refusal{Kind: "conflicted-working-copy", Subject: j.root,
 			Reason: "the working-copy commit @ holds a conflict, and the carry starts from an empty working copy on the branch",
-			Next:   fmt.Sprintf("`jj -R %s resolve --list` names each conflict: resolve them, or drop them with `jj -R %s abandon @`, then run legion-carry again", root, root)}
+			Next:   fmt.Sprintf("`jj -R %s resolve --list` names each conflict: resolve them, or drop them with `jj -R %s abandon @`, then %s", root, root, refuse.Retry(ctx))}
 	case len(parents) > 1:
 		return &refuse.Refusal{Kind: "merge-in-progress", Subject: j.root,
 			Reason: "the working-copy commit @ is a merge already, and the carry makes the merge itself",
-			Next:   fmt.Sprintf("`jj -R %s abandon @`, then `jj -R %s new %s`, and run legion-carry again", root, root, gitx.Short(parents[0]))}
+			Next:   fmt.Sprintf("`jj -R %s abandon @`, then `jj -R %s new %s`, and %s", root, root, gitx.Short(parents[0]), refuse.Retry(ctx))}
 	case !empty:
 		changed, err := j.changed(ctx, "@")
 		if err != nil {
@@ -103,14 +103,14 @@ func (j *jjCheckout) Refuse(ctx context.Context) error {
 		}
 		return &refuse.Refusal{Kind: "dirty-working-copy", Subject: j.root,
 			Reason: "the working-copy commit @ holds changes of its own, and the carry starts from an empty working copy on the branch:\n" + refuse.Paths(changed),
-			Next:   fmt.Sprintf("describe them with `jj -R %s describe -m <message>` and run `jj -R %s new`, then run legion-carry again", root, root)}
+			Next:   fmt.Sprintf("describe them with `jj -R %s describe -m <message>` and run `jj -R %s new`, then %s", root, root, refuse.Retry(ctx))}
 	}
 	if headConflict, err := j.one(ctx, "@-", "conflict"); err != nil {
 		return err
 	} else if headConflict == "true" {
 		return &refuse.Refusal{Kind: "conflicted-head", Subject: gitx.Short(parents[0]),
 			Reason: "the branch head @- holds a conflict, and its tree is not the branch's content",
-			Next:   fmt.Sprintf("resolve it (`jj -R %s resolve --list -r @-`), then run legion-carry again", root)}
+			Next:   fmt.Sprintf("resolve it (`jj -R %s resolve --list -r @-`), then %s", root, refuse.Retry(ctx))}
 	}
 	return nil
 }
@@ -126,9 +126,9 @@ func (j *jjCheckout) Heads(ctx context.Context, target string) (string, string, 
 	}
 	upstream, err := j.one(ctx, target, "commit_id")
 	if err != nil {
-		next := "name a bookmark, tag or commit jj knows, and run legion-carry again"
+		next := "name a bookmark, tag or commit jj knows, and " + refuse.Retry(ctx)
 		if strings.Contains(target, "@") {
-			next = fmt.Sprintf("`jj -R %s git fetch`, then run legion-carry again", j.quotedRoot())
+			next = fmt.Sprintf("`jj -R %s git fetch`, then %s", j.quotedRoot(), refuse.Retry(ctx))
 		}
 		return "", "", &refuse.Refusal{Kind: "unknown-target", Subject: target, Reason: "it names no one commit jj knows: " + err.Error(), Next: next}
 	}
@@ -144,7 +144,7 @@ func (j *jjCheckout) identity(ctx context.Context) ([]string, error) {
 	if name == "" || email == "" {
 		return nil, &refuse.Refusal{Kind: "no-identity", Subject: j.root,
 			Reason: "jj names no user.name or no user.email, and the carry's merge is made as the person's commit",
-			Next:   fmt.Sprintf("`jj -R %s config set --user user.name '<name>'` and `jj -R %s config set --user user.email '<email>'`, then run legion-carry again", j.quotedRoot(), j.quotedRoot())}
+			Next:   fmt.Sprintf("`jj -R %s config set --user user.name '<name>'` and `jj -R %s config set --user user.email '<email>'`, then %s", j.quotedRoot(), j.quotedRoot(), refuse.Retry(ctx))}
 	}
 	return []string{"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + email, "GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + email}, nil
 }
@@ -220,15 +220,15 @@ func (j *jjCheckout) cleanup(ctx context.Context, helpers []string) error {
 func (j *jjCheckout) failed(ctx context.Context, what string, err error, commits []string) error {
 	made := slices.Clone(j.made)
 	cleanupErr := j.cleanup(ctx, commits)
-	next := "the carry removed the commits and refs it made, and nothing else in the workspace changed: fix the cause above and run legion-carry again"
+	next := "the carry removed the commits and refs it made, and nothing else in the workspace changed: fix the cause above and " + refuse.Retry(ctx)
 	if cleanupErr != nil {
 		root := j.quotedRoot()
 		var names []string
 		for _, ref := range made {
 			names = append(names, strings.TrimPrefix(ref, "refs/heads/"))
 		}
-		next = fmt.Sprintf("remove what the carry made: `jj -R %s abandon --ignore-immutable %s`, `jj -R %s bookmark delete %s` and `jj -R %s git export`, then run legion-carry again",
-			root, strings.Join(commits, " "), root, strings.Join(names, " "), root)
+		next = fmt.Sprintf("remove what the carry made: `jj -R %s abandon --ignore-immutable %s`, `jj -R %s bookmark delete %s` and `jj -R %s git export`, then %s",
+			root, strings.Join(commits, " "), root, strings.Join(names, " "), root, refuse.Retry(ctx))
 	}
 	return &refuse.Failure{What: what, Err: errors.Join(err, cleanupErr), Next: next}
 }
@@ -458,8 +458,12 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 		return fmt.Sprintf("the merge is @, the working-copy commit: change it as you need, then `jj -R %s new`, set your bookmark to it and push it", root)
 	case Conflicted:
 		paths := m.Paths()
-		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
-			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
+		var split strings.Builder
+		for _, id := range m.Unsplit {
+			fmt.Fprintf(&split, " && legion-carry -C %s apply %s && jj -R %s describe -m 'legion-carry apply %s' && jj -R %s new", root, id, root, id, root)
+		}
+		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new%s`%s; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
+			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, split.String(), unsplitNote(m), root, root, gitx.Short(m.Head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	case ByHand:

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "textversionstest",
+    srcs = [
+        "fill.go",
+        "fleet.go",
+        "rows.go",
+        "shape.go",
+        "textversionstest.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Removed the Envoy module's copied Markdown comment reader, guide-equality text checks,
+  internal/docnumbers package, and connection-limit self-tests.
+  Nothing the Envoy runtime does changed.
+time: 2026-12-08T13:11:01Z
+custom:
+  Issue: pr8079

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -16,11 +17,7 @@ import (
 // troubleshootingExtract is the copy of the troubleshooting page's refusal table committed beside
 // this package: the heading of docs/site/src/content/docs/legion/troubleshooting.md's section on a
 // daemon that will not start, and the table under it, in the page's own bytes. The rows are read
-// there and never in the page itself: a test that reads the page puts the page in this job's
-// filter - a declared read applies to every compiled source file of a run - and a documentation
-// edit would then start the whole daemon Go lane. What holds the copy to the page is
-// internal/textcheck's TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable, in the job
-// whose subject is a file's words (INFRA-1413); the copy's header says the rest.
+// from the copy, not the page itself.
 const troubleshootingExtract = "troubleshooting_refusals_extract.txt"
 
 // daemonWillNotStart is the heading of the refusal table every row below is taken from.
@@ -110,12 +107,48 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, top: "role_config_files: {tester: [/etc/legion-fallback/fallback.yml]}\n"}.refuse(t)
 	},
+	// A fixture names a path under the test's temporary directory as a YAML double-quoted string:
+	// in a flow collection, a plain scalar ends or turns into an indicator at a '?', ',' or ']' the
+	// directory may hold.
 	"role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …": func(t *testing.T) string {
 		missing := filepath.Join(t.TempDir(), "missing.yml")
-		return refusalFile{top: "role_config_files: {implementer: [" + missing + "]}\n"}.refuse(t)
+		return refusalFile{top: "role_config_files: {implementer: [" + strconv.Quote(missing) + "]}\n"}.refuse(t)
 	},
 	"role_config_files.<role> …": func(t *testing.T) string {
 		return refusalFile{top: "role_config_files: {implementer: []}\n"}.refuse(t)
+	},
+	// The one rule `legion config check` and the tmux boot both run over the names an operator
+	// gave (tmux.CheckOperatorNames): a provider key named for a variable every pane carries, and
+	// a pane variable the runtime sets itself.
+	"tmux runtime: provider key <NAME> is a variable every pane already carries": func(t *testing.T) string {
+		// The file the key reads is a real one, so the refusal is the name's and not a path's.
+		key := filepath.Join(t.TempDir(), "provider-key")
+		if err := os.WriteFile(key, []byte("ledger-key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return refusalFile{top: "provider_keys:\n  LEGION_STATE_DIR: file:" + key + "\n"}.refuse(t)
+	},
+	"tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself": func(t *testing.T) string {
+		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      LEGION_ISSUE: DEMO-1\n"}.refuse(t)
+	},
+	// The launcher directory first, on the pane environment's own PATH: the daemon's own leads
+	// with it here (refusalFile.write), so the refusal is the one `pane_env` asked for.
+	"the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …": func(t *testing.T) string {
+		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      PATH: /usr/bin:/bin\n"}.refuse(t)
+	},
+	// The tmux boot resolves, which `legion config check` resolves too (daemon's resolveTmux):
+	// a relative LEGION_TMUX_PATH is refused whatever tmux this host has.
+	`LEGION_TMUX_PATH is not an absolute executable path: "<path>"`: func(t *testing.T) string {
+		t.Setenv("LEGION_TMUX_PATH", "tmux")
+		return refusalFile{}.refuse(t)
+	},
+	// A pane user this host has no account for. The rows the probe makes, and the group row, need
+	// a second Unix account and the operator's sudo rule (refusalsNoFixtureDrives).
+	`runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first (docs/deployment.md)`: func(t *testing.T) string {
+		return refusalFile{top: "runtime:\n  tmux:\n    pane_user: legion-pane-no-such-account\n"}.refuse(t)
+	},
+	"runtime.kubernetes.pod.env sets <NAME>, which …": func(t *testing.T) string {
+		return refusalFile{kubernetes: true, pod: "    pod:\n      env:\n        PI_CODING_AGENT_DIR: /srv/agent\n"}.refuse(t)
 	},
 	"worker_stall_backstop_hours.<role> (<bound>) is below the whole stall ladder the <role>'s own plugin runs (<longest call> + <grace> + 2 × <step> = <ladder>, where the first number is …): …": func(t *testing.T) string {
 		return refusalFile{top: "worker_stall_backstop_hours: {implementer: 4}\n"}.refuse(t)
@@ -136,7 +169,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	},
 	"projects.<KEY>.memory.config_files names <file>, which a memory-group role's Oh My Pi could not read: …": func(t *testing.T) string {
 		missing := filepath.Join(t.TempDir(), "missing.yml")
-		return refusalFile{project: "    memory: {mode: on, config_files: [" + missing + "]}\n"}.refuse(t)
+		return refusalFile{project: "    memory: {mode: on, config_files: [" + strconv.Quote(missing) + "]}\n"}.refuse(t)
 	},
 	"projects.<KEY>.memory.config_files …": func(t *testing.T) string {
 		return refusalFile{project: "    memory: {mode: on, config_files: [/etc/legion-operator/memory.yml, /etc/legion-operator/memory.yml]}\n"}.refuse(t)
@@ -148,7 +181,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		if err := os.WriteFile(overlay, []byte("retry:\n  modelFallback: true\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return refusalFile{project: "    memory: {mode: on, config_files: [" + overlay + "], instructions: /nonexistent-legion/missing.md}\n"}.refuse(t)
+		return refusalFile{project: "    memory: {mode: on, config_files: [" + strconv.Quote(overlay) + "], instructions: /nonexistent-legion/missing.md}\n"}.refuse(t)
 	},
 	// The declared experiments. `experiments` is read on the project as the `memory` block is, so
 	// each of these is one project key and the kubernetes base only where a pod mount is in view.
@@ -216,7 +249,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 			t.Fatal(err)
 		}
 		return refusalFile{project: "    experiments: {plan-length: {mode: random, variants: [{name: long, config_files: [" +
-			overlay + "], instructions: /nonexistent-legion/missing.md}, {name: control}]}}\n"}.refuse(t)
+			strconv.Quote(overlay) + "], instructions: /nonexistent-legion/missing.md}, {name: control}]}}\n"}.refuse(t)
 	},
 	// An experiment that sets how each issue is done: each arm's `plan`.
 	`projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")`: func(t *testing.T) string {
@@ -244,8 +277,10 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	},
 }
 
-// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why. None is a
-// refusal the configuration's own read makes, which is all `legion config check` runs.
+// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why: a refusal no
+// read of the configuration makes, which is all `legion config check` runs, and a refusal of a
+// read it does make that needs a host this test does not have. Each names the test that does
+// drive it.
 var refusalsNoFixtureDrives = map[string]string{
 	"<PROJECT> is already running (pid <n>)": "`legion start` itself prints it, from this machine's registry of running daemons, " +
 		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
@@ -253,6 +288,15 @@ var refusalsNoFixtureDrives = map[string]string{
 		"once its boot opened the store and another live daemon holds the project on that database: `legion config check` opens no store",
 	`capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"`: "the row marks it a report rather than a refusal: " +
 		"the check prints it after the Config OK line and exits 0, so no fixture makes it the message a refusal carries",
+	"runtime.tmux.pane_user is <name>, and this daemon could not run …": "the probe runs `legion worker-shim host self-test` as a second Unix user through the operator's sudo rule, " +
+		"which no CI host and no issue pod has: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each of these refusals with a fake switch, and " +
+		"TestRealBootProbeThroughTheSudoRule runs the real one where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a second account, its rule's sudo and the legion that rule admits",
+	"runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …": "the same probe, " +
+		"one row per key of the daemon's: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each key, and config's TestDaemonKeyFilesNamesEachKeyTheDaemonRead " +
+		"holds the list of keys to what the daemon read",
+	"runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …": "`legion config check` makes it under a pane user alone, after the same probe through the operator's sudo rule, " +
+		"which no CI host and no issue pod has: internal/daemon's TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser drives the check's read of it with a stand-in for that user, " +
+		"and TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser drives the boot's",
 }
 
 // Every row of the troubleshooting page's refusal table (the table under `## The daemon will not
@@ -445,6 +489,7 @@ func (f refusalFile) write(t *testing.T) string {
 	t.Setenv("LEGION_OMP_PATH", omp)
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
+	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	beside := map[string]string{"operator-token": "operator\n"}
 	base := tmuxCheckKeys
 	if f.kubernetes {

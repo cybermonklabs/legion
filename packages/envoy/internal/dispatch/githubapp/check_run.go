@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// CheckRun is one check run as GitHub names it: its id, its name and the commit it was made for.
+// CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
 // GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
 // job after the job's name with the leg's matrix values in parentheses, and the check run of a
 // job of a called (reusable) workflow after the calling job's name, " / " and the name the called
@@ -21,6 +21,7 @@ type CheckRun struct {
 	ID      int64
 	Name    string
 	HeadSHA string
+	AppID   int64
 }
 
 // CheckRun reads one check run of owner/repo by its id (`GET /repos/{owner}/{repo}/check-runs/{id}`,
@@ -33,7 +34,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		return CheckRun{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	body, _, err := c.readRepositoryJSON(ctx, token, repoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), repoFull)
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), repoFull)
 	if err != nil {
 		return CheckRun{}, err
 	}
@@ -41,6 +42,9 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		ID      int64  `json:"id"`
 		Name    string `json:"name"`
 		HeadSHA string `json:"head_sha"`
+		App     *struct {
+			ID int64 `json:"id"`
+		} `json:"app"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
@@ -49,7 +53,11 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}
-	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
+	var appID int64
+	if answer.App != nil {
+		appID = answer.App.ID
+	}
+	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
 }
 
 // CheckRunPost is one completed check run the App posts: its name, its commit, its conclusion
@@ -73,7 +81,7 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, repoPath(owner, repo)+"/check-runs", http.StatusCreated, map[string]any{
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, map[string]any{
 		"name": run.Name, "head_sha": run.HeadSHA, "status": "completed", "conclusion": run.Conclusion,
 		"completed_at": c.now().UTC().Format(time.RFC3339), "external_id": run.ExternalID,
 		"output": checkRunOutput{Title: run.Title, Summary: run.Summary},
@@ -97,7 +105,7 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 	if c == nil {
 		return ErrNoAppKey
 	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, repoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
+	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
 		map[string]any{"output": checkRunOutput{Title: title, Summary: summary}})
 	return err
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The work table (work_test.go) counts the work of a judgment with Go's coverage counters, as
@@ -104,6 +105,9 @@ func countedCommand(t *testing.T, what string, env []string, name string, args .
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
+	if name == "go" {
+		cmd.Dir = testcheckout.Dir(t)
+	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline; its output:\n%s",

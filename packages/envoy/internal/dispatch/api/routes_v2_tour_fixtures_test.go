@@ -23,8 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
@@ -41,7 +44,8 @@ type routeTour struct {
 	routes map[string]apiRoute
 	// listener is the Envoy listener Dispatch asks about sessions (newFakeListener), behind the
 	// delivery routes tourDeliveryListener answers for tourRecipient.
-	listener *fakeListener
+	listener    *fakeListener
+	agentStream *agentstream.Memory
 	// github is GitHub, behind an App key Dispatch holds.
 	github *tourGitHub
 	// secrets is the secrets broker the credential pages relay to.
@@ -51,13 +55,17 @@ type routeTour struct {
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
+	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
+	// ask as it stands and defines `tour`.
+	rewriteModel *modeltest.Model
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
-// broker that decides a broker-issued token and the store of the dashboard builds' files faked.
+// broker that decides a broker-issued token, Rewrite and Define's model and the store of the
+// dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -71,16 +79,21 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	stream := agentstream.NewMemory()
-	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
+		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
+	)
+	agentStream := agentstream.NewMemory()
+	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
-		agentStream:     stream,
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
+		agentStream:     agentStream,
+		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
@@ -92,8 +105,10 @@ func newRouteTour(t *testing.T) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
+		rewriteModel:   stand,
 	}
 }
 
@@ -228,7 +243,7 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 			forward.ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }
 
@@ -290,7 +305,7 @@ func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 		w.WriteHeader(answer.Status)
 		_, _ = io.WriteString(w, answer.Body)
 	}))
-	t.Cleanup(broker.server.Close)
+	testcleanup.Add(t, broker.server.Close)
 	return broker
 }
 

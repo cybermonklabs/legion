@@ -7,8 +7,10 @@
 import type { RefObject } from "react";
 
 import type { ListMarks } from "../../components/MultiSelect";
+import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching } from "../shell/roving";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 
 /** The page renders these handles and this module acts on them; one spelling of each, so a
  *  reader who moves one knows where it is read. */
@@ -29,12 +31,17 @@ const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
 /** The windowed list itself, which holds every drawn row and every fold toggle. */
 const AGENT_LIST_SELECTOR = "[data-agents-list]";
 
-/** The text box of the Issue list `toggle` opened, or `null` while it is shut. The list is
- *  portalled out of the row, so it is found through the panel the toggle names in
- *  `aria-controls`. */
+/** The panel of the Issue list `toggle` opens: the element the toggle names in `aria-controls`,
+ *  or `null` where the page holds none. The list is portalled out of the row, so it is found
+ *  through the toggle rather than inside the row. */
+export function issuePanelOf(toggle: Element): HTMLElement | null {
+  return document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+}
+
+/** The text box of the Issue list `toggle` opened, or `null` while it is shut, found in the
+ *  list's panel (`issuePanelOf`). */
 export function issueSearchOf(toggle: Element): HTMLElement | null {
-  const panel = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-  return panel?.querySelector<HTMLElement>(`[${ISSUE_SEARCH_ATTRIBUTE}]`) ?? null;
+  return issuePanelOf(toggle)?.querySelector<HTMLElement>(`[${ISSUE_SEARCH_ATTRIBUTE}]`) ?? null;
 }
 
 /**
@@ -153,15 +160,24 @@ export function useAgentsKeymap(
     if (next !== null) navigation.focusRow(next);
   };
   // Both actions that live inside a row's details open it first; the details render in the click's
-  // own commit, so the control they want exists on the next frame.
+  // own commit, so the control they want exists on the next frame. A reader who acts before that
+  // frame (`READER_ACTS`) - `j` to the next row, or a press in the search box and words typed
+  // there - has put the focus where they want it, so the frame does nothing then.
   const inOpenRow = (act: (row: HTMLElement) => void) => {
     const row = focusedAgentRow();
     if (row === null) return;
     const toggle = row.querySelector<HTMLElement>("[data-agent-toggle]");
     if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
-    requestAnimationFrame(() => act(row));
+    const acted = abortOnReaderAct();
+    requestAnimationFrame(() => {
+      if (!claimUnacted(acted)) return;
+      act(row);
+    });
   };
   useKeymapScope("agents");
+  // Quote reply on words of a message in an open row (`threads/quote-reply.ts`). The page draws no
+  // ask, so it has no Define.
+  useSelectionBarKeys("agents", { asks: false });
   useKeymap("agents", [
     // Shadows the `global` scope's `/`, which elsewhere opens the search dialog on its hits alone:
     // a session this page already lists is faster to find by typing here than by searching
@@ -213,14 +229,14 @@ export function useAgentsKeymap(
       id: "issue-picker",
       keys: "i",
       label: "Pick an issue for the message",
-      // The Issue list takes focus itself once its issues land (`AgentMessageComposer.tsx`'s
-      // `pickerTookFocus`), so the key that opens it leaves the reader in its text box, where the
-      // arrows choose an issue and Escape is the list's own way back to the row. It opens rather
-      // than toggles: a list the reader left open - opened before its issues came, and roved
-      // away from - is still open, so the key goes into its text box instead of clicking it
-      // shut. A row not yet opened has no picker at all and a collapsed one's is hidden, so the
-      // row says whether one can open; an open row's picker is disabled while its message is in
-      // flight.
+      // The Issue list takes focus itself once its issues land (`opened`, the open's
+      // `useLeavingWatch` in `AgentMessageComposer.tsx`), so the key that opens it leaves the
+      // reader in its text box, where the arrows choose an issue and Escape is the list's own
+      // way back to the row. It opens rather than toggles: a list the reader left open - opened
+      // before its issues came, and roved away from - is still open, so the key goes into its
+      // text box instead of clicking it shut. A row not yet opened has no picker at all and a
+      // collapsed one's is hidden, so the row says whether one can open; an open row's picker is
+      // disabled while its message is in flight.
       run: () =>
         inOpenRow((row) => {
           const toggle = row.querySelector<HTMLElement>(ISSUE_PICKER_SELECTOR);

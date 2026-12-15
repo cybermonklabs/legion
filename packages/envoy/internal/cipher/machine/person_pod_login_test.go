@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const (
@@ -43,10 +44,10 @@ const (
 func newPersonPodFixture(t *testing.T) *Service {
 	t.Helper()
 	svc := newFixture(t)
-	svc.Enroll.ServiceLogins = map[string]string{
-		adaPodAccount:      adaLoginService,
-		daemonTokenAccount: "legion-daemon",
-		adaWorkerAccount:   adaWorkerService,
+	svc.Enroll.ServiceLogins = map[string]enroll.ServiceLogin{
+		adaPodAccount:      {Service: adaLoginService},
+		daemonTokenAccount: {Service: "legion-daemon"},
+		adaWorkerAccount:   {Service: adaWorkerService},
 	}
 	svc.Enroll.PodOperators = map[string]string{adaPodAccount: adaPerson}
 	return svc
@@ -61,6 +62,7 @@ func personPodTokenLogin(t *testing.T, svc *Service, account, podUID, service st
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now()
+	svc.Enroll.Issuers = []oidc.NamedIssuer{{URL: "https://issuer.example"}}
 	svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{Subject: account, PodUID: podUID, IssuedAt: now, Expiry: now.Add(time.Hour)}}
 	key, err := proof.NewKey()
 	if err != nil {

@@ -3,9 +3,6 @@ package listenerwire_test
 // The listener's Go clients held to its wire package: wirecheck.Check type-checks them over
 // the export data of `go list -deps -export`, which it runs in each module's own directory, and
 // the load-test harness's main package is parsed for a listener route named outside its client.
-//ci:builds packages/envoy ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/envoy (internal/wirecheck/wirecheck.go goList)
-//ci:builds packages/daemon ./internal/notify ./internal/controller TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/daemon (internal/wirecheck/wirecheck.go goList)
-//ci:reads packages/envoy/loadtest/*.go !**/*_test.go TestTheLoadTestCallsTheListenerOnlyThroughItsClient lists the load-test package's Go files and parses each, test files passed over (TestTheLoadTestCallsTheListenerOnlyThroughItsClient)
 
 import (
 	"go/ast"
@@ -19,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/wirecheck"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The listener's Go clients encode every request body and decode every answer with a type this
@@ -111,7 +109,9 @@ func TestTheRouteGuardNamesEveryFormOfAListenerRoute(t *testing.T) {
 // from no literal at all, which nothing in the package writes, is outside it. A package whose
 // source this read finds no file of has read nothing and fails as UNKNOWN.
 func TestTheLoadTestCallsTheListenerOnlyThroughItsClient(t *testing.T) {
-	out, err := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}} {{.}}{{end}}", "../loadtest").Output()
+	list := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}} {{.}}{{end}}", "../loadtest")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list ../loadtest: %v", err)
 	}

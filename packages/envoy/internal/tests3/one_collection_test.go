@@ -113,7 +113,7 @@ var storeCases = []storeCase{{
 	// runScript's deadline.
 	name: "a master that never answers: prepare fails at the end of its wait for a volume server",
 	cuts: [][2]string{
-		{`timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1"`, `{ tries=$((${tries:-0} + 1)); echo "try $tries of a request no one answers"; timeout -s KILL 5 sleep 100000; }`},
+		{`timeout -s KILL 10 wget -q -O - "http://$master_http$1"`, `{ tries=$((${tries:-0} + 1)); echo "try $tries of a request no one answers"; timeout -s KILL 5 sleep 100000; }`},
 		{"prepare() {\n  registered 60\n", "prepare() {\n  registered 3\n"},
 	},
 	shared: true,
@@ -125,7 +125,7 @@ var storeCases = []storeCase{{
 	// later, by the rule read back; with no bound it would wait for ever and meet runScript's
 	// deadline.
 	name:   "a shell that hangs: prepare fails by its bound",
-	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {"weed shell -master=127.0.0.1:9333 ", "weed shell -master=127.0.0.1:1 "}},
+	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {`weed shell -master="$master" `, "weed shell -master=127.0.0.1:1 "}},
 	shared: true,
 	step:   "prepare", want: "::error::weed shell could not run",
 }, {
@@ -207,9 +207,8 @@ func cutScript(t *testing.T, c storeCase) string {
 }
 
 // replaceOnce answers text, which is file's, with old replaced by replacement, and fails t unless
-// old occurs in it exactly once: a case's cut or a planted fault whose text the file no longer
-// holds, or holds twice, would test something other than what it names. It is the one place that
-// rule is kept, for the cases here and the planted faults of storesteps_test.go.
+// old occurs in it exactly once: a case's cut whose text the file no longer holds, or holds twice,
+// would test something other than what it names.
 func replaceOnce(t *testing.T, file, text, old, replacement string) string {
 	t.Helper()
 	if n := strings.Count(text, old); n != 1 {

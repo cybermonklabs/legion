@@ -96,7 +96,7 @@ function fakeConnection(onConnect: () => void) {
 
 /** Turns until the keeper's status reader has done what it does with every status pushed. */
 function readerAtRest(fake: { readonly drained: () => boolean }): Promise<void> {
-  return turnsUntil(fake.drained, "the keeper's reader at rest");
+  return turnsUntil("the keeper's reader at rest", fake.drained);
 }
 
 /** `credential` with the time of each renewal the keeper asks of it kept in `asked`, and of each
@@ -180,7 +180,7 @@ describe("keepNatsCredential", () => {
       expect(asked).toEqual([]);
       jest.advanceTimersByTime(1);
       expect(asked).toEqual([lapses - 1_000]);
-      await turnsUntil(() => fake.reconnects.length > 0, "reconnected with the renewed token");
+      await turnsUntil("reconnected with the renewed token", () => fake.reconnects.length > 0);
       const next = credential.authenticator("nonce-3") as { auth_token: string };
       expect(next.auth_token).not.toBe(first.auth_token);
       expect(broker.state.minted.length).toBe(2);
@@ -233,7 +233,7 @@ describe("keepNatsCredential", () => {
     try {
       // The renewal due at half the token's two-second life.
       jest.advanceTimersByTime(1_000);
-      await turnsUntil(() => warnings.length > 0, "warned of the renewal");
+      await turnsUntil("warned of the renewal", () => warnings.length > 0);
       expect(warnings.join("\n")).toContain("landed no new token");
       for (const one of broker.state.minted) expect(warnings.join("\n")).not.toContain(one.value);
       expect(fake.reconnects).toEqual([]);
@@ -254,7 +254,7 @@ describe("keepNatsCredential", () => {
     fake.close();
     // Stopped by `closed()` alone: nothing else stops the status reader, nor the renewal due at
     // one second.
-    await turnsUntil(() => fake.readerStopped(), "the keeper's status reader stopped");
+    await turnsUntil("the keeper's status reader stopped", () => fake.readerStopped());
     jest.advanceTimersByTime(60_000);
     await turn();
     expect(asked).toEqual([]);
@@ -524,8 +524,8 @@ describe("keepNatsCredential with a refused live token", () => {
       jest.advanceTimersByTime(1);
       expect(asked.length).toBe(1);
       await turnsUntil(
-        () => fake.reconnects.length > 0,
-        "reconnected with the token traded after the drop"
+        "reconnected with the token traded after the drop",
+        () => fake.reconnects.length > 0
       );
       expect(broker.state.trades).toBe(2);
       const next = (credential.authenticator("nonce-3") as { auth_token: string }).auth_token;
@@ -554,7 +554,7 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
-      await turnsUntil(() => broker.state.trades === 3, "traded after the second outage's drop", {
+      await turnsUntil("traded after the second outage's drop", () => broker.state.trades === 3, {
         state: () => `${broker.state.trades} trades`,
       });
       expect(warnings.length).toBe(2);
@@ -770,7 +770,7 @@ describe("keepNatsCredential with a refused live token", () => {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
-      await turnsUntil(() => broker.state.trades > 1, "traded after the drop");
+      await turnsUntil("traded after the drop", () => broker.state.trades > 1);
       expect(credential.authenticator("nonce-2")).toBeUndefined();
       expect(credential.expiresAt().getTime()).toBe(0);
     } finally {
@@ -798,7 +798,7 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
-      await turnsUntil(() => broker.state.trades === 2, "traded after A's drop");
+      await turnsUntil("traded after A's drop", () => broker.state.trades === 2);
       // The host moves to session B, whose token is revoked too, before the connection is back.
       session = "ses_b";
       await credential.renew(undefined, true);
@@ -812,7 +812,7 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
-      await turnsUntil(() => broker.state.trades === 4, "traded after B's drop", {
+      await turnsUntil("traded after B's drop", () => broker.state.trades === 4, {
         state: () => `${broker.state.trades} trades`,
       });
     } finally {
@@ -862,7 +862,7 @@ describe("keepNatsCredential with a refused live token", () => {
         await readerAtRest(fake);
         // The renewal a drop asks for runs at once on the keeper's timer, and its trade lands.
         jest.advanceTimersByTime(1);
-        await turnsUntil(() => credential.expiresAt().getTime() > Date.now(), "a token in hand", {
+        await turnsUntil("a token in hand", () => credential.expiresAt().getTime() > Date.now(), {
           state: () => `${broker.state.trades} trades`,
         });
         jest.advanceTimersByTime(2_000 - 1);
@@ -933,12 +933,12 @@ describe("followNatsCredential within a bound", () => {
       const follow = ending(followNatsCredential(fake.connection, credential, 4_000));
       // The new session's first trade answered 503: from here only the follow's timers are left,
       // and the token client's next trade, 15 s on.
-      await turnsUntil(() => refused, "the new session's first trade answered");
+      await turnsUntil("the new session's first trade answered", () => refused);
       jest.advanceTimersByTime(1_999);
       await turn();
       expect(follow.outcome()).toBeUndefined();
       jest.advanceTimersByTime(1);
-      await turnsUntil(() => follow.outcome() !== undefined, "the follow's end at 2 s");
+      await turnsUntil("the follow's end at 2 s", () => follow.outcome() !== undefined);
       expect(String(follow.outcome())).toContain(
         "the NATS connection could not take the new session's token: "
       );
@@ -961,13 +961,13 @@ describe("followNatsCredential within a bound", () => {
     const follow = ending(followNatsCredential(fake.connection, credential, 4_000));
     // The token landed with the clock where the follow started it, so all 4 s of the bound are
     // left for the connection, which the follow asks to reconnect.
-    await turnsUntil(() => fake.reconnects.length === 1, "asked to reconnect");
+    await turnsUntil("asked to reconnect", () => fake.reconnects.length === 1);
     jest.advanceTimersByTime(3_999);
     await turn();
     expect(follow.outcome()).toBeUndefined();
     expect(fake.readerStopped()).toBe(false);
     jest.advanceTimersByTime(1);
-    await turnsUntil(() => follow.outcome() !== undefined, "the follow's end at 4 s");
+    await turnsUntil("the follow's end at 4 s", () => follow.outcome() !== undefined);
     expect(String(follow.outcome())).toContain(
       "the NATS connection did not come back as the new session within 4 s"
     );

@@ -29,6 +29,7 @@ export type PanelTriggerAppearance =
   | { readonly kind: "class"; readonly className: string };
 
 export interface PanelTriggerProps {
+  readonly actionName?: string;
   readonly align?: "left" | "right";
   /** How the trigger is drawn (`PanelTriggerAppearance`): its own look where none is given, as a
    *  trigger outside any bar is drawn. */
@@ -57,6 +58,10 @@ export interface PanelTriggerProps {
    *  that opens its panel by itself, from a choice it stored, passes false for that open, so the
    *  focus starts where the page starts (the Board). Read as the panel opens. */
   readonly focusOnOpen?: boolean;
+  /** Whether a press inside the panel arms a hand-off for a control it removes while the panel
+   *  stays open. A display menu whose choice always closes the panel passes false: its close
+   *  returns the focus to the trigger itself, so no internal hand-off needs arming or recording. */
+  readonly handOffOnPress?: boolean;
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
@@ -66,8 +71,12 @@ export interface PanelTriggerProps {
    *  page's, as on every other trigger. A held trigger refuses them as it refuses a press, and an
    *  input method's arrow is the method's (`inputMethodKey`). */
   readonly openOnArrow?: boolean;
-  /** The panel's accessible name where the label is no string - an icon beside words - and no
-   *  `title` names it. */
+  /** For a panel with a look of its own, in place of `PANEL_FRAME` and its padding: the ask
+   *  card's asker popover, a wider card in the page's colours inside `NoTooltips`. */
+  readonly panelClassName?: string;
+  /** The panel's accessible name where the label is no string - an icon beside words, or the ask
+   *  card's asker, whose label is the asker's name as the card draws it - and no `title` names
+   *  it. */
   readonly panelLabel?: string;
   /** Whether a press on the trigger while its panel is open closes it as a choice inside does,
    *  with the focus back on the trigger (the close `children` is handed), for a host that keeps
@@ -113,6 +122,7 @@ export interface PanelTriggerProps {
  * search box. A focus lost with the panel or list, as its trigger goes, is this panel's.
  */
 export function PanelTrigger({
+  actionName,
   align = "left",
   appearance,
   ariaDisabled = false,
@@ -121,10 +131,12 @@ export function PanelTrigger({
   count,
   describedBy,
   focusOnOpen,
+  handOffOnPress = true,
   label,
   onOpenChange,
   open,
   openOnArrow = false,
+  panelClassName,
   panelLabel,
   pressClosesToTrigger = false,
   role,
@@ -201,6 +213,7 @@ export function PanelTrigger({
         aria-label={name}
         className={className}
         data-control={control}
+        data-dd-action-name={actionName}
         onClick={open ? pressWhileOpen : press.onClick}
         onKeyDown={
           openOnArrow && !open
@@ -226,14 +239,22 @@ export function PanelTrigger({
         <AnchoredPanel
           align={align}
           anchorRef={trigger}
-          className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          className={
+            panelClassName ??
+            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+          }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}
           role="dialog"
         >
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the panel took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the panel (`armOnPress`), so the box needs no role of its own. */}
-          <div className="contents" {...ARM_ON_PRESS} onFocus={noteFocus} ref={content}>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}
+          <div
+            className="contents"
+            {...(handOffOnPress ? ARM_ON_PRESS : undefined)}
+            onFocus={handOffOnPress ? noteFocus : undefined}
+            ref={content}
+          >
             {children(close)}
           </div>
         </AnchoredPanel>

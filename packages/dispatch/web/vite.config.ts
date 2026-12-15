@@ -203,9 +203,35 @@ const precompressedAssets: Plugin = {
   },
 };
 
+// Use a native import for the optional SDK. Vite's required-chunk wrapper would ask the
+// dashboard to reload if this import failed. Bun follows the source loader's literal import
+// instead, so the image input check still reads the SDK entry and its dependencies.
+const rumSDKLoader = fileURLToPath(new URL("./src/lib/rum-sdk-loader.ts", import.meta.url));
+const rumSDK: Plugin = {
+  name: "dispatch-rum-sdk-loader",
+  apply: "build",
+  enforce: "pre",
+  transform(_source, id) {
+    if (id !== rumSDKLoader) return;
+    const entry = this.emitFile({
+      type: "chunk",
+      id: fileURLToPath(new URL("./src/lib/dispatch-rum-sdk.ts", import.meta.url)),
+      name: "dispatch-rum-sdk",
+      preserveSignature: "strict",
+    });
+    // The replacement maps to no line of the loader's source, which the build's source maps
+    // (`sourcemap: "hidden"`) then say rather than warn about a missing map.
+    return {
+      code: `const url = import.meta.ROLLUP_FILE_URL_${entry};
+export const importRumSDK = () => import(/* @vite-ignore */ url);`,
+      map: { mappings: "" },
+    };
+  },
+};
+
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets],
+  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: {
@@ -216,10 +242,12 @@ export default defineConfig({
   define: {
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
     // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
-    // not always the one built, and over the clock, which differs per build. Its one caller,
-    // packages/envoy/scripts/build-dispatch-build.sh, sets it to the commit it builds, so one
-    // commit builds the same bytes in every run. No script in packages/dispatch sets it: the
-    // two-process rows take a B of their own from a release's web dist, not from this commit.
+    // not always the one built, and over the clock, which differs per build. Its setters:
+    // packages/envoy/scripts/build-dispatch-build.sh sets the commit it builds, so one commit builds
+    // the same bytes in every run; //packages/dispatch:web_dist (packages/dispatch/BUILD.bazel), the
+    // dist the browser tests serve, sets the constant `bazel`, so one tree builds the same bytes
+    // under every commit; and scripts/e2e's live-stop and issue-create drivers set their own. The
+    // image build (packages/envoy/docker/Dockerfile) sets none, so its entry chunk takes the clock.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),

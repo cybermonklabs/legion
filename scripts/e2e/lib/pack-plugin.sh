@@ -20,12 +20,15 @@
 # checkout) would otherwise read the rewrite. The stage holds a copy of the package's own files,
 # without dist/ (the prepack builds it) and with node_modules linked; every other top-level entry
 # of the checkout, and every other package, is a symlink to the checkout's. So the prepack's
-# `../../scripts`, its skills/ and the bundle's @legion/* imports (through the workspace root's
-# node_modules, `bun install --frozen-lockfile` at the root first) resolve as they do in the
-# checkout, and the bundle's code is the one a pack in the checkout builds. Only the source-path
-# comments bun writes above each inlined module differ: bun writes them from the stage to the
-# module's real path, so they name the checkout by its absolute path where a pack in place writes
-# `../../node_modules/…`. Nothing reads those comments.
+# `../../scripts`, its skills/ and the bundle's imports, @legion/* among them, resolve as they do in
+# the checkout, and the bundle's code is the one a pack in the checkout builds. The imports resolve
+# through the package's node_modules, whose links point at the workspace packages and into the
+# root's node_modules/.bun store; `bun install --frozen-lockfile` at the root writes both
+# node_modules first. Only the source-path comments bun writes above each inlined module differ:
+# bun writes them from the stage to the module's real path, so they name the checkout by its
+# absolute path where a pack in place writes `../../node_modules/…`. Nothing reads those comments.
+# A checkout without either node_modules, the root's or the package's own, is refused before
+# anything is staged.
 #   1. stage the package                       this script's own need: the checkout is read, never written
 #   2. omp.extensions -> the packed bundle     release.yaml pi_envoy_build/pi_legion_build "Point extensions at the packed bundle"; worker.Dockerfile's `jq '.omp.extensions = …'`
 #      pi-legion: legion.daemonApiVersion ->   pi_legion_build's "Set release version"; worker.Dockerfile's same jq
@@ -66,7 +69,23 @@ fi
 
 src=$root/packages/$package
 manifest=$src/package.json
-work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
+# The pack installs nothing. The bundle's imports, @legion/* among them, resolve through the
+# package's own node_modules, which the stage links, and its links point at the workspace packages
+# and into the root's node_modules/.bun store; `bun install --frozen-lockfile` at the checkout's
+# root writes both. A checkout missing either (a new worktree, say) is refused here, naming the one
+# missing, before anything is staged: the prepack's build would otherwise fail on each import it
+# cannot resolve.
+for modules in "$root/node_modules" "$src/node_modules"; do
+  [ -d "$modules" ] || refuse "$modules is missing: run \`bun install --frozen-lockfile\` at the checkout's root $root, then pack again"
+done
+# The prepack's `bun build` runs in the stage, and Bun reads a `\` in a path as a separator and
+# loads no module from a path holding a `?`. So the stage goes under the closest directory at or
+# above TMPDIR's real path that holds neither, never the filesystem root, else /tmp, as
+# bunModuleRoot (packages/test-fixtures/src/bun-module-root.ts) picks a root for Bun's modules.
+base=$(realpath -m -- "${TMPDIR:-/tmp}")
+while [[ $base == *[?\\]* ]]; do base=$(dirname -- "$base"); done
+[ "$base" != / ] || base=/tmp
+work=$(mktemp -d "$base/$me.XXXXXXXX")
 # cleanup is the EXIT trap. It keeps the run's status: a stage it cannot remove (a copied
 # directory without owner write, say) must not turn a pack that succeeded into a failure, which
 # every caller would read as a failed pack.
@@ -89,22 +108,33 @@ trap '' PIPE
 # node_modules linked, its dist/ left out.
 stage=$work/stage
 staged=$stage/packages/$package
+# A staging step that fails (the mkdir, an ln or a cp below) still ends the run, with its own status,
+# through set -e and the EXIT trap; this ERR trap, armed for the staging alone, first lists what the
+# stage holds to stderr. An ls that fails prints its own error in place of its listing.
+list_stage() {
+  echo "$me: a staging step failed with status $?; the stage holds:" >&2
+  ls -la "$stage" >&2 || true
+  ls -la "$stage/packages" >&2 || true
+}
+trap list_stage ERR
 mkdir -p "$staged"
 shopt -s nullglob dotglob
+# Explicit destinations avoid the trailing-slash directory form that sandbox filesystems can reject.
 for path in "$root"/*; do
-  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/"
+  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/${path##*/}"
 done
 for path in "$root"/packages/*; do
-  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/"
+  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/${path##*/}"
 done
 for path in "$src"/*; do
   case "${path##*/}" in
   dist) ;;
-  node_modules) ln -s "$path" "$staged/" ;;
+  node_modules) ln -s "$path" "$staged/node_modules" ;;
   *) cp -a "$path" "$staged/" ;;
   esac
 done
 shopt -u nullglob dotglob
+trap - ERR
 
 # The committed manifest names one source entry, extensions/<entry>.ts; the packed one names that
 # entry's bundle alone, ["dist/<entry>.js"], the only list the prepack packs.
@@ -124,10 +154,15 @@ fi
 # Written through the copy's own file, so it keeps the mode the copy took from the checkout's.
 jq --arg bundle "dist/$entry.js" --argjson contract "$contract" "$filter" "$manifest" >"$staged/package.json"
 
-(cd "$staged" && bun pm pack --destination "$out") >&2
-tarballs=("$out"/*.tgz)
+# `bun pm pack` reads a `\` in its --destination as a separator too, so it packs into the run's
+# directory, and the tarball moves to <out dir> from there.
+packed=$work/packed
+mkdir "$packed"
+(cd "$staged" && bun pm pack --destination "$packed") >&2
+tarballs=("$packed"/*.tgz)
 if [ "${#tarballs[@]}" != 1 ] || [ ! -f "${tarballs[0]}" ]; then
-  echo "$me: bun pm pack left ${#tarballs[@]} entries matching $out/*.tgz; expected one tarball" >&2
+  echo "$me: bun pm pack left ${#tarballs[@]} entries matching $packed/*.tgz; expected one tarball" >&2
   exit 1
 fi
-printf '%s\n' "${tarballs[0]}"
+mv -- "${tarballs[0]}" "$out/"
+printf '%s\n' "$out/${tarballs[0]##*/}"

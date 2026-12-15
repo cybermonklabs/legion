@@ -28,6 +28,7 @@ import {
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
+  type MessageReplyInput,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -41,7 +42,7 @@ import { deletedMark, withEditedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DispatchClient } from "./dispatch-http";
+import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
@@ -143,6 +144,12 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
+export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+  readonly body?: string;
+  readonly error?: string;
+  readonly followUp?: boolean;
+};
+
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
  * host delivered it, or the error when it could not (so the sender sees the attempt fail
@@ -150,24 +157,29 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
  * carries a key of its own, is asked again under it while Dispatch gives no definitive answer,
  * and throws Dispatch's refusal as a `DispatchServiceError`.
  *
+ * The listener's delivery path or an agent's turn waits for this call, so it names its own minute
+ * (`DISPATCH_IN_PROCESS_DEADLINE_MS`). A reply still running then throws
+ * `DispatchWriteUnsettledError` with `running` set and its key. A reply Dispatch holds finishes
+ * without this side, so callers post no other error reply over it (`writeStillRunning`).
+ *
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
- * never in the body, which the route decodes strictly. `userAgent` names the host program that
- * answers (`DispatchClient`'s `userAgent`).
+ * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
+ * for the original session of an accepted direct command. `userAgent` names the host
+ * program that answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
   delivery: DispatchDelivery,
-  result: {
-    readonly body?: string;
-    readonly error?: string;
-    readonly followUp?: boolean;
-  },
+  result: DeliveryReplyArgs,
   userAgent?: string
 ): Promise<void> {
   const { followUp, ...reply } = result;
-  const client = new DispatchClient(config.url, config.credential, fetch, { userAgent });
+  const client = new DispatchClient(config.url, config.credential, fetch, {
+    deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
+    userAgent,
+  });
   await client.deliveryReply(
     delivery.resource,
     delivery.id,
@@ -1189,21 +1201,16 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
-/** `event` with the whole body of the item it carried only the first part of, or none of: the
- *  body the server answered, with the edited mark after it for an item edited since, or the
- *  deleted line for an item deleted since (`wholeCarriedBody`), and neither flag that said the
- *  body on the event was not the item's own (`bodyWasCut`). The event is left as it arrived when
- *  the caller read no body. */
+/** Replace a carried body when the caller provides the body read from Dispatch. Clear the
+ * truncation markers because they describe only the body the event originally carried. */
 function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload) || !bodyWasCut(event.payload)) return event;
+  if (body === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
   return { ...event, payload: { ...carried, body } };
 }
 
-/** The frame one Dispatch envelope's payload carries, read by readDispatchPayload, the reader the
- *  edge listener's verdict is held to. `wholeBody` is the body of the item the event named as
- *  cut, read from the server since (`renderInbound`'s `cutItem`); the event then reads as though
- *  it had carried that body whole. */
+/** Read the Dispatch frame. When the caller provides a canonical body read from Dispatch,
+ *  render it instead of the carried body. */
 function parseDispatchFrame(rawPayload: string, wholeBody?: string): DispatchFrame {
   let value: unknown;
   try {
@@ -1360,6 +1367,20 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
   return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString().replace(".000Z", "Z");
 }
 
+/** How `renderInbound` renders one frame. */
+export interface RenderInboundOptions {
+  /**
+   * Render every frame as a card, for a session that is told every message Envoy delivers to it
+   * (a Legion controller): a quiet Dispatch event, the session's own Dispatch event, and a
+   * subscription removal or a follower change that names another session are each laid out as
+   * any other Dispatch event is; a frame that is no envelope shows its topic and the text it came
+   * as; and a Dispatch frame whose event cannot be read shows its topic, its summary and its
+   * payload's text. Without it each of the first renders `skip`, a frame that is no envelope
+   * names only what was unrecognised, and an unreadable Dispatch frame shows no payload.
+   */
+  readonly skipNothing?: boolean;
+}
+
 /** One inbound envelope's JSON as a card for the agent, with what the host does with it. A body
  *  is bounded block by block, so one event can carry its first part alone, or none of it, and
  *  the result names that item as `cutItem`: a host that reads it whole
@@ -1369,16 +1390,22 @@ export function renderInbound(
   raw: string,
   sessionID: string,
   subject?: string,
-  wholeBody?: string
+  wholeBody?: string,
+  { skipNothing = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
   let value: unknown;
   try {
     value = parseFrameJSON(raw);
   } catch {
+    // A session told everything (`skipNothing`) is shown the frame's text as well.
     return {
       skip: false,
       content: encode({
-        envoy: { topic: subject ?? "unknown", unrecognised: "payload was not JSON" },
+        envoy: {
+          topic: subject ?? "unknown",
+          unrecognised: "payload was not JSON",
+          ...(skipNothing ? { text: raw } : {}),
+        },
       }),
     };
   }
@@ -1393,9 +1420,14 @@ export function renderInbound(
   } else {
     const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
     if (!tolerant.success) {
+      const unrecognised = parseIssues.join(", ") || "envelope";
       return {
         skip: false,
-        content: encode({ envoy: { unrecognised: parseIssues.join(", ") || "envelope" } }),
+        content: encode({
+          envoy: skipNothing
+            ? { topic: subject ?? "unknown", unrecognised, text: raw }
+            : { unrecognised },
+        }),
       };
     }
     const data = tolerant.data as Partial<InboundEnvelope>;
@@ -1439,81 +1471,90 @@ export function renderInbound(
         // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
         // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
         // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
-        // edit that only moved a version, or a version nobody named. `notify` is a different
+        // edit that only moved a version, a rewrite of an already closed ask's resolution, or a
+        // version nobody named. `notify` is a different
         // question — whether to wake the issue's route and claimant — and it is false for every
         // event an agent wrote, so skipping on it dropped exactly the activity a session that
         // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (skills/dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
+        // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
         // before this field and is judged by the old rule: the stream still holds 72 hours of
-        // them, and a replay must not start showing their receipts and autosaves.
+        // them, and a replay must not start showing their receipts and autosaves. A session told
+        // everything (`skipNothing`) is shown each of them, and its own events too.
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
+        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
           return { skip: true, content: "", envelope };
         }
-        if (frame.event.actor.kind === "session" && frame.event.actor.id === sessionID) {
+        if (
+          !skipNothing &&
+          frame.event.actor.kind === "session" &&
+          frame.event.actor.id === sessionID
+        ) {
           return { skip: true, content: "", envelope };
         }
         // A meta-notice about Envoy plumbing, not a domain event: a short plain
         // sentence is higher signal here than the generic TOON envelope below.
         // This event also reaches the issue's own topic — every other subscriber,
         // not just the removed session — so it renders only for the session it
-        // names; every other receiving session sees nothing (high signal).
+        // names; every other receiving session sees nothing (high signal), unless it is
+        // told everything (`skipNothing`), which reads it as any other event.
         if (frame.event.type === "subscription.removed") {
           const removed = SubscriptionRemovedPayloadSchema.safeParse(frame.event.payload);
-          if (!removed.success || removed.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
+          if (removed.success && removed.data.session_id === sessionID) {
+            const who = removed.data.by?.id ?? "someone";
+            return {
+              skip: false,
+              content: `Unsubscribed from ${dispatchOwner(frame.event, topic)} by ${who}`,
+              envelope,
+            };
           }
-          const who = removed.data.by?.id ?? "someone";
-          return {
-            skip: false,
-            content: `Unsubscribed from ${dispatchOwner(frame.event, topic)} by ${who}`,
-            envelope,
-          };
+          if (!skipNothing) return { skip: true, content: "", envelope };
         }
         // Same shape for a human curating an ask's followers: only the session the
         // payload names hears it (the removed session on its own topic, an added one
-        // wherever it listens); every other subscriber of the owner topic sees nothing.
+        // wherever it listens); every other subscriber of the owner topic sees nothing, unless
+        // it is told everything (`skipNothing`).
         if (
           frame.event.type === "ask.follower_added" ||
           frame.event.type === "ask.follower_removed"
         ) {
           const follower = AskFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (!follower.success || follower.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
+          if (follower.success && follower.data.session_id === sessionID) {
+            const who = follower.data.by?.id ?? "someone";
+            const owner = dispatchOwner(frame.event, topic);
+            const ask = follower.data.ask_id ?? "?";
+            return {
+              skip: false,
+              content:
+                frame.event.type === "ask.follower_added"
+                  ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
+                  : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
+              envelope,
+            };
           }
-          const who = follower.data.by?.id ?? "someone";
-          const owner = dispatchOwner(frame.event, topic);
-          const ask = follower.data.ask_id ?? "?";
-          return {
-            skip: false,
-            content:
-              frame.event.type === "ask.follower_added"
-                ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
-                : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
-            envelope,
-          };
+          if (!skipNothing) return { skip: true, content: "", envelope };
         }
         // A comment thread's follow or leave, by a person or by another session, reads the same
-        // way: only the session the payload names hears it, with the command that undoes it.
+        // way: only the session the payload names hears it, with the command that undoes it,
+        // unless the session is told everything (`skipNothing`).
         if (
           frame.event.type === "thread.follower_added" ||
           frame.event.type === "thread.follower_removed"
         ) {
           const follower = ThreadFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (!follower.success || follower.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
+          if (follower.success && follower.data.session_id === sessionID) {
+            const who = follower.data.by?.id ?? "someone";
+            const owner = dispatchOwner(frame.event, topic);
+            const comment = follower.data.comment_id ?? "?";
+            return {
+              skip: false,
+              content:
+                frame.event.type === "thread.follower_added"
+                  ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
+                  : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
+              envelope,
+            };
           }
-          const who = follower.data.by?.id ?? "someone";
-          const owner = dispatchOwner(frame.event, topic);
-          const comment = follower.data.comment_id ?? "?";
-          return {
-            skip: false,
-            content:
-              frame.event.type === "thread.follower_added"
-                ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
-                : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
-            envelope,
-          };
+          if (!skipNothing) return { skip: true, content: "", envelope };
         }
         const comment =
           frame.event.type === "comment.created"
@@ -1747,9 +1788,15 @@ export function renderInbound(
           },
         }),
     ...(dispatchRendered
-      ? dispatchEvent === undefined
-        ? {}
-        : { dispatch: dispatchEvent }
+      ? dispatchEvent !== undefined
+        ? { dispatch: dispatchEvent }
+        : skipNothing
+          ? {
+              topic: subject ?? envelope.topic ?? "unknown",
+              summary: payloadSummary,
+              text: envelope.payload,
+            }
+          : {}
       : {
           ...(summaryIsHead ? {} : { summary: payloadSummary }),
           ...(message === undefined ? {} : { message }),

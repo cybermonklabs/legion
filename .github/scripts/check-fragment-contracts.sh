@@ -64,7 +64,7 @@ DECLARED = re.compile(
 # The pattern check-daemon-api-contract.sh reads fragments with: `contract <n>`, the same with the
 # verbs its fragments use (`contract is <n>`, `contract stays <n>`, `contract moves to <n>`, after
 # up to three words that say which number it is), or `contracts <n>, <n> and <n>` (a list, a
-# range).
+# range). Fourteen-digit values are entry ids, not contract numbers.
 NAMED = re.compile(
     r"\bcontract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)"
     r"|\bcontracts\s+(\d+(?:(?:\s*,\s*|\s*[-\u2013]\s*|\s+(?:and|or|to|through)\s+)\d+)*)",
@@ -173,6 +173,8 @@ for path in paths:
     for match in NAMED.finditer(text):
         group = 1 if match.group(1) is not None else 2
         for number in re.finditer(r"\d+", match.group(group)):
+            if len(number.group()) == 14:
+                continue
             at = match.start(group) + number.start()
             words = context(text, match.start(), match.end())
             found.append((at, line_of(text, at), int(number.group()), at in own, words))

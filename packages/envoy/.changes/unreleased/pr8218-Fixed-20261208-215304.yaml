@@ -1,0 +1,5 @@
+kind: Fixed
+body: Publish complete grant-session command results atomically in the agent-secrets test helper, so polling tests cannot read a partial JSON line.
+time: 2026-12-08T21:53:04Z
+custom:
+    Issue: pr8218

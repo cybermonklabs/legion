@@ -1,12 +1,12 @@
-/** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
- *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
- *  the Dispatch every row names, the inputs both looks require, the stand-in `gh` and the parts of
- *  the stand-ins of `curl` and `gcloud` both files write alike, the answer of the stand-in `gcloud`
- *  to a read of a probe's lines, the bash functions every stand-in runs as, an access log line, the
- *  entry of the fleet's announcement and the message it carries, the `gcloud logging read` a look
- *  runs, the line that ends a probe, the reads of what the stand-ins recorded, and the environment
- *  a look runs in. It starts no process; each test file runs its look itself, through
- *  `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one. Each helper that
+/** What `priorities-production.test.ts`, `priority-list-production.test.ts` and
+ *  `priority-page-production.test.ts` share, the tests of the three looks at production whose
+ *  common steps `e2e/acceptance/lib.sh` holds: the commits and the Dispatch every row names, the
+ *  inputs every look requires, the stand-in `gh` and the parts of the stand-ins of `curl` and
+ *  `gcloud` the files write alike, the answer of the stand-in `gcloud` to a read of a probe's
+ *  lines, the bash functions every stand-in runs as, an access log line, the entry of the fleet's
+ *  announcement and the message it carries, the `gcloud logging read` a look runs, the line that
+ *  ends a probe, the reads of what the stand-ins recorded, and the environment a look runs in. It
+ *  starts no process; each test file runs its look itself, through `runBounded`. Each helper that
  *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,7 +28,7 @@ export const fleetCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}.
 /** LOGGING_PROJECT in every row, a made-up project. */
 const loggingProject = "example-logging-project";
 
-/** The inputs both looks require, the bearer made up. */
+/** The inputs the looks require, the bearer made up. */
 export const requiredInputs: Readonly<Record<string, string>> = {
   DISPATCH_URL: dispatchUrl,
   DISPATCH_TOKEN: "not-a-real-bearer",
@@ -149,20 +149,27 @@ export function curlRecord(dir: string): string {
 }
 
 /** The lines of a stand-in `gcloud` that answer a read of a probe's lines, one whose filter names
- *  the User-Agent `<agent>/<probe id>/`, with the text of `dir`/`log` with that probe id in place
- *  of each `@PROBE@`, and return; the first `lateReads` such reads answer nothing, as a log the
- *  lines have not reached yet does. A read whose filter names no probe goes on past these lines.
- *  The probe id, a commit's 40 hex digits, a slash and 16 hex digits, is read with a glob and not
- *  a regular expression, which would set the script's own BASH_REMATCH. The log is read whole and
- *  written back with the probe id in it, its last newline or the lack of one kept. */
-export function probeLogAnswer(dir: string, agent: string, lateReads = 0, log = "log"): string[] {
+ *  the User-Agent `<agent>/<probe id>` with `after` after it (`/`, before a form, unless given; the
+ *  page's probe names no form), with the text of `dir`/`log` with that probe id in place of each
+ *  `@PROBE@`, and return; the first `lateReads` such reads answer nothing, as a log the lines have
+ *  not reached yet does. A read whose filter names no probe goes on past these lines. The probe
+ *  id, a commit's 40 hex digits, a slash and 16 hex digits, is read with a glob and not a regular
+ *  expression, which would set the script's own BASH_REMATCH. The log is read whole and written
+ *  back with the probe id in it, its last newline or the lack of one kept. */
+export function probeLogAnswer(
+  dir: string,
+  agent: string,
+  lateReads = 0,
+  log = "log",
+  after = "/"
+): string[] {
   const field = `user_agent=${agent}/`;
   const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
   const count = join(dir, "probe-reads");
   return [
     "local reads=0 probe='' argument='' text=''",
     'for argument in "$@"; do',
-    `  if [[ $argument == *${field}${probeId}/* ]]; then`,
+    `  if [[ $argument == *${field}${probeId}${after}* ]]; then`,
     `    probe=\${argument#*${field}}`,
     `    probe=\${probe:0:57}`,
     "  fi",

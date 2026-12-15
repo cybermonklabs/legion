@@ -22,7 +22,7 @@ import (
 
 // startLeftLine is the line the outbox writes when the machine refuses to bring a claim back for a
 // start whose work the issue has left (supervise.ErrStartLeft).
-const startLeftLine = "outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting"
+const startLeftLine = "outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it"
 
 // startLeftBound is the real time each wait of the test is given: the outbox's run of the row,
 // which hands the claim's machine its request and waits for its decision, and the machine's own
@@ -112,10 +112,11 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 			var logged testlog.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 				supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
 				},
-				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 				Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement LEGION-208."}, time.Now()))

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the
@@ -114,7 +114,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search %q: status=%d body=%s", row.query, response.Code, response.Body.String())
 		}
-		var hit *model.SearchResult
+		var hit *displaymodel.SearchResult
 		for _, result := range decodeBody[searchResultsV2](t, response).Items {
 			if result.Kind == row.kind && result.ID == row.id {
 				hit = &result

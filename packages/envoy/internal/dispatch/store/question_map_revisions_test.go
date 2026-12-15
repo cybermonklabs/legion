@@ -714,7 +714,9 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			func() {
 				execSQL(t, ctx, pool, "rename slug", `update artifacts set slug = 'notes-5-renamed' where id = $1::uuid`, nonPrim)
 			})
-		// Untouched document removal SQL (matching internal/dispatch/api/artifact_removal.go): document rises, owner stays.
+		// The release before this one removes an untouched document's versions, then its artifacts
+		// row; this release's delete keeps the row. The removal raises the document's revision and
+		// leaves the owner's unchanged.
 		untouched, _ := seedArtifact(t, ctx, pool, "ACME-5", "ACME", "untouched", false)
 		seedVersion(t, ctx, pool, untouched, 1, "")
 		assertDelta(t, ctx, pool,
@@ -739,6 +741,57 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			func() {
 				execSQL(t, ctx, pool, "delete primary spec", `delete from artifacts where id = $1::uuid`, spec4)
 			})
+	})
+
+	t.Run("artifact_deletions: mark inserted, cleared, set again and moved, count and no-op updates, row deleted", func(t *testing.T) {
+		delDoc, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "deleted-doc", false)
+		movedTo, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "deleted-doc-moved", false)
+		stay := append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("doc1A", doc1A)}, unrelated...)
+		// The delete's insert of the mark for a document never deleted: the document rises.
+		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
+			execSQL(t, ctx, pool, "mark the document deleted", `
+				insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+				values ($1::uuid, now(), '{"kind":"user","id":"alice"}'::jsonb, 1)
+			`, delDoc)
+		})
+		// The restore's clear of the mark, which keeps the row: the document rises.
+		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
+			execSQL(t, ctx, pool, "clear the mark", `
+				update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid
+			`, delDoc)
+		})
+		// The delete's upsert (api's deletedMarkStatement) setting the mark again on the cleared row
+		// and counting the delete: the document rises.
+		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
+			execSQL(t, ctx, pool, "mark the document deleted again", `
+				insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
+				values ($1::uuid, now(), '{"kind":"user","id":"bob"}'::jsonb, 1)
+				on conflict (artifact_id) do update
+					set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1
+			`, delDoc)
+		})
+		// The count alone, and the mark written as it stands, move nothing.
+		noMove := append([]watchedKey{docKey("delDoc", delDoc), docKey("movedTo", movedTo)}, stay...)
+		assertDelta(t, ctx, pool, nil, noMove, func() {
+			execSQL(t, ctx, pool, "update delete_count alone", `
+				update artifact_deletions set delete_count = delete_count + 1 where artifact_id = $1::uuid
+			`, delDoc)
+		})
+		assertDelta(t, ctx, pool, nil, noMove, func() {
+			execSQL(t, ctx, pool, "write the mark as it stands", `
+				update artifact_deletions set deleted_at = deleted_at, deleted_by = deleted_by where artifact_id = $1::uuid
+			`, delDoc)
+		})
+		// The row moved to another document: both documents rise.
+		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc), docKey("movedTo", movedTo)}, stay, func() {
+			execSQL(t, ctx, pool, "move the row to another document", `
+				update artifact_deletions set artifact_id = $1::uuid where artifact_id = $2::uuid
+			`, movedTo, delDoc)
+		})
+		// The row's delete: its document rises.
+		assertDelta(t, ctx, pool, []watchedKey{docKey("movedTo", movedTo)}, append([]watchedKey{docKey("delDoc", delDoc)}, stay...), func() {
+			execSQL(t, ctx, pool, "delete the row", `delete from artifact_deletions where artifact_id = $1::uuid`, movedTo)
+		})
 	})
 
 	t.Run("artifact_versions: insert, delete, renumber, swap, move across docs, markdown rewrite, summary-only update", func(t *testing.T) {
@@ -959,8 +1012,11 @@ func sqlTables(t *testing.T, sql string) []string {
 // TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch records every statement of a 200
 // map read (including a copy block) and of a scope read of every source kind (artifact, ask,
 // comment with reply chain + ask reply, message) and verifies that every table they name is
-// either in the revision-table list or carries a trigger installed by this migration, and that
-// this migration installs triggers on no other table besides projects and project_access.
+// either in the revision-table list or carries a trigger whose function calls one of the four
+// bumps, and that no other table carries one besides projects and project_access. messages is
+// watched by 20261201082432's messages_search_items_queue, whose function the question-map
+// revisions migration gives the bumps of a message's owner, so a trigger is found by what its
+// function calls and not by its name.
 func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1057,8 +1113,9 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		t.Fatal("recorded no tables from map/scope reads")
 	}
 
-	// Find every table carrying an enabled trigger of the question-map revisions migration: a
-	// trigger that runs one of its functions, which are named <table>_question_revisions.
+	// Find every table carrying an enabled trigger that moves a question-map revision: a trigger
+	// whose function's source calls one of the four bumps. The question-map revisions migration's
+	// own functions are named <table>_question_revisions; messages' is messages_search_items_queue.
 	rows, err := pool.Query(ctx, `
 		select distinct c.relname::text
 		from pg_trigger t
@@ -1066,7 +1123,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		join pg_proc p on p.oid = t.tgfoid
 		where not t.tgisinternal
 		  and t.tgenabled <> 'D'
-		  and p.proname::text like '%\_question\_revisions'
+		  and p.prosrc ~ 'question_(document|owner|project|version)_bump\('
 		order by 1
 	`)
 	if err != nil {
@@ -1099,17 +1156,17 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 			continue
 		}
 		if !watchedTables[tbl] {
-			t.Errorf("source table %q is read by the question map or scope statements but carries no trigger of the question-map revisions migration", tbl)
+			t.Errorf("source table %q is read by the question map or scope statements but carries no trigger that moves a question-map revision", tbl)
 		}
 	}
 	for _, tbl := range slices.Sorted(maps.Keys(watchedTables)) {
 		if !readTables[tbl] && !accessOnly[tbl] {
-			t.Errorf("trigger of the question-map revisions migration watches %q, which no map/scope statement reads and is not in %v", tbl, questionMapAccessOnlyTables)
+			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v", tbl, questionMapAccessOnlyTables)
 		}
 	}
 	for _, tbl := range questionMapAccessOnlyTables {
 		if !watchedTables[tbl] {
-			t.Errorf("access-rule table %q carries no trigger of the question-map revisions migration", tbl)
+			t.Errorf("access-rule table %q carries no trigger that moves a question-map revision", tbl)
 		}
 	}
 }

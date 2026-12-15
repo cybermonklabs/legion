@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 18,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -57,6 +57,7 @@
       "name": "ask",
       "content": "paragraph+ bullet_list?",
       "render": "host",
+      "waits_on_person": true,
       "attributes": {
         "urgency": {
           "kind": "enum",
@@ -151,6 +152,26 @@
           "choices": ["true", "false"],
           "since": 11,
           "creatable_since": 12
+        },
+        "size": {
+          "kind": "minutes",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "skills": {
+          "kind": "string[]",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "docs": {
+          "kind": "string[]",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "issue": {
+          "kind": "issue",
+          "since": 17,
+          "creatable_since": 19
         }
       },
       "since": 3,
@@ -199,7 +220,12 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 16
+          "creatable_since": 19
+        },
+        "branches": {
+          "kind": "string",
+          "since": 18,
+          "creatable_since": 19
         }
       },
       "since": 3,
@@ -286,7 +312,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 16
+      "creatable_since": 19
     }
   ]
 }

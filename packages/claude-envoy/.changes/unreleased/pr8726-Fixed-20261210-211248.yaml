@@ -1,0 +1,5 @@
+kind: Fixed
+body: The inbox test in `tests/codex-real.test.ts` waits for its session record and for startup inbox cleanup to finish, using the row's deadline instead of a separate timeout. CI's ARM64 `claude-envoy-share` lane installs the Codex release in `.codex-pin` and runs that file's three rows.
+time: 2026-12-10T21:12:48.038412761Z
+custom:
+    Issue: pr8726

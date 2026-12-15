@@ -6,10 +6,11 @@ import {
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
+  skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import type { AdvancesListing } from "../features/project/issues-table-data";
+import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -18,6 +19,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -42,7 +44,8 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
-/** Every ask the viewer can see, as the Inbox lists them. */
+/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
+ *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
@@ -281,16 +284,50 @@ export const myRepliesCountQuery = () =>
     queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
   });
 
+/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
+ *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
+ *  move one of them. */
+export const myAsksKey = ["me", "asks"] as const;
+
+/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
+ *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
+ *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
+export const asksWaitingCountQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count"],
+    queryFn: async () => (await api.getAsksWaitingCount()).count,
+  });
+
+/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
+ *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
+export const projectAsksWaitingCountQuery = (project: string) =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count", project],
+    queryFn: async () => (await api.getProjectAsksWaitingCount(project)).count,
+  });
+
+/** Each session's counts of the asks it wrote that the Inbox lists (`GET
+ *  /api/v1/me/asks/by-session`): those waiting on the reader, those whose turn is the agent's,
+ *  and the keys of their issues, which the Agents page and a machine page draw per session.
+ *  Asked only for a person, as the two above. */
+export const sessionAskCountsQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "by-session"],
+    queryFn: async () => (await api.getSessionAskCounts()).sessions ?? [],
+  });
+
 /** The prefix both of the Inbox's thread reads share - its own list and what the reader has
  *  dismissed out of it: what a refresh rule tests the listed rows under, whichever view the page
  *  is on (`api/event-refresh.ts`). */
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed. A thread stays here until it is dismissed,
- *  so reading one leaves its row where it is. The Inbox page and its drawer read this and
- *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
- *  below. */
+ *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
+ *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
+ *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
+ *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
@@ -495,6 +532,44 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(open ? ["open"] : []),
     ] as unknown[],
     queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
+  });
+
+/** The first page of an advances listing, its first `ISSUE_PAGE_ROWS` issues
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
+ *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
+ *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
+ *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
+ *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
+  api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
+
+/** Every issue of an advances listing, closed ones included, in one whole read
+ *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
+ *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
+ *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
+ *  `listall_check` in `e2e/acceptance/lib.sh`). */
+export const everyAdvancesIssue = (listing: AdvancesListing) =>
+  api.listIssues(advancesIssuesParams(listing));
+
+/** The whole read of a table's listing (`IssueListing`), its open issues alone (`open`) or every
+ *  issue: a project's (`projectIssuesQuery`) or an advances listing's (`advancesIssuesQuery`). */
+export const issueListingQuery = (listing: IssueListing, open = false) =>
+  "project" in listing
+    ? projectIssuesQuery(listing.project, [], open)
+    : advancesIssuesQuery(listing, open);
+
+/** The first page of a table's listing (`advancesIssuePage`), which a table read in pages
+ *  (`readsInPages`) draws while its whole read (`issueListingQuery`) has not answered. It is an
+ *  infinite read of that one page, so the list caches' pick and refresh handling of paged lists
+ *  (`isPages`) applies to it. Its key sits under the whole read's, so one refresh of the listing
+ *  reaches both while both are read. A project's listing is read whole: its first page has no
+ *  read (`skipToken`). */
+export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
+  infiniteQueryOptions({
+    queryKey: [...issueListingQuery(listing, open).queryKey, "pages"],
+    queryFn: "project" in listing ? skipToken : () => advancesIssuePage(listing, open),
+    initialPageParam: 0,
+    getNextPageParam: (): number | undefined => undefined,
   });
 
 /** Every live priority with the work under each and the two faults beside them

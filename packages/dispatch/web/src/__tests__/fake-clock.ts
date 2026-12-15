@@ -71,16 +71,15 @@ export async function settle(): Promise<void> {
  * moves a held clock 50 ms each time it polls, when it must show something came without a timer:
  * how many polls a step takes depends on how loaded the machine is, so a clock `waitFor` moved
  * says how often it polled and not what the product waited for. The wait is `turnsUntil`'s
- * (`@legion/test-fixtures/fake-clock`): it takes no count of turns, fails once its bound of real
- * time has passed (30 s, far past what a loaded machine holds up) naming `what` and what `state`
- * says, and runs `each` before each turn.
+ * (`@legion/test-fixtures/fake-clock`): it takes no count of turns or duration, fails at the row's
+ * deadline read in real time naming `what` and what `state` says, and runs `each` before each turn.
  */
 export async function onRealTurns(
   done: () => boolean,
   what: string,
   options: Pick<TurnsUntilOptions, "each" | "state"> = {}
 ): Promise<void> {
-  await turnsUntil(done, what, { ...options, turn: () => act(realTurn) });
+  await turnsUntil(what, done, { ...options, turn: () => act(realTurn) });
 }
 
 /** Runs `body` on the fake clock, so a wait inside it - a backoff, a send's deadline, a key's

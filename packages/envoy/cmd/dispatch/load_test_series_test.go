@@ -310,7 +310,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 		<-release
 		requests.Advance(20 * time.Second)
 		_, _ = w.Write([]byte("done"))
-	}, requests))
+	}, requests, nil))
 	rig := startStopRig(t, storetest.Open(t), registry, nil, handler, func() {}, nil)
 	answered := make(chan error, 1)
 	go func() {

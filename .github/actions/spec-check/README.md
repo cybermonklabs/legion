@@ -2,7 +2,7 @@
 
 This composite action checks the Dispatch spec files of a repository by the rules of package `specgraph`.
 A repository that calls the action runs it in a workflow job, after a checkout of its own tree.
-The action builds the `spec-check` command (`packages/envoy/cmd/spec-check`) from this repository at the commit the caller pins.
+By default, the action builds the `spec-check` command (`packages/envoy/cmd/spec-check`) from this repository at the commit the caller pins.
 Then it runs `spec-check tree` over the spec directory of the caller's checkout.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -100,6 +100,13 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
 
 ## Inputs
 
+- `binary`: an absolute path to a `spec-check` executable already built from the action's pinned revision.
+  The default is empty, which builds the command in the action.
+  When given, the action installs no Go, restores or saves no cache, and builds nothing.
+  It removes the Go problem matcher and runs that executable with the same arguments, output and exit-status handling.
+  A missing binary, a non-executable file or a directory exits 2.
+  The action does not fall back to building it.
+
 - `path`: the spec directory.
   The default is `.dispatch/spec`.
   The action resolves a relative path against the caller's checkout, `$GITHUB_WORKSPACE`.
@@ -172,14 +179,18 @@ That is one more reason to run the action in a job of its own, beside the reason
 
 ## The Go toolchain
 
-The action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
+With no `binary` input (the default), the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
 That action adds this Go and `$(go env GOPATH)/bin` to the start of `PATH` and sets `GOTOOLCHAIN=local` for the rest of the caller's job.
 It also adds a problem matcher with the owner `go`, which makes an error annotation of each later line that holds `.go: `, with the rest of the line as its message.
-The action builds only its own command and needs no Go matcher.
-So it removes the `go` matcher right after it sets up Go.
+The check needs no Go matcher.
+So the action removes the `go` matcher before the check, whether it builds the command or receives a binary.
+
+With `binary`, the caller supplies the executable and the action needs no Go.
 
 The runner keeps one problem matcher for each owner.
-In a job that set up Go before the action, the Go setup of the action replaces the `go` matcher of the job, and the removal then deletes it.
+When the action installs Go in a job that already set it up, that setup replaces the job's `go` matcher.
+With `binary`, an earlier setup may have registered the same matcher.
+The action's removal deletes it in either case.
 So the steps of that job after the action have no Go matcher, and a Go compiler error in their output gets no annotation.
 Put the action in a job of its own, or before the Go setup of the job, which adds the matcher again.
 The job must have no `container:`, as [Runners](#runners) says.
@@ -193,12 +204,13 @@ The script `.github/scripts/build-envoy-command.sh` of this repository makes thi
 
 ## The cache
 
-The action keeps the module cache and the build cache of the command under the key `spec-check-<os>-<arch>-go<version>-<hash>`.
+With no `binary` input, the action keeps the module cache and the build cache of the command under the key `spec-check-<os>-<arch>-go<version>-<hash>`.
 `<hash>` is the SHA-256 of `packages/envoy/go.sum` of this repository at the commit that the caller pins.
 It restores the cache on every run.
 It saves the cache only on a miss, and only in a `push`, `schedule` or `workflow_dispatch` run.
 A run of any other event can hold the code of another person, for example a `pull_request`, `pull_request_target`, `merge_group`, `issue_comment` or `workflow_run` run.
 Go trusts the module cache and the build cache that it reads, so such a run restores the cache and never saves it.
+With `binary`, the action skips these cache steps.
 
 On a miss, the restore falls back to the newest entry of the same Go version, which has the prefix `spec-check-<os>-<arch>-go<version>-`.
 A fallback to an older entry is also a miss, so a `push`, `schedule` or `workflow_dispatch` run then saves the new key.

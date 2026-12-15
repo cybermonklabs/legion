@@ -23,22 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-)
-
-// The authorities of the thread rows (authorities_v2.go): the comment states a
-// person decides need the person scope, and a resolve, which any caller may make, none.
-var (
-	commentOpenAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "open", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentAcceptedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentRejectedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "rejected", Scopes: routeScopeSet{model.ScopePerson},
-	}
 )
 
 // The refusals of a missing object a thread route's path names (dispatch://INFRA-4071/spec R7).
@@ -84,7 +71,8 @@ var (
 // commentWriteRefusals are the refusals of the comment a document's or an issue's comment list
 // takes (writeComment), with more, the route's own, after them: its body and thread members, its
 // mentions, its anchor and what the document service answers it (anchorRefusals), the post it
-// replies to deleted, and a delivery route that moved under it.
+// replies to deleted, a delivery route that moved under it, and a visibility the comment does
+// not take or a credential that proves no author for it (comment_create.go, VisibilityFor).
 func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
@@ -93,6 +81,8 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
+		{Condition: apicode.VisibilityNotAdmittedForKind, Code: apicode.VisibilityNotAdmitted},
+		{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
 	}...), more...)
 }
 
@@ -157,9 +147,12 @@ type commentReadV2 struct {
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
-// /api/v2/comments/{id}/state: the state alone, which a person moves the comment to.
+// /api/v2/comments/{id}/state: the state the comment moves to, and, for a bearer that names its
+// own session, who moves it (correctionActor). A person's own credential names them and carries
+// no actor at all.
 type commentStateInput struct {
-	State string `json:"state"`
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // resolveCommentStateInput is the resolved arm of PUT /api/v2/comments/{id}/state, which any
@@ -298,11 +291,11 @@ type issueHandoffsV2Query struct {
 // caller that sent `Dispatch-Trees: 1`, as the read of one handoff gives them (handoffRead).
 type handoffV2 struct {
 	model.HandoffSummary
-	// Body is the handoff's body, the exact text written, with include=body.
+	// Body is the handoff's body, the text as stored, with include=body.
 	Body *string `json:"body,omitempty"`
 	// FieldTrees is handoffRead's FieldTrees of Body: the tree of each string the card draws from
 	// it, keyed by that string's JSON Pointer into it, only with include=body and the header.
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // createHandoffV2Input is POST /api/v2/issues/{key}/handoffs's body: createHandoffInput's
@@ -361,7 +354,8 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
-// /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
+// /api/v1/comments/{id} reads them (readCommentThread), and with include=blocks its blocks, read
+// in the snapshot the comment is read in (readCommentThreadWithBlocks).
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -370,21 +364,20 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	who, trees := s.requestReader(r), wantsDisplayTrees(r)
+	var read commentRead
+	var blocks *model.ItemBlocks
+	var err error
+	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
+		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
+	} else {
+		read, err = s.readCommentThread(r.Context(), who, id, trees)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		answer.Blocks = &blocks
-	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
@@ -398,7 +391,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // deleteCommentV2 answers DELETE /api/v2/comments/{id}: the delete DELETE /api/v1/comments/{id}
@@ -582,9 +575,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.correctionActor(w, r, body.Actor)
 		unchanged = func(current string, setter putSetter) bool {
-			return putChangesNothing(body, commentStateInput{State: current}, setter, actorIdentity(actor))
+			present := body
+			present.State = current
+			return putChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
@@ -633,12 +628,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
 // issue, its created_at (so an issue key recycled across resets never shares a validator with the
 // issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
-// watermark and the issue's event sequence, and the page, under a line naming the version, so no
-// validator one version gave matches the other's answer.
+// watermark with the transaction that raised it, the start of the database server and the storage
+// (so a database taken back under the server never shares one either, commentListStamp), the
+// issue's event sequence, and the page, under a line naming the version, so no validator one
+// version gave matches the other's answer.
 func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
+		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 
@@ -689,7 +686,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter
@@ -737,7 +734,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, s.requestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -849,7 +846,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
 }
 
 // deliveryAttemptV2 is the attempt number names of message messageID, and where the message has no

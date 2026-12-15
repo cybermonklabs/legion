@@ -280,8 +280,9 @@ func TestWriteRewritesNothingThatDidNotMove(t *testing.T) {
 	}
 }
 
-// TestEveryRewriteOfARowMovesItsUpdatedAt: every row of one pass carries the pass's one moment
-// (pass), so a pass that writes an issue's row on two of its pages writes it twice at one
+// TestEveryRewriteOfARowMovesItsUpdatedAt: each page of a pass computes its rows at a moment of
+// its own (readPages), and a clock that stood still or ran back between two pages gives the second
+// write of an issue's row an UpdatedAt no later than the first's. This test writes both at one
 // UpdatedAt. A second write that moves only the closed issue's work hours, a value the board's
 // revision of the issue leaves out (api's legionBoardView), still moves the row's updated_at,
 // which the revision keeps, so a page holding the first write's values is sent the second's.
@@ -486,7 +487,7 @@ func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 // readWhole is every column of the project's stored rows, by issue key, as ReadClosedIn reads a
 // row (readRows, wide): what a check of every value a pass wrote reads, where the board's Read
 // reads the columns the board shows alone.
-func readWhole(ctx context.Context, q Querier, project string) (map[string]Row, error) {
+func readWhole(ctx context.Context, q store.Queryer, project string) (map[string]Row, error) {
 	read, err := readRows(ctx, q, project, true, `where project_key = $1`, project)
 	if err != nil {
 		return nil, err

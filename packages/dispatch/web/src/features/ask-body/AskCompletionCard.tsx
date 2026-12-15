@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -38,6 +38,7 @@ import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
@@ -282,6 +283,7 @@ function AnsweredAsk({
   onChangeAnswer,
   owner,
   palette,
+  quoteRef,
   renderText,
 }: {
   agentNames: AgentNames;
@@ -295,8 +297,21 @@ function AnsweredAsk({
   onChangeAnswer?: () => void;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
+  quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
+  // The record is the read mark's element and the text Quote reply reads, one element for both.
+  const recordRef = useCallback(
+    (element: HTMLElement | null) => {
+      const unmark = markRef?.(element);
+      const unquote = quoteRef?.(element);
+      return () => {
+        unmark?.();
+        unquote?.();
+      };
+    },
+    [markRef, quoteRef]
+  );
   const { answer } = ask;
   const chosen = answer?.selected ?? [];
   const inBlock = frame === "block";
@@ -311,8 +326,9 @@ function AnsweredAsk({
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`}
+      data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
-      ref={markRef}
+      ref={recordRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
@@ -333,7 +349,15 @@ function AnsweredAsk({
               <>
                 {RECORD_DOT}
                 {`${ASK_RECORD_WORDS.answered_by} `}
-                <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
+                <span
+                  className="font-semibold"
+                  data-ask-answer-at={answer.at}
+                  data-ask-answer-result={ask.id}
+                  {...{ elementtiming: "issue-answer-result" }}
+                  key={`${ask.id}:${answer.at}`}
+                >
+                  {actorActText(answer.user, answer.act)}
+                </span>{" "}
                 <Timestamp at={answer.at} />
               </>
             )
@@ -421,6 +445,7 @@ function ResolvedAsk({
   frame,
   owner,
   palette,
+  quoteRef,
   renderText,
 }: {
   agentNames: AgentNames;
@@ -430,6 +455,7 @@ function ResolvedAsk({
   frame: AskFrame;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
+  quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
   const { resolution } = ask;
@@ -440,7 +466,9 @@ function ResolvedAsk({
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}
+      data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
+      ref={quoteRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
@@ -537,6 +565,10 @@ interface AskCompletionCardProps {
   /** The palette the record draws in (`TONES`): `main`'s, as every surface of today's pages
    *  draws it, unless the ask body it stands in hands the page's (`AskBodyProps.palette`). */
   palette?: AskPalette;
+  /** The record as a text of Quote reply (`useQuoteTargetRef` in `threads/quote-reply.ts`): the
+   *  card that draws the ask says what a quote of its words does, which for an answered or a
+   *  resolved ask is a quote into its thread's reply box. */
+  quoteRef?: QuoteRef;
   /** The renderer of every text of the record (`AskBodyProps.renderText`): `MarkdownBody`, as
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
@@ -554,6 +586,7 @@ export function AskCompletionCard({
   onChangeAnswer,
   owner,
   palette = "main",
+  quoteRef,
   renderText = markdownText,
 }: AskCompletionCardProps): ReactNode {
   if (ask.state === "resolved") {
@@ -569,6 +602,7 @@ export function AskCompletionCard({
         frame={frame}
         owner={owner}
         palette={palette}
+        quoteRef={quoteRef}
         renderText={renderText}
       />
     );
@@ -586,6 +620,7 @@ export function AskCompletionCard({
       onChangeAnswer={onChangeAnswer}
       owner={owner}
       palette={palette}
+      quoteRef={quoteRef}
       renderText={renderText}
     />
   );

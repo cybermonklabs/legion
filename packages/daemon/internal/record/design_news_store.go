@@ -55,7 +55,7 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
 }
 
 // ToldAgent is the agent whose holder record an entry writes (Store.BaselineAgentTold): its name in
-// the issue's generation (RunningStep.Agent), the session of its claim the entry runs it in
+// the issue's generation (RunningStep.RunsAsAgent), the session of its claim the entry runs it in
 // (Session, "" where no session is known yet), and BeforeOf, which reads the agent of the step of
 // its task that ran last before it ("" where the task ran none), only when the agent is fresh, so a
 // returning agent skips reading the task's step records. A nil BeforeOf names none.
@@ -376,7 +376,7 @@ func (s *Postgres) DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string
 // row until tx ends, so no lane claims it before this write commits. A row on the backoff of a
 // failed run keeps its backoff: that backoff rides out a moment's fault of Dispatch over the row's
 // bounded attempts (the daemon's designChangesAttempts), and the row carries this write's news at
-// its next attempt, at most RetryBackoffMost later. Its writers — the write of a gate row that
+// its next attempt, at most fault.BackoffMost later. Its writers — the write of a gate row that
 // raises an approved version or opens the standing gate (workflow's putGateTold), a phase move that
 // leaves its member owed news (workflow's transition), a send that drops an item it carried (the
 // daemon's designNews) and the sweep — each take the lock every fact applies under, so no two of

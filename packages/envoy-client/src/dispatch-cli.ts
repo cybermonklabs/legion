@@ -14,11 +14,13 @@ import { newAskCount } from "./askgate-new-asks";
 import {
   commandHelp,
   commandName,
+  commandNamePattern,
   commandsHelp,
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
-import { ApiGateRefusal, sendApiCall } from "./dispatch-commands/api";
+import { sendApiCall } from "./dispatch-commands/api";
+import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -27,7 +29,6 @@ import {
   hostSessionDirectory,
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
-import { printsJson } from "./dispatch-commands/issues";
 import { isJobResult, jobResultCommand, type ResultBound } from "./dispatch-commands/job-result";
 import { loginCommand } from "./dispatch-commands/login";
 import {
@@ -45,7 +46,12 @@ import {
   executeDispatchTool,
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
-import { DispatchClient, DispatchWriteLandedError } from "./dispatch-http";
+import {
+  DispatchClient,
+  DispatchWriteLandedError,
+  finishedWriteText,
+  stillRunningText,
+} from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -175,7 +181,7 @@ const LITERAL_FORM =
  *  (`dispatch login: …`) are of neither form. The CLI's other `dispatch: ` lines refuse nothing:
  *  a result's warning (`dispatch: warning: `), the note that the session's state was not written
  *  (STATE_WRITE_FAILED), and the notice of a file that is not read, printed beside a result. */
-const NOT_CALLED = /^dispatch ([a-z][a-z-]*) was not called: /;
+const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
   "dispatch: warning: ",
   STATE_WRITE_FAILED,
@@ -582,10 +588,10 @@ export async function runDispatchCli(
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
   // keeps no session's state, and runs the call as the contract's command does (`sendApiCall`,
   // dispatch-commands/api.ts) once the check every call has passed. No session runs it, so there
-  // is no session ledger: only the refusals made before a credential is resolved, its usage
-  // errors and AskGate's refusal of a write (with AskGate's mark), go to the ledger of the session
-  // the environment names, if any, under its tool; a failure of the credential, the broker's
-  // refusal of a trade among them, or of the request records nothing.
+  // is no session ledger: only the refusals made before a credential is resolved and its usage
+  // errors go to the ledger of the session the environment names, if any, under its tool; a
+  // failure of the credential, the broker's refusal of a trade among them, or of the request
+  // records nothing.
   if (parsed.tool === "dispatch_api" && ledgerHost() === undefined) {
     const { problems, args } = await checkDispatchCall({
       tool: parsed.tool,
@@ -608,16 +614,12 @@ export async function runDispatchCli(
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
         userAgent: io.userAgent,
       });
-      const result = await sendApiCall(args, env, client);
+      const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
       return OK;
     } catch (error) {
-      if (error instanceof ToolInputError) return refuse(error.message, USAGE, parsed.tool);
-      if (error instanceof ApiGateRefusal) {
-        return refuse(error.message, REFUSED, parsed.tool, error.askgate);
-      }
       print(messageFor(error));
       return REFUSED;
     }
@@ -702,7 +704,7 @@ export async function runDispatchCli(
   // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
   // standard error, so its standard output is the object alone. `dispatch api`'s are held until
   // its answer is known (`held`).
-  const wholeJson = printsJson(parsed.tool, parsed.args);
+  const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);
@@ -745,6 +747,7 @@ export async function runDispatchCli(
         args: parsed.args,
         dryRun: true,
       });
+      for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       print(`${JSON.stringify(parsed.args, null, 2)}\n\n${result.text}`);
       return OK;
     } catch (error) {
@@ -913,6 +916,19 @@ export async function runDispatchCli(
       // in place of those read once the flags were read.
       ...defined("uploadBytes", uploadBytes ?? pathBytes),
       subscriptions,
+      onRunWait: ({ key, withinMs, toldRunning }) => {
+        const seconds = Math.ceil(withinMs / 1_000);
+        const minutes = Math.floor(seconds / 60);
+        const most =
+          minutes === 0
+            ? `${seconds} s`
+            : seconds % 60 === 0
+              ? `${minutes} min`
+              : `${minutes} min ${seconds % 60} s`;
+        io.stderr(
+          `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
+        );
+      },
     });
     text = result.text;
     body = result.body;
@@ -933,31 +949,24 @@ export async function runDispatchCli(
       notes.push(followNoticeText(followed, await subscriptions()));
     }
     entry = { tool, details: result.details };
-    // A write Dispatch refused did nothing, and `skill://dispatch` promises exit 1 for a
-    // refusal: a create the near-copy gate stopped exits 1, so a caller that reads the status
-    // is never told an issue was filed. Its text is the same either way.
+    // A create the near-copy gate stopped exits 1, so a caller that reads the status is never
+    // told an issue was filed. Its text is the same either way.
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     // A 409 PARENT_STATUS_CONFLICT names each issue that holds the rule and what the refused
     // command's caller does next (`parentStatusConflictLines`), as a near copy's refusal names
     // each open issue.
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
-    // The command's write landed but its answer was lost: it is done, so the call succeeded, and
-    // its one line says to read back what it made. The executor turns a landing of a write that
-    // was only a step of its command (a picture, a closing reason) into a failure of its own. A
-    // call that writes nothing whose answer Dispatch kept no copy of (`DispatchAnswerNotKeptError`)
+    // A write that landed without its answer succeeds here and says to read back what it made.
+    // The executor turns a landing of only one step (a picture, a closing reason), or a blocker
+    // write that needs its answer to confirm a link change, into a failure of its own. A call
+    // that writes nothing whose answer Dispatch kept no copy of (`DispatchAnswerNotKeptError`)
     // made nothing, so it is no landing: it exits 1 below, its line saying to run it again.
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
     } else {
-      // `dispatch api`'s refusal of a write in a session AskGate gates carries AskGate's mark, as
-      // the CLI's own refusal of a gated write does, so pi-envoy counts it.
-      entry = {
-        tool,
-        error: text,
-        ...(error instanceof ApiGateRefusal ? { askgate: error.askgate } : {}),
-      };
+      entry = { tool, error: text };
       // An argument the executor refuses (a ref naming another owner, a picture that is not
       // there, an id that matches no ask) is the same usage error as one the parse refuses, and
       // exits 2 alike. `--dry-run` runs the call's own check (checkDispatchCall): the owner,

@@ -36,8 +36,11 @@
 -- release on a shared database names the column nowhere — it neither selects it nor inserts it
 -- — so a marked row keeps its mark across a rollback, and the roll forward goes on holding the
 -- tree to the stall it was already told about. What a rollback costs is the notice nobody
--- writes: the earlier release has no stalled-tree rule at all. One operator step is the
--- outbox's, not this file's: a tree-stalled row still in the outbox is a notice kind the
--- earlier release cannot decode, so every such row has to be deleted before that image runs,
--- as the rows of every other kind it cannot decode are.
+-- writes: the earlier release has no stalled-tree rule at all. A tree-stalled row still in the
+-- outbox is a notice kind the earlier release cannot decode, so the way back that closes this
+-- header, its last paragraph (migrations.WayBack), deletes every such row with the daemon stopped,
+-- before that image runs, as the rows of every other kind it cannot decode are. The row's kind is
+-- controller_notice, not notice: a statement naming notice deletes nothing.
+--
+-- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'tree-stalled';
 alter table issues add column tree_stalled_told_at timestamptz;

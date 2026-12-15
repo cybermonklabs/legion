@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "per_deploy": {
+      "$ref": "#/components/schemas/DeliveryDeployFlagCounts"
+    },
+    "per_pr": {
+      "$ref": "#/components/schemas/DeliveryFlagCounts"
+    }
+  },
+  "required": [
+    "per_pr",
+    "per_deploy"
+  ],
+  "type": "object"
+}

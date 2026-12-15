@@ -8,6 +8,7 @@ import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shel
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
@@ -33,7 +34,7 @@ export interface AskBlockCardProps {
    *  them. */
   inBody: boolean;
   /** Called once the server has recorded the reader's answer from this block. */
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   /** The project document holding the block, for an ask that has no issue to be referenced
    *  under; an issue document's asks carry their `issue_key`. */
   owner: DocumentOwner | undefined;

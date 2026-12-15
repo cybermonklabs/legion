@@ -44,19 +44,22 @@ func DeclaredRoutes() []MountedRoute {
 		// register mounts the document websocket beside the table under its own constant, when
 		// Deps.Docs serves websockets, as the process's document service does.
 		MountedRoute{Method: http.MethodGet, Pattern: "/ws/doc/{room}", Workload: true},
-		// internal/dispatch/routes/router.go, mount: the sign-in routes and the GitHub proxy,
-		// mounted at githubapi.Prefix, a package that imports this one.
+		// internal/dispatch/routes/mounted_paths.go, the router's mounts: the sign-in routes, the
+		// browser's CSP reports and RUM forward, and the GitHub proxy, mounted at
+		// githubapi.Prefix, a package that imports this one.
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/start", Workload: true},
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/callback", Workload: true},
 		MountedRoute{Method: http.MethodPost, Pattern: "/auth/logout", Workload: true},
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/whoami", Workload: true},
+		MountedRoute{Method: http.MethodPost, Pattern: "/api/csp-reports", Workload: true},
+		MountedRoute{Method: http.MethodPost, Pattern: "/api/v2/rum/forward", Workload: true},
 		MountedRoute{Pattern: "/api/github/rest/", Workload: true},
-		// internal/dispatch/routes/router.go, mount: dev sign-in mode's route, mounted only in
+		// internal/dispatch/routes/mounted_paths.go: dev sign-in mode's route, mounted only in
 		// that mode, and the web app's files (staticHandler), which write no request line.
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/_dev/signin"},
 		MountedRoute{Pattern: "/"},
-		// cmd/dispatch/main.go, dispatchHandler: the probes and the metrics, mounted above the
-		// router.
+		// cmd/dispatch/mounted_paths.go, mounted by dispatchHandler: the probes and the metrics,
+		// mounted above the router.
 		MountedRoute{Method: http.MethodGet, Pattern: "/healthz"},
 		MountedRoute{Method: http.MethodGet, Pattern: "/livez"},
 		MountedRoute{Method: http.MethodGet, Pattern: "/metrics"},

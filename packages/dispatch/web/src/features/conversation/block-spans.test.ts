@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   type BlockSpans,
   carriedBlocks,
+  editBlocks,
   mapSpans,
   spansFromBlocks,
   type TextEditRange,
@@ -318,4 +319,28 @@ test("an emoji before a block counts as two UTF-16 units", () => {
   expect(
     carriedBlocks({ held: [], live: [{ end: 3, id: "b1", start: 1 }] }, "😀ab", "😀ab")
   ).toEqual([{ from: 0, id: "b1" }]);
+});
+
+// A save carries the block ids at the revision its If-Match names, which the server reads them
+// at. Ids the editor followed from one read of the comment's body are carried only by a save held
+// to that read's ETag: one held to another read - the comment read again once another save moved
+// it - carries none, and the server keeps each block's id by its text.
+test("a save carries the ids followed from the read its If-Match names, and none from another read", () => {
+  const followed = {
+    etag: '"4"',
+    spans: spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
+    value: twoBlocks,
+  };
+  expect({
+    anotherRead: editBlocks('"5"', followed, twoBlocks),
+    noneFollowed: editBlocks('"4"', undefined, twoBlocks),
+    thatRead: editBlocks('"4"', followed, `${twoBlocks}\n`),
+  }).toEqual({
+    anotherRead: undefined,
+    noneFollowed: undefined,
+    thatRead: [
+      { from: 0, id: "b1" },
+      { from: 7, id: "b2" },
+    ],
+  });
 });

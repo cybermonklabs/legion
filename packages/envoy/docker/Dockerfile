@@ -115,20 +115,24 @@ COPY packages/envoy ./
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
-# loadgen-build: the loadtest image's static load generator alone, on gosrc, so the envoy image's
-# build stage never compiles loadgen and this stage never compiles the listener binaries
-# (dispatch://INFRA-7159). loadgen imports internal/contracts and listenerwire, generated in gosrc.
+# loadgen-build: the loadtest image's static load generator and the fixturebuckets command cluster.sh
+# up provisions the copy's NATS with, alone, on gosrc, so the envoy image's build stage never
+# compiles them and this stage never compiles the listener binaries (dispatch://INFRA-7159). loadgen
+# imports internal/contracts and listenerwire, generated in gosrc.
 FROM gosrc AS loadgen-build
 RUN mkdir -p /out \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/loadgen ./loadtest
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/loadgen ./loadtest \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/fixturebuckets ./internal/testnats/cmd/fixturebuckets
 
 # The listener binaries and the image's notices, on the same gosrc source.
 FROM gosrc AS build
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
 # the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's
-# own GOARCH, which decide them) and of the npm packages the SPA inlines and the typeface it ships. Fails the build when a
-# module's or a package's license cannot be determined.
+# own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
+# and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
+# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
+# package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
@@ -136,7 +140,8 @@ RUN mkdir -p /out \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
-      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices
+      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
+      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
@@ -165,7 +170,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
 # listener image below: the Dispatch load test's own image, which the run's Job in dispatch-scratch
 # runs. packages/envoy/loadtest/cluster/cluster.sh's run-job prints that Job, which runs
 # /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
-# manifests, kubectl, jq and the static loadgen loadgen-build built, and nothing of the listener.
+# manifests, kubectl, jq and the static loadgen and fixturebuckets loadgen-build built, and nothing
+# of the listener.
 # release-envoy-listener.yaml builds and smoke-tests it one leg per platform (loadtest_docker) and
 # publishes it beside envoy as loadtest:<sha>, exactly as the merge window image is published.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
@@ -204,8 +210,10 @@ RUN set -eu; \
     rm -rf "$t"; \
     groupadd -r loadtest && useradd -r -g loadtest -m -d /home/loadtest loadtest
 
-# The static loadgen loadgen-build built, the harness cluster.sh runs in-cluster (INCLUSTER_LOADGEN).
+# The static loadgen and fixturebuckets loadgen-build built, which cluster.sh runs in-cluster
+# (INCLUSTER_LOADGEN, INCLUSTER_FIXTUREBUCKETS).
 COPY --from=loadgen-build /out/loadgen /usr/local/bin/loadgen
+COPY --from=loadgen-build /out/fixturebuckets /usr/local/bin/fixturebuckets
 # cluster.sh at the path run-job names (RUNJOB_CLUSTER_SH), the manifests beside it where cluster.sh
 # reads them (MANIFESTS=$here/manifests), and common.sh at the parent cluster.sh sources
 # (source "$here/../common.sh"): /usr/local/bin/cluster.sh finds manifests at /usr/local/bin/manifests

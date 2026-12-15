@@ -1,0 +1,23 @@
+{"Time":"2026-12-01T22:05:34.327379685Z","Action":"start","Package":"github.com/sjawhar/envoy/infra/internal/natschart"}
+{"Time":"2026-12-01T22:05:34.327412251Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/natschart","Output":"?   \tgithub.com/sjawhar/envoy/infra/internal/natschart\t[no test files]\n"}
+{"Time":"2026-12-01T22:05:34.327421122Z","Action":"skip","Package":"github.com/sjawhar/envoy/infra/internal/natschart","Elapsed":0}
+{"Time":"2026-12-01T22:05:35.131850812Z","Action":"start","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest"}
+{"Time":"2026-12-01T22:05:35.398295011Z","Action":"run","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksRecordsAndAnswersAsTheProviderWould"}
+{"Time":"2026-12-01T22:05:35.398356231Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksRecordsAndAnswersAsTheProviderWould","Output":"=== RUN   TestMocksRecordsAndAnswersAsTheProviderWould\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399219455Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksRecordsAndAnswersAsTheProviderWould","Output":"--- PASS: TestMocksRecordsAndAnswersAsTheProviderWould (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399311889Z","Action":"pass","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksRecordsAndAnswersAsTheProviderWould","Elapsed":0}
+{"Time":"2026-12-01T22:05:35.399342455Z","Action":"run","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksWithoutComputed"}
+{"Time":"2026-12-01T22:05:35.399386149Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksWithoutComputed","Output":"=== RUN   TestMocksWithoutComputed\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399396772Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksWithoutComputed","Output":"--- PASS: TestMocksWithoutComputed (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399400708Z","Action":"pass","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestMocksWithoutComputed","Elapsed":0}
+{"Time":"2026-12-01T22:05:35.399403787Z","Action":"run","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestPlain"}
+{"Time":"2026-12-01T22:05:35.399406195Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestPlain","Output":"=== RUN   TestPlain\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399410115Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestPlain","Output":"--- PASS: TestPlain (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399412435Z","Action":"pass","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestPlain","Elapsed":0}
+{"Time":"2026-12-01T22:05:35.399414475Z","Action":"run","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestNewHomeRefusesATarballOfAnotherVersion"}
+{"Time":"2026-12-01T22:05:35.399416203Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestNewHomeRefusesATarballOfAnotherVersion","Output":"=== RUN   TestNewHomeRefusesATarballOfAnotherVersion\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399418627Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestNewHomeRefusesATarballOfAnotherVersion","Output":"--- PASS: TestNewHomeRefusesATarballOfAnotherVersion (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:35.399420426Z","Action":"pass","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Test":"TestNewHomeRefusesATarballOfAnotherVersion","Elapsed":0}
+{"Time":"2026-12-01T22:05:35.399422058Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-01T22:05:36.419356413Z","Action":"output","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Output":"ok  \tgithub.com/sjawhar/envoy/infra/internal/pulumitest\t1.287s\n"}
+{"Time":"2026-12-01T22:05:36.419390675Z","Action":"pass","Package":"github.com/sjawhar/envoy/infra/internal/pulumitest","Elapsed":1.288}

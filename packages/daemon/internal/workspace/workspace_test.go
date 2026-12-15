@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 const testTimeout = 30 * time.Second
@@ -59,6 +60,45 @@ func TestMain(m *testing.M) {
 func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	testparallel.Require(t, ".")
+}
+
+func TestRunnerBoundsPrivateStdout(t *testing.T) {
+	t.Parallel()
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, []string{"LC_ALL=C"}, CommandTimeout, map[string]string{"sh": shell})
+	command := func(script string, limit int64) (Result, error) {
+		return run.Run(t.Context(), Command{
+			Argv:        []string{"sh", "-c", script},
+			Dir:         t.TempDir(),
+			Timeout:     10 * time.Second,
+			stdoutLimit: limit,
+		})
+	}
+	t.Run("at its limit", func(t *testing.T) {
+		result, err := command("printf read", int64(len("read")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(result.stdoutBytes); got != "read" {
+			t.Fatalf("bounded stdout = %q, want the command's output", got)
+		}
+	})
+	t.Run("past its limit", func(t *testing.T) {
+		started := time.Now()
+		result, err := command("printf read; sleep 4", int64(len("read")-1))
+		if !errors.Is(err, errCommandStdoutTooLarge) {
+			t.Fatalf("overflow = %v, want the stdout limit refusal", err)
+		}
+		if result.Stdout != "" || result.stdoutBytes != nil {
+			t.Fatal("overflow retained partial stdout")
+		}
+		if time.Since(started) >= 2*time.Second {
+			t.Fatal("stdout limit did not cancel the command")
+		}
+	})
 }
 
 // runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the
@@ -108,6 +148,12 @@ type recordingRunner struct {
 	timeout time.Duration
 	// tools are the git and jj the production runner starts: testTools', or a test's own.
 	tools map[string]string
+	// othersBound, when set, is the bound every command but the checkout (isCheckout) runs under
+	// in place of the one provisioning gave it, which Calls still records: a case about the
+	// checkout's bound gives the rest what remains of the test binary's deadline, so a loaded
+	// machine slowing one of them past timeout fails nothing, while Timeout still reports timeout
+	// as the budget provisioning hands out.
+	othersBound time.Duration
 
 	mu           sync.Mutex
 	commands     []Command
@@ -146,6 +192,9 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 
 	actual := command
 	actual.Argv = append([]string(nil), command.Argv...)
+	if r.othersBound > 0 && !isCheckout(actual.Argv) {
+		actual.Timeout = r.othersBound
+	}
 	// A Jujutsu clone reaches the fixture remote directly through the runner's rewritten argument.
 	if isClone(actual.Argv) {
 		actual.Argv[3] = r.remote
@@ -204,7 +253,7 @@ func testTools(t *testing.T) map[string]string {
 func fileTransportWrapper(t *testing.T, dir, name, path string) string {
 	t.Helper()
 	wrapper := filepath.Join(dir, name)
-	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec '" + path + "' \"$@\"\n"
+	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec " + shellprefix.Literal(path) + " \"$@\"\n"
 	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -609,12 +658,23 @@ type tokenProbe struct {
 }
 
 func (p *tokenProbe) Run(ctx context.Context, command Command) (Result, error) {
-	tokens, err := filepath.Glob(filepath.Join(p.dir, "provisioning-credential-*", "token"))
-	if err != nil {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
+	tokenPresent := false
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("provisioning-credential-*", entry.Name()); !matched {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(p.dir, entry.Name(), "token")); err == nil {
+			tokenPresent = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+	}
 	p.mu.Lock()
-	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), len(tokens) > 0))
+	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), tokenPresent))
 	p.mu.Unlock()
 	return p.Runner.Run(ctx, command)
 }
@@ -810,6 +870,55 @@ func TestRemoveForgetsTheWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(workspace.Dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("workspace remains after Remove: %v", err)
+	}
+}
+
+// Remove abandons the closing workspace's own commits by their ids, not by a ref named with one:
+// jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here the closing
+// workspace's working copy is a commit C no bookmark holds, another workspace of the shared clone
+// stands on a commit W under its own bookmark, and a bookmark or a tag named with C's id is on W.
+// Remove abandons C, and the other workspace's bookmark and working copy stay on W.
+func TestRemoveAbandonsItsOwnCommitsNotARefNamedWithOne(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			otherRequest := provisionRequest(t)
+			otherRequest.Issue = "WIDGETS-41"
+			other, err := Provision(context.Background(), run, otherRequest)
+			if err != nil {
+				t.Fatalf("provision the other workspace: %v", err)
+			}
+			request := otherRequest
+			request.Issue = "WIDGETS-42"
+			closing, err := Provision(context.Background(), run, request)
+			if err != nil {
+				t.Fatalf("provision: %v", err)
+			}
+			runSetup(t, other.Dir, "jj", "commit", "-m", "the other workspace's work")
+			runSetup(t, other.Dir, "jj", "bookmark", "set", other.Bookmark, "-r", "@-")
+			kept := commitOf(t, other.Dir, "@-")
+			runSetup(t, closing.Dir, "jj", "new", "-m", "the closing workspace's own work")
+			own := commitOf(t, closing.Dir, "@")
+			runSetup(t, closing.Clone, "jj", ref, "set", own, "-r", kept, "-R", closing.Clone)
+			if got := commitOf(t, closing.Clone, own); got != kept {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", own, got, ref, kept)
+			}
+
+			if err := Remove(context.Background(), run, closing, nil); err != nil {
+				t.Fatalf("remove: %v", err)
+			}
+			if at := commitOf(t, other.Clone, `bookmarks(exact:"`+other.Bookmark+`")`); at != kept {
+				t.Errorf("the other workspace's bookmark %s is at %q, want its commit %s", other.Bookmark, at, kept)
+			}
+			if parent := commitOf(t, other.Dir, "@-"); parent != kept {
+				t.Errorf("the other workspace's @- is %s, want its commit %s", parent, kept)
+			}
+			if hidden := strings.TrimSpace(runSetup(t, other.Clone, "jj", "log", "-r", "commit_id("+own+")", "--no-graph", "-T", "hidden", "--ignore-working-copy")); hidden != "true" {
+				t.Errorf("the closing workspace's own commit %s reads hidden %q, want true: Remove abandons it", own, hidden)
+			}
+		})
 	}
 }
 
@@ -1507,7 +1616,7 @@ func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 		t.Errorf("Fetch with the zero Repository = %v, want it refused", err)
 	}
 	if calls := run.Calls(); len(calls) != 0 {
-		t.Errorf("the refusals ran %q", calls)
+		t.Errorf("the refusals ran %+v", calls)
 	}
 	entries, err := os.ReadDir(state)
 	if err != nil {

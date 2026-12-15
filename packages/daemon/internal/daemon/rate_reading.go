@@ -54,6 +54,11 @@ const (
 	// callerDefaultBranch is the read of a repository's name and default branch
 	// (defaultBranches.fetch).
 	callerDefaultBranch = "default_branch"
+	// callerRoleFile is the read of a repository's role file for a launch, the controller's
+	// repository's skills among it (repositoryRoles.fetch).
+	callerRoleFile = "role_file"
+	// callerWatchedRun is the bounded read of newer runs replacing a cancelled watched run.
+	callerWatchedRun = "watched_run"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
 )

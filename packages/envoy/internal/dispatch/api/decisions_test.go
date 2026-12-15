@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,7 +201,7 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 
 // The Decisions read's old members answer from the store for one release, for a page of the
 // release before. `decisions` answers each decision node
-// and each answered ask in model.Decision's shape: kind `agent` for a `decision` block and
+// and each answered ask in displaymodel.Decision's shape: kind `agent` for a `decision` block and
 // `person` for an answered ask, links from their `shaped` tuples, waiting_review from the node, and
 // no entry for an open ask. `document` answers null while the issue holds no decisions document.
 // With one an earlier release stored standing, `document` answers its address and the issue's
@@ -226,8 +227,8 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
 	})
 
-	byRef := func(view issueDecisions) map[string]model.Decision {
-		decisions := make(map[string]model.Decision, len(view.Decisions))
+	byRef := func(view issueDecisions) map[string]displaymodel.Decision {
+		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.Ref] = decision
 		}
@@ -245,7 +246,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
 			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
 		}
-		for _, decision := range []model.Decision{agent, person} {
+		for _, decision := range []displaymodel.Decision{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
 				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
 					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
@@ -312,10 +313,10 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	requireDecidedBy(t, database, "the person's decision", spec.address("p1"), "alice")
-	read := func() (map[string]model.Decision, map[string]decisionEntry) {
+	read := func() (map[string]displaymodel.Decision, map[string]decisionEntry) {
 		t.Helper()
 		view := readIssueDecisions(t, handler, issue.Key)
-		decisions := make(map[string]model.Decision, len(view.Decisions))
+		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.BlockID] = decision
 		}
@@ -660,9 +661,9 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 // that names the ask it left out, its issue and the value that does not decode, so an operator can
 // find the row. Of two open asks, one row holds an author written by hand that is no actor.
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
-	logs := captureLogs(t)
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, logger: logger})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
 	waitForOpenQuestions(t, handler, issue.Key, 2)
@@ -693,11 +694,11 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 
 // waitForOpenQuestions reads the view until it holds want open questions: settlement indexes a
 // spec's ask blocks, and until it has the issue holds none. Its one bound is the test binary's
-// deadline (testwait.UntilPolling), and its failure prints the questions it last read.
+// deadline (testwait.Until), and its failure prints the questions it last read.
 func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (issueDecisions, []string) {
 	t.Helper()
 	var view issueDecisions
-	questions := testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
+	questions := testwait.Until(t, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
 		view = readIssueDecisions(t, handler, key)
 		questions := []string{}
 		for _, question := range view.OpenQuestions {

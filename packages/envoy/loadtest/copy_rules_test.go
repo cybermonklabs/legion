@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -468,7 +469,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
 	// seed-finish's wait returns once the fill is done and the queue is drained.
-	fin, _ := fakeFinisher(15*time.Minute, &bytes.Buffer{})
+	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
 	if err := fin.waitSearchItems(ctx, database.Pool); err != nil {
 		t.Fatalf("seed-finish's search-items wait: %v", err)
 	}
@@ -617,7 +618,7 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	if _, err := database.FillPriorityMembers(ctx); err != nil {
 		t.Fatalf("FillPriorityMembers after copy: %v", err)
 	}
-	fin, _ := fakeFinisher(15*time.Minute, &bytes.Buffer{})
+	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
 	if err := fin.waitProjectionFill(ctx, database.Pool, seedProjectionFills[0]); err != nil {
 		t.Fatalf("seed-finish's priority-members wait: %v", err)
 	}

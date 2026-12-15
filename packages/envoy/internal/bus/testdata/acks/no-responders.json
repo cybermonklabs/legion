@@ -1,0 +1,12 @@
+{
+  "data": "",
+  "header": {
+    "Nats-Subject": [
+      "notifications.agent.ack-capture"
+    ],
+    "Status": [
+      "503"
+    ]
+  },
+  "status": "503"
+}

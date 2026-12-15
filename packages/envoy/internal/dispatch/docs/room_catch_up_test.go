@@ -601,10 +601,12 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 }
 
 // A catch-up whose read fails is tried again, the first time one catchUpRetryInterval later and
-// each time after further out, to catchUpRetryBackoffMax: nothing else comes back for the room, and
-// a read that goes on failing must not be re-run as fast as the lane loops. The reads fail here
-// the way a pool refuses a second connection under a transaction (store.ErrNestedAcquire). Once
-// the reads answer again the wake catches the room up.
+// each time after twice as far out, to catchUpRetryBackoffMax: 2, 4, 8, 16, 32, 60 and 60 s,
+// each wait read off the room's armed retry after the one before it came due, so a wrong first
+// wait or ceiling fails it. Nothing else comes back for the room, and a read that goes on failing
+// must not be re-run as fast as the lane loops. The reads fail here the way a pool refuses a
+// second connection under a transaction (store.ErrNestedAcquire). Once the reads answer again the
+// wake catches the room up.
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -616,25 +618,23 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	blind, release := store.HoldsConnection(context.Background())
 	defer release()
 	catchUps.catchUp(blind, pair.artifactID)
-	if wake := catchUps.wakeIn(); wake != catchUpRetryInterval {
-		t.Fatalf("a failed read is tried again in %s, want %s", wake, catchUpRetryInterval)
+	want := []time.Duration{
+		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
 	}
-	var wake time.Duration
-	for range 8 {
-		now = now.Add(catchUps.wakeIn())
+	waits := []time.Duration{catchUps.wakeIn()}
+	for len(waits) < len(want) {
+		now = now.Add(waits[len(waits)-1])
 		catchUps.woke(blind)
-		if wake = catchUps.wakeIn(); wake >= catchUpRetryBackoffMax {
-			break
-		}
+		waits = append(waits, catchUps.wakeIn())
 	}
-	if wake != catchUpRetryBackoffMax {
-		t.Fatalf("the backoff settled at %s, want its %s ceiling", wake, catchUpRetryBackoffMax)
+	if !slices.Equal(waits, want) {
+		t.Fatalf("a read that keeps failing is tried again after %v, want %v", waits, want)
 	}
 	if !roomBehind(t, pair.taskA, pair.artifactID) {
 		t.Fatal("task A's room stands at the head, so the retries had nothing to do")
 	}
 
-	now = now.Add(wake)
+	now = now.Add(waits[len(waits)-1])
 	catchUps.woke(context.Background())
 	if roomBehind(t, pair.taskA, pair.artifactID) {
 		t.Fatal("the retry with the reads answering again did not catch task A's room up")

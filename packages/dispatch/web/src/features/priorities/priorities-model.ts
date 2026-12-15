@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { PriorityRow } from "../../api/types";
 import type { IssueStatus } from "../project/board-model";
 import { ageOf, AGES as ISSUE_AGES, runningIssueStatuses } from "../project/issues-table-model";
@@ -45,6 +46,17 @@ export function priorityName(
 ): string {
   const label = place === undefined ? id : orderLabel(place - 1);
   return title === undefined ? label : `${label} ${title}`;
+}
+
+/** Each priority's title by its id, which an issue table's Advances column names a priority by:
+ *  a title is what a person wrote, and the id is a slug of it. The map holds them in the order
+ *  the read answers them, which is the one order, so it gives each one's place too
+ *  (`useIssueTableColumns`). Built once a read rather than once a render, since that table's
+ *  columns are declared over the map, and a map built afresh would rebuild them every time. */
+export function usePriorityTitles(
+  rows: readonly PriorityRow[] | null | undefined
+): ReadonlyMap<string, string> {
+  return useMemo(() => new Map((rows ?? []).map((row) => [row.id, row.title])), [rows]);
 }
 
 const countOf = (by: PriorityRow["work"]["by_status"], statuses: readonly string[]): number =>

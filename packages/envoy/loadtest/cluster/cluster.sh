@@ -4,13 +4,13 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
-#   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 16|18
+#   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
-#       the newest first-parent ancestor that has one), a --pg-major other than the production
-#       repository's dispatch/main.go databaseVersion, an image tag that does not resolve to a
+#       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
+#       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
 #       digest, a stored-order checker it cannot build (below: a --dispatch-commit that this
 #       checkout's git store does not hold; a dispatch tree without the stored-order command and
 #       no --stored-order-source, or with it and a --stored-order-source; a source without
@@ -243,7 +243,7 @@
 #       from a comment (dispatch://INFRA-7159): serviceAccountName dispatch-scratch-runner (the one
 #       manifest that names a ServiceAccount) with its token mounted, backoffLimit 0, restartPolicy
 #       Never, activeDeadlineSeconds N, the --image (the loadtest image, loadtest:<sha> by digest)
-#       carrying cluster.sh, kubectl, jq and a static loadgen, resources for cluster.sh alone, and the command cluster.sh <args...> in in-cluster
+#       carrying cluster.sh, kubectl, jq and a static loadgen and fixturebuckets, resources for cluster.sh alone, and the command cluster.sh <args...> in in-cluster
 #       mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret value.
 #
 # In-cluster mode (the run's Job in dispatch-scratch, LOADTEST_CLUSTER_IN_CLUSTER=1): cluster.sh
@@ -253,7 +253,9 @@
 # image by digest as --dispatch-image (image_for_commit's gh walk is skipped), requires
 # --listener-image rather than reading production's Pulumi file over gh, trusts --pg-major rather
 # than checking it against production's main over gh, and builds nothing (no go, no git): it uses
-# the image's baked static loadgen (INCLUSTER_LOADGEN, overridable by LOADTEST_CLUSTER_LOADGEN) and
+# the image's baked static loadgen and fixturebuckets (INCLUSTER_LOADGEN and
+# INCLUSTER_FIXTUREBUCKETS, overridable by LOADTEST_CLUSTER_LOADGEN and
+# LOADTEST_CLUSTER_FIXTUREBUCKETS) and
 # builds and stages no stored-order checker and no browsertype (the in-cluster runs are copy,
 # replay-mix and tenfold, which run neither), so --stored-order-source, --stored-order-checker-commit
 # and --browsertype-commit are refused. state.json records in_cluster true and the image by digest;
@@ -288,10 +290,12 @@
 # overlay_files, registration (the file the overlay edited, or null), renderer_matches and the
 # binary's sha256; up builds the checker before it takes the lock.
 #
-# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so two variables let
+# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
 # checks before the lock as it checks the one it builds (loadgen_mints).
+# LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
+# of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
 # built from (above), which up copies in place of build_at_commit and redeploy installs as the
 # checker of the commit it deploys. up refuses, before it creates anything, a variable that names
@@ -546,7 +550,8 @@ RUNNER_POD=""
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-PG_IMAGE_PREFIX=mirror.gcr.io/pgvector/pgvector:0.8.1-pg
+# PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # In-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1, the run's Job in dispatch-scratch): the header's
@@ -554,6 +559,7 @@ RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # the head's image by digest, the baked loadgen, no checker, and --fleet-image for fleet builds.
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
 INCLUSTER_LOADGEN=/usr/local/bin/loadgen
+INCLUSTER_FIXTUREBUCKETS=/usr/local/bin/fixturebuckets
 # The images a fleet or rollout arm names by digest (--fleet-image, --to-image), by build commit, so
 # image_for_commit answers from flags rather than gh in in-cluster mode.
 declare -A INCLUSTER_IMAGES=()
@@ -1319,6 +1325,7 @@ set_run() {
   RUN_DIR=$CLUSTER_ROOT/$RUN
   STATE=$RUN_DIR/state.json
   LOADGEN=$RUN_DIR/loadgen
+  FIXTUREBUCKETS=$RUN_DIR/fixturebuckets
   STORED_ORDER_BIN=$RUN_DIR/envoy-dispatch
   BROWSERTYPE_BIN=$RUN_DIR/browsertype
   # The runner Job's one pod, read from state.json so a command run after up in a new shell names
@@ -2168,6 +2175,26 @@ wait_dispatch_healthy() {
   done
 }
 
+# wait_notification_stream: a listener's rollout can complete while it is still starting.
+# Dispatch needs the stream itself, so wait for JetStream to answer before scaling Dispatch up.
+wait_notification_stream() {
+  local deadline=$((EPOCHSECONDS + 180)) given=${NATS_BOX_POD:-} NATS_BOX_POD
+  while :; do
+    # A caller's pod (a step's reset looks it up once) is read as it is. Otherwise the pod is found
+    # on each poll, outside the read's redirect, so a failed lookup dies naming why; only the
+    # read's own refusal, while the listener has not made the stream yet, is waited out.
+    NATS_BOX_POD=$given
+    if [ -z "$NATS_BOX_POD" ]; then
+      NATS_BOX_POD=$(find_pod nats-box) || die "kubectl could not list the nats-box pod"
+      [ -n "$NATS_BOX_POD" ] || die "no running nats-box pod in $NS"
+    fi
+    nats_box stream info ENVOY_NOTIFICATIONS --json >/dev/null 2>&1 && return 0
+    ((EPOCHSECONDS < deadline)) ||
+      die "JetStream did not report ENVOY_NOTIFICATIONS within 180 s; kubectl -n $NS logs deployment/listener says why"
+    sleep 3
+  done
+}
+
 # check_stream_replicas: ENVOY_NOTIFICATIONS must run on 3 replicas, else no step starts.
 check_stream_replicas() {
   local info n
@@ -2202,21 +2229,64 @@ kv_replicas_add() {
   obj=$(jq -c --arg b "$1" --arg n "$n" '. + {($b): ($n | tonumber? // .)}' <<<"$obj")
 }
 
+# nats_purge: ENVOY_NOTIFICATIONS, every KV bucket and the fixture's marker stream
+# (internal/bus/bustest's ENVOY_TEST_FIXTURE) removed, so the reset's nats_provision makes the
+# buckets again: fixturebuckets leaves a server that holds the marker as it is.
 nats_purge() {
-  local streams
+  local streams s
   streams=$(nats_box stream ls --names) || die "nats stream ls failed through nats-box"
-  if grep -qx ENVOY_NOTIFICATIONS <<<"$streams"; then
-    nats_box stream rm ENVOY_NOTIFICATIONS -f >/dev/null || die "nats stream rm ENVOY_NOTIFICATIONS failed"
-  fi
+  for s in ENVOY_NOTIFICATIONS ENVOY_TEST_FIXTURE; do
+    if grep -qx "$s" <<<"$streams"; then
+      nats_box stream rm "$s" -f >/dev/null || die "nats stream rm $s failed"
+    fi
+  done
   each_kv_bucket kv_delete
 }
 
 kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed"; }
 
-# start_copy: the listener first, so it creates ENVOY_NOTIFICATIONS on three replicas, then
-# Dispatch, until /healthz reports ok and nats; then the replica check.
+# nats_provision: the buckets a listener copies, made on the copy's NATS on three replicas, since
+# no listener creates one: before up's first start of the listener, and before each
+# reset's, after nats_purge deleted them. fixturebuckets provisions only a server on this
+# machine's loopback, so it reaches NATS through a kubectl port-forward of the nats Service on a
+# local port the kernel chose, which ends with it. The buckets are the copy's, so the lock is read
+# first, as for every write into the copy.
+nats_provision() {
+  local log=$RUN_DIR/logs/nats-provision.log pf port="" deadline rc=0
+  copy_is_ours "the copy's NATS" ||
+    die "refusing to create the KV buckets of the copy's NATS in $NS: the lock does not give this run that NATS (above)"
+  [ -x "$FIXTUREBUCKETS" ] || die "no fixturebuckets at $FIXTUREBUCKETS; cluster.sh up builds it"
+  # The log is made here, before the port-forward starts: the background shell opens it only when
+  # it runs, and the read of the port below, under errexit, stops this script on a missing file.
+  : >"$log"
+  timeout 300 kubectl -n "$NS" port-forward svc/nats :4222 >"$log" 2>&1 &
+  pf=$!
+  deadline=$((EPOCHSECONDS + 60))
+  while :; do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 4222$/\1/p' "$log")
+    port=${port%%$'\n'*}
+    [ -z "$port" ] || break
+    if ! kill -0 "$pf" 2>/dev/null || ((EPOCHSECONDS >= deadline)); then
+      kill "$pf" 2>/dev/null || true
+      wait "$pf" 2>/dev/null || true
+      die "kubectl port-forward of svc/nats in $NS forwarded no local port within 60 s: $(tr '\n' ' ' <"$log")"
+    fi
+    sleep 0.5
+  done
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  kill "$pf" 2>/dev/null || true
+  wait "$pf" 2>/dev/null || true
+  ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
+  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+}
+
+# start_copy: the buckets a listener copies (nats_provision), then the listener, so it creates
+# ENVOY_NOTIFICATIONS on three replicas, then Dispatch, until /healthz reports ok and nats; then
+# the replica check.
 start_copy() {
+  nats_provision
   scale_to listener 1
+  wait_notification_stream
   scale_to dispatch 1
   wait_dispatch_healthy
   check_stream_replicas
@@ -2555,17 +2625,18 @@ IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUN
 # which says it admitted the token and neither takes nor refuses the mark. A 503 is a listener
 # still starting (its readiness probe passes on /healthz's "starting", before /v1 serves) or one
 # that cannot read its issuer, so the send is made again every 3 s for IDENTITY_CHECK_SECONDS
-# before it counts. A listener whose Deployment names no ENVOY_DISPATCH_PRINCIPAL takes no mark
-# from anyone, so there is nothing to check, and it says so.
+# before it counts. A listener whose Deployment names no ENVOY_DISPATCH_PRINCIPAL takes a send's
+# source dispatch from no one, so it refuses every send Dispatch makes, and Dispatch sends no direct
+# message through its send route (a message to a session that no store of the listener knows still
+# goes, since Dispatch publishes it on the session's subject itself, queueForUnknownSession): up
+# stops there, naming the setting and why, and makes no send.
 IDENTITY_CHECK_SECONDS=120
 check_dispatch_identity() {
   local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))
   principal=$(kube get deployment listener -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
     die "reading the listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment listener) failed"
-  if [ -z "$principal" ]; then
-    note "the listener names no ENVOY_DISPATCH_PRINCIPAL, so it takes no send's role mark from anyone: Dispatch's identity is not checked"
-    return 0
-  fi
+  [ -n "$principal" ] ||
+    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/listener.yaml sets it to Dispatch's principal"
   pod=$(find_pod dispatch) && [ -n "$pod" ] || die "found no running Dispatch pod to check Dispatch's identity at the listener from"
   # A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28)
   # wrote nothing, so it is made again every 3 s until the deadline, as a 503 is.
@@ -4736,11 +4807,14 @@ replay_prepare_run() {
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
-  # The listener first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the
-  # run's commit, which migrates the seed forward before it serves /healthz.
+  # The buckets a listener copies made again on the purged NATS (nats_provision), the listener
+  # first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the run's commit,
+  # which migrates the seed forward before it serves /healthz.
   t0=$EPOCHREALTIME
   nats_purge
+  nats_provision
   scale_to listener 1
+  wait_notification_stream
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   replay_prepare_start_dispatch 1800
   wait_dispatch_healthy 1800
@@ -5188,9 +5262,9 @@ up_run() {
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
   valid commit "$commit" || die "up: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   case $major in
-    16 | 18) ;;
-    "") die "up: --pg-major is required: 16 or 18, production's Postgres major" ;;
-    *) die "up: --pg-major '$major' is not 16 or 18" ;;
+    18) ;;
+    "") die "up: --pg-major is required: 18, production's Postgres major" ;;
+    *) die "up: --pg-major '$major' is not 18, the only major with a pinned pgvector-textsearch image" ;;
   esac
   if [ -n "$IN_CLUSTER" ]; then
     [ -z "$PRODUCTION_REPO" ] || valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
@@ -5216,6 +5290,7 @@ up_run() {
   fi
   prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
   [ -n "$IN_CLUSTER" ] || prebuilt_valid LOADTEST_CLUSTER_CHECKER up
+  prebuilt_valid LOADTEST_CLUSTER_FIXTUREBUCKETS up
   if [ -n "$bt_commit" ]; then
     valid commit "$bt_commit" || die "up: --browsertype-commit '$bt_commit' is not a full 40-hex commit sha"
     commit_source browsertype-commit "$bt_commit" packages/envoy/loadtest/browsertype \
@@ -5238,10 +5313,9 @@ up_run() {
   fi
 
   # Every image by digest, before anything is created.
-  local dispatch_image listener_image pg_image socat_image runner_image nats_images
+  local dispatch_image listener_image socat_image runner_image nats_images
   dispatch_image=$(image_for_commit "$commit")
   listener_image=$(resolve_image "$listener_ref") || die "up: the listener image does not resolve"
-  pg_image=$(resolve_image "$PG_IMAGE_PREFIX$major") || die "up: the Postgres image does not resolve"
   socat_image=$(resolve_image "$SOCAT_IMAGE") || die "up: the pprof sidecar image does not resolve"
   runner_image=$(resolve_image "$RUNNER_IMAGE") || die "up: the runner image does not resolve"
   nats_images=$(nats_manifest_images) || die "up: manifests/nats.yaml names an image that does not resolve"
@@ -5313,7 +5387,7 @@ up_run() {
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg ckh "${CS_HOST_KEY:-}" --arg ckp "${CS_PORT_KEY:-}" --arg cku "${CS_USER_KEY:-}" --arg ckw "${CS_PASSWORD_KEY:-}" --arg cki "${CS_INSTANCE_KEY:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
-    --arg pg "$pg_image" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
+    --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: (if $repo == "" then null else $repo end), in_cluster: ($incluster != ""), created: $created, holder_pod: $holder, pid_ns: $pidns,
@@ -5327,6 +5401,18 @@ up_run() {
   chmod 600 "$STATE"
   start_daemon heartbeat
 
+  # In-cluster mode has no go: it uses the image's baked static fixturebuckets
+  # (INCLUSTER_FIXTUREBUCKETS), which LOADTEST_CLUSTER_FIXTUREBUCKETS overrides.
+  local fixturebuckets_src=${LOADTEST_CLUSTER_FIXTUREBUCKETS:-}
+  [ -z "$IN_CLUSTER" ] || fixturebuckets_src=${fixturebuckets_src:-$INCLUSTER_FIXTUREBUCKETS}
+  if [ -n "$fixturebuckets_src" ]; then
+    install -m 755 -- "$fixturebuckets_src" "$FIXTUREBUCKETS" ||
+      die "up: copying the prebuilt fixturebuckets $fixturebuckets_src failed"
+  else
+    note "building fixturebuckets (static) into $FIXTUREBUCKETS"
+    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
+      die "go build of fixturebuckets failed"
+  fi
   mint_identity
   if [ -n "$bt_commit" ]; then
     # shellcheck disable=SC2016 # $c and $s are jq's variables

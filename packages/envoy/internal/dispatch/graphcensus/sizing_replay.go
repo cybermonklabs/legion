@@ -55,7 +55,7 @@ type replayedParents struct{ moved, read, unreadable int64 }
 // under another parent than the version it indexed before did, which is how many part_of moves
 // that index stated (refs' planBlockParents). No table written before the store holds a
 // block's parent, so each version's markdown is parsed, against the block schema the store's type
-// nodes build (installStoreBlockSchema), and its blocks placed by the walk the index places them
+// nodes build (installed by readStoreKinds), and its blocks placed by the walk the index places them
 // by (refs.PlaceBlocks).
 //
 // A version's markdown names no paragraph's id - a parse mints a fresh one for every block that
@@ -67,9 +67,6 @@ type replayedParents struct{ moved, read, unreadable int64 }
 // version that does not parse is counted as read and unreadable, and neither it nor the version
 // after it is compared, as the index wrote no blocks for it.
 func replayParents(ctx context.Context, tx pgx.Tx) (replayedParents, error) {
-	if err := installStoreBlockSchema(ctx, tx); err != nil {
-		return replayedParents{}, err
-	}
 	rows, err := tx.Query(ctx, replayVersionsQuery)
 	if err != nil {
 		return replayedParents{}, fmt.Errorf("read the indexed versions of the window: %w", err)

@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"bytes"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -95,7 +94,7 @@ func TestIAPIdentityAdmitsAMemberAndRecordsThem(t *testing.T) {
 // IAP's, RS256, its person outside the domain, no iat) is refused for that, with a WARN line, as a
 // fresh one is.
 func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
-	var logged bytes.Buffer
+	var logged markedLog
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
@@ -183,7 +182,7 @@ func TestIAPIdentityAnswersAnUnreadableKeySetAsSignInUnavailable(t *testing.T) {
 // refused with exactly one WARN line, `reason=<class>`, of a bounded length, that holds no marker.
 // The control, IAP's own assertion for another audience, is refused the same way.
 func TestIAPIdentityLogsARefusalsClassAndNoneOfItsText(t *testing.T) {
-	var logged bytes.Buffer
+	var logged markedLog
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })

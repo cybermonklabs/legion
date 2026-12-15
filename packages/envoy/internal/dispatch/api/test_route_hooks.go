@@ -124,7 +124,7 @@ func (s *server) withPlantedItem(ctx context.Context, status int, header http.He
 	if status < 200 || status > 299 || media != "application/json" || len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return nil, nil
 	}
-	read, err := s.readIssue(ctx, model.ServerReader, issue, false)
+	read, err := s.readIssue(ctx, model.ServerReader, issue, false, true)
 	if err != nil {
 		return nil, err
 	}

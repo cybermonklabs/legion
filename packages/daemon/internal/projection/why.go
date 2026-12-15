@@ -44,9 +44,9 @@ import (
 // issue stands in the line and reads `waiting` (blockers.waitsOf). A hold from accepting, retro
 // or merging that keeps no slot (record.StandsAt and SlotRule.KeepsSlotAt) has no running
 // worker and stands in neither the line nor `admission.active`, so the last arm answers it. An
-// issue of `admission.active` whose next change's start waits for the head its last pull request
-// merged reads `waiting` instead (nextChangeStartWaitReason): no role of it starts while no place
-// has given that head, so its slot holds no work.
+// issue of `admission.active` reads `waiting` instead where its next change's start waits for the
+// head of the merge the change's branch starts from (nextChangeStartWaitReason): no role of it
+// starts while no place has given that head, so its slot holds no work.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -184,8 +184,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// `admission.active` names, and an issue working in accepting, retro or merging with
 			// no slot bound by the effective review approval of its head, which stands in
 			// `admission.held` (atWorkInSlotlessPhase). The one slot holder that is not working
-			// now is an issue whose next change's start waits for the head its last pull request
-			// merged, which reads `waiting` while no place has given one.
+			// now is an issue whose next change's start waits for the head of the merge the
+			// change's branch starts from: it reads `waiting` while no place has given that head.
 			if _, placed := active[issue.Key]; placed {
 				reason := nextChangeStartWaitReason(issue)
 				if reason == "" {
@@ -234,42 +234,45 @@ func treeStopped(reason record.HeldReason) bool {
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
 // where the issue's work stands, which claim stopped and the state it stopped in, and that
 // nothing will take it up again. The two fills are the two kinds of claim the stranded set
-// reports — the worker of the issue's phase, named by its role, and the tree's architect, whose
-// claim is the tree's rather than this issue's — and each names the state the set carries with
-// the claim rather than one read of its own: the set is the daemon's judgement, and a claim at
-// suspended, failed or retired that is not in it is waiting for a start the daemon has queued.
+// reports — the worker of the issue's phase and the tree's architect, whose claim is the tree's
+// rather than this issue's — and each names the state the set carries with the claim rather than
+// one read of its own: the set is the daemon's judgement, and a claim at suspended, failed or
+// retired that is not in it is waiting for a start the daemon has queued.
+//
+// The worker is named by api.ClaimNameInIssue: by its role where its token's agent is the role, and
+// by its role with its token beside it for any other claim of the role, such as a second agent
+// `implementer-2`.
 func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 	if stopped.Role == claim.RoleArchitect {
 		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
 			issue.Phase, stopped.State)
 	}
-	return fmt.Sprintf("Its phase is %s and the %s's claim is stranded at %s, so nothing will wake it.",
-		issue.Phase, stopped.Role, stopped.State)
+	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
+		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
 }
 
 // nextChangeStartWaitReason is the sentence of an issue whose next change's start waits for the
-// final head its last pull request merged (api.WhyWaiting), and "" for every other issue. The
+// final head of the merge the change's branch starts from (api.WhyWaiting), and "" otherwise. The
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
 // whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
-// with a base to start from, which is when workflow's nextChangeStartAt names the branch; and its
-// merge snapshot names no head (record.Merge.Head), whatever pull request number the snapshot
-// names. The outbox's startMergedHead reads the same field, and writes any head GitHub answers
-// onto the merge snapshot (record.Store.FillMergeHead), so the record names the head from then on
-// and `why` reads `waiting` only while no place has given one; the mark that the start at the
+// whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
+// to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
+// no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
+// it left having merged nothing in the issue's own repository, starts its roles at no branch and
+// waits for nothing. The outbox's startMergedHead reads the same field, and writes any head GitHub
+// answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from then
+// on and `why` reads `waiting` only while no place has given one; the mark that the start at the
 // branch ran at the issue's generation ends the sentence as well.
 func nextChangeStartWaitReason(issue record.Issue) string {
-	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation ||
-		(issue.Merge.Base == "" && issue.DefaultBranch == "") || issue.Merge.Head != "" {
+	start := issue.NextChangeStart
+	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation || !start.Merged() ||
+		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
-	merged := "its last pull request merged"
-	if issue.Merge.Number > 0 {
-		merged = fmt.Sprintf("its last pull request, #%d, merged", issue.Merge.Number)
-	}
-	return fmt.Sprintf("Its next change's start at %s waits for the final head that %s: "+
+	return fmt.Sprintf("Its next change's start at %s waits for the final head of #%d, the merge the change's branch starts from: "+
 		"a head that the record names, or that a read of GitHub gives. The record names none.",
-		claim.IssueBranch(issue.Key), merged)
+		claim.IssueBranch(issue.Key), start.Number)
 }
 
 // blockedReason is the sentence of an issue something holds where it stands (api.WhyBlocked),

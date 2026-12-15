@@ -14,7 +14,7 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { withIssuePage } from "./issue-page-option";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
 /**

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -27,7 +28,7 @@ const (
 // every branch of one repository, and of the main branch of two others, each a GitHub notification
 // subject.
 const (
-	ossvFindProofsBranches = "notifications.github.example-org.oss-verify-proofs-internal.push.branch.>"
+	ossvFindProofsBranches = "notifications.github.example-org.example-proofs.push.branch.>"
 	ossvFindVerifyMain     = "notifications.github.example-org.oss-verify.push.branch.main"
 	ossvFindSemanticsMain  = "notifications.github.example-org.linux-process-semantics.push.branch.main"
 )
@@ -42,7 +43,7 @@ func ossvFindFilters() []string {
 // the whole grant and no machine id, as config.ParseNATSServices reads them.
 func ossvFindServices(t *testing.T) []config.NATSService {
 	t.Helper()
-	services, err := config.ParseNATSServices("ossv-find/-/*=" + ossvFindAccount + " ossv-find-consumers/-/*=" + ossvFindConsumersAccount)
+	services, err := config.ParseNATSServices("ossv-find/-/*="+ossvFindAccount+" ossv-find-consumers/-/*="+ossvFindConsumersAccount, boot.Settings{})
 	require.NoError(t, err)
 	return services
 }

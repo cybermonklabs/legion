@@ -34,7 +34,7 @@ import { openPreset } from "./issue-page-i";
  * - **Over the cards** the issue's own row `[data-verification-issue]`, the tree's first row,
  *   holding the summary `[data-verification-summary]` with `[data-verification-covered]`,
  *   `[data-verification-bar]`, `[data-verification-legend]`, `[data-verification-check-legend]`
- *   (one `[data-check-legend-state]` for each of the seven states) and
+ *   (one `[data-check-legend-state]` for each of the eight states) and
  *   `[data-verification-commit]`, and the chips `[data-verification-chip]` with `aria-pressed`;
  *   then the table `[data-verification-table]` and its headings `[data-verification-head]`.
  * - **Under a statement's checks** the line `[data-verification-elsewhere]` that counts the
@@ -376,7 +376,7 @@ export async function verificationFrame(page: Page): Promise<VerificationFrame> 
   return read.frame;
 }
 
-/** How many checks the summary's legend counts in each of the seven states, by the state's
+/** How many checks the summary's legend counts in each of the eight states, by the state's
  *  token (`data-check-legend-state`); a state whose count it does not draw reads NaN. Fails
  *  where the view draws no card. */
 export async function checkLegendCounts(page: Page): Promise<Record<string, number>> {
@@ -505,31 +505,6 @@ export function linkLook(link: Locator): Promise<LinkLook> {
       words: words === null ? "" : getComputedStyle(words).color,
     };
   });
-}
-
-/**
- * A walk by Tab alone: each call presses Tab until the control it names holds the keyboard focus
- * and answers how many presses that took, and the walk presses at most `presses` times over all
- * its calls. So a row names the controls in the order Tab must reach them, and fails with the
- * message of the first one Tab does not reach in what is left of the presses.
- */
-export function tabWalk(
-  page: Page,
-  presses: number
-): (target: Locator, message: string) => Promise<number> {
-  let left = presses;
-  return async (target, message) => {
-    for (let pressed = 0; ; pressed += 1) {
-      // Tab moves the focus within the press itself, so one reading after each press is settled.
-      const reached = await target.evaluateAll((found) =>
-        found.some((element) => element === document.activeElement)
-      );
-      if (reached) return pressed;
-      expect(left, message).toBeGreaterThan(0);
-      left -= 1;
-      await page.keyboard.press("Tab");
-    }
-  };
 }
 
 // ---------------------------------------------------------------------------------------------

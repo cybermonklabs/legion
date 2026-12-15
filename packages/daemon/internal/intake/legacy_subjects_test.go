@@ -1,16 +1,21 @@
 package intake
 
 import (
+	"context"
 	"errors"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,11 +38,11 @@ func projectFormIssueCreatedEnvelope(t *testing.T) []byte {
 // form does, and only the old form is reported as such (decodedMessage.LegacyName).
 func TestAnIssueEventDecodesToOneFactInEitherFormOfItsName(t *testing.T) {
 	t.Parallel()
-	old, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.created", "CAPTURE", capturedRepositories, capturedIssueCreatedEnvelope(t))
+	old, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.created", "CAPTURE", capturedRepositories, nil, capturedIssueCreatedEnvelope(t), nil)
 	if err != nil {
 		t.Fatalf("decode the old form: %v", err)
 	}
-	current, err := decodeMessage("notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", "CAPTURE", capturedRepositories, projectFormIssueCreatedEnvelope(t))
+	current, err := decodeMessage("notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", "CAPTURE", capturedRepositories, nil, projectFormIssueCreatedEnvelope(t), nil)
 	if err != nil {
 		t.Fatalf("decode the new form: %v, want the fact the old form decodes to", err)
 	}
@@ -60,7 +65,7 @@ func TestAnotherProjectsIssueEventIsNoFactInEitherForm(t *testing.T) {
 		"notifications.dispatch.issue.CAPTURE-4.issue.created":         true,
 		"notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created": false,
 	} {
-		decoded, err := decodeMessage(subject, "LEGION", capturedRepositories, capturedIssueCreatedEnvelope(t))
+		decoded, err := decodeMessage(subject, "LEGION", capturedRepositories, nil, capturedIssueCreatedEnvelope(t), nil)
 		if err != nil || decoded.Fact != nil || decoded.LegacyName != legacy {
 			t.Errorf("decode %s for LEGION = %#v legacy %v, %v; want no fact, legacy %v, no error", subject, decoded.Fact, decoded.LegacyName, err, legacy)
 		}
@@ -80,7 +85,7 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 		"notifications.dispatch.issue.CAPTURE.CAPTURE.CAPTURE-4.issue.created",
 		"notifications.dispatch.issue.",
 	} {
-		decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, capturedIssueCreatedEnvelope(t))
+		decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, capturedIssueCreatedEnvelope(t), nil)
 		if !errors.Is(err, errIssueNameInNeitherForm) {
 			t.Errorf("decode %s = %#v, %v; want poison naming a name in neither form", subject, decoded.Fact, err)
 		}
@@ -95,7 +100,7 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 // and the running count of such names, one given-up record holds it, and it is terminated. It
 // leaves the stream as a give-up does, never acknowledged in silence.
 //
-// Negative control, run when this was written: make decodeDispatchFact answer a name in neither
+// Negative control, run when this was written: make decodeMessage answer a name in neither
 // form with no fact and no error, as the merge base did for a key it could not read; the wait for
 // the ERROR line times out, the name acknowledged with nothing logged.
 func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) {
@@ -154,6 +159,105 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	assertNoAckPending(t, stream, dispatch)
 	if got := writeCount(t, pool); got != 2 {
 		t.Fatalf("%d facts applied in all, want 2: a name in neither form applies nothing", got)
+	}
+}
+
+// Through the Dispatch durable: one issue event published under both forms of its name, as
+// Dispatch publishes each one, is prepared once and applied once, and its second copy is
+// acknowledged while the test holds the pool's fact turn (store.Pool.FactTurn) and the fact lock
+// (SerializeFacts), as a fact applying at that moment holds them. The copy that comes first is
+// handled as every event is. The second carries the fact the consumer applied from the first,
+// which the store holds as applied, so consumeMessage drops it before handleMessage
+// (consumerRun.appliedCopy): its position is recorded in a transaction that takes neither the turn
+// nor the lock, and the duplicate line is written as ApplyFact's duplicate's is. Without that
+// check the copy reaches readDispatchFact, which also finds it applied before any preparation but
+// records it through recordDuplicate, and recordDuplicate waits for the turn the test holds, so
+// the copy is not acknowledged before the test's deadline. The control is an event whose handler
+// leaves it unspent, so the store no longer holds it as applied: its second copy, published once
+// the turn and the lock are free, is prepared and applied again, as any delivery of it would be.
+func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	raw := migratedPool(t)
+	createWrites(t, raw)
+	pool := store.NewPool(raw)
+	js, stream := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	// A hang guard, not the subject: a copy delivered again while it is handled is prepared
+	// again, which would miscount the row, so the window is what is left of the test binary's
+	// deadline less 30 s (testwait.Remaining), and no handling here comes near it.
+	spec.AckWait = testwait.Remaining(t)
+	var mu sync.Mutex
+	prepared := map[string]int{}
+	spec.PrepareRepository = func(_ context.Context, issue DispatchIssue) (DispatchIssue, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		prepared[issue.Key]++
+		return issue, nil
+	}
+	preparations := func(key string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return prepared[key]
+	}
+	unspent := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		issue, ok := fact.(DispatchIssue)
+		return Result{Unspent: ok && issue.Key == "CAPTURE-3"}, nil
+	})
+	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	stop := runConsumers(t, consumers, writeHandler("applied", nil), unspent)
+	defer stop()
+	dispatch := dispatchConsumerName(spec.Project)
+
+	first := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, dispatch, first)
+	turn, err := pool.FactTurn(ctx)
+	if err != nil {
+		t.Fatalf("take the pool's fact turn: %v", err)
+	}
+	defer turn()
+	locker, err := raw.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the fact lock: %v", err)
+	}
+	defer func() { _ = locker.Rollback(context.Background()) }()
+	if err := SerializeFacts(ctx, locker); err != nil {
+		t.Fatalf("take the fact lock: %v", err)
+	}
+	second := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", projectFormIssueCreatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, dispatch, second)
+	if got := preparations("CAPTURE-4"); got != 1 {
+		t.Fatalf("CAPTURE-4, published under both forms of its name, was prepared %d times, want once: its second copy carries a fact already applied", got)
+	}
+	if got := writeCount(t, raw); got != 1 {
+		t.Fatalf("CAPTURE-4's two copies applied %d facts, want 1", got)
+	}
+	requireLogLine(t, logs, droppedDuplicateLine, "subject=notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created",
+		"stream_seq="+strconv.FormatUint(second.Sequence, 10), "delivered=1")
+	var position int64
+	if err := raw.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, dispatch).Scan(&position); err != nil {
+		t.Fatalf("read %s's position: %v", dispatch, err)
+	}
+	if position != int64(second.Sequence) {
+		t.Fatalf("%s's position = stream sequence %d, want %d: the copy it dropped is behind it", dispatch, position, second.Sequence)
+	}
+	turn()
+	if err := locker.Rollback(ctx); err != nil {
+		t.Fatalf("release the fact lock: %v", err)
+	}
+
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, dispatch, last)
+	if got := preparations("CAPTURE-3"); got != 2 {
+		t.Fatalf("CAPTURE-3, left unspent by its handler, was prepared %d times, want twice: the store no longer holds its fact as applied", got)
+	}
+	if got := writeCount(t, raw); got != 3 {
+		t.Fatalf("%d facts applied in all, want 3: CAPTURE-4 once and the unspent CAPTURE-3 twice", got)
 	}
 }
 

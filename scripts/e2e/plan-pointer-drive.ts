@@ -269,7 +269,7 @@ interface Row {
    *  the watcher moved the plan, never saw the watcher's version. */
   readonly countedMidApproval: boolean;
   /** What the scored file's design was at that moment. The five words are `verdicts`' own, and
-   *  that list, the script header and scripts/e2e/README.md describe each one. */
+   *  that list, the script header and scripts/e2e/docs/plan-pointer-drive.md describe each one. */
   readonly verdict: Verdict;
   /** Whether the two files name different designs, which is the plan read again between the two
    *  tasks. Two files that name the same design say nothing about a second read, and a file
@@ -402,7 +402,7 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
     phase: "plan",
     planDocument: `dispatch://${issue}/artifact/plan-md@v${citesPlanVersion}`,
     planVersion: citesPlanVersion,
-    requiredSkills: { implementer: ["skill://legion-worker"] },
+    requiredSkills: { implementer: ["skill://legion-pr-state"] },
     schemaVersion: 1,
     summary: `The plan for ${issue}, round ${version}.`,
   };

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -188,8 +190,23 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     so a test can decide what has reached the bridge before the failure does;
 //   - "replay <file>": no init of the fake's own — the lines of testdata/<file>, a recorded Claude
 //     Code stream, written as they were recorded, the last held back until the gate opens;
+//   - "stoppable <file>": replays a recorded interrupt, waiting for the control requests at the
+//     recorded boundaries and for the test's "stop-result" release before the result;
+//   - "foreign-result-<queued|started>-<named|unnamed>": the input queued (and started), then,
+//     after the bridge's interrupt and the test's "foreign-result" release, a result of another
+//     turn, naming another input or none; after the "own-result" release, the input's own start,
+//     init, re-emission and result;
+//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop]":
+//     the input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
+//     and after the test's "background" release that turn's result: clean, a provider's 529, or
+//     interrupted. After the "own" release, the input's own rows: its final state alone, its start
+//     and final state, a clean or 529-failing turn of its own, or an immediate exit;
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Claude Code, ends on it.
+	signal.Reset(syscall.SIGTERM)
 	record, err := os.OpenFile(os.Getenv("FAKE_CLAUDE_RECORD"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -198,6 +215,8 @@ func fakeClaude() int {
 	defer record.Close()
 	fmt.Fprintf(record, "argv %s\n", strings.Join(os.Args[1:], " "))
 	fmt.Fprintf(record, "inbox %s\n", os.Getenv(InboxVariable))
+	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
+	fmt.Fprintf(record, "pid %d\n", os.Getpid())
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) { _ = out.Encode(v) }
 	// released waits for the test to create name beside the record, and takes it.
@@ -211,59 +230,280 @@ func fakeClaude() int {
 		emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": blocks}})
 	}
 	text := func(t string) map[string]any { return map[string]any{"type": "text", "text": t} }
+	var inputUUID string
+	var inputPending bool
+	// named names the input a fake result answers, as Claude Code 2.1.310 does for an input with
+	// a uuid (e6Recorded[40]). The seed carries none, so its result names none.
+	named := func(line map[string]any) map[string]any {
+		if inputUUID != "" {
+			line["user_message_uuids"] = []string{inputUUID}
+			if line["type"] == "result" {
+				line["user_message_uuid"] = inputUUID
+				inputPending = false
+			}
+		}
+		return line
+	}
 	result := func(subtype string, isError bool) {
-		emit(map[string]any{"type": "result", "subtype": subtype, "is_error": isError})
+		emit(named(map[string]any{"type": "result", "subtype": subtype, "is_error": isError}))
 	}
 	// failed is the result of a step Claude Code could not finish on a tool or on itself, which
 	// is no failure of the provider's: it names no terminal_reason.
 	failed := func() {
-		emit(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
-			"errors": []string{"API Error: 529 overloaded"}})
+		emit(named(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+			"errors": []string{"API Error: 529 overloaded"}}))
 	}
 	// providerFailed is the result a provider failure ends a turn with, as the recordings carry
 	// it: subtype "success" with is_error true and terminal_reason "api_error"
 	// (testdata/api-error-529.jsonl:5). status is the api_error_status it names, and zero is the
 	// refusal, which names none (testdata/refusal-turn.jsonl:5).
 	providerFailed := func(status int) {
-		line := map[string]any{"type": "result", "subtype": "success", "is_error": true,
-			"terminal_reason": "api_error", "errors": []string{"API Error: 529 overloaded"}}
+		line := named(map[string]any{"type": "result", "subtype": "success", "is_error": true,
+			"terminal_reason": "api_error", "errors": []string{"API Error: 529 overloaded"}})
 		if status != 0 {
 			line["api_error_status"] = status
 		}
 		emit(line)
 	}
 	reader := bufio.NewReader(os.Stdin)
-	for {
+	read := func() (fakeClaudeInput, error) {
+		var input fakeClaudeInput
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
-			return 0
+			return input, err
 		}
 		fmt.Fprintf(record, "in %s", line)
-		var msg struct {
-			Message json.RawMessage `json:"message"`
+		err = json.Unmarshal(line, &input)
+		if input.Type == "user" {
+			inputUUID, inputPending = input.UUID, true
+		}
+		return input, err
+	}
+	var recordedCommand string
+	write := func(line []byte) {
+		var frame map[string]any
+		if json.Unmarshal(line, &frame) != nil {
+			fmt.Fprintf(os.Stdout, "%s\n", line)
+			return
+		}
+		if frame["type"] == "command_lifecycle" {
+			if frame["state"] == "started" {
+				recordedCommand, _ = frame["command_uuid"].(string)
+			} else if frame["command_uuid"] == recordedCommand {
+				recordedCommand = ""
+			}
+		}
+		if recordedCommand == "" && inputPending {
+			if frame["isReplay"] == true {
+				frame["uuid"] = inputUUID
+			}
+			if frame["type"] == "result" || frame["type"] == "system" && frame["subtype"] == "init" {
+				named(frame)
+			}
+		}
+		emit(frame)
+	}
+	burst := func() {
+		blocks := make([]map[string]any, 3*framesHighWater)
+		for i := range blocks {
+			blocks[i] = map[string]any{"type": "tool_use", "name": "Bash"}
+		}
+		assistant(blocks...)
+	}
+	stoppable := func(file string, message json.RawMessage) bool {
+		return playStopFixture(record, file, message, read, write, released, burst)
+	}
+	command := os.Getenv("FAKE_CLAUDE_OPEN_COMMAND")
+	for {
+		msg, err := read()
+		if errors.Is(err, io.EOF) {
+			return 0
+		}
+		if err != nil {
+			return 3
+		}
+		if msg.Type == "control_request" {
+			switch msg.Request.Subtype {
+			case "initialize":
+				mode := os.Getenv("FAKE_CLAUDE_INITIALIZE")
+				if mode == "hold" || mode == "error" {
+					released("initialize")
+				}
+				switch mode {
+				case "error":
+					emit(map[string]any{"type": "control_response", "response": map[string]string{
+						"subtype": "error", "request_id": msg.RequestID, "error": "fixture initialize refusal"}})
+				case "timeout":
+				default:
+					fakeClaudeReply(write, stopFixture("resume-initialize.jsonl")[0], msg.RequestID)
+				}
+				if mode == "before-user" {
+					released("first-user")
+				}
+				if command != "" {
+					lines := stopFixture("interrupt-command.jsonl")
+					write(lines[0])
+					// The refusal proves the bridge has read command_lifecycle before a test acts.
+					emit(map[string]any{"type": "control_request", "request_id": "command-open"})
+					if reply, err := read(); err != nil || reply.Response.Subtype != "error" || reply.Response.RequestID != "command-open" {
+						return 3
+					}
+					if command == "idle" {
+						released("command-idle")
+						for _, line := range lines[2:] { // no interrupt response in the idle case
+							write(line)
+						}
+					}
+				}
+				if file := os.Getenv("FAKE_CLAUDE_SELF_STARTED"); file == "ends-by-itself" {
+					// A turn of Claude Code's own whose result comes before the interrupt takes
+					// it: the interrupt is answered as an idle one is, and the turn ends as it
+					// would have without it.
+					released("self-start")
+					emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
+					interrupt, err := read()
+					if err != nil || !interrupt.isInterrupt() {
+						return 3
+					}
+					fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+					released("stop-result")
+					result("success", false)
+				} else if file != "" {
+					released("self-start")
+					if !stoppable(file, nil) {
+						return 3
+					}
+				}
+			case "interrupt":
+				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], msg.RequestID)
+			default:
+				return 3
+			}
+			continue
 		}
 		var user struct {
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
 		}
-		if json.Unmarshal(line, &msg) != nil {
-			return 3
-		}
-		if json.Unmarshal(msg.Message, &user) != nil {
+		if msg.Type != "user" || json.Unmarshal(msg.Message, &user) != nil || len(user.Content) == 0 {
 			return 3
 		}
 		body := user.Content[0].Text
+		if msg.UUID != "" {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			if !strings.HasPrefix(body, "foreign-result-queued-") && !strings.HasPrefix(body, "background-first ") {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+		}
+		if strings.HasPrefix(body, "foreign-result-") {
+			interrupt, err := read()
+			if err != nil || !interrupt.isInterrupt() {
+				return 3
+			}
+			fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			released("foreign-result")
+			foreign := map[string]any{"type": "result", "subtype": "success", "num_turns": 1}
+			if strings.HasSuffix(body, "-named") {
+				foreign["user_message_uuids"] = []string{"other-input"}
+			}
+			emit(foreign)
+			fmt.Fprintln(record, "out foreign-result")
+			released("own-result")
+			if msg.UUID != "" && strings.HasPrefix(body, "foreign-result-queued-") {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+			emit(named(map[string]any{"type": "system", "subtype": "init", "session_id": "s"}))
+			emit(map[string]any{"type": "user", "isReplay": true, "uuid": msg.UUID, "message": msg.Message})
+			result("success", false)
+			fmt.Fprintln(record, "out own-result")
+			continue
+		}
+		if spec, ok := strings.CutPrefix(body, "background-first "); ok {
+			fields := strings.Fields(spec)
+			if len(fields) < 3 || msg.UUID == "" {
+				return 3
+			}
+			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
+			if len(fields) == 4 && fields[3] == "stop" {
+				interrupt, err := read()
+				if err != nil || !interrupt.isInterrupt() {
+					return 3
+				}
+				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			}
+			released("background")
+			background := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
+				"origin": map[string]any{"kind": "task-notification"}}
+			switch fields[0] {
+			case "failure":
+				background = map[string]any{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1,
+					"terminal_reason": "api_error", "api_error_status": 529, "errors": []string{"background-provider-failure"},
+					"user_message_uuids": []string{"background-input"}}
+			case "aborted":
+				background = map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+					"num_turns": 1, "terminal_reason": "aborted_streaming", "errors": []string{"background-interrupted"},
+					"origin": map[string]any{"kind": "task-notification"}}
+			}
+			emit(background)
+			fmt.Fprintln(record, "out background-result")
+			released("own")
+			if fields[1] == "exit" {
+				return 0
+			}
+			if fields[1] != "queued" {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+			if fields[1] == "runs" || fields[1] == "runs-529" {
+				emit(named(map[string]any{"type": "system", "subtype": "init", "session_id": "s"}))
+				emit(map[string]any{"type": "user", "isReplay": true, "uuid": msg.UUID, "message": msg.Message})
+				assistant(text("ran"))
+				if fields[1] == "runs-529" {
+					providerFailed(529)
+				} else {
+					result("success", false)
+				}
+			}
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": fields[2]})
+			fmt.Fprintln(record, "out own-final")
+			continue
+		}
 		if title, ok := strings.CutPrefix(body, "/rename "); ok {
+			if os.Getenv("FAKE_CLAUDE_HOLD_SEED") != "" {
+				released("seed")
+			}
 			assistant(text("Session renamed to: " + title))
 			result("success", false)
 			continue
 		}
 		if file, ok := strings.CutPrefix(body, "replay "); ok {
-			replay(record, file)
+			replay(record, file, write)
 			continue
 		}
-		emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
+		if file, ok := strings.CutPrefix(body, "stoppable "); ok {
+			if !stoppable(file, msg.Message) {
+				return 3
+			}
+			continue
+		}
+		if body == "stop-no-init" {
+			interrupt, err := read()
+			if err != nil || !interrupt.isInterrupt() {
+				return 3
+			}
+			fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			released("stop-result")
+			result("success", false)
+			continue
+		}
+		init := map[string]any{"type": "system", "subtype": "init", "session_id": "s"}
+		if msg.UUID != "" {
+			init["user_message_uuids"] = []string{msg.UUID}
+		}
+		if body == "stop-provider" {
+			init["model"] = "claude-haiku-4-5"
+		}
+		emit(init)
 		if name, ok := strings.CutPrefix(body, "held "); ok {
 			released(name)
 		}
@@ -271,13 +511,40 @@ func fakeClaude() int {
 			return 0
 		}
 		emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
-			"uuid": "u", "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+			"uuid": msg.UUID, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
 		switch {
 		case body == "handoff ok":
 			assistant(map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__legion__legion", "input": map[string]any{"op": "handoff_complete", "summary": "s"}})
 			emit(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []map[string]any{
 				{"type": "tool_result", "tool_use_id": "tu1"}}}})
 			assistant(text("completed"))
+		case body == "stop-backpressure":
+			burst()
+			released("stop-result")
+			result("success", false)
+			fmt.Fprintln(record, "out natural result")
+			continue
+		case body == "stop-split-result":
+			// The result reaches the pipe in two writes, as a line Claude Code writes into a pipe
+			// the bridge has stopped reading does: its first half, and the rest with its newline
+			// once the test releases result-end.
+			burst()
+			released("stop-result")
+			line, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false})
+			_, _ = os.Stdout.Write(line[:len(line)/2])
+			fmt.Fprintln(record, "out half a result")
+			released("result-end")
+			_, _ = os.Stdout.Write(append(line[len(line)/2:], '\n'))
+			continue
+		case body == "stop-provider":
+			interrupt, err := read()
+			if err != nil || !interrupt.isInterrupt() {
+				return 3
+			}
+			fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			released("stop-result")
+			providerFailed(529)
+			continue
 		case strings.HasPrefix(body, "say "):
 			assistant(text(strings.TrimPrefix(body, "say ")))
 		case strings.HasPrefix(body, "models "):
@@ -312,10 +579,9 @@ func fakeClaude() int {
 			continue
 		case body == "max-turns":
 			// Claude Code's own end of a turn it ran out of turns in. This line is written here
-			// rather than taken from a recording: no result of the measurement carries this
-			// subtype (dispatch://INFRA-956/artifact/claude-code-2-1-310-refusal-measurement-tgz),
-			// so it names the one terminal_reason that was measured, which is the value that
-			// would put an error in the prompt_result were the subtype not excluded by name
+			// rather than taken from a recording: no result of the Claude Code 2.1.310 refusal
+			// measurement carries this subtype. It names the one terminal_reason that was measured,
+			// which would put an error in the prompt_result were the subtype not excluded by name
 			// (bridge.go's providerFailed).
 			emit(map[string]any{"type": "result", "subtype": "error_max_turns", "is_error": true,
 				"terminal_reason": "api_error", "errors": []string{"Reached max turns (30)"}})
@@ -346,20 +612,132 @@ func fakeClaude() int {
 	}
 }
 
+type fakeClaudeInput struct {
+	Type      string          `json:"type"`
+	RequestID string          `json:"request_id"`
+	UUID      string          `json:"uuid"`
+	Message   json.RawMessage `json:"message"`
+	Request   struct {
+		Subtype string `json:"subtype"`
+	} `json:"request"`
+	Response struct {
+		Subtype   string `json:"subtype"`
+		RequestID string `json:"request_id"`
+	} `json:"response"`
+}
+
+func (in fakeClaudeInput) isInterrupt() bool {
+	return in.Type == "control_request" && in.Request.Subtype == "interrupt" && in.RequestID != ""
+}
+
+func stopFixture(name string) [][]byte {
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		panic(err)
+	}
+	return bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
+}
+
+func fakeClaudeReply(write func([]byte), line []byte, id string) {
+	var reply struct {
+		Type     string                     `json:"type"`
+		Response map[string]json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(line, &reply); err != nil {
+		panic(err)
+	}
+	reply.Response["request_id"], _ = json.Marshal(id)
+	raw, _ := json.Marshal(reply)
+	write(raw)
+}
+
+// playStopFixture keeps the recorded output order, replacing only the request id and the echo of
+// the current test input. Each response waits for an interrupt; interrupt-before-prompt-check.jsonl
+// and resume-initialize.jsonl put the last response after the result, so the result waits for that
+// interrupt too. The result gate lets a test act after the control response but before the bridge
+// can conclude that the stop took.
+func playStopFixture(record *os.File, file string, message json.RawMessage, read func() (fakeClaudeInput, error),
+	write func([]byte), release func(string), burst func()) bool {
+	lines := stopFixture(file)
+	if file == "resume-initialize.jsonl" {
+		lines = lines[1:] // initialize was answered before this user line
+	}
+	if os.Getenv("FAKE_CLAUDE_OPEN_COMMAND") != "" {
+		command := stopFixture("interrupt-command.jsonl")
+		lines = append(command[1:], lines[1:]...) // the command's answer is the first interrupt's
+	}
+	isControl := func(line []byte) bool { return bytes.Contains(line, []byte(`"type":"control_response"`)) }
+	var requestID string
+	for i, line := range lines {
+		switch {
+		case isControl(line):
+			if requestID == "" {
+				if os.Getenv("FAKE_CLAUDE_STOP_BURST") != "" {
+					burst()
+				}
+				msg, err := read()
+				if err != nil || !msg.isInterrupt() {
+					fmt.Fprintf(record, "expected interrupt, read %+v (%v)\n", msg, err)
+					return false
+				}
+				requestID = msg.RequestID
+			}
+			fakeClaudeReply(write, line, requestID)
+			requestID = ""
+			if os.Getenv("FAKE_CLAUDE_CONTROL_ON_STOP") != "" {
+				write([]byte(`{"type":"control_request","request_id":"tool-check","request":{"subtype":"can_use_tool"}}`))
+				reply, err := read()
+				if err != nil || reply.Response.Subtype != "error" || reply.Response.RequestID != "tool-check" {
+					return false
+				}
+			}
+		case bytes.Contains(line, []byte(`"type":"result"`)) && i >= len(lines)-2:
+			if i+1 < len(lines) && isControl(lines[i+1]) {
+				msg, err := read()
+				if err != nil || !msg.isInterrupt() {
+					fmt.Fprintf(record, "expected second interrupt, read %+v (%v)\n", msg, err)
+					return false
+				}
+				requestID = msg.RequestID
+			}
+			release("stop-result")
+			write(line)
+		case bytes.Contains(line, []byte(`"isReplay":true`)) && len(message) > 0:
+			raw, _ := json.Marshal(map[string]any{"type": "user", "isReplay": true, "message": message})
+			write(raw)
+		default:
+			if file == "interrupt-dropped-before-init.jsonl" && bytes.Contains(line, []byte(`"subtype":"init"`)) {
+				release("stop-init")
+			}
+			write(line)
+			if bytes.Contains(line, []byte(`"state":"cancelled"`)) {
+				// The command's init and result have arrived, but not the step's
+				// init. Any early retry would arrive before this refusal.
+				write([]byte(`{"type":"control_request","request_id":"command-result"}`))
+				reply, err := read()
+				if err != nil || reply.Response.Subtype != "error" || reply.Response.RequestID != "command-result" {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // replay writes a recorded Claude Code stream line for line, holding its last line back until the
 // gate opens. The recordings of Claude Code 2.1.310, the version
 // docker/claude-code/package-lock.json pins, are of print mode: each of their lines is what that
 // binary wrote, never written by hand. background-turn.jsonl and background-during-prompt.jsonl
 // were recorded against the provider; refusal-turn.jsonl, api-error-529.jsonl and
 // api-error-429.jsonl against a stand-in endpoint that answered one refusal, one 529 and one 429
-// (dispatch://INFRA-956/artifact/claude-code-2-1-310-refusal-measurement-tgz, whose
-// out-refusal.jsonl, out-e529.jsonl and out-e429.jsonl these are). A stream is one recording
+// in the Claude Code 2.1.310 refusal measurement. They are its out-refusal.jsonl, out-e529.jsonl
+// and out-e429.jsonl. A stream is one recording
 // trimmed to the lines a case needs, and commandBlockInTurn is the only one whose lines stand in
 // another order than the recorded one, which its own comment says. command-init-first.jsonl is
 // made by hand, not recorded. subagent-turn.jsonl is the one recording of another release, Claude
 // Code 2.1.311, which .claude-code-pin pins. It is the whole stream of one session against a
 // stand-in endpoint. TestASubagentLineEndsNoResponse says what that endpoint served.
-func replay(record *os.File, file string) {
+func replay(record *os.File, file string, write func([]byte)) {
 	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
 		fmt.Fprintln(record, "replay", err)
@@ -370,7 +748,7 @@ func replay(record *os.File, file string) {
 		if i == len(lines)-1 && !waitForGate(record) {
 			return
 		}
-		fmt.Fprintf(os.Stdout, "%s\n", line)
+		write(line)
 	}
 }
 
@@ -411,7 +789,8 @@ type rig struct {
 	stopped context.CancelFunc
 }
 
-// newRig runs one bridge over the fake Claude Code, with the environment a pane gives it.
+// newRig runs one bridge over the fake Claude Code, with the environment a pane gives it, less the
+// variables that name a daemon (rigEnviron).
 func newRig(t *testing.T, args ...string) *rig {
 	t.Helper()
 	return newRigWithEnv(t, nil, args...)
@@ -430,8 +809,9 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 	return startRig(t, nil, clock, args...)
 }
 
-// startRig runs one bridge over the fake Claude Code with extra on top of the pane's environment,
-// its timers on clock, or on the wall clock where clock is nil.
+// startRig runs one bridge over the fake Claude Code with extra on top of the pane's environment
+// less the variables that name a daemon (rigEnviron), its timers on clock, or on the wall clock
+// where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()
@@ -440,7 +820,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
-	env := append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
 	env = append(env, extra...)
@@ -486,6 +866,16 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		}
 	})
 	return r
+}
+
+// rigEnviron is the test process's environment without the variables that name a daemon to report
+// turns to: in a Legion pod they name the live daemon and the role's boot token, and a test must
+// never post a turn there. A rig that reports passes its own (newReportingRig).
+func rigEnviron() []string {
+	return slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		name, _, _ := strings.Cut(variable, "=")
+		return name == "LEGION_DAEMON_URL" || name == "LEGION_BOOT_TOKEN_FILE" || name == "LEGION_GENERATION"
+	})
 }
 
 func (r *rig) send(frame shimwire.Frame) {
@@ -648,27 +1038,37 @@ func (c *inboxClient) deliver(id, content string) {
 // claude-envoy writes a person's own message and the pictures it embeds (src/legion-inbox.ts).
 func (c *inboxClient) deliverBlocks(id, content string, blocks []json.RawMessage) {
 	c.t.Helper()
-	if err := json.NewEncoder(c.conn).Encode(InboxDelivery{ID: id, Content: content, Blocks: blocks}); err != nil {
-		c.t.Fatal(err)
-	}
+	c.writeLine(InboxDelivery{ID: id, Content: content, Blocks: blocks})
 }
 
 // answer is the inbox's next answer, waited for until deadlineMargin before the test binary's
 // deadline (deadlineWait).
 func (c *inboxClient) answer() InboxAnswer {
 	c.t.Helper()
+	var answer InboxAnswer
+	c.readLine(&answer)
+	return answer
+}
+
+func (c *inboxClient) writeLine(v any) {
+	c.t.Helper()
+	if err := json.NewEncoder(c.conn).Encode(v); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *inboxClient) readLine(v any) {
+	c.t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(deadlineWait(c.t))); err != nil {
 		c.t.Fatal(err)
 	}
 	line, err := c.answers.ReadBytes('\n')
 	if err != nil {
-		c.t.Fatalf("the inbox answered %q, %v", line, err)
+		c.t.Fatalf("inbox read %q: %v", line, err)
 	}
-	var answer InboxAnswer
-	if err := json.Unmarshal(line, &answer); err != nil {
-		c.t.Fatalf("the inbox answered %q: %v", line, err)
+	if err := json.Unmarshal(line, v); err != nil {
+		c.t.Fatalf("inbox answered %q: %v", line, err)
 	}
-	return answer
 }
 
 // noAnswer holds that the inbox answers nothing within a short while.
@@ -788,11 +1188,11 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 }
 
 // The prompt_result of a turn the provider failed carries the failure, as Oh My Pi's does
-// (shimwire.PromptError), and the prompt_result of a turn that ended any other way carries
-// none: the daemon keeps the task and sends it again for every error in this frame, so a turn
-// Claude Code's own limit ended, or one a tool failed in, must reach it as a turn to retire the
-// task on (dispatch://INFRA-956/comment/4fa88c00-3313-4008-8eea-d7f95a04e24d). The message is
-// Claude Code's own words, and the status is there only when Claude Code named one.
+// (shimwire.PromptError). The daemon classifies that error, sends the retained task to the same
+// session again if it can clear, and fails the claim if it cannot. A turn Claude Code's own
+// limit ended, or one a tool failed in, is work the agent did, not a provider-error turn, so its
+// prompt_result carries no error. The message is Claude Code's own words, and the status is
+// there only when Claude Code named one.
 func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -815,6 +1215,9 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 			r.expect("message_end", nil)
 			r.expect("agent_end", nil)
 			frame := r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
+			if frame["status"] != "error" {
+				t.Fatalf("the failed turn's status is %v, want error", frame["status"])
+			}
 			failure, _ := frame["error"].(map[string]any)
 			if !tc.errored {
 				if failure != nil {
@@ -856,7 +1259,7 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 	r.expect("agent_end", nil)
 	// The prompt's turn is over and the bridge says so: the frame that names the prompt, which an
 	// agent_end never does (shimwire.PromptResult).
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
+	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true, "status": "completed"})
 	if recorded := r.recorded(); !strings.Contains(recorded, `"text":"say WAITING on the CI"`) {
 		t.Fatalf("the delivery was not a user message: %s", recorded)
 	}
@@ -1241,12 +1644,11 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 }
 
 // A command still running when the bridge writes its next user message — its `started` read, its
-// `completed` not — ends no step of the bridge's. A person sends `/compact` to an idle pane (6 to
-// 29 s, measured in this issue's earlier rounds), and while it runs an Envoy delivery or the
-// daemon's own prompt arrives, so the bridge starts a turn inside the open block. The command's
-// own result must not end that turn: a delivery answered errNotTaken is sent to the agent a
-// second time, and a prompt_result written before its turn has run leaves the real turn to be
-// read as one Claude Code started by itself.
+// `completed` not — ends no step of the bridge's. An Envoy delivery or the daemon's prompt
+// can start a turn inside the open block. The command's own result must not end that turn:
+// a delivery answered errNotTaken is sent to the agent a second time, and a prompt_result
+// written before its turn has run leaves the real turn to be read as one Claude Code started
+// by itself.
 //
 // The fake writes the command's result before it reads the user message waiting on its stdin,
 // which is one of the two orders Claude Code can write them in; the bridge's rule — spend the one
@@ -1425,7 +1827,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	stdin, daemon := io.Pipe()
 	t.Cleanup(func() { _ = daemon.Close() })
 	logged := &lockedBuffer{}
-	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + stream + "\nexec sleep 86400\n"}, Env: os.Environ(),
+	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
 	done := make(chan int, 1)
 	go func() {
@@ -1455,7 +1857,17 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	if !strings.Contains(logged.String(), "Claude Code stopped reading its input: sending SIGTERM to Claude Code") {
 		t.Errorf("the bridge did not end Claude Code:\n%s", logged)
 	}
-	if left, _ := filepath.Glob(filepath.Join(tmp, "legion-claude-*")); len(left) > 0 {
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("legion-claude-*", entry.Name()); matched {
+			left = append(left, filepath.Join(tmp, entry.Name()))
+		}
+	}
+	if len(left) > 0 {
 		t.Errorf("the bridge left %q in TMPDIR", left)
 	}
 }

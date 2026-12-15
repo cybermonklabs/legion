@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "off": {
+      "type": "integer"
+    },
+    "on": {
+      "type": "integer"
+    },
+    "unknown": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "on",
+    "off",
+    "unknown"
+  ],
+  "type": "object"
+}

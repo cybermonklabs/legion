@@ -135,7 +135,7 @@ func (c cursorCheck) String() string {
 // read through it has answered, which is a reset committing in the middle of whatever read that
 // statement began.
 type resetAfterFirstStatement struct {
-	Queryer
+	store.Queryer
 	reset func()
 	fired bool
 }
@@ -161,7 +161,7 @@ func (r scanThen) Scan(dest ...any) error {
 	return err
 }
 
-// A reset of the event log (here a `truncate events restart identity` and its refill; e2e/seed.ts
+// A reset of the event log (here a `truncate events restart identity` and its refill; e2e/reset.ts
 // deletes the rows and restarts the ids, which does the same) that
 // commits while EventCursorCheck is reading must leave the answer describing one log, the old one
 // or the new one. A mixed answer - the old log's newest id with no row at the cursor in the new
@@ -179,7 +179,7 @@ func TestEventCursorCheckReadsOneLogWhenTheLogIsResetMidCheck(t *testing.T) {
 		{kind: "issue.updated", actor: liveUser, payload: `{}`, at: base.Add(2 * time.Minute)},
 	})
 	cursor := ids[1]
-	check := func(q Queryer) cursorCheck {
+	check := func(q store.Queryer) cursorCheck {
 		t.Helper()
 		maxID, cursorAt, err := EventCursorCheck(ctx, q, cursor)
 		if err != nil {

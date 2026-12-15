@@ -317,18 +317,18 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestAConsentedTokenCarriesOnlyConsentableScopes holds the new project-scope word to the exact
-// shape the broker mints. Changing the consented arm to accept a missing person, a missing
-// sign-in, read, a cut, a word no sign-in may hold or a word named twice makes one of the refusal
-// rows pass. The non-consentable word is legion-status, not approve: approveShapeOf refuses any
-// answer holding approve before the consented arm runs, so a row holding approve reaches no code
-// of that arm. p0 is consentable (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa),
-// beside person or alone, so taking it out of the consentable list makes those two rows fail. A
-// run goes beside a results token alone, and shapeOf refuses it beside every other token before
+// TestAConsentedTokenCarriesOnlyReaderSupportedScopes holds the consented project-scope word to
+// the reader-supported shape, including issue-create. Changing the consented arm to accept a
+// missing person, a missing sign-in, read, a cut, an unsupported word or a word named twice makes
+// one of the refusal rows pass. The unsupported word is legion-status,
+// not approve: approveShapeOf refuses any answer holding approve before the consented arm runs,
+// so a row holding approve reaches no code of that arm. p0 is reader-supported beside person or
+// alone, as is issue-create; removing either from the reader list makes its acceptance rows fail.
+// A run goes beside a results token alone, and shapeOf refuses it beside every other token before
 // the consented arm runs, so the row with a run fails where that rule stops covering a consented
 // token. The Caller carries the answer's sign-in, from which its principal is built
 // (Caller.Principal).
-func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
+func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const signIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
@@ -340,6 +340,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	withP0.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeP0
 	p0Alone := consented
 	p0Alone.Scope = oauthwire.ScopeP0
+	issueCreate := consented
+	issueCreate.Scope = oauthwire.ScopeIssueCreate
+	issueCreatePerson := consented
+	issueCreatePerson.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopePerson
+	issueCreateP0 := consented
+	issueCreateP0.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeP0
 	for name, tc := range map[string]struct {
 		answer ciphertoken.Introspection
 		want   ciphertoken.Caller
@@ -349,6 +355,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"person and p0": {withP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
 			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeP0}, SignIn: signIn}},
 		"p0 alone": {p0Alone, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopeP0}, SignIn: signIn}},
+		"issue-create alone": {issueCreate, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate}, SignIn: signIn}},
+		"issue-create and person": {issueCreatePerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, SignIn: signIn}},
+		"issue-create and p0": {issueCreateP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeP0}, SignIn: signIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
@@ -374,6 +386,10 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	twice.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopePerson
 	withRun := consented
 	withRun.CI = resultsRun()
+	issueCreateTwice := consented
+	issueCreateTwice.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeIssueCreate
+	readIssueCreate := consented
+	readIssueCreate.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopeIssueCreate
 	for name, answer := range map[string]ciphertoken.Introspection{
 		"without a person":                noPerson,
 		"without a sign-in":               noSignIn,
@@ -382,6 +398,8 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"with a word no sign-in may hold": nonConsentable,
 		"with a word named twice":         twice,
 		"with a run":                      withRun,
+		"with issue-create named twice":   issueCreateTwice,
+		"with read and issue-create":      readIssueCreate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "invalid-consented-" + strings.ReplaceAll(name, " ", "-")
@@ -1413,5 +1431,101 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	rig.broker.Says("a-websocket-token", liveToken(caller.jkt, time.Hour))
 	if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, "a-websocket-token")); !errors.Is(err, ciphertoken.ErrRateLimited) {
 		t.Fatalf("Live with the address's bucket spent = %v, want ErrRateLimited", err)
+	}
+}
+
+func TestNamedTokenIssueCreateScope(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.ServesReadOnly = true
+		o.ServesResults = true
+		o.ServesApproveOnly = true
+	})
+	caller := newSigner(t)
+
+	withIssueCreate := liveToken(caller.jkt, time.Hour)
+	withIssueCreate.Scope = ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-issue-create", withIssueCreate)
+	got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named with issue-create) = %v, want acceptance", err)
+	}
+	if !got.IssueCreate || got.LegionStatus || got.ProjectScope != ciphertoken.ProjectScopeNamed || !slices.Equal(got.Projects, withIssueCreate.Projects) {
+		t.Fatalf("Verify(named with issue-create) = %+v, want IssueCreate=true, LegionStatus=false, named %v", got, withIssueCreate.Projects)
+	}
+
+	withoutIssueCreate := liveToken(caller.jkt, time.Hour)
+	withoutIssueCreate.Scope = ""
+	rig.broker.Says("named-without-issue-create", withoutIssueCreate)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-without-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named without issue-create) = %v, want acceptance", err)
+	}
+	if got.IssueCreate {
+		t.Fatalf("Verify(named without issue-create) = %+v, want IssueCreate=false", got)
+	}
+
+	// callerOf scans every scope word without returning early on legion-status.
+	bothScopes := liveToken(caller.jkt, time.Hour)
+	bothScopes.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-both-scopes", bothScopes)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-both-scopes"))
+	if err != nil {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %v, want acceptance", err)
+	}
+	if !got.LegionStatus || !got.IssueCreate {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %+v, want both flags read", got)
+	}
+
+	readNamed := liveToken(caller.jkt, time.Hour)
+	readNamed.ProjectScope = oauthwire.ProjectScopeReadNamed
+	readNamed.Scope = ciphertoken.ScopeRead + " " + ciphertoken.ScopeIssueCreate
+
+	readPerson := liveToken(caller.jkt, time.Hour)
+	readPerson.ProjectScope, readPerson.Projects = oauthwire.ProjectScopeReadPerson, nil
+	readPerson.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson + " " + ciphertoken.ScopeIssueCreate
+
+	personlessNoProject := liveToken(caller.jkt, time.Hour)
+	personlessNoProject.Person, personlessNoProject.Service, personlessNoProject.Projects = "", "system:serviceaccount:example-ns:example-public", nil
+	personlessNoProject.Scope = ciphertoken.ScopeIssueCreate
+
+	personlessJob := liveToken(caller.jkt, time.Hour)
+	personlessJob.Person, personlessJob.Service = "", "system:serviceaccount:example-ns:example-job"
+	personlessJob.Scope = ciphertoken.ScopeIssueCreate
+
+	publicJob := liveToken(caller.jkt, time.Hour)
+	publicJob.Person, publicJob.Service, publicJob.ProjectScope, publicJob.Projects = "", "system:serviceaccount:example-ns:example-job", ciphertoken.ProjectScopePublic, nil
+	publicJob.Scope = ciphertoken.ScopeIssueCreate
+
+	resultsWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	resultsWithIssueCreate.ProjectScope = ciphertoken.ProjectScopeResults
+	resultsWithIssueCreate.CI = resultsRun()
+	resultsWithIssueCreate.Scope = ciphertoken.ScopeResults + " " + ciphertoken.ScopeIssueCreate
+
+	approveWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	approveWithIssueCreate.ProjectScope, approveWithIssueCreate.Projects = ciphertoken.ProjectScopePerson, nil
+	approveWithIssueCreate.Scope = oauthwire.ScopePerson + " " + ciphertoken.ScopeApprove + " " + ciphertoken.ScopeIssueCreate
+
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"read-narrowed named token holding issue-create":        readNamed,
+		"read-narrowed person token holding issue-create":       readPerson,
+		"personless named account token holding issue-create":   personlessNoProject,
+		"personless named job token holding issue-create":       personlessJob,
+		"public job token holding issue-create":                 publicJob,
+		"results token holding issue-create":                    resultsWithIssueCreate,
+		"confirmed box sign-in approve token with issue-create": approveWithIssueCreate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "refused-issue-create-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, answer)
+			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Verify(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Live(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := ciphertoken.SessionCaller(answer); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("SessionCaller(%s) = %v, want ErrNotASession", name, err)
+			}
+		})
 	}
 }

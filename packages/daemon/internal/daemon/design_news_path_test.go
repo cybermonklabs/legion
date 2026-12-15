@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,10 +133,11 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
 		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	return r
 }
@@ -203,16 +203,16 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// holderAgent is the agent of issue's running step (record.Issue.Running, RunningStep.Agent), held
-// or not, the first in task id order, and "" where it runs none: the agent whose record says what
-// issue's holder took.
+// holderAgent is the agent of issue's running step (record.Issue.Running, under the name of the
+// step's claim, RunningStep.RunsAsAgent), held or not, the first in task id order, and "" where it
+// runs none: the agent whose record says what issue's holder took.
 func (r *newsPathRig) holderAgent(issue string) claim.Agent {
 	r.t.Helper()
 	stands := readIssue(r.t, r.pool, issue)
 	if stands == nil || len(stands.Running) == 0 {
 		return ""
 	}
-	return stands.Running[0].Agent
+	return stands.Running[0].RunsAsAgent
 }
 
 // toldOf is issue's audience row as the record holds it, the zero row where there is none: for the

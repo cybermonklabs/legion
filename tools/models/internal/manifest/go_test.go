@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,7 +58,7 @@ func TestWorkspaceReadsStartNoToolchainDownload(t *testing.T) {
 	}
 }
 
-func TestDerivedReadsIncludeReplacementAndWorkspaceInputs(t *testing.T) {
+func TestValidationInputsIncludeReplacementModules(t *testing.T) {
 	f := newFixture(t)
 	test := f.addGo(f.model, "replay")
 	test["module"] = "products/app"
@@ -67,18 +68,12 @@ func TestDerivedReadsIncludeReplacementAndWorkspaceInputs(t *testing.T) {
 	f.write("products/lib/go.mod", "module example.com/lib\ngo 1.23\n")
 	f.write("products/lib/lib.go", "package lib\n")
 	f.save()
-	got, err := DerivedReads(t.Context(), f.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"go.work", "go.work.sum", "products/lib/**"} {
-		if !strings.Contains("\n"+got, "\n"+path+"\n") {
-			t.Errorf("missing %s in:\n%s", path, got)
-		}
+	if inputs := validationInputs(t, f.root); !slices.Contains(inputs, "products/lib") {
+		t.Errorf("the replacement module products/lib is missing from the inputs %v", inputs)
 	}
 }
 
-func TestDerivedReadsIncludeReplacementSymlinkChain(t *testing.T) {
+func TestValidationInputsIncludeReplacementSymlinkChain(t *testing.T) {
 	f := newFixture(t)
 	test := f.addGo(f.model, "replay")
 	test["module"], test["package"] = "products/app", "checks"
@@ -92,19 +87,16 @@ func TestDerivedReadsIncludeReplacementSymlinkChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.save()
-	got, err := DerivedReads(t.Context(), f.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"products/choice", "products/linkedlib", "products/lib/**"} {
-		if !strings.Contains("\n"+got, "\n"+path+"\n") {
-			t.Errorf("replacement path %s missing from read inputs:\n%s", path, got)
+	inputs := validationInputs(t, f.root)
+	for _, path := range []string{"products/choice", "products/linkedlib", "products/lib"} {
+		if !slices.Contains(inputs, path) {
+			t.Errorf("replacement path %s missing from the inputs %v", path, inputs)
 		}
 	}
 }
 
 // A Go test whose workspace has a member under a symbolic link is refused by
-// validation, and by the reads and the walk that callers reach without it,
+// validation, and by ValidationInputs and the walk that callers reach without it,
 // naming the member and the link: the test's own module under pk -> real, by
 // a relative or an absolute link, and a module the root go.work uses there.
 // The same modules under no link validate.
@@ -146,15 +138,15 @@ func TestGoTestMemberUnderALinkIsRefused(t *testing.T) {
 			}
 			if !tc.linked {
 				f.valid(1)
-				if _, err := DerivedReads(t.Context(), f.root); err != nil {
-					t.Fatalf("the reads of a workspace under no link: %v", err)
+				if _, err := ValidationInputs(t.Context(), f.root); err != nil {
+					t.Fatalf("the inputs of a workspace under no link: %v", err)
 				}
 				return
 			}
 			const reason = "Go module pk/mod is under the symbolic link pk: Go joins"
 			f.refused("go_tests[0].module", reason)
-			if _, err := DerivedReads(t.Context(), f.root); err == nil || !strings.Contains(err.Error(), reason) {
-				t.Errorf("the reads give %v, want the refusal %q", err, reason)
+			if _, err := ValidationInputs(t.Context(), f.root); err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("the inputs give %v, want the refusal %q", err, reason)
 			}
 			if _, err := Workspace(t.Context(), f.root, tc.module); err == nil || !strings.Contains(err.Error(), reason) {
 				t.Errorf("the walk gives %v, want the refusal %q", err, reason)

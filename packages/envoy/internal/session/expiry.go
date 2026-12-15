@@ -1,8 +1,11 @@
 package session
 
 import (
+	"cmp"
 	"container/heap"
 	"time"
+
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 )
 
 // expiryKind names what an expiry deadline ends for a session id.
@@ -110,9 +113,9 @@ func (r *SessionRegistry) setExpiryLocked(id string, kind expiryKind, deadline t
 // deadline later) is left alone: it fires early, finds nothing due, and re-arms. While the copy
 // does not follow its bucket the timer is armed no earlier than unfollowedRecheck from now, since
 // nothing may expire until a read restores following and a deadline already past would otherwise
-// re-arm it at once on every write. The timer is a time.AfterFunc, so no goroutine waits on it and
-// nothing has to stop with the watcher. The wait is measured on the registry's own clock, so a
-// test that moves that clock moves the deadlines with it. Callers must hold r.mu for writing.
+// re-arm it at once on every write. AfterFunc runs the callback without a goroutine waiting on a
+// timer channel, so nothing has to stop with the watcher. The wait is computed against r.now and
+// runs on the registry's timer clock, the wall clock by default. Callers must hold r.mu for writing.
 func (r *SessionRegistry) armExpiryLocked() {
 	if len(r.expiries) == 0 {
 		return
@@ -127,7 +130,7 @@ func (r *SessionRegistry) armExpiryLocked() {
 	}
 	wait := max(earliest.Sub(now), 0)
 	if r.expiryTimer == nil {
-		r.expiryTimer = time.AfterFunc(wait, r.expireDue)
+		r.expiryTimer = cmp.Or[envoyclock.Clock](r.clock, envoyclock.Real()).AfterFunc(wait, r.expireDue)
 	} else {
 		r.expiryTimer.Reset(wait)
 	}
@@ -135,10 +138,11 @@ func (r *SessionRegistry) armExpiryLocked() {
 }
 
 // expireDue is the expiry timer's callback. It pops every deadline that has passed, re-arms the
-// timer for the next one, and then calls OnChange's functions for each entry it removed from the
-// cache: a lapse has no watch event, so this and PruneLapsed, which sweeps the cache for the same
-// entries without waiting for the timer, are where the relay hears of one. While the copy does not
-// follow its bucket it pops nothing and only looks again (unfollowedRecheck).
+// timer for the next one, and then calls OnLapse's and OnChange's functions for each entry it
+// removed from the cache. A lapse has no watch event: this and PruneLapsed find it by the row's
+// deadline, and a completed read reports one for every row it finds no evidence of (sweptLocked).
+// While the copy does not follow its bucket this timer pops nothing and only looks again
+// (unfollowedRecheck); that read reports rows lost during the gap without trusting their deadlines.
 //
 // A live entry's deadline removes the entry only when the cache still holds it with that same
 // expiresAt; a write that replaced it since moved the deadline, and then nothing happens. It is
@@ -174,7 +178,7 @@ func (r *SessionRegistry) expireDue() {
 			}
 			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
 			r.cache.Remove(id)
-			r.changedLocked(id)
+			r.lapsedLocked(id)
 		case expireLastSeen:
 			if seen, ok := r.lastSeen[id]; ok {
 				if seen.expiresAt.After(now) {

@@ -8,14 +8,14 @@ import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";
 import { createAgentMessage, replyToMessageDelivery } from "./api";
 import { inboxRow } from "./inbox-pane";
 import { agentRowId } from "./inbox-threads";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { withAlice } from "./users";
 
 /**
- * The Inbox's Agent row names its session by the title that session stamped, and not by its id
- * (dispatch://INFRA-1368). The server answers the name (`nameAgentSessions`,
- * `api/replies_agent.go`) out of the newest title the session stamped on anything it wrote
- * (`delivery.ResolveSessionTitles`), and the band draws that name as plain text
+ * The Inbox's Agent row names its session by the title that session stamped, and not by its id.
+ * The server answers the name (`readMyReplies`, `api/replies.go`) out of
+ * the newest title the session stamped on anything it wrote (`delivery.QueueSessionTitles`, the
+ * batched form of `delivery.ResolveSessionTitles`), and the band draws that name as plain text
  * (`ThreadOwnerLine`, `web/src/features/inbox/AskOwnerLink.tsx`), so what a reader sees in the
  * list is the whole of what that read decided.
  *
@@ -82,8 +82,6 @@ test.beforeEach(async () => {
   await resetDatabase();
 });
 
-// SLOW(>=2s): the seed's five listener and API writes, a sign-in and the Inbox's own first draw;
-// measured at 1.9 s in an issue pod on one worker.
 test("the Inbox's agents band names a session by the title it stamped, not by its id", async ({
   browser,
 }) => {

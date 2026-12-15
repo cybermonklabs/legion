@@ -39,6 +39,27 @@
 -- 20261122154643 on a database main migrated, where its list, without the two basis seeds, would
 -- have refused a pending row of either. A database a build of this branch migrated before this
 -- merge records an older version, and it is a test's own, to make again.
+--
+-- The way back of this migration's release, whose controller acts on agents and whose daemon tells
+-- a held role of a merge hold (20261115060739_claim_suspended_by_controller and
+-- 20261115121838_drop_controller_wakes_for_nothing with it), is the last paragraph of this header
+-- (migrations.WayBack), run with the daemon stopped, before the earlier image is pinned. An earlier
+-- release puts no merge_holds_changed row in an outbox lane, and refuses a notice of the kinds
+-- merge-holds-changed and provider-errors at each attempt, so the first three statements delete
+-- those rows; the controller's controller_notice of a run of provider errors stays, and the earlier
+-- release sends it. An earlier release keeps an agent suspended against its own rules only when the
+-- operator suspended it, so the update hands each suspension the controller holds to the operator,
+-- to keep each such agent suspended through the rollback; it prints UPDATE <n>, and a rerun prints
+-- UPDATE 0. The checks keep the new names: an earlier release never writes them.
+--
+-- -- The message to a merger, and the notice to an architect, that the merge holds document changed.
+-- delete from outbox where kind = 'merge_holds_changed';
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-holds-changed';
+-- -- The notices to an architect of a run of provider errors. The controller's rows stay.
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'provider-errors';
+-- -- Hand each suspension the controller holds to the operator.
+-- update claims set suspended_by = 'operator'
+--   where state = 'suspended' and suspended_by = 'controller';
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

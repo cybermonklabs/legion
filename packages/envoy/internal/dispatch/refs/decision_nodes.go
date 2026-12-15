@@ -16,13 +16,17 @@ import (
 )
 
 // The block types the typed-node pass reads: a decision and a reading, whose blocks are nodes of
-// their own type's supertag, and an ask, whose block's shaped
-// hangs on the ask's node and whose answer is the decision a reading in it reads.
+// their own type's supertag, and an ask, a type that waits on a person (pmdoc.TypeWaitsOnPerson),
+// whose block's shaped hangs on the ask's node and whose answer is the decision a reading in it
+// reads.
 const (
 	decisionType = "decision"
 	readingType  = "reading"
-	askType      = "ask"
 )
+
+// askRefKind is the kind of a `dispatch://KEY/ask/<id>` reference (text.Ref.Kind), which names an
+// ask and is no block type.
+const askRefKind = "ask"
 
 // DecisionSupertag and ReadingSupertag are the supertags of a decision's and a reading's block
 // node, their types' own, where every other block's node carries BlockSupertag
@@ -203,7 +207,7 @@ type heldTie struct {
 // (TypedSources.Authors), and only that one, so a later write by another writer, the browser's
 // included, moves nothing of it, and a version several people wrote names nobody it cannot tell
 // introduced the block. A reading's authored_by follows the same rule.
-func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
+func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
 	if tree == nil {
 		return TypedFacts{}, nil
 	}
@@ -229,7 +233,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 	var readingAsks []string
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != decisionType && node.Type != askType {
+		if node.Type != decisionType && !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := TypedBlockID(node)
@@ -254,13 +258,13 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 			readings = append(readings, heldReading{id: reading, holder: id, holderType: node.Type})
 			holds = true
 		}
-		if holds && node.Type == askType {
+		if holds && pmdoc.TypeWaitsOnPerson(node.Type) {
 			readingAsks = append(readingAsks, id)
 		}
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && pointer.BlockType != askType) {
+		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -280,7 +284,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 		facts.supertags[decision.id] = decisionType
 	}
 	for _, reading := range readings {
-		if reading.holderType == askType {
+		if pmdoc.TypeWaitsOnPerson(reading.holderType) {
 			ask, shows := shown[reading.holder]
 			if !shows || !ask.Answered {
 				continue
@@ -311,8 +315,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 // reading or an ask.
 func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 	for _, block := range blocks {
-		switch block.Type {
-		case decisionType, readingType, askType:
+		if block.Type == decisionType || block.Type == readingType || pmdoc.TypeWaitsOnPerson(block.Type) {
 			return true
 		}
 	}
@@ -334,15 +337,14 @@ func DecisionWords(decision *pmdoc.Node) (string, error) {
 
 // TypedBlockID is a typed block's id as the block index keys it (storedBlockID).
 func TypedBlockID(node *pmdoc.Node) string {
-	id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-	return storedBlockID(id)
+	return storedBlockID(node.ID())
 }
 
 // decisionOf is decision block node as decisionFact holds it.
 func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	fact := decisionFact{id: id}
 	for index, name := range decisionValues {
-		switch value := node.Attrs[name].(type) {
+		switch value := node.Attrs.Block[name].(type) {
 		case string:
 			if value != "" {
 				fact.values[index] = &value
@@ -366,13 +368,13 @@ func decisionOf(id string, node *pmdoc.Node) decisionFact {
 func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) []Pointer {
 	var ties []Pointer
 	for _, attribute := range attributes {
-		written, _ := node.Attrs[attribute.Name].(string)
+		written, _ := node.Attrs.Block[attribute.Name].(string)
 		if attribute.Server || written == "" {
 			continue
 		}
 		switch attribute.Kind {
 		case pmdoc.BlockAttributeAsk:
-			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askType {
+			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askRefKind {
 				ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name, Target: ref})
 			}
 		case pmdoc.BlockAttributeActor:
@@ -415,7 +417,7 @@ func foreignTies(issue string, ties ...[]Pointer) map[tieKey]struct{} {
 // namedAskRows is, of blocks, ask blocks of document artifactID, each whose row names the ask's
 // node, with that ask's id, read in one statement: the node an ask block's shaped hangs on
 // (TypedFacts.pairs). A block no row holds, or whose row names no node yet, is absent.
-func namedAskRows(ctx context.Context, q Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
+func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
 	if len(blocks) == 0 {
 		return nil, nil
 	}
@@ -482,7 +484,7 @@ type DecisionIndexing struct {
 // its pairs hold these same ties, so it moves none of them
 // (TestTheReconcilerMovesNoRowTheTypedPassWrote). Bare facts, of a version holding no typed block,
 // state the nodes it no longer holds as one and drop the rows of those kinds the index holds.
-func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
+func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
@@ -495,10 +497,12 @@ func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifac
 				continue
 			}
 			address := blockNodeAddress(refKey, id)
-			if held, holds := facts.heldNodes[address]; holds && held.supertag == facts.supertags[id] && held.state == graphstore.StateLive {
+			if held, holds := facts.heldNodes[address]; holds && held.supertag == facts.supertags[id] && held.state != graphstore.StateGone {
 				continue
 			}
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, facts.supertags[id]))
+			// The block index marks the blocks whose words the version moved changed (blockNode's
+			// changed); this pass moves a node's type or brings it back, never its words.
+			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, facts.supertags[id], false))
 		}
 		unheld, err := unheldTypedNodes(ctx, q, artifactID, document, versionAt, facts.nodes, facts.supertags)
 		if err != nil {
@@ -529,7 +533,7 @@ func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifac
 // rows of those kinds index holds of blocks the version no longer holds as one of its own
 // (pairScope.holding), against index, with what each states appended to the pass's facts. Bare
 // facts whose index holds no such row plan nothing.
-func (d *DecisionIndexing) planTies(ctx context.Context, q Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
+func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
 	scope := facts.typedScope().holding(index)
 	if !facts.read && len(scope.blocks) == 0 {
 		return nil
@@ -600,12 +604,14 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-// unheldTypedNodes is the node of each decision and reading the store places live in document
-// artifactID that the version's blocks no longer hold as one, written at versionAt: stated gone,
-// with the supertag it holds, where the version holds no block of its id, and stated live with
-// the supertag block where it holds the block under another type, as PlanBlocks writes the node
-// of a retyped block. supertags is each block the version holds as a decision or a reading
-// (TypedFacts.supertags), whose node the typed-node pass writes itself.
+// unheldTypedNodes is the node of each decision and reading the store holds present in document
+// artifactID, at any state but gone (the spec's R12: a proposed, settled or overtaken
+// node is as present as a live one), that the version's blocks no longer hold as one, written at
+// versionAt: stated gone, with the supertag it holds, where the version holds no block of its id,
+// and restated with the supertag block where it holds the block under another type, as
+// PlanBlocks writes the node of a retyped block, which keeps the state it holds (blockNode).
+// supertags is each block the version holds as a decision or a reading (TypedFacts.supertags),
+// whose node the typed-node pass writes itself.
 //
 // It reads only what the store places in the document, each by its own key: the decisions and
 // readings its document_blocks rows hold, the block nodes whose current part_of is the document's
@@ -614,7 +620,7 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // those decisions or an ask whose block the document holds. A node outside the document - the
 // reading of a copy of one of its asks on another document - is no node of it. The read is the
 // plan's, in its write's read phase.
-func unheldTypedNodes(ctx context.Context, q Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
+func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	rows, err := q.Query(ctx, `
 		with candidates as (
@@ -631,7 +637,7 @@ func unheldTypedNodes(ctx context.Context, q Queryer, artifactID string, documen
 			select node.id, node.supertag from candidates c
 			cross join lateral (
 				select g.id, g.supertag from graph_nodes g
-				where g.kind = $3 and g.id = c.id and g.state = $5 and g.supertag = any($4::text[])
+				where g.kind = $3 and g.id = c.id and g.state <> $5 and g.supertag = any($4::text[])
 				offset 0
 			) node
 		),
@@ -647,11 +653,11 @@ func unheldTypedNodes(ctx context.Context, q Queryer, artifactID string, documen
 		`t.to_kind = h.kind and t.to_id = h.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
 		cross join lateral (
 			select g.id, g.supertag from graph_nodes g
-			where g.kind = $3 and g.id = part.from_id and g.state = $5 and g.supertag = $8
+			where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = $8
 			offset 0
 		) node
 		where part.asserted and part.from_kind = $3
-	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateLive,
+	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateGone,
 		DecisionSupertag, graphstore.KindAsk, ReadingSupertag)
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions and readings the store places in %s: %w", refKey, err)
@@ -680,14 +686,17 @@ func unheldTypedNodes(ctx context.Context, q Queryer, artifactID string, documen
 			present[blockNodeAddress(refKey, block.ID)] = block.ID
 		}
 	}
+	// The block index marks the blocks a version dropped or whose words it moved changed
+	// (blockNode's changed); this pass states only what the store placed here and the version no
+	// longer holds as a decision or a reading, so it marks none.
 	var nodes []graphstore.Node
 	for _, address := range slices.Sorted(maps.Keys(held)) {
 		id, holds := present[address]
 		switch {
 		case !holds:
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateGone, held[address]))
+			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateGone, held[address], false))
 		case supertags[id] == "":
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, BlockSupertag))
+			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, BlockSupertag, false))
 		}
 	}
 	return nodes, nil
@@ -725,7 +734,7 @@ type OpenedAskTies struct {
 // ask.opened that records its ask names: an opened block held no shaped row before, since its
 // pairs had no ask's node to hang on, so each moved target is one its own pairs reach. Stated
 // answers what it states, held for those events.
-func PlanOpenedAskTies(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
+func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
 	plan := OpenedAskTies{held: index}
 	if !facts.read || len(opened) == 0 {
 		return plan, nil

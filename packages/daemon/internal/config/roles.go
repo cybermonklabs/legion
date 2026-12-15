@@ -87,21 +87,17 @@ func roleEntryAt(key string, index int, what string) error {
 // builtinTypes are Legion's five types of a step, in the order a refusal lists them.
 var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// legionNames are the names Legion gives roles of its own, which no role of the deployment takes:
-// its six roles of a claim (claim.Roles), the controller's, the sub-owner's of a task
-// (claim.RoleSubOwner), each other role of a step (plan.BuiltinRoles: acceptance), then each name
-// an issue pod uses for itself (claim.PodNames: its log's own prefixes and its roles directory's
-// own entries), in that order. `owner` is none: it is the key of a task's owner, and the name of no
-// role, claim, token or slot. readRoles refuses each of them, and the key table lists them
-// (codeWords).
+// legionNames are the names Legion gives roles of its own, which no role of the deployment takes,
+// as and in the order plan.LegionNames lists them, whose doc names each part. readRoles refuses
+// each of them (plan.IsLegionName), as plan.Validate refuses each as the name of a role of a plan,
+// and the key table lists them (codeWords).
 var legionNames = func() []claim.Role {
-	names := append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner)
-	for _, name := range slices.Sorted(maps.Keys(plan.BuiltinRoles())) {
-		if !slices.Contains(names, claim.Role(name)) {
-			names = append(names, claim.Role(name))
-		}
+	names := plan.LegionNames()
+	roles := make([]claim.Role, len(names))
+	for i, name := range names {
+		roles[i] = claim.Role(name)
 	}
-	return append(names, claim.PodNames...)
+	return roles
 }()
 
 // readRoles is `roles`: a mapping of a role's name to its block, read in the file's order. A name
@@ -132,7 +128,7 @@ func readRoles(value *yaml.Node, key string) ([]Role, error) {
 		}
 		field := key + "." + name
 		switch {
-		case slices.Contains(legionNames, claim.Role(name)):
+		case plan.IsLegionName(name):
 			return nil, fmt.Errorf("%s names a role of Legion's own: a deployment defines roles of its own names", field)
 		case slices.ContainsFunc(roles, func(r Role) bool { return string(r.Name) == name }):
 			return nil, fmt.Errorf("%s names %s twice", key, name)
@@ -208,8 +204,10 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 // launch passes it after `--model`: it does not begin with "-", which the command would read as an
 // option of its own (`--resume=…`), and holds no white space, no control character, NUL among them,
 // and no format character, such as U+202E, which turns the text after it around where the model is
-// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A model that is not is refused by its
-// key alone, never as written; the reader takes every other word there, a token among them.
+// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A role's model that is not is refused
+// by its key alone, never as written (readRole), and an entry of `models` by its key and index,
+// its value quoted only where it holds no token-shaped run (modelEntryNamed, readModels); the
+// reader takes every other word there, a token among them.
 func modelArgument(model string) bool {
 	return !strings.HasPrefix(model, "-") && !strings.ContainsFunc(model, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
@@ -286,19 +284,61 @@ func (c Config) withRoles(legion []claim.Role) []claim.Role {
 }
 
 // checkDeploymentRoleKeys is the one check across keys of the names a role-keyed setting takes:
-// each key's reader takes any name of a key's shape or of the role grammar (nameShape), since
+// each key's reader takes any name of a key's shape or of the role grammar (nameShape), and a
+// hook's reader any name of the role grammar other than the architect (readHookRoles), since
 // `roles` may be read after it, and this check, run once every key it judges is set, refuses a
 // name that is neither one of Legion's roles for that key nor a role of `roles`, listing both. It
-// is the one refusal of such a name. Its keys: `worker_backends`, `role_config_files` and
-// `worker_stall_backstop_hours`.
+// is the one refusal of such a name. Its keys: `worker_backends`, `role_config_files`,
+// `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each project's
+// `default_steps`, which readDefaultSteps only parses, in the order of the projects' keys
+// (checkDefaultSteps).
 func checkDeploymentRoleKeys(cfg Config) error {
-	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", cfg.IssueRoles()); err != nil {
+	issueRoles := cfg.IssueRoles()
+	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", issueRoles); err != nil {
 		return err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", cfg.OverlayRoles()); err != nil {
 		return err
 	}
-	return namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.OverlayRoles())
+	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.OverlayRoles()); err != nil {
+		return err
+	}
+	// readHookRoles refuses the architect, so a hook takes every other role of an issue.
+	hookRoles := slices.DeleteFunc(issueRoles, func(role claim.Role) bool { return role == claim.RoleArchitect })
+	for index, hook := range cfg.Hooks {
+		for _, role := range hook.Roles {
+			if !slices.Contains(hookRoles, role) {
+				return fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
+			}
+		}
+	}
+	return checkDefaultSteps(cfg)
+}
+
+// checkDefaultSteps holds each project's `default_steps` to the checks a plan of the one task
+// `default` with those steps passes against the deployment's roles, Legion's and those of `roles`
+// (plan.Refusals: plan.Supported, then plan.Validate), so the steps a task with none runs are
+// steps this release carries out. The projects are judged in the order of their keys, and a
+// refusal names the key, then gives every reason of both checks.
+func checkDefaultSteps(cfg Config) error {
+	deployment := cfg.Deployment()
+	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		steps := cfg.Projects[key].DefaultSteps
+		if steps == nil {
+			continue
+		}
+		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
+		refusals := plan.Refusals(task, deployment)
+		if len(refusals) == 0 {
+			continue
+		}
+		reasons := make([]string, len(refusals))
+		for i, refusal := range refusals {
+			reasons[i] = refusal.Reason
+		}
+		return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
+	}
+	return nil
 }
 
 // namedRoles refuses the first role in name order that key names and roles does not hold, as the
@@ -321,15 +361,41 @@ func typeList(types []plan.Type) string {
 	return strings.Join(words, ", ")
 }
 
-// Deployment is the roles a step of a plan may name: Legion's own (plan.BuiltinRoles) and each
-// role of `roles`, with its type. It names no phase for a role of the deployment: how a step runs
+// Deployment is what a plan is judged against: the roles a step of a plan may name, Legion's own
+// (plan.BuiltinRoles) and each role of `roles`, each with its type, its model ("" for Legion's
+// own, which start on the default model) and its harness (BackendFor); the models a role may name
+// (ListedModels), with their safe display names (ModelsShown); under the kubernetes runtime the
+// names of the operator's pod volumes (runtime.kubernetes.pod.volumes), which every issue pod
+// carries beside its slots' volumes; and whether the runtime keeps a claim's GitHub directory
+// beside the claim's files, as tmux does (runtime.GHConfigDir) and a pod, whose directory is a
+// volume of its own, does not. It names no phase for a role of the deployment: how a step runs
 // is decided by its role.
 func (c Config) Deployment() plan.Deployment {
 	roles := plan.BuiltinRoles()
-	for _, role := range c.Roles {
-		roles[string(role.Name)] = plan.RoleDef{Name: string(role.Name), Type: role.Type}
+	for name, role := range roles {
+		role.Backend = string(c.BackendFor(claim.Role(name)))
+		roles[name] = role
 	}
-	return plan.Deployment{Roles: roles}
+	for _, role := range c.Roles {
+		roles[string(role.Name)] = role.Def(c.BackendFor(role.Name))
+	}
+	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
+	if c.Runtime.Kubernetes != nil {
+		d.PodSlots = true
+		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {
+			d.PodVolumes = append(d.PodVolumes, volume.Name)
+		}
+	}
+	return d
+}
+
+// Def is r's definition as a step of a plan reads it: its name, its type, its model, and backend,
+// the harness it runs on (BackendFor). It is the one conversion of a role of `roles` to a
+// plan.RoleDef: Deployment builds each role of the deployment with it, and so does a claim's
+// resolution of its role (internal/daemon's resolveClaimRole), so a field RoleDef gains is added
+// here once.
+func (r Role) Def(backend runtime.Backend) plan.RoleDef {
+	return plan.RoleDef{Name: string(r.Name), Type: r.Type, Model: r.Model, Backend: string(backend)}
 }
 
 // RoleOf is the role of the deployment named name, and whether `roles` defines one.

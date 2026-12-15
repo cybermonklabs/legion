@@ -8,14 +8,18 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // listComments answers an issue's comment list, scoped by ?artifact= to the comments anchored
@@ -60,16 +64,25 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // created_at is there because an issue key comes back, and neither counter tells the issue that
 // held it from the one that holds it now. The browser harness empties issues between scenarios
 // and restarts each project's numbering, under a server process that keeps running
-// (packages/dispatch/e2e/seed.ts), and it leaves comment_watermarks in place: a new issue under
+// (packages/dispatch/e2e/reset.ts), and it leaves comment_watermarks in place: a new issue under
 // an old key with no comment of its own stands at the old list's count, and the two validators
-// meet once its last_seq reaches the one the old list was read at. A database restored under a
-// running process starts both counters again, and gives it the same reading. Either way its
-// reader would be answered 304, or written the old issue's comments this server kept. The feed
-// hashes the same stamp for the same reason (eventFeedETag). A document's list needs none, since
-// its owner is a uuid that never comes back.
+// meet once its last_seq reaches the one the old list was read at. Its reader would be answered
+// 304, or written the old issue's comments this server kept. The feed hashes the same stamp for
+// the same reason (eventFeedETag). A document's list needs none, since its owner is a uuid that
+// never comes back.
+//
+// The transaction that last raised the watermark, the start of the database server and the
+// identity of the tables and triggers that keep the list's history are in the hash too
+// (commentListStamp), on an issue's list and a document's alike: a database taken back under a
+// running process sets both counters back and keeps the issue's created_at, and the writes after
+// it can bring both counters to a reading this process answered before, with other comments.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
+//
+// A list at the present that asks for no page of threads, and that the kept answers cannot write,
+// is built from the list this server kept at its last build, reading only the comments marked
+// since (commentListAnswer).
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
@@ -93,9 +106,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
-	ownerHeld := false
+	var basis commentListBasis
 	if !atCut {
-		basis, err := s.readCommentListBasis(r.Context(), owner)
+		var err error
+		basis, err = s.readCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -108,11 +122,21 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		ownerHeld = basis.ownerHeld
+		if page == nil {
+			answer, err := s.commentListAnswer(r.Context(), owner, artifactFilter, name, trees, basis)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.writeCommentListAnswer(w, key, answer, basis.keeps())
+			return
+		}
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
-	// author must never be the answer kept for the next.
+	// What is left is a page of threads at the present, kept and handed to every reader whose
+	// request names this owner and ETag (listAnswers), and the whole list at a cut, kept under no
+	// key. Both are read as everyReader: one reader's view of a block reserved for its author must
+	// never be the answer kept for the next, and the list at a cut shows what the list at the
+	// present shows every reader.
 	var reads any
 	var err error
 	if page == nil {
@@ -142,50 +166,65 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, ownerHeld)
+	s.writeListAnswer(w, key, encoded, basis.keeps())
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether
 // a row holds the list's owner at all.
 type commentListBasis struct {
-	watermark int64     // the list's own counter, which every write the list shows raises
+	// commentListStamp is the list's own counter, which every write the list shows raises, the
+	// transaction that last raised it, the start of the database server and the identity of the
+	// tables and triggers that keep it.
+	commentListStamp
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
 	ownerHeld bool
 }
 
+// keeps says whether what is built on b may be kept for later reads: a row holds its owner
+// (writeKeptListAnswer says why that matters), and b has a storage another read can match.
+func (b commentListBasis) keeps() bool {
+	return b.ownerHeld && !b.unstored
+}
+
 // readCommentListBasis reads a comment list's basis in one statement. Each counter reads 0 and
-// the stamp the zero time where no row answers - an owner nothing has written carries no counter,
-// a document has no stamp, and a key no issue holds answers the empty list rather than a refusal,
-// as this route has always done - so a list never written and one whose owner does not exist are
-// one case in the answer. They are two for the server's own keeping: the empty list of an owner no
-// row holds is kept under no key, since that key is the path the caller spelled
-// (writeListAnswer). The issue's row is read once, joined to a one-row table so that a key no
-// issue holds still answers a row.
+// created_at the zero time where no row answers - an owner nothing has written carries no counter
+// and a stamp of no transaction, a document has no created_at, and a key no issue holds answers
+// the empty list rather than a refusal, as this route has always done - so a list never written
+// and one whose owner does not exist are one case in the answer. They are two for the server's
+// own keeping: the empty list of an owner no row holds is kept under no key, since that key is the
+// path the caller spelled (writeKeptListAnswer). The issue's row and the watermark's are each read
+// once, joined to a one-row table so that a key no row holds still answers a row.
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
 		query, value = `
-			select coalesce((select seq from comment_watermarks where issue_key = $1), 0),
+			select `+commentListStampSQL+`,
 			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
-			from (values (1)) as one(x) left join issues i on i.key = $1
+			from (values (1)) as one(x)
+			left join issues i on i.key = $1
+			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
 		`, *owner.IssueKey
 	case owner.ArtifactID != nil:
 		query, value = `
-			select coalesce((select seq from comment_watermarks where artifact_id = $1), 0),
+			select `+commentListStampSQL+`,
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
 			       exists(select 1 from artifacts where id = $1)
+			from (values (1)) as one(x)
+			left join (select seq, xmin from comment_watermarks where artifact_id = $1) w on true
 		`, *owner.ArtifactID
 	default:
 		return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
+		&basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
+	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
 	return basis, nil
 }
@@ -195,11 +234,14 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 // part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
 // one count never share a validator. An issue's key alone does not name it, since a new issue
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
+// eventFeedETag writes it. The watermark alone names no state of the list either, since a
+// database taken back under the server sets it back (commentListStamp), so the transaction that
+// raised it, the start of the database server and the storage are written beside it.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
-		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
+		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
+		basis.storage, basis.lastSeq)
 	if page != nil {
 		before := ""
 		if page.before != nil {
@@ -226,21 +268,27 @@ func (s *server) loadOwnerComments(ctx context.Context, q queryer, who model.Act
 // hydrates the page it answers (hydrateCommentSideTables reads the side tables of only the
 // comments it is given), and none of the rows before or after it.
 func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter string) ([]model.Comment, error) {
-	var ownerColumn, ownerValue string
-	switch {
-	case owner.IssueKey != nil:
-		ownerColumn, ownerValue = "issue_key", *owner.IssueKey
-	case owner.ArtifactID != nil:
-		ownerColumn, ownerValue = "artifact_id", *owner.ArtifactID
-	default:
-		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
+}
+
+// readOwnerCommentsAmong reads only the comments ids names. A comment that is gone or has moved
+// off the list or out of its scope is absent, so updateCommentList drops its kept row.
+func readOwnerCommentsAmong(ctx context.Context, q queryer, owner owner, artifactFilter string, ids []string) ([]model.Comment, error) {
+	return queryOwnerComments(ctx, q, owner, artifactFilter, ` and id = any($3::uuid[])`, ids)
+}
+
+func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter, among string, extra ...any) ([]model.Comment, error) {
+	column, value, err := commentOwnerColumn(owner)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := q.Query(ctx, fmt.Sprintf(`
+	args := append([]any{value, artifactFilter}, extra...)
+	rows, err := q.Query(ctx, `
 		select `+commentColumns+`
 		from comments
-		where %s = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
+		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
 		order by created_at, id
-	`, ownerColumn), ownerValue, artifactFilter)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +307,17 @@ func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilt
 	return comments, nil
 }
 
+// commentOwnerColumn is the column of a comments row that names owner, with the value it holds.
+func commentOwnerColumn(owner owner) (column, value string, err error) {
+	switch {
+	case owner.IssueKey != nil:
+		return "issue_key", *owner.IssueKey, nil
+	case owner.ArtifactID != nil:
+		return "artifact_id", *owner.ArtifactID, nil
+	}
+	return "", "", errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+}
+
 func commentHasOwner(comment model.Comment, owner owner) bool {
 	if owner.IssueKey != nil {
 		return comment.IssueKey != nil && *comment.IssueKey == *owner.IssueKey
@@ -271,6 +330,15 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
+	// ReplacedSession names the first recipient only for the requested role attempt.
+	ReplacedSession string `json:"replaced_session,omitempty"`
+}
+
+type commentReadQuery struct {
+	AsOf            string `query:"as_of"`
+	DeliverySession string `query:"delivery_session"`
+	DeliveryTarget  string `query:"delivery_target"`
+	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
@@ -286,7 +354,75 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// commentDeliveryPredecessor reads the authority for one accepted attempt at the current time.
+// The attempt keeps its original recipient. Holding its role now is not proof of a handover.
+func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+	if r.URL.RawQuery == "" {
+		return "", nil
+	}
+	if _, historical := asof.CutFrom(r.Context()); historical {
+		return "", nil
+	}
+	query := r.URL.Query()
+	session, target := query.Get("delivery_session"), query.Get("delivery_target")
+	attempt, err := strconv.Atoi(query.Get("delivery_attempt"))
+	if session == "" || target == "" || err != nil || attempt < 1 {
+		return "", nil
+	}
+	route, err := model.ParseRoute(target)
+	if err != nil || route.Kind != "role" {
+		return "", nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+		return "", err
+	}
+	principal := s.callerPrincipal(r)
+	if principal == "" {
+		return "", nil
+	}
+	for _, delivery := range comment.Deliveries {
+		old := delivery.SessionID
+		if delivery.Target != target || delivery.Attempt != attempt {
+			continue
+		}
+		if delivery.State == model.DeliveryStatePending {
+			return "", errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
+		}
+		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
+			return "", nil
+		}
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		if err != nil {
+			return "", err
+		}
+		if !holder.allows(target) {
+			// The role may have moved after the relay chose this session. Retry so the
+			// relay can send the kept frame to the new holder.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+		}
+		successors, err := s.deps.Envoy.Successors(r.Context(), *old)
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
+			return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+		}
+		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
+			return "", nil
+		}
+		if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
+			// A role's kept frames may arrive before the same-principal handover record.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
+		}
+		return *old, nil
+	}
+	return "", nil
 }
 
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its
@@ -294,28 +430,80 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 // /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
 // is pgx.ErrNoRows.
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, id)
+	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
 	if err != nil {
 		return commentRead{}, err
 	}
-	comments, err := s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, []model.Comment{comment})
+	return s.shapeCommentThread(ctx, comment, replies, trees)
+}
+
+// readCommentThreadWithBlocks is readCommentThread with the comment's blocks (itemBlocks), as GET
+// /api/v2/comments/{id}?include=blocks reads them. The rows of both are read in one read-only
+// transaction at repeatable read, so the body the answer carries is the body its revision and its
+// blocks are of. A client that edits from this answer sends that revision back as base_revision
+// beside the block ids it carries: read apart, a save that committed between the two reads paired
+// the body from before it with the save's revision, and the ids carried at that revision were
+// placed on a body their editor never read. GET /api/v2/comments/{id}/body reads its body the
+// same way (readCommentBody). The answer is shaped once the transaction has ended
+// (shapeCommentThread), since the shaping reads the pool, which a request that holds a
+// transaction may not (store.ErrNestedAcquire), and the document service.
+func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
+	var comment model.Comment
+	var replies []model.Comment
+	var blocks model.ItemBlocks
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
+			return err
+		}
+		blocks, err = s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
+		return err
+	})
 	if err != nil {
-		return commentRead{}, err
+		return commentRead{}, nil, err
+	}
+	read, err := s.shapeCommentThread(ctx, comment, replies, trees)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	return read, &blocks, nil
+}
+
+// readCommentThreadRows is the rows readCommentThread answers, read through q: the comment id
+// names with its side tables (hydrateCommentSideTables), and every comment replying to it with
+// theirs, oldest first; a comment that does not exist is pgx.ErrNoRows.
+func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model.Actor, id string) (model.Comment, []model.Comment, error) {
+	comment, err := s.loadComment(ctx, q, id)
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	comments, err := s.hydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
+	if err != nil {
+		return model.Comment{}, nil, err
 	}
 	query := focusedReplyChainQuery
 	if comment.ReplyTo == nil && comment.AskID == nil {
 		query = fmt.Sprintf(replyChainQuery, "reply_to")
 	}
-	replies, err := s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
+	replies, err := s.readReplyChain(ctx, q, who, query, comment.ID)
 	if err != nil {
-		return commentRead{}, err
+		return model.Comment{}, nil, err
 	}
+	return comments[0], replies, nil
+}
+
+// shapeCommentThread is the answer readCommentThread makes of comment and its replies as
+// readCommentThreadRows read them: at a cut, what the cut leaves out of each (commentsAtTheCut),
+// the place of the comment's anchor's block (anchorBlock), and each shaped, with its display
+// trees where trees asks for them.
+func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, replies []model.Comment, trees bool) (commentRead, error) {
 	// At a cut one call reads the comment and its replies: the comment at /comment, each reply
 	// at /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
 	// the cut, which anchorAtTheCut takes to leave out the place of the comment's block.
 	var undatedBlocks map[string]bool
+	var err error
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		thread := append([]model.Comment{comments[0]}, replies...)
+		thread := append([]model.Comment{comment}, replies...)
 		reply := elementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
 			if index == 0 {
@@ -327,25 +515,24 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			return commentRead{}, err
 		}
 	}
-	if !anchorAtTheCut(ctx, comments[0].Anchor, "/comment", undatedBlocks[comments[0].ID]) {
-		comments[0].AnchorPosition, err = s.anchorBlock(ctx, comments[0].Anchor)
+	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
+		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
 		if err != nil {
 			return commentRead{}, err
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	read := commentRead{Replies: shapedComments(replies, reader)}
-	read.Comment.Comment = comments[0]
+	read.Comment.Comment = comment
 	read.Comment.shape(reader)
 	reader.resolve()
 	return read, nil
 }
 
-// replyChainQuery is every comment transitively replying to the row(s) matching
-// "<seedColumn> = $1", oldest first; %s is that seed column. comments.reply_to has no
-// acyclicity constraint, so the walk unions on the visited row: a cycle repeats a row already
-// in the set and adds nothing, rather than spinning the request. query_plan_test.go plans
-// this exact text, so the plan it checks is the one the server runs.
+// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
+// oldest first. It carries comment rows through the walk rather than fetching them again.
+// UNION keeps each row once, even when a cycle or multiple paths reach it.
+// query_plan_test.go explains this exact statement.
 const replyChainQuery = `
 		with recursive replies as (
 			select ` + commentThreadColumns + `
@@ -515,32 +702,52 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	return comment, nil
 }
 
-// hydrateCommentSideTables loads mentions, delivery attempts and the block each reply answers once
-// per comment page, avoiding a per-comment query while keeping all reads of a Comment's visible
-// delivery state consistent.
+// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement,
+// then loads the blocks its replies answer for who.
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
-	ids := make([]string, len(comments))
+	if len(comments) == 0 {
+		return comments, nil
+	}
+	if err := hydrateCommentSides(ctx, q, comments); err != nil {
+		return nil, err
+	}
 	replies := make([]*model.Comment, len(comments))
 	for index := range comments {
-		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
-	}
-	mentions, err := s.loadCommentMentions(ctx, q, ids)
-	if err != nil {
-		return nil, err
-	}
-	deliveries, err := s.loadCommentDeliveries(ctx, q, ids)
-	if err != nil {
-		return nil, err
 	}
 	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
 		return nil, err
 	}
-	for index := range comments {
-		comments[index].Mentions = mentions[comments[index].ID]
-		comments[index].Deliveries = deliveries[comments[index].ID]
-	}
 	return comments, nil
+}
+
+// hydrateCommentSides sets each comment's mentions and delivery attempts, read in one statement.
+func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Comment) error {
+	ids := make([]string, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
+	}
+	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
+	if err != nil {
+		return err
+	}
+	sides, err := scanCommentSideTables(rows)
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for index := range comments {
+		comment := &comments[index]
+		side := sides[comment.ID]
+		comment.Mentions, comment.Deliveries = side.mentions, side.deliveries
+		if comment.Mentions == nil {
+			comment.Mentions = []model.Mention{}
+		}
+		if comment.Deliveries == nil {
+			comment.Deliveries = []model.CommentDelivery{}
+		}
+	}
+	return nil
 }
 
 // hydrateWrittenComment is the comment a write answers, with the side tables GET
@@ -623,59 +830,69 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
-func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.Mention, error) {
-	mentions := make(map[string][]model.Mention, len(commentIDs))
-	for _, id := range commentIDs {
-		mentions[id] = []model.Mention{}
-	}
-	if len(commentIDs) == 0 {
-		return mentions, nil
-	}
-	rows, err := q.Query(ctx, `
-		select comment_id::text, target, delivery, resolved_session_id
-		from comment_mentions
-		where comment_id = any($1::uuid[])
-		order by comment_id, target
-	`, commentIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var commentID string
-		var mention model.Mention
-		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
-			return nil, err
-		}
-		mentions[commentID] = append(mentions[commentID], mention)
-	}
-	return mentions, rows.Err()
+// commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
+// one statement. Both tables can have rows without a match in the other. Keep them separate so an
+// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
+// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
+// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
+// finds by that name.
+const commentSideTablesQuery = `
+	select ` + commentDeliveryColumns + `, false as mention
+	from comment_deliveries
+	where comment_id = any($1::uuid[])
+	union all
+	select ` + commentMentionColumns + `, true
+	from comment_mentions
+	where comment_id = any($1::uuid[])
+	order by comment_id, target, attempt
+`
+
+type commentSideRows struct {
+	mentions   []model.Mention
+	deliveries []model.CommentDelivery
 }
 
-func (s *server) loadCommentDeliveries(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.CommentDelivery, error) {
-	deliveries := make(map[string][]model.CommentDelivery, len(commentIDs))
-	for _, id := range commentIDs {
-		deliveries[id] = []model.CommentDelivery{}
+// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
+// and then the row as that kind: a mention's comment id, target, delivery and resolved session id
+// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
+// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
+// is called and skips a nil destination, so one row is scanned twice.
+func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	fields := rows.FieldDescriptions()
+	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
+	var isMention bool
+	kind := make([]any, len(fields))
+	if kindColumn >= 0 {
+		kind[kindColumn] = &isMention
 	}
-	if len(commentIDs) == 0 {
-		return deliveries, nil
-	}
-	rows, err := q.Query(ctx, `
-		select `+commentDeliveryColumns+`
-		from comment_deliveries
-		where comment_id = any($1::uuid[])
-		order by comment_id, target, attempt
-	`, commentIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	sides := make(map[string]commentSideRows)
 	for rows.Next() {
-		delivery, err := scanCommentDelivery(rows)
+		if kindColumn < 0 {
+			return nil, errors.New("read comment side tables: no column is named mention")
+		}
+		if err := rows.Scan(kind...); err != nil {
+			return nil, err
+		}
+		if isMention {
+			var commentID string
+			var mention model.Mention
+			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+				return nil, err
+			}
+			side := sides[commentID]
+			side.mentions = append(side.mentions, mention)
+			sides[commentID] = side
+			continue
+		}
+		delivery, err := scanCommentDelivery(rows, nil)
 		if err != nil {
 			return nil, err
 		}
-		deliveries[delivery.CommentID] = append(deliveries[delivery.CommentID], delivery)
+		side := sides[delivery.CommentID]
+		side.deliveries = append(side.deliveries, delivery)
+		sides[delivery.CommentID] = side
 	}
-	return deliveries, rows.Err()
+	return sides, rows.Err()
 }

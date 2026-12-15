@@ -61,8 +61,7 @@ func askLines(entries []model.TextAsk) string {
 }
 
 // requireNoAskServerAttributes fails t where an ask block's opening line in markdown, the text
-// routes' rendering of document, carries one of the server-owned attributes
-// (askServerAttributeNames).
+// routes' rendering of document, carries one of the server-owned attributes.
 func requireNoAskServerAttributes(t *testing.T, document, markdown string) {
 	t.Helper()
 	for _, line := range strings.Split(markdown, "\n") {
@@ -70,7 +69,7 @@ func requireNoAskServerAttributes(t *testing.T, document, markdown string) {
 		if !opens || kind != "ask" {
 			continue
 		}
-		for _, name := range askServerAttributeNames {
+		for _, name := range expectedAskServerAttributes {
 			if _, held := attrs[name]; held {
 				t.Fatalf("the text of %s an agent reads carries the server-owned ask attribute %s:\n%s", document, name, markdown)
 			}

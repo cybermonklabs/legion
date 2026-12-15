@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "check_run_id": {
+      "type": "string"
+    },
+    "event_name": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "runner_environment": {
+      "type": "string"
+    },
+    "workflow_ref": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "workflow_ref",
+    "ref",
+    "event_name",
+    "run_id",
+    "attempt",
+    "check_run_id",
+    "runner_environment"
+  ],
+  "type": "object"
+}

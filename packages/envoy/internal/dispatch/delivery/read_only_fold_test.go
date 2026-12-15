@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -30,7 +29,7 @@ type resultsHeadsRead struct {
 	read string
 	// function is the read's one entry point, which both callers call: a function by its name, or
 	// a method as Type.Method, as the two reads of an issue's linked pull requests are methods of
-	// the Attributor whose rename pairs their statements read (NewAttributor).
+	// the Attributor whose statements NewAttributor builds.
 	function string
 	// statement is the name of the package-level constant or variable that holds the read's one
 	// statement text: the text after its WITH list. function must reach it through the package's
@@ -60,12 +59,14 @@ var resultsHeadsReads = []resultsHeadsRead{
 // answers: the one that passes them to a read's statement as its parameters
 // (headsStatement.query), and the branch reads, which read no pull_request_heads row and read a
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.ReadCommitOnBranch). A function is named by its name, and a method as Type.Method.
+// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
+// A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
-	"Branches.ReadCommitOnBranch",
+	"Branches.PrefetchDefaultBranchCommit",
+	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
 }
@@ -84,13 +85,14 @@ var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
 // processHolds is each type of the package that the server holds for the process and that a
 // results read reads (api's server.branches and server.commitPulls), with the fields it holds:
-// what a writer's read writes there, the default branches and the compare holds, and the claims
-// and the settles. A read-only read reads them and writes none of them (plan D32). Any other field
-// keeps something across requests whatever type it is, such as a memory of the branch answers
-// read-only reads learned, so the inventory fails on it until this list names it.
+// what a writer's read writes there, the default branches and the compare holds, and the claims,
+// the settles and the count of their completions. A read-only read reads them and writes none of
+// them (plan D32). Any other field keeps something across requests whatever type it is, such as a
+// memory of the branch answers read-only reads learned, so the inventory fails on it until this
+// list names it.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known", "compares"},
-	"CommitPullReads": {"mu", "notBefore"},
+	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
 // TestEachHeadsReadOnTheResultsPathIsOneStatement is plan D30's inventory of the reads of
@@ -114,6 +116,7 @@ var processHolds = map[string][]string{
 // statement, or one that does not end with the read's registered text (resultsHeadsRead.text): a
 // statement only a read-only read sends, before or beside its one, fails here.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
+	t.Parallel()
 	source := parsePackageSource(t)
 
 	keeping := source.keepingTypes()
@@ -217,7 +220,9 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 		}
 		for _, history := range foldHistories() {
 			t.Run(history.name, func(t *testing.T) {
-				pool, ctx, attributor, answers := foldSetup(t, history.steps)
+				t.Parallel()
+				pool, ctx, answers := foldSetup(t, history.steps)
+				attributor := NewAttributor()
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
 				for _, question := range foldQuestions(t, history.steps) {
@@ -331,7 +336,7 @@ func parsePackageSource(t *testing.T) *packageSource {
 // field of a composite literal of a package struct type, where that type declares the field a
 // headsStatement, is a declaration of its own, keyed Type.field under the field's name, which
 // refers to the names in the value the literal sets it to. A constructor that builds a read's
-// statement once into its type, as NewAttributor builds the Attributor's from the rename pairs,
+// statement once into its type, as NewAttributor builds the Attributor's,
 // stores the statement and runs nothing, and the method that reads the field runs it: so the
 // statement is reached from that method, and not from the constructor. Every other literal,
 // field and value is read as the declaration holding it.
@@ -583,9 +588,12 @@ func (q foldQuestion) String() string {
 // second answer's read time with the third's none: the request then holds two answers, and every
 // read of the merged row reads it under rule 0 where the writer's path reads AttributionRuleVersion.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
+	t.Parallel()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
-			pool, ctx, attributor, answers := foldSetup(t, history.steps)
+			t.Parallel()
+			pool, ctx, answers := foldSetup(t, history.steps)
+			attributor := NewAttributor()
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
 				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+
 					"column but checked_at (HeadAnswers.Add, plan D33)", held, runs)
@@ -684,12 +692,6 @@ func foldHistories() []foldHistory {
 			answered(timed(credited(head(6, sha("6")), foldIssue), at(3), read(22))),
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(2), read(25))),
 		}},
-		// A row kept under the name the repository was renamed away from, and the answer of a read
-		// asked under that name, keyed by the canonical one: the store drops the old row.
-		{"an answer of a read asked under a name its repository was renamed away from", []foldStep{
-			delivered(timed(credited(foldHead(gadgetsOldRepo, 9, sha("7")), foldLinkingIssue), at(1), read(10))),
-			answeredUnder(gadgetsOldRepo, timed(credited(foldHead(gadgetsRepo, 9, sha("8")), foldLinkingIssue), at(2), read(20))),
-		}},
 		// A webhook stored the pull request's newer event; GitHub's commit-pulls answer carries an
 		// older updated_at. The upsert's event-time guard refuses the answer, so the row stands.
 		{"a stored row whose event is newer than the request's answer", []foldStep{
@@ -711,7 +713,7 @@ func foldHistories() []foldHistory {
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(3), read(20))),
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(1), read(25))),
 		}},
-		// 61 answers in 14 runs (manyAnswers).
+		// 53 answers in 11 runs (manyAnswers).
 		{"many answers for one pull request", manyAnswers()},
 		// Pull request 5 is stored at sha 1, and the request's read-through of another commit,
 		// sha 0, names it at sha 2. The writer's upsert of that answer moves the row off sha 1,
@@ -769,27 +771,24 @@ func foldHistories() []foldHistory {
 }
 
 // manyAnswers is a request whose read-throughs name gadgetsRepo's pull request 9 again and
-// again, over the row kept under the name gadgetsRepo was renamed away from and the row a
-// delivery stored under the canonical name: runs of answers equal in every column but
-// checked_at, each run unlike the one before it in the name the read was asked under, the
-// head, the state, the attribution or the event time, which moves forward and back.
+// again, over the row a delivery stored for it: runs of answers equal in every column but
+// checked_at, each run unlike the one before it in the head, the state, the attribution or the
+// event time, which moves forward and back.
 func manyAnswers() []foldStep {
 	steps := []foldStep{
-		delivered(timed(credited(foldHead(gadgetsOldRepo, 9, sha("7")), foldLinkingIssue), at(1), read(2))),
 		delivered(timed(foldHead(gadgetsRepo, 9, sha("1")), at(3), read(4))),
 	}
 	readMinute := 30
-	// run adds count answers equal to answer, each of a read asked under the name under: a
-	// complete one read at the next minute, and an incomplete one unstamped, as ReadCommitPulls
-	// answers them.
-	run := func(count int, under string, answer PullRequestHead) {
+	// run adds count answers equal to answer: a complete one read at the next minute, and an
+	// incomplete one unstamped, as ReadCommitPulls answers them.
+	run := func(count int, answer PullRequestHead) {
 		for range count {
 			readMinute++
 			answer.CheckedAt = nil
 			if answer.AttributionComplete {
 				answer.CheckedAt = read(readMinute)
 			}
-			steps = append(steps, answeredUnder(under, answer))
+			steps = append(steps, answered(answer))
 		}
 	}
 	pull9 := func(commit string) PullRequestHead {
@@ -797,37 +796,33 @@ func manyAnswers() []foldStep {
 	}
 	closed := pull9(sha("3"))
 	closed.State = "closed"
-	run(5, gadgetsRepo, timed(pull9(sha("1")), at(5), nil))
-	run(4, gadgetsOldRepo, timed(pull9(sha("1")), at(5), nil))
-	run(3, gadgetsRepo, timed(pull9(sha("1")), at(5), nil))
-	run(6, gadgetsRepo, timed(pull9(sha("2")), at(6), nil))
+	run(8, timed(pull9(sha("1")), at(5), nil))
+	run(6, timed(pull9(sha("2")), at(6), nil))
 	// Older than the event the row holds: the guard refuses each.
-	run(4, gadgetsRepo, timed(pull9(sha("3")), at(4), nil))
-	run(5, gadgetsRepo, timed(incomplete(pull9(sha("3"))), at(7), nil))
-	run(4, gadgetsRepo, timed(closed, at(8), nil))
+	run(4, timed(pull9(sha("3")), at(4), nil))
+	run(5, timed(incomplete(pull9(sha("3"))), at(7), nil))
+	run(4, timed(closed, at(8), nil))
 	// Credited to nobody by a read of every source.
-	run(5, gadgetsRepo, timed(foldHead(gadgetsRepo, 9, sha("4")), at(9), nil))
-	run(3, gadgetsRepo, timed(pull9(sha("2")), at(8), nil))
+	run(5, timed(foldHead(gadgetsRepo, 9, sha("4")), at(9), nil))
+	run(3, timed(pull9(sha("2")), at(8), nil))
 	// The event the row holds: the guard lets each through.
-	run(4, gadgetsRepo, timed(pull9(sha("4")), at(9), nil))
+	run(4, timed(pull9(sha("4")), at(9), nil))
 	// No event time: the row keeps its own.
-	run(5, gadgetsRepo, pull9(sha("5")))
-	run(6, gadgetsRepo, timed(merged(pull9(sha("5")), "release", sha("m")), at(10), nil))
-	run(4, gadgetsOldRepo, timed(merged(pull9(sha("5")), "release", sha("m")), at(10), nil))
-	run(3, gadgetsRepo, timed(pull9(sha("6")), at(9), nil))
+	run(5, pull9(sha("5")))
+	run(6, timed(merged(pull9(sha("5")), "release", sha("m")), at(10), nil))
+	run(3, timed(pull9(sha("6")), at(9), nil))
 	return steps
 }
 
 // foldSetup makes one history's database, which the test owns: the fold issues (seedFoldIssues)
 // and then each step that comes before the answers, a writer's step run through the writer's own
 // statement and a rule-0 step through stampLegacyAttributionRule (foldWrite). It answers the
-// pool, the test's context, the Attributor of the rename pairs the fold issues seed, and the
-// request's answers, added in the order the request read them. It fails where a writer's step or
-// a rule-0 step comes after an answer of the request.
-func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, *Attributor, HeadAnswers) {
+// pool, the test's context and the request's answers, added in the order the request read them.
+// It fails where a writer's step or a rule-0 step comes after an answer of the request.
+func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, HeadAnswers) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	attributor := seedFoldIssues(t, ctx, pool)
+	seedFoldIssues(t, ctx, pool)
 	var answers HeadAnswers
 	answering := false
 	for index, step := range steps {
@@ -842,7 +837,7 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, *A
 		}
 		foldWrite(t, ctx, pool, step)
 	}
-	return pool, ctx, attributor, answers
+	return pool, ctx, answers
 }
 
 // at is minute minutes past 9:00 on 2026-11-20, in UTC: the times of the fold histories.
@@ -901,27 +896,22 @@ func merged(head PullRequestHead, base, commit string) PullRequestHead {
 
 // delivered is a delivery's step that writes head.
 func delivered(head PullRequestHead) foldStep {
-	return foldStep{writer: foldDelivery, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
+	return foldStep{writer: foldDelivery, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
 // judgedByRule0 is a step that leaves head's stored row judged by rule 0 (foldLegacyRule).
 func judgedByRule0(head PullRequestHead) foldStep {
-	return foldStep{writer: foldLegacyRule, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
+	return foldStep{writer: foldLegacyRule, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
 // readThrough is a writer's read-through's step that stores head.
 func readThrough(head PullRequestHead) foldStep {
-	return foldStep{writer: foldReadThrough, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
+	return foldStep{writer: foldReadThrough, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
-// answeredUnder is an answer of the request, head, of a read asked under the name under.
-func answeredUnder(under string, head PullRequestHead) foldStep {
-	return foldStep{writer: foldAnswered, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: under}}
-}
-
-// answered is an answer of the request, head, of a read asked under its repository's own name.
+// answered is an answer of the request, head.
 func answered(head PullRequestHead) foldStep {
-	return answeredUnder(head.Repo, head)
+	return foldStep{writer: foldAnswered, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
 // foldHead is pull request number of repo at commit, open, credited to nobody by a read of every
@@ -934,16 +924,14 @@ func foldHead(repo string, number int, commit string) PullRequestHead {
 	}
 }
 
-// seedFoldIssues writes foldIssue, of deliveryRepo, and foldLinkingIssue, of gadgetsRepo, which
-// gadgetsOldRepo was renamed to, and links foldLinkingIssue to deliveryRepo's pull request 5. It
-// answers the Attributor of the rename pairs the database then holds, as a process builds its own
-// at boot (renamesOf).
-func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) *Attributor {
+// seedFoldIssues writes foldIssue, of deliveryRepo, and foldLinkingIssue, of gadgetsRepo, links
+// foldLinkingIssue to deliveryRepo's pull request 5, and checks that an Attributor reads that link
+// alone (LinkedPullRequests).
+func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if key := seedHeadIssue(t, ctx, pool, 701); key != foldIssue {
 		t.Fatalf("seeded %s, want %s", key, foldIssue)
 	}
-	seedRenamedGadgets(t, ctx, pool)
 	if key := seedGadgetsIssue(t, ctx, pool, 702); key != foldLinkingIssue {
 		t.Fatalf("seeded %s, want %s", key, foldLinkingIssue)
 	}
@@ -953,12 +941,11 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) *Attrib
 	`, foldLinkingIssue, link); err != nil {
 		t.Fatalf("link %s to %s: %v", foldLinkingIssue, link, err)
 	}
-	attributor := NewAttributor(renamesOf(t, ctx, pool))
+	attributor := NewAttributor()
 	linked, err := attributor.LinkedPullRequests(ctx, pool, foldLinkingIssue)
 	if err != nil || len(linked) != 1 || linked[0] != (LinkedPullRequest{Repo: deliveryRepo, Number: 5}) {
 		t.Fatalf("the pull requests %s links = %v, %v; want %s#5 alone", foldLinkingIssue, linked, err, deliveryRepo)
 	}
-	return attributor
 }
 
 // foldWrite runs a step that comes before the answers: a writer's step through the writer's own
@@ -987,8 +974,10 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 
 // foldQuestions is every question the fold test asks of each read of resultsHeadsReads in a
 // history: the heads of each issue, whether each commit of each repository a step names heads a
-// stored pull request, the merged branch of each issue and of foldLinkingIssue in deliveryRepo,
-// and the newest head of each issue. A read it has no question for fails the test.
+// stored pull request and whether one there is unattributed for each issue, the merged branch
+// of each issue and of foldLinkingIssue in deliveryRepo, the newest head of each issue, and each
+// row a refresh would stamp, its completeness among its columns. A read it has no question for
+// fails the test.
 func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	t.Helper()
 	var questions []foldQuestion
@@ -1004,7 +993,9 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 				for _, head := range step.pulls.Heads {
 					if commit := [2]string{head.Repo, head.HeadSHA}; !asked[commit] {
 						asked[commit] = true
-						questions = append(questions, foldQuestion{read: read.read, args: commit[:]})
+						for _, issue := range []string{foldIssue, foldLinkingIssue} {
+							questions = append(questions, foldQuestion{read: read.read, args: []string{head.Repo, head.HeadSHA, issue}})
+						}
 					}
 				}
 			}
@@ -1034,10 +1025,9 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 
 // foldOracle is the writer's path's answer to each question, by its String. In one transaction,
 // rolled back once the reads have run, each answer of the request is stored on the rows the
-// writers left, in the order the request read them, as a writer's read-through stores it: through
-// upsertHeadRow, and with the row a read asked under an old name kept under that name dropped, as
-// upsertHeadUnderCanonicalName drops it. Then the writer's read runs in the transaction, through
-// attributor as the read-only read's does.
+// writers left, in the order the request read them, as a writer's read-through stores it, through
+// upsertHeadRow. Then the writer's read runs in the transaction, through attributor as the
+// read-only read's does.
 func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -1052,12 +1042,6 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 		for _, head := range step.pulls.Heads {
 			if _, err := upsertHeadRow(ctx, tx, head); err != nil {
 				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
-			}
-			if !strings.EqualFold(step.pulls.storedUnder, head.Repo) {
-				if _, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`,
-					step.pulls.storedUnder, head.Number); err != nil {
-					t.Fatalf("the oracle's step %d, drop %s#%d: %v", index, step.pulls.storedUnder, head.Number, err)
-				}
 			}
 		}
 	}
@@ -1074,9 +1058,9 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 
 // foldAnswerRuns is how many answers a request that read the answers of steps holds, by the rule
 // HeadAnswers.Add states: for each run of its answers for one pull request equal in every column
-// of HeadAnswers but checked_at, renamed_from among them, the first; then one answer each later
-// repeat replaces the read time of; and a third only where that second answer carries a read time
-// and a repeat carries none, after which each repeat replaces the third's (plan D33).
+// of HeadAnswers but checked_at, the first; then one answer each later repeat replaces the read
+// time of; and a third only where that second answer carries a read time and a repeat carries
+// none, after which each repeat replaces the third's (plan D33).
 func foldAnswerRuns(steps []foldStep) int {
 	type run struct {
 		answer   string
@@ -1090,13 +1074,9 @@ func foldAnswerRuns(steps []foldStep) int {
 			continue
 		}
 		for _, head := range step.pulls.Heads {
-			renamedFrom := "-"
-			if !strings.EqualFold(step.pulls.storedUnder, head.Repo) {
-				renamedFrom = step.pulls.storedUnder
-			}
 			pull := fmt.Sprintf("%s#%d", head.Repo, head.Number)
-			answer := fmt.Sprintf("%s %s %s %s %t %s %s", head.HeadSHA, head.BaseRef, head.State,
-				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt), renamedFrom)
+			answer := fmt.Sprintf("%s %s %s %s %t %s", head.HeadSHA, head.BaseRef, head.State,
+				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt))
 			current, known := runs[pull]
 			switch {
 			case !known || current.answer != answer:
@@ -1127,15 +1107,15 @@ func foldColumn[T any](value *T) string {
 // foldRead asks question of its read on q, through attributor, with answers: the pool and the
 // request's answers for the read-only read, and the oracle's transaction and none for the
 // writer's.
-func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
+func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
 		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
-		stored, err := HeadStoredAt(ctx, q, args[0], args[1], answers)
-		return fmt.Sprint(stored), err
+		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
+		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err
@@ -1170,13 +1150,13 @@ func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answe
 	return "", fmt.Errorf("no read answers %s", question.read)
 }
 
-// describeAttributedHeads is heads in short, in their order: each pull request's number, head,
-// two times and linked repository.
+// describeAttributedHeads is heads in short, in their order: each pull request's number, branch,
+// head, two times and linked repository.
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d at %.7s read %s updated %s linked %q",
-			head.Number, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }

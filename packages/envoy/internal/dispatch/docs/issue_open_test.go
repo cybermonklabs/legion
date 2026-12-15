@@ -173,11 +173,7 @@ func requireKeystrokeDropped(t *testing.T, service *Service, peer *docstest.Peer
 	if err := peer.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	select {
-	case <-peer.Answers:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room never answered the request for its document")
-	}
+	testwait.Receive(t, "the room to answer the request for its document", peer.Answers)
 	if markdown := residentRoomMarkdown(t, service, artifactID); strings.Contains(markdown, "typed on a closed issue") {
 		t.Fatalf("the room took a read-only browser's keystroke on the closed issue: it holds %q", markdown)
 	}
@@ -408,9 +404,9 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 // last up to 45 seconds (pglisten.RedialBackoff). Here no room sync runs at all, so nothing tells
 // the room the issue closed, and the issue closed longer ago than closeMargin before alice types:
 // the gate refuses her browser's append (ErrIssueClosed), which is not stored, and the room is
-// closed for its issue rather than failed, so the browser reconnects read-only. (A keystroke the
-// room takes within closeMargin of the close is stored instead: the close's notification may not
-// have reached the room yet.)
+// closed for its issue rather than failed. (A keystroke the room takes within closeMargin of the
+// close is stored instead: the close's notification may not have reached the room yet.)
+// The browser reconnects read-only once that room is gone (waitForRoomGone).
 func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -421,6 +417,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	alicesRoom := service.srv.GetDoc(artifactID)
 
 	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 	// The connect stored nothing: alice's copy held nothing her room lacked, and a transaction
@@ -435,6 +432,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	if failed.Load() {
 		t.Fatal("the refusal failed the room rather than closing it for its issue")
 	}
+	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
@@ -476,6 +474,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	alicesRoom := service.srv.GetDoc(artifactID)
 	head := storedHead(t, database, artifactID)
 
 	// The room's appends are held until well after both keystrokes, so the first one's call
@@ -504,6 +503,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	if failed.Load() {
 		t.Fatal("the refusal of the batch's rest failed the room rather than closing it for its issue")
 	}
+	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", stored)
 }
 
@@ -850,7 +850,7 @@ func TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 //
 // The issue is then set closed further back than closeMargin, so the update's age decides it,
 // and the gate refuses alice's keystroke's append (ErrIssueClosed); the room's persistence hands
-// that refusal to refuseClosedIssueAppend (StoreUpdateContext). The gate returned on a record
+// that refusal to refuseClosedIssueAppend (StoreUpdateStored). The gate returned on a record
 // already reading closed, which left alice writing into a room nothing closed; its close now
 // runs whatever the record holds (refuseClosedIssueAppend, closeRefusedAppendRoom), so both
 // browsers' sockets end and they reconnect read-only. The room is closed for its issue rather
@@ -999,15 +999,11 @@ func parkSocketAfterItsIssueRead(service *Service, artifactID string) (parked ch
 }
 
 // awaitSocketParked waits for the socket a test parked after its read of the issue to be parked
-// there (parkSocketAfterItsIssueRead), and fails the test unless it parks within roomWait: until
-// it is, the read the work the test stages next must stand over has not been made.
+// there (parkSocketAfterItsIssueRead): until it is, the read the work the test stages next must
+// stand over has not been made.
 func awaitSocketParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-parked:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the socket's admission had not parked after its read of the issue within %v", roomWait(t))
-	}
+	testwait.Receive(t, "the socket's admission to park after its read of the issue", parked)
 }
 
 // dialedBrowser is what connectBrowserAsync's goroutine answers with: the browser it connected,
@@ -1036,21 +1032,16 @@ func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser
 }
 
 // awaitConnectedBrowser takes login's browser from the goroutine connectBrowserAsync dialled it
-// on, fails the test unless it connected within roomWait, and closes it with the test, as
-// docstest.Dial closes the browsers it connects.
+// on, fails the test unless it connected, and closes it with the test, as docstest.Dial closes the
+// browsers it connects.
 func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login string) *docstest.Peer {
 	t.Helper()
-	select {
-	case connected := <-dialed:
-		if connected.err != nil {
-			t.Fatalf("connect %s's browser: %v", login, connected.err)
-		}
-		testcleanup.Add(t, connected.peer.Close)
-		return &docstest.Peer{Peer: connected.peer}
-	case <-time.After(roomWait(t)):
-		t.Fatalf("%s's browser had not connected after %v", login, roomWait(t))
-		return nil
+	connected := testwait.Receive(t, login+"'s browser to connect", dialed)
+	if connected.err != nil {
+		t.Fatalf("connect %s's browser: %v", login, connected.err)
 	}
+	testcleanup.Add(t, connected.peer.Close)
+	return &docstest.Peer{Peer: connected.peer}
 }
 
 // A room stores one update per keystroke (PersistCoalesceWindow = -1), so a browser typing into
@@ -1151,8 +1142,8 @@ func TestABurstOfRefusedKeystrokesClosesItsRoomOnce(t *testing.T) {
 // (closeRefusedAppendRoom, roomServer.closeOwned). Closing by name instead takes bob's room, and
 // his socket with it.
 //
-// The close is waited for rather than slept past: the service counts that goroutine in evictWG,
-// the group its Shutdown joins, so the group draining is the close having run
+// The close is waited for rather than slept past: the service counts that goroutine in evictions,
+// the counter its Shutdown joins, so the counter draining is the close having run
 // (waitForRefusedAppendClose).
 func TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone(t *testing.T) {
 	t.Parallel()
@@ -1216,41 +1207,32 @@ func parkRefusedAppendClose(service *Service) (parked chan struct{}, release cha
 }
 
 // awaitRefusedAppendCloseParked waits for the close one of the parking hooks installed for it
-// to be parked in that hook (parkRefusedAppendClose, parkCloseAfterRoomClosed), and fails the
-// test unless it parks within roomWait: until it is, the close has not reached the window the
-// test stages its work in, where the room it names is still the room the test is about to take
-// away from it, or the row it has still to write is still unwritten by any other room.
+// to be parked in that hook (parkRefusedAppendClose, parkCloseAfterRoomClosed): until it is, the
+// close has not reached the window the test stages its work in, where the room it names is still
+// the room the test is about to take away from it, or the row it has still to write is still
+// unwritten by any other room.
 func awaitRefusedAppendCloseParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-parked:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the close the gate's refusal started had not parked after %v", roomWait(t))
-	}
+	testwait.Receive(t, "the close the gate's refusal started to park", parked)
 }
 
 // waitForRefusedAppendClose waits for the close the append gate's refusal started to have run.
-// The service registers that goroutine with evictWG, the group its Shutdown joins
-// (refuseClosedIssueAppend), so the group draining is the close having returned - the one it
-// left alone as much as the one it closed.
+// The service counts that goroutine in evictions, the counter its Shutdown joins
+// (refuseClosedIssueAppend), so the counter draining is the close having returned - the one it
+// left alone as much as the one it closed. The close must have begun by the call, as every
+// caller has seen it park, seen its hook run, or seen its effect: the counter is empty before the
+// worker's Add, so a wait begun then returns at once with the close unwaited for
+// (parkedRefusal.waitForClose).
 func waitForRefusedAppendClose(t *testing.T, service *Service) {
 	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		service.evictWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the close the gate's refusal started had not finished after %v", roomWait(t))
-	}
+	testwait.Returns(t, "the close the gate's refusal started to finish (the service's evictions to drain)", service.evictions.Wait)
 }
 
 // requireRoomAnswers drains the answers peer already holds, asks its room for the whole document
-// and fails unless the room answers within roomWait: the socket is open and a room is there to
-// answer on it. The room answers a connection's messages in order, so the answer waited for is
-// this request's.
+// and fails unless the room answers, through the shared wait's bound (testwait.Context), or at
+// once when the browser's socket closes first: the socket is open and a room is there to answer
+// on it. The room answers a connection's messages in order, so the answer waited for is this
+// request's.
 func requireRoomAnswers(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
 	for drained := false; !drained; {
@@ -1267,8 +1249,8 @@ func requireRoomAnswers(t *testing.T, peer *docstest.Peer, what string) {
 	case <-peer.Answers:
 	case <-peer.Ended:
 		t.Fatalf("%s: the browser's socket was closed", what)
-	case <-time.After(roomWait(t)):
-		t.Fatalf("%s: the room never answered the request for its document", what)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("%s: the room had not answered the request for its document by the test's deadline", what)
 	}
 }
 
@@ -1289,7 +1271,7 @@ func requireRoomAnswers(t *testing.T, peer *docstest.Peer, what string) {
 // (instanceOf, GetDoc) with a writable browser in it, since his connect reads the issue open.
 // That room is one that must go on taking writes.
 //
-// The parked close is then let go and waited for (evictWG, waitForRefusedAppendClose), and
+// The parked close is then let go and waited for (evictions, waitForRefusedAppendClose), and
 // three readings say it left bob's room alone. The room is still resident and still holds bob's
 // instance: a close that took the room instead fails these, and the ownership check under the
 // gate is what keeps it from taking it. Its record reads the issue open (requireRecordOpen):
@@ -1397,7 +1379,7 @@ func requireRecordLastActor(t *testing.T, service *Service, artifactID string, a
 // alice. The close writes that row after it has closed the room and outside the room's close
 // gate, since the write takes the document's advisory lock (closeRefusedAppendRoom,
 // persistClosedLastActor), so the read below waits for the close's own goroutine to have
-// finished rather than for the room to have gone (evictWG, waitForRefusedAppendClose). The
+// finished rather than for the room to have gone (evictions, waitForRefusedAppendClose). The
 // service's settlements are held from the close on (holdSettlementsOnceArmed): alice's socket
 // leaving the closed room runs one at once (settleLastPeer), which settles the closed issue's
 // document, as it should, and can take the row before the read below gets to it.
@@ -1513,7 +1495,7 @@ func TestTheAppendGatesCloseMovesTheRecordsLatestEditSourceToThePendingSettlemen
 // whose room is closing, is forgotten rather than kept (unusedLocked) - the write would then be
 // refused by the record's absence, and the readings below would hold whatever the guard compares.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The row must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The row must
 // still name bob: the write reads the room's record under the document's advisory lock and
 // commits nothing unless that record still reads closed at the credit sequence the source was
 // read at, which bob's keystroke moved past, and unless the row still reads as it did, where it
@@ -1647,7 +1629,7 @@ func TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedIn
 // follows snapshots no source, writes nothing, and leaves the record reading closed at the
 // sequence the first close read it at (setRoomIssueOpen, INFRA-1470).
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The document must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The document must
 // owe no settlement at all: a row put back here owes one for an edit task B's version has already
 // credited alice with, and names as the document's latest editor a person who has not edited it
 // since. The record keeps her and keeps reading closed, as a refused write leaves both, since
@@ -1750,7 +1732,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 // at the credit sequence alice's refused keystroke left it at, and the write meets a document
 // with no row, as its snapshot did, with carol's edit landed and versioned in between.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The document must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The document must
 // owe no settlement: a row put back here names alice on a document carol edited last and task B's
 // settlement has already versioned.
 //
@@ -1861,7 +1843,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 // alice was read at, and the row, which no append has written since the close read it, still
 // names bob.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The row must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The row must
 // still name bob. Nothing about the row refuses this write - it carries the age and the name the
 // close read, which the stored head standing still says - so the record is what refuses it, and
 // at the credit sequence alone, since the flag reads closed as the close left it. A guard asking
@@ -2122,7 +2104,7 @@ func TestAnIssuesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapsh
 // left it at: the record half of the write's guard passes, and the row's facts are what refuse
 // it.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The row must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The row must
 // still name carol: the close read a row naming alice and the write re-reads carol's, which
 // carries an age no reading before it holds (updateOwedStatement). A write made the other way
 // puts alice there, owing a settlement for an edit task B's version has already credited her
@@ -2253,16 +2235,11 @@ func parkCloseBetweenItsSnapshotReads(service *Service, artifactID string) (park
 }
 
 // awaitCloseParked waits for the close a test parked between the two readings of its snapshot to
-// be parked there (parkCloseBetweenItsSnapshotReads), and fails the test unless it parks within
-// roomWait: until it is, the close has taken neither reading, and work the test stages now would
-// be in both rather than between them.
+// be parked there (parkCloseBetweenItsSnapshotReads): until it is, the close has taken neither
+// reading, and work the test stages now would be in both rather than between them.
 func awaitCloseParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-parked:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the close had not parked between the two readings of its snapshot after %v", roomWait(t))
-	}
+	testwait.Receive(t, "the close to park between the two readings of its snapshot", parked)
 }
 
 // closeIssueOnItsOwnGoroutine closes issueKey in the database and hands service the notification
@@ -2406,15 +2383,10 @@ func closeIssueBehindAParkedClose(t *testing.T, service *Service, issueKey, arti
 }
 
 // awaitNotifiedClose waits for the close a test handed the issue-open lane to have returned, which
-// it does once the parked close has let the room's close gate go (closeIssueBehindAParkedClose),
-// and fails the test unless it returns within roomWait.
+// it does once the parked close has let the room's close gate go (closeIssueBehindAParkedClose).
 func awaitNotifiedClose(t *testing.T, handled <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-handled:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the close handed to the issue-open lane had not returned after %v", roomWait(t))
-	}
+	testwait.Receive(t, "the close handed to the issue-open lane to return", handled)
 }
 
 // settleTheDocumentNow loads artifactID's document on service and runs its settlement at once,

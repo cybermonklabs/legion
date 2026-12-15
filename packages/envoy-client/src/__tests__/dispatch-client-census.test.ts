@@ -15,8 +15,10 @@ import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-c
 // keyed layer: the route's least answer, naming the write's key back, which every write reads as
 // its answer.
 
-/** The write methods whose POST or PATCH carries no `Idempotency-Key`, each with why. */
+/** The methods whose POST or PATCH carries no `Idempotency-Key`, each with why. */
 const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
+  deliveryRank:
+    "its read-only route declares NoRequestKey, so Dispatch neither stores nor replays its answer",
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
 };
