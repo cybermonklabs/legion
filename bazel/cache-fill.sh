@@ -17,8 +17,10 @@
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
-#       --config=ci --keep_going --nobuild //...` (covering changes, lint's graph queries and every
-#       non-manual target under the default configuration) and `--nobuild` for every distinct
+#       --config=ci --keep_going --nobuild //...` (covering lint's graph queries and every
+#       non-manual target under the default configuration), then, on the platform ci.yaml's changes
+#       job runs on, `bazel mod graph --output=json`, the module graph that job's bazel-diff reads,
+#       whose module archives no --nobuild analysis fetches, and `--nobuild` for every distinct
 #       --config=<x> set used by jobs on that platform (over the union of their units' patterns,
 #       covering manual targets and tag-gated dependencies), executing zero build actions. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
@@ -71,13 +73,13 @@ case "${1:-}" in
     }
     first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
     python3 "$script_dir/bazel_patterns.py" inventory > "$work/units.json"
-    python3 - "$work/units.json" "$first" "$os" "$arch" "$work/fetches.jsonl" <<'PY'
+    python3 - "$work/units.json" "$first" "$os" "$arch" "$work/fetches.jsonl" "$work/has-changes" <<'PY'
 import json
 import re
 import sys
 from collections import defaultdict
 
-units_path, first_runner, want_os, want_arch, out_path = sys.argv[1:6]
+units_path, first_runner, want_os, want_arch, out_path, changes_path = sys.argv[1:7]
 runner_re = re.compile(r"^ubuntu-[0-9.]+(-arm)?$")
 
 def platform_of(runner, label):
@@ -90,6 +92,8 @@ def platform_of(runner, label):
 
 units_by_job = json.load(open(units_path))
 has_changes = platform_of(first_runner, "changes") == (want_os, want_arch)
+with open(changes_path, "w") as out:
+    out.write("true\n" if has_changes else "false\n")
 groups = defaultdict(list)
 seen = set()
 for job, jmap in sorted(units_by_job.items()):
@@ -140,6 +144,18 @@ with open(out_path, "w") as out:
         out.write(json.dumps(batch) + "\n")
 PY
     fetch_batch graph //...
+    # The module graph bazel-diff reads in the `changes` job (`bazel mod graph --output=json`), on
+    # the platform that job runs on alone: it fetches module archives the analysis above never
+    # needs, such as rules_jvm_external's, so without them in the cache every pull request's
+    # selection downloads them from GitHub and fails while GitHub's release downloads do.
+    if [ "$(< "$work/has-changes")" = true ]; then
+      echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
+      if ! "$bazel" mod graph --output=json > /dev/null; then
+        echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed"
+        failed=1
+      fi
+      echo "::endgroup::"
+    fi
     mapfile -t lines < "$work/fetches.jsonl"
     n=0
     for line in "${lines[@]}"; do

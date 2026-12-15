@@ -65,7 +65,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			durable := bus.ListenerDurable("marker-gate-" + id.New())
 			handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
-			sub, err := startListenerSubscription(client, durable, handler)
+			sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 			if err != nil {
 				t.Fatalf("the start's bind after the marker read: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 
 			var refusedUnread bool
 			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-				sub, err := startListenerSubscription(client, durable, handler)
+				sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 				refusedUnread = refusedUnread || errors.Is(err, bus.ErrMarkerUnread)
 				if err == nil {
 					_ = sub.Unsubscribe()

@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -158,13 +159,16 @@ type workflowRuntime struct {
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
 	catchUps   *catchUpPacing
-	// totalsClock is the clock of each read of an agent's totals before a fact (readTotals):
-	// plan.totalsClock, which run sets before any fact applies. nil, in a runtime a test builds by
-	// hand, is the wall clock.
+	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
+	// final totals (readTotals, awaitFinals): plan.totalsClock, which run sets before any fact
+	// applies. nil, in a runtime a test builds by hand, is the wall clock.
 	totalsClock supervise.Clock
 	// totalsRead is overrides.totalsRead, a test's seam after each fact's reads (readTotals). nil
 	// runs nothing.
 	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+	// finalsWaitBegan is overrides.finalsWaitBegan, a test's seam once a fact begins to wait for
+	// writes of final totals (awaitKept). nil runs nothing.
+	finalsWaitBegan func(agents []claim.Token)
 	// taskConfirmedApplied is overrides.taskConfirmedApplied, a test's seam after each
 	// confirmation of a task has been applied (taskConfirmed). nil runs nothing.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
@@ -1532,27 +1536,33 @@ var errTotalsBound = errors.New("the read of an agent's calls ran out its bound"
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
 // readTotals is the engine's read, before a fact's transaction, of the totals of each live launch
-// of agents (workflow.Config.ReadTotals). It reaches the supervisor through the outbox attach
-// stored, so a fact the boot applies before attach reads nothing.
+// of agents (workflow.Config.ReadTotals), and its wait for the writes of their final totals a
+// step's end reads (supervisor.finals). It reaches the supervisor through the outbox attach stored,
+// so a fact the boot applies before attach reads nothing.
 //
 // A claim the daemon does not supervise, or whose machine records no process, is skipped. A launch
 // with no connection fails at once. Every other launch is read on a goroutine of its own, and all
-// of them share one context. The read's clock (totalsClock) ends that context at streamDrainBound,
-// and the timer is stopped once every read has returned. So the whole fact waits at most that
-// bound, however many agents it reads.
+// of them share one context, while the fact waits for each write of its agents' final totals
+// already under way: a launch that ended before the fact. After the reads it waits for the write of
+// each launch whose read the shim refused because its harness exited, which the shim sends next
+// (shimwire.ModelTotalsExited), and, once the pump has taken every frame the stream read
+// (stream.Listener.Pass), for each write of a launch whose connection was gone or closed under the
+// read. Only the pump answers that mark, so before it runs (supervisor.pumping), as in the boot's
+// replay of terminal facts, the fact asks for none. The read's clock (totalsClock) ends that one
+// context at streamDrainBound, which bounds the reads and every wait, and the timer is stopped
+// once the fact goes on. So the whole fact waits at most that bound, however many agents it reads.
 //
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
-// clock. Each answer is stamped with that clock's time. It answers the reads that gave totals.
+// clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
+// is stamped with that clock's time. It answers the reads that gave totals.
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) workflow.FactReads {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
 		return nil
 	}
-	clock := w.totalsClock
-	if clock == nil {
-		clock = supervise.RealClock{}
-	}
+	sup := r.supervisor
+	clock := w.readClock()
 	started := clock.Now()
 	type launchRead struct {
 		token      claim.Token
@@ -1563,8 +1573,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		at         time.Time
 	}
 	var launches []*launchRead
+	var gone []claim.Token
 	for _, agent := range agents {
-		machine, ok := r.supervisor.supervisedMachine(agent)
+		machine, ok := sup.supervisedMachine(agent)
 		if !ok {
 			continue
 		}
@@ -1572,18 +1583,21 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		if view.Locator == nil {
 			continue
 		}
-		conn, ok := r.supervisor.deps.Conns.Conn(agent)
+		conn, ok := sup.deps.Conns.Conn(agent)
 		if !ok {
 			w.logNoTotals(agent, view.Generation, "no connection", clock.Now().Sub(started))
+			gone = append(gone, agent)
 			continue
 		}
 		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn})
 	}
+	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
-	if len(launches) > 0 {
+	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+		defer bound.Stop()
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
@@ -1591,23 +1605,112 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				launch.at = clock.Now()
 			})
 		}
+		w.awaitKept(bounded, under, clock, started)
 		read.Wait()
-		bound.Stop()
+		var follow []keptWrite
 		for _, launch := range launches {
+			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
 			case launch.err != nil:
-				w.logNoTotals(launch.token, launch.generation, totalsFailure(launch.err), launch.at.Sub(started))
+				reason := totalsFailure(launch.err)
+				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
+				if finalsFollow(launch.err) {
+					follow = append(follow, sup.finals.expect(key))
+				} else if reason == "no connection" {
+					gone = append(gone, launch.token)
+				}
 			case launch.totals.Generation != launch.generation:
 				w.logNoTotals(launch.token, launch.generation, "another launch answered", launch.at.Sub(started))
 			default:
-				reads[record.LaunchKey{Claim: launch.token, Generation: launch.generation}] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
+				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
 			}
 		}
+		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
+			select {
+			case <-sup.streamPassed():
+				follow = append(follow, sup.finals.underWay(gone)...)
+			case <-bounded.Done():
+			}
+		}
+		w.awaitKept(bounded, follow, clock, started)
 	}
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
 	return reads
+}
+
+// readClock is the clock of each read of an agent's totals and each wait for final totals:
+// totalsClock, or the wall clock in a runtime a test builds by hand.
+func (w *workflowRuntime) readClock() supervise.Clock {
+	if w.totalsClock == nil {
+		return supervise.RealClock{}
+	}
+	return w.totalsClock
+}
+
+// finalsFollow is whether err is a shim's refusal of a read because its harness exited, which the
+// shim follows with the launch's final totals (shimwire.ModelTotalsExited).
+func finalsFollow(err error) bool {
+	var refused *stream.RefusedError
+	return errors.As(err, &refused) && refused.Command == shimwire.TypeModelTotals && refused.Reason == shimwire.ModelTotalsExited
+}
+
+// finalsWaitLine is the message of the log line of a write of a launch's final totals that was
+// still under way, or not yet begun, when a fact's bound ended its wait for it.
+const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends does not know that launch's calls"
+
+// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals,
+// awaitFinals). Where ctx ends first it writes one line for each write still not ended, naming its
+// claim and generation and how long the fact had waited on clock since started. With writes to
+// wait for, it first runs the test's seam (finalsWaitBegan) with their claims.
+func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clock supervise.Clock, started time.Time) {
+	if len(writes) == 0 {
+		return
+	}
+	if w.finalsWaitBegan != nil {
+		claims := make([]claim.Token, 0, len(writes))
+		for _, write := range writes {
+			claims = append(claims, write.key.Claim)
+		}
+		w.finalsWaitBegan(claims)
+	}
+	for i, write := range writes {
+		select {
+		case <-write.done:
+		case <-ctx.Done():
+			for _, left := range writes[i:] {
+				select {
+				case <-left.done:
+				default:
+					w.log.Warn(finalsWaitLine, "claim", string(left.key.Claim), "generation", left.key.Generation, "waited", clock.Now().Sub(started))
+				}
+			}
+			return
+		}
+	}
+}
+
+// awaitFinals is the wait of an actual launch's fact (applyLaunch), before its transaction, for
+// each write of its claim's final totals already under way, at most streamDrainBound on the read's
+// clock: the fact can end the step its claim's last launch ran in (workflow's splitAtProfile),
+// which reads that launch's final totals. A fact with no such write under way arms no bound.
+func (w *workflowRuntime) awaitFinals(ctx context.Context, token claim.Token) {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return
+	}
+	under := r.supervisor.finals.underWay([]claim.Token{token})
+	if len(under) == 0 {
+		return
+	}
+	clock := w.readClock()
+	started := clock.Now()
+	bounded, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+	defer bound.Stop()
+	w.awaitKept(bounded, under, clock, started)
 }
 
 // totalsFailure is the reason a read of a launch's totals that failed with err gave none. A shim

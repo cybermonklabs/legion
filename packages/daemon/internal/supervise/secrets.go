@@ -142,6 +142,13 @@ type helloKey struct {
 	incarnation, thumbprint string
 }
 
+// registers is whether this claim's processes are registered at the secrets broker
+// (ensureRegistered): under Deps.ControllerOnlyExchange only the controller's pod carries the
+// exchange identity, so another claim's machine registers nothing, as one with no Registrar.
+func (m *Machine) registers() bool {
+	return m.deps.Registrar != nil && (!m.deps.ControllerOnlyExchange || m.claim.Role == claim.RoleController)
+}
+
 // pinHelloKey pins the thumbprint a hello of incarnation names, if it is the first of that
 // incarnation to name one, and logs a later one naming another key, which then changes nothing.
 // An honest shim caches its thumbprint, so the same process never names two keys; only the
@@ -325,11 +332,12 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 
 // ensureRegistered registers the claim's current pod to trade under the claim's session at the
 // broker, bound to the role's own key, and keeps that registration written while the process lives
-// (Deps.Registrar), once the machine holds what the registration names: a process in a pod (the
-// Sandbox locator's pod uid), the session, and the shim's hello for this incarnation, which names
-// the thumbprint of the role's key and whose connection reads the pod's token. Nothing is
-// registered before that hello, nor for a hello that names no thumbprint: a registration without
-// one would leave the session to every role of the pod. The session is the one the claim records —
+// (Deps.Registrar, where the claim's machine registers at all: Machine.registers), once the
+// machine holds what the registration names: a process in a pod (the Sandbox locator's pod uid),
+// the session, and the shim's hello for this incarnation, which names the thumbprint of the role's
+// key and whose connection reads the pod's token. Nothing is registered before that hello, nor for
+// a hello that names no thumbprint: a registration without one would leave the session to every
+// role of the pod. The session is the one the claim records —
 // the agent's registration, or the session a relaunch resumes, so a relaunched pod's uid is
 // registered for the session it resumes at its shim's first hello, with that hello's thumbprint,
 // before the resumed agent registers again — or else the one the runtime chose for this launch
@@ -355,7 +363,7 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 // (Machine.heldNames), so a registration after the agent's own registration costs no store call.
 func (m *Machine) ensureRegistered(ctx context.Context) error {
 	loc := m.claim.Locator
-	if m.deps.Registrar == nil || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
+	if !m.registers() || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
 		return nil
 	}
 	if m.identity == nil || m.identity.incarnation != loc.Incarnation {
