@@ -417,8 +417,8 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // role (heldMessageOwed) and a role message to a role a wake brought back (wokenMessageOwed)
 // wait; and any other role message and an update ask finish undelivered. So an operator's settle
 // of the name lets a waiting row's next attempt through, while a row that finished undelivered is
-// not sent again (review round 13 of #4220, note 36). A store that does not answer publishes
-// nothing and fails the attempt, which the row's backoff retries.
+// not sent again. A store that does not answer publishes nothing and fails the attempt, which the
+// row's backoff retries.
 //
 // HoldsItsSession takes no machine lock, so no publish waits out a decision in flight, a launch or
 // relaunch in the runtime included (LEGION-650). The gate is here rather than in the publisher
