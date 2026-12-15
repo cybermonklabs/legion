@@ -801,9 +801,15 @@ st_start_stub() {
 # commit or binary, the run's database (st_conninfo), the stub embedder's settings as
 # BASELINE_EXTRA_ENV pairs, and the listening limit. DISPATCH_TOKEN is empty, so lib-baseline.sh
 # makes a random bearer, which every server of the run accepts. None is exported: baseline_start
-# reads the shell's own variables, and its boot clears the environment of every server.
+# reads the shell's own variables, and its boot clears the environment of every server. The
+# measured server runs with NATS off (BASELINE_NATS_URL empty), so neither its outbox nor its
+# mention sends read the copy rule; a run that inherits BASELINE_NATS_URL is refused, since
+# lib-baseline.sh would boot it with NATS.
 st_server_inputs() {
   local commit=$1 binary=$2 port=$3
+  [[ -z "${BASELINE_NATS_URL:-}" ]] ||
+    st_refuse "BASELINE_NATS_URL is set, but the measured server runs with NATS off: the recipe starts NATS for its second boots alone"
+  BASELINE_NATS_URL=""
   BASELINE_SHA=""
   BASELINE_BINARY=""
   if [[ -n "$binary" ]]; then
@@ -824,9 +830,10 @@ DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms"
 }
 
 # st_reboot NAME: starts the same server again, on the same database with the same bearer and
-# signing key, through the harness's own boot, and waits for it to listen.
+# signing key, through the harness's own boot, with NATS off as st_server_inputs left it, and waits
+# for it to listen.
 st_reboot() {
-  baseline_boot "$1" "$baseline_binary" "$baseline_database_url"
+  BASELINE_NATS_URL="" baseline_boot "$1" "$baseline_binary" "$baseline_database_url"
   baseline_pid="$baseline_boot_pid"
   baseline_url="$baseline_boot_url"
 }

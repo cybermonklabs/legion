@@ -10728,6 +10728,12 @@ interface LockWaitsFile {
   waits: WaitRecord[];
   schedule?: LockWaitSchedule;
   failures: string[];
+  /**
+   * The measured server's own report of NATS and its outbox (its /healthz), read before the phase
+   * admitted a site (measuredServerNats): a server that runs NATS is a copy-rule producer outside
+   * COPY_RULE_APPLICATIONS, so the phase admits none.
+   */
+  measured_server?: MeasuredNats;
   /** Base-absent sites a base phase recorded and did not drive (Site.baseAbsent). */
   not_applicable?: { id: string; reason: string }[];
   capture: CaptureRecord;
@@ -12731,17 +12737,124 @@ export function siteBounds(plan: LockPlan): Record<string, number> {
 
 /**
  * bootDatabaseNamesApplication is whether a boot's database URL or conninfo sets application_name,
- * as a URL parameter, a keyword or an options -c: pgx takes the DSN's over PGAPPNAME, so a boot
- * on it would hide its backends from the name a parked lane drains them by.
+ * pgx taking the DSN's over PGAPPNAME, so a boot on it would hide its backends from the name a
+ * parked lane drains them by. It reads the DSN's parameters by name - a URL's query parameters,
+ * or a conninfo's keyword=value pairs, quoted or not - and the assignments in their options value
+ * (optionsSet); application_name in any value alone (a database's name, a password) sets nothing.
  */
 export function bootDatabaseNamesApplication(dsn: string): boolean {
-  let text = dsn;
-  try {
-    text = decodeURIComponent(dsn);
-  } catch {
-    // A DSN that is no URL encoding is read as written.
+  const sets = (name: string, value: string): boolean =>
+    name.toLowerCase() === "application_name" ||
+    (name.toLowerCase() === "options" && optionsSet(value, "application_name"));
+  if (/^postgres(?:ql)?:\/\//i.test(dsn)) {
+    let url: URL;
+    try {
+      url = new URL(dsn);
+    } catch {
+      throw new InputError("the boot database URL cannot be read");
+    }
+    return [...url.searchParams].some(([name, value]) => sets(name, value));
   }
-  return /application_name/i.test(text);
+  const pairs = /\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|((?:[^\s'\\]|\\.)*))/gy;
+  let end = 0;
+  let named = false;
+  for (const match of dsn.matchAll(pairs)) {
+    const value = (match[2] ?? match[3] ?? "").replace(/\\(.)/g, "$1");
+    named ||= sets(match[1] ?? "", value);
+    end = (match.index ?? 0) + match[0].length;
+  }
+  if (dsn.slice(end).trim() !== "")
+    throw new InputError("the boot database conninfo cannot be read");
+  return named;
+}
+
+/**
+ * optionsSet is whether a libpq options value, a server command line, sets the setting name: its
+ * words split on unescaped whitespace, a backslash escaping the next character (pg_split_opts),
+ * each -c name=value, -cname=value or --name=value an assignment, its name read as PostgreSQL
+ * reads one, case-folded with dashes as underscores.
+ */
+function optionsSet(options: string, name: string): boolean {
+  const words: string[] = [];
+  let word = "";
+  let open = false;
+  for (let index = 0; index < options.length; index++) {
+    const char = options[index] ?? "";
+    if (char === "\\" && index + 1 < options.length) {
+      word += options[++index];
+      open = true;
+    } else if (/\s/.test(char)) {
+      if (open) words.push(word);
+      word = "";
+      open = false;
+    } else {
+      word += char;
+      open = true;
+    }
+  }
+  if (open) words.push(word);
+  const assigns = (setting: string): boolean =>
+    setting.includes("=") &&
+    setting.slice(0, setting.indexOf("=")).trim().toLowerCase().replaceAll("-", "_") === name;
+  for (let index = 0; index < words.length; index++) {
+    const one = words[index] ?? "";
+    if (one === "-c") {
+      if (assigns(words[index + 1] ?? "")) return true;
+      index++;
+    } else if (one.startsWith("--")) {
+      if (assigns(one.slice(2))) return true;
+    } else if (one.startsWith("-c")) {
+      if (assigns(one.slice(2))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * MeasuredNats is the measured server's own report of NATS and its outbox, from its /healthz at
+ * the base and the head: nats is null where the process runs with NATS disabled (no NATS client),
+ * and outbox_publisher false where its outbox does not publish; the outbox runs only with NATS
+ * (cmd/dispatch startOutbox), and a process with NATS disabled never reads the copy rule
+ * (Deps.OutboxPublishes). Fields the report lacked are undefined.
+ */
+export interface MeasuredNats {
+  status: number;
+  nats: boolean | null | undefined;
+  outbox_publisher: boolean | undefined;
+  read_us: number;
+}
+
+/** measuredNatsProblem is why a measured server's report shows NATS or its outbox, or null. */
+export function measuredNatsProblem(report: MeasuredNats): string | null {
+  return report.nats === null && report.outbox_publisher === false
+    ? null
+    : `the measured server's /healthz (${report.status}) reports nats ${JSON.stringify(report.nats ?? "absent")} and outbox_publisher ${JSON.stringify(report.outbox_publisher ?? "absent")}, not null and false: it runs NATS, so its outbox or its sends can read the copy rule outside the boots a parked lane drains`;
+}
+
+/**
+ * admitMeasuredServer reads the measured server's /healthz report of NATS and its outbox into the
+ * phase's record (LockWaitsFile.measured_server) and answers whether the phase may admit a site:
+ * where the report shows NATS or its outbox (measuredNatsProblem), it records why and answers
+ * false.
+ */
+export async function admitMeasuredServer(
+  url: string,
+  bearer: Credential,
+  file: Pick<LockWaitsFile, "measured_server" | "failures">
+): Promise<boolean> {
+  const health = await call(url, "GET", "/healthz", bearer);
+  const report = parseJSON(health.text);
+  const nats = member(report, "nats");
+  const publisher = member(report, "outbox_publisher");
+  file.measured_server = {
+    status: health.status,
+    nats: nats === null || typeof nats === "boolean" ? nats : undefined,
+    outbox_publisher: typeof publisher === "boolean" ? publisher : undefined,
+    read_us: nowMicros(),
+  };
+  const problem = measuredNatsProblem(file.measured_server);
+  if (problem !== null) file.failures.push(problem);
+  return problem === null;
 }
 
 /**
@@ -13271,12 +13384,18 @@ async function runLockWaits(flags: Flags): Promise<number> {
         }
       }
     };
+    // The measured server runs with NATS off (short-transactions.sh st_server_inputs), so neither
+    // its outbox nor its sends read the copy rule; one that reports NATS is a producer no drain
+    // covers, and the phase admits no site.
+    if (!(await admitMeasuredServer(url, bearer, file))) phaseStopped = true;
     const preparingUs = nowMicros();
-    phase.prepared = await prepareQuietOwners(
-      phase,
-      schedule.waves.flatMap((wave) => wave.sites.map((site) => site.id)),
-      file
-    );
+    phase.prepared = phaseStopped
+      ? new Map()
+      : await prepareQuietOwners(
+          phase,
+          schedule.waves.flatMap((wave) => wave.sites.map((site) => site.id)),
+          file
+        );
     for (const lane of lanes) lane.prepared = phase.prepared;
     writeLockWaits(out, file);
     const sitesStartUs = nowMicros();
@@ -17083,8 +17202,9 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
     throw new Error("the auxiliary server needs --boot-script and --listener-url");
   }
   const logName = `boot-aux-${nats === true ? "nats" : "plain"}-${phase.auxStarts++}`;
-  // A stopped server's backends can stand a while, so the boot's own are those it adds.
-  const earlier = await namedBackends(phase.watch, AUX_APPLICATION);
+  // A boot with NATS reads the copy rule, so it must show its name (confirmCohort); a stopped
+  // server's backends can stand a while, so the boot's own are those it adds.
+  const earlier = nats === true ? await namedBackends(phase.watch, AUX_APPLICATION) : [];
   const booted = bootServer(
     phase.bootScript,
     logName,
@@ -17109,11 +17229,13 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
     await booted.stop();
     throw new Error(`the auxiliary server did not boot: ${answer.error ?? answer.status}`);
   }
-  try {
-    await confirmCohort(phase.watch, AUX_APPLICATION, phase.plan.poll_ms, earlier);
-  } catch (error) {
-    await booted.stop();
-    throw error;
+  if (nats === true) {
+    try {
+      await confirmCohort(phase.watch, AUX_APPLICATION, phase.plan.poll_ms, earlier);
+    } catch (error) {
+      await booted.stop();
+      throw error;
+    }
   }
   const server = parseJSON(answer.text);
   phase.aux = {
@@ -17357,10 +17479,22 @@ async function namedBackends(watch: SQL, application: string): Promise<number[]>
 }
 
 /**
- * confirmCohort waits, up to COHORT_CONFIRM_MS, for a boot that listens to show one backend named
- * application that was not there before it (earlier), and throws where none does: its pool did
- * not take the name (a DSN's application_name wins over PGAPPNAME), so a drain by that name would
- * find nothing of it to wait for.
+ * The statements the outbox's LISTEN connection runs for its whole life, at the base and the head:
+ * its listen on dispatch_events and dispatch_duty_holds (pglisten.Listener.statement) and the
+ * ping that proves it every idle period (pgx's Ping, "-- ping"). A PostgreSQL ARE (\m and \M bound
+ * a word).
+ */
+const OUTBOX_LISTEN_STATEMENT = "\\mlisten\\s+dispatch_events\\M";
+const PGX_PING_STATEMENT = "-- ping";
+
+/**
+ * confirmCohort waits, up to COHORT_CONFIRM_MS, for a copy-rule boot (one with NATS) that listens
+ * to show its outbox's LISTEN connection under application, one not there before it (earlier),
+ * and throws where none shows: its pool did not take the name (a DSN's application_name wins over
+ * PGAPPNAME), so a drain by that name would find nothing of it to wait for. Every process with
+ * NATS runs the outbox from its start, holder or standby, and the outbox holds that connection
+ * for the process's life, hijacked out of a pool copied from the shared one, whose name it
+ * inherits (store.Pool.Listener), so no pool's idle settings close it.
  */
 export async function confirmCohort(
   watch: SQL,
@@ -17371,11 +17505,16 @@ export async function confirmCohort(
 ): Promise<number[]> {
   const by = performance.now() + limitMs;
   for (;;) {
-    const own = (await namedBackends(watch, application)).filter((pid) => !earlier.includes(pid));
+    const rows: { pid: number }[] = await watch`
+      select pid from pg_stat_activity
+      where datname = current_database() and application_name = ${application}
+        and (query ~* ${OUTBOX_LISTEN_STATEMENT} or query = ${PGX_PING_STATEMENT})
+      order by pid`;
+    const own = rows.map((row) => row.pid).filter((pid) => !earlier.includes(pid));
     if (own.length > 0) return own;
     if (performance.now() >= by)
       throw new Error(
-        `the boot listened with no backend of its own named ${application} within ${limitMs} ms, so its pool did not take that name and a drain could not see it`
+        `the boot listened with no outbox LISTEN connection of its own named ${application} within ${limitMs} ms, so its pool did not take that name and a drain could not see it`
       );
     await Bun.sleep(pollMs);
   }

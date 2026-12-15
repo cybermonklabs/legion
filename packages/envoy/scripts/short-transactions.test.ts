@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+  admitMeasuredServer,
   admitsLaterPass,
   beginAttempt,
   blockIndexPasses,
@@ -16304,7 +16305,149 @@ test("R11c-3: a boot database URL that names an application is refused, and a bo
     (error: Error) => error.message
   );
   expect(failed).toBe(
-    "the boot listened with no backend of its own named short-transactions-aux within 50 ms, so its pool did not take that name and a drain could not see it"
+    "the boot listened with no outbox LISTEN connection of its own named short-transactions-aux within 50 ms, so its pool did not take that name and a drain could not see it"
   );
   expect(await confirmCohort(watch, "short-transactions-aux", 10, [], 50)).toEqual([41]);
 });
+
+test("R11d-1: the measured server boots with NATS off, a run that sets BASELINE_NATS_URL is refused, and the phase admits no site where the server reports NATS", async () => {
+  const body = `
+set -euo pipefail
+st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
+baseline_boot() { printf 'boot nats=[%s]\\n' "\${BASELINE_NATS_URL:-}"; baseline_boot_pid=1; baseline_boot_url=u; }
+st_conninfo=x st_work=/tmp st_deployment=d st_tokens_per_minute=1 baseline_binary=b baseline_database_url=d
+st_server_inputs commit "" 1 2
+printf 'inputs nats=[%s]\\n' "$BASELINE_NATS_URL"
+BASELINE_NATS_URL=nats://127.0.0.1:9
+st_reboot reboot
+`;
+  const clear = recipeShell(["st_server_inputs", "st_reboot"], body, [], {});
+  expect(clear.exitCode).toBe(0);
+  expect(clear.stdout.toString()).toBe("inputs nats=[]\nboot nats=[]\n");
+  const inherited = recipeShell(["st_server_inputs", "st_reboot"], body, [], {
+    BASELINE_NATS_URL: "nats://127.0.0.1:4222",
+  });
+  expect(inherited.exitCode).toBe(2);
+  expect(inherited.stderr.toString()).toBe(
+    "short-transactions.sh: BASELINE_NATS_URL is set, but the measured server runs with NATS off: the recipe starts NATS for its second boots alone\n"
+  );
+  // The server's own report, as both builds' /healthz gives it: nats null and outbox_publisher
+  // false with NATS disabled.
+  let report: unknown = { ok: true, nats: null, outbox_publisher: false };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json(report),
+  });
+  try {
+    const url = `http://127.0.0.1:${server.port}`;
+    const off: Parameters<typeof admitMeasuredServer>[2] = { failures: [] };
+    expect(await admitMeasuredServer(url, { bearer: "t" }, off)).toBe(true);
+    expect(off).toMatchObject({
+      failures: [],
+      measured_server: { status: 200, nats: null, outbox_publisher: false },
+    });
+    for (const [given, nats, publisher] of [
+      [{ nats: true, outbox_publisher: false }, "true", "false"],
+      [{ nats: false, outbox_publisher: true }, "false", "true"],
+      [{ ok: true }, '"absent"', '"absent"'],
+    ] as const) {
+      report = given;
+      const on: Parameters<typeof admitMeasuredServer>[2] = { failures: [] };
+      expect(await admitMeasuredServer(url, { bearer: "t" }, on)).toBe(false);
+      expect(on.failures).toEqual([
+        `the measured server's /healthz (200) reports nats ${nats} and outbox_publisher ${publisher}, not null and false: it runs NATS, so its outbox or its sends can read the copy rule outside the boots a parked lane drains`,
+      ]);
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("R11d-2: a boot DSN is refused only for an application_name parameter or options assignment, never for the name in a value", () => {
+  for (const named of [
+    "postgres://u@127.0.0.1:5432/run?application_name=other",
+    "postgresql://u@127.0.0.1:5432/run?sslmode=disable&APPLICATION_NAME=other",
+    "postgres://u@127.0.0.1:5432/run?options=-c%20application_name%3Dother",
+    "postgres://u@127.0.0.1:5432/run?options=--application-name%3Dother",
+    "host=127.0.0.1 dbname=run application_name=other",
+    "host=127.0.0.1 dbname=run options='-c application_name=other'",
+    "host=127.0.0.1 dbname=run options='-capplication_name=other'",
+    "host=127.0.0.1 options='-c search_path=a\\ b -c Application_Name=other'",
+  ])
+    expect([named, bootDatabaseNamesApplication(named)]).toEqual([named, true]);
+  for (const valueOnly of [
+    "host=127.0.0.1 user=dispatch dbname=application_name_probe",
+    "host=127.0.0.1 user=dispatch dbname='application_name=x'",
+    "host=127.0.0.1 dbname=run options='-c search_path=application_name'",
+    withPassword(
+      "postgres://u@127.0.0.1:5432/application_name_db?sslmode=disable",
+      "application_name"
+    ),
+    "postgres://u@127.0.0.1:5432/run?options=-c%20search_path%3Dapplication_name",
+    "postgres://u@127.0.0.1:5432/run?sslmode=disable&target=application_name",
+  ])
+    expect([valueOnly, bootDatabaseNamesApplication(valueOnly)]).toEqual([valueOnly, false]);
+  expect(() => bootDatabaseNamesApplication("host=127.0.0.1 'loose'")).toThrow(
+    "the boot database conninfo cannot be read"
+  );
+});
+
+/** url with its password set to password, built so no URL with a password is written out. */
+function withPassword(url: string, password: string): string {
+  const parsed = new URL(url);
+  parsed.password = password;
+  return parsed.toString();
+}
+
+test("R11d-3: only a copy-rule boot confirms its name, by its outbox's LISTEN connection, which no pool's idle settings close", async () => {
+  // pg_stat_activity as a boot's backends show it: a filter on the LISTEN statement or the ping
+  // keeps only those, as the confirmation's own read does.
+  let backends: { pid: number; query: string }[] = [];
+  const watch = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const listening = strings.join("$").includes("query ~*");
+    return backends
+      .filter(
+        ({ query }) =>
+          !listening || /\blisten\s+dispatch_events\b/i.test(query) || query === values[2]
+      )
+      .map(({ pid }) => ({ pid }));
+  }) as unknown as Parameters<typeof confirmCohort>[0];
+  const confirm = () =>
+    confirmCohort(watch, "short-transactions-aux", 10, [], 50).then(
+      (pids) => pids,
+      (error: Error) => error.message
+    );
+  // A pooled connection a pool's idle settings can close is no evidence.
+  backends = [{ pid: 51, query: "select 1" }];
+  expect(await confirm()).toBe(
+    "the boot listened with no outbox LISTEN connection of its own named short-transactions-aux within 50 ms, so its pool did not take that name and a drain could not see it"
+  );
+  backends = [{ pid: 52, query: "listen dispatch_events; listen dispatch_duty_holds" }];
+  expect(await confirm()).toEqual([52]);
+  backends = [{ pid: 53, query: "-- ping" }];
+  expect(await confirm()).toEqual([53]);
+  // A plain auxiliary boot runs no outbox, so it confirms nothing and boots with none listening.
+  const dir = join(work, `plain-aux-${runs++}`);
+  const standIn = cohortStandIn(dir);
+  backends = [];
+  const phase = {
+    bootScript: standIn.script,
+    gate: { url: "http://127.0.0.1:1" },
+    model: { url: "http://127.0.0.1:1" },
+    plan: { boot_reach_limit_s: 30, poll_ms: 10 },
+    watch,
+    aux: null,
+    auxStarts: 0,
+  } as unknown as Parameters<typeof siteEndpoint>[0];
+  const plain = SITES.find((candidate) => candidate.id === "delivery-resolution");
+  if (plain === undefined || plain.nats === true) throw new Error("no plain auxiliary site");
+  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: {} };
+  await withBootWork(dir, async () => {
+    try {
+      expect(await siteEndpoint(phase, plain, c)).toStartWith("http://127.0.0.1:");
+    } finally {
+      await phase.aux?.booted.stop();
+    }
+  });
+}, 30_000);
