@@ -62,7 +62,7 @@ function missedPaintLine(event: InboxEvent, md: (text: string) => string): strin
   const unpainted = missed.unpainted.length + (missed.unpainted_more ?? 0);
   const changes = missed.changes.length + (missed.changes_more ?? 0);
   return [
-    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Renewals: ${renewals || "none"}${more}. Recovery requests: ${missed.recover.bodies} shown bodies without a target, ${missed.recover.clipped} clipped. Target changes: ${changes}. It decides nothing.`,
+    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Renewals: ${renewals || "none"}${more}. Recovery requests: ${missed.recover.bodies} shown bodies without a target, ${missed.recover.clipped} clipped, ${missed.recover.unreported} left out of a reported paint. Target changes: ${changes}. It decides nothing.`,
   ];
 }
 

@@ -439,7 +439,7 @@ const missedPaint: InboxOpenMissedPaint = {
   entries: [{ check: "not_visible", id: "body", render_ms: 30.5 }],
   incomplete: "target_unpainted",
   layout_changes: 3,
-  recover: { bodies: 0, clipped: 2 },
+  recover: { bodies: 0, clipped: 2, unreported: 0 },
   renewals: [{ at_ms: 10, id: "body", outcome: "moved", reason: "complete" }],
   targets: 1,
   unpainted: ["body"],

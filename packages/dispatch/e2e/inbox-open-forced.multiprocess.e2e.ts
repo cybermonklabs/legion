@@ -14,6 +14,9 @@
  * `tagged-after-paint` takes the identifier off the reopened root's renewed target for the frame
  * that first paints it, so Chromium makes no entry for it: its estimate is the case of no entry,
  * which the record tells from a rejected one by the target's history.
+ * `target-scrolled-out` scrolls the pane, before the frame that first paints the reopened root's
+ * renewed target, just far enough that the target leaves the pane for good while the root's later
+ * words stay shown: its body has a picked target that is never visible again.
  * `watcher-armed-late` needs a build that delays the result watch's arming by
  * `window.__INBOX_OPEN_ARM_DELAY_MS`, keeping the commit's time as the watch's cutoff, and counts
  * each delayed arming in `window.__INBOX_OPEN_ARM_DELAYED`. The product has no such hook, so that
@@ -61,6 +64,7 @@ const SEQUENCES = [
   "watcher-armed-late",
   "replace-after-paint",
   "tagged-after-paint",
+  "target-scrolled-out",
 ] as const;
 type Sequence = (typeof SEQUENCES)[number];
 
@@ -261,7 +265,8 @@ function instrument(sequence: Sequence): void {
   const afterRenewal =
     sequence === "scroll-clipped-at-delivery" ||
     sequence === "replace-after-paint" ||
-    sequence === "tagged-after-paint";
+    sequence === "tagged-after-paint" ||
+    sequence === "target-scrolled-out";
   // A mutation callback runs in the microtask that the commit's first DOM change queued, before
   // the renewal's microtask, which the commit's layout effects queue later.
   new MutationObserver(() => {
@@ -312,6 +317,24 @@ function instrument(sequence: Sequence): void {
         place.replaceWith(body);
         note("reattached", { connected: body.isConnected });
       }, 0);
+    } else if (sequence === "target-scrolled-out" && tagged !== null) {
+      const scroller = body.closest<HTMLElement>("[data-inbox-pane-scroller]");
+      if (scroller === null) {
+        note("no-scroller");
+        return;
+      }
+      // Room below, kept, so the scroll is not clamped back; the move is the target's slice in
+      // the pane and one pixel more, so the root's later lines stay in it.
+      scroller.style.paddingBottom = "200vh";
+      const top = scroller.getBoundingClientRect().top;
+      const move = Math.max(0, Math.ceil(tagged.getBoundingClientRect().bottom - top) + 1);
+      scroller.scrollTop += move;
+      note("scrolled-out", {
+        bodyShown: body.getBoundingClientRect().bottom > top,
+        identifier: tagged.getAttribute("elementtiming"),
+        move,
+        targetBottom: tagged.getBoundingClientRect().bottom - top,
+      });
     } else if (sequence === "tagged-after-paint" && tagged !== null) {
       const identifier = tagged.getAttribute("elementtiming") ?? "";
       // The page's watch asked for its frame in this same round of mutation callbacks, so a frame

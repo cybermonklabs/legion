@@ -1479,7 +1479,7 @@ test.each([
               entries: [rejected],
               incomplete,
               layout_changes: 0,
-              recover: { bodies: unwitnessed, clipped: 0 },
+              recover: { bodies: unwitnessed, clipped: 0, unreported: 0 },
               renewals: [],
               targets: unpainted.length,
               unpainted,
@@ -1658,7 +1658,7 @@ test("an Inbox result estimated just before the press bound remains a missing ob
             entries: [{ check: "past_bound", id: "root", render_ms: 15_100 }],
             incomplete: "target_unpainted",
             layout_changes: 0,
-            recover: { bodies: 0, clipped: 0 },
+            recover: { bodies: 0, clipped: 0, unreported: 0 },
             renewals: [],
             targets: 1,
             unpainted: ["root"],
@@ -1815,7 +1815,7 @@ test.each(["pending", "untagged", "never eligible"] as const)(
                 entries: [{ check: "accepted", id: "root", render_ms: 140 }],
                 incomplete: "body_without_target",
                 layout_changes: 0,
-                recover: { bodies: 3, clipped: 0 },
+                recover: { bodies: 3, clipped: 0, unreported: 0 },
                 renewals: [],
                 targets: 1,
                 unpainted: [],
@@ -1885,7 +1885,7 @@ test.each([
               entries: [{ before_watch: true, check, id: "root", render_ms }],
               incomplete: "target_unpainted",
               layout_changes: 0,
-              recover: { bodies: 0, clipped },
+              recover: { bodies: 0, clipped, unreported: 0 },
               renewals: [],
               targets: 1,
               unpainted: ["root"],
@@ -2051,7 +2051,7 @@ test("an Inbox open whose renewed target never paints names its renewal and its 
               entries: [],
               incomplete: "target_unpainted",
               layout_changes: 2,
-              recover: { bodies: 0, clipped: 0 },
+              recover: { bodies: 0, clipped: 0, unreported: 0 },
               renewals: [
                 { at_ms: 100, id: "body:paint:1:text:0", outcome: "moved", reason: "complete" },
               ],
@@ -2061,6 +2061,68 @@ test("an Inbox open whose renewed target never paints names its renewal and its 
             press_to_mark_ms: 1_132,
             render_bound_ms: 16,
             render_source: "frame_bound",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});
+
+// Chromium reports an element's first paint once, with the other paints of its frame. A visible
+// target renewed before a reported paint of the result, and still unreported, was painted without
+// an entry: it is renewed, and the fresh element's paint is the open's.
+test("an Inbox open renews a visible target Chromium left out of a reported paint and takes the fresh paint", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { renewals, target } = markdownBody(result, content, [["Opening line", 0]]);
+      const reply = document.createElement("div");
+      reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+      reply.setAttribute("data-top", "40");
+      const words = document.createElement("p");
+      words.textContent = "Reply line";
+      words.setAttribute("data-top", "40");
+      reply.append(words);
+      result.append(reply);
+      let replyTarget: HTMLElement | undefined;
+      renewInboxOpenContent({
+        current: () => true,
+        done: (fresh) => {
+          replyTarget = fresh;
+        },
+        identifier: "inbox-open:row-1:reply:paint:1:text:0",
+        portalHosts: [],
+        renewed: () => {},
+        root: reply,
+      });
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const first = target();
+      expect(first?.textContent).toBe("Opening line");
+      expect(replyTarget?.textContent).toBe("Reply line");
+      frame(216);
+      frame(232);
+      to(250);
+      screen.emit([elementPaint(replyTarget as HTMLElement, 240)]);
+      await batchesRun();
+      const fresh = target();
+      expect(renewals()).toBe(2);
+      expect(fresh).not.toBe(first);
+      expect(fresh?.textContent).toBe("Opening line");
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(310);
+      screen.emit([elementPaint(fresh as HTMLElement, 300)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 200,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 210,
+            render_source: "element",
           },
         ],
       ]);

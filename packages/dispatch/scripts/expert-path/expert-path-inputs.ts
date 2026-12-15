@@ -131,6 +131,7 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
   const layout = count(raw.layout_changes);
   const bodies = count(recover?.bodies);
   const clipped = count(recover?.clipped);
+  const unreported = count(recover?.unreported);
   const mores = (["changes_more", "entries_more", "renewals_more", "unpainted_more"] as const).map(
     (field) => [field, raw[field] === undefined ? 0 : count(raw[field])] as const
   );
@@ -150,6 +151,7 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     layout === undefined ||
     bodies === undefined ||
     clipped === undefined ||
+    unreported === undefined ||
     mores.some(([, n]) => n === undefined)
   )
     return;
@@ -161,7 +163,7 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     entries,
     incomplete,
     layout_changes: layout,
-    recover: { bodies, clipped },
+    recover: { bodies, clipped, unreported },
     renewals,
     targets,
     unpainted,

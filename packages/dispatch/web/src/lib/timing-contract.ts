@@ -97,7 +97,13 @@ export type InboxOpenIncomplete =
   (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
 /** Why a body was renewed: its completion, a readiness change, a visible target whose paint came
  *  clipped, or a watch's rescan of a shown body without a visible target. */
-export const INBOX_RENEWAL_REASONS = ["complete", "ready", "clipped", "rescan"] as const;
+export const INBOX_RENEWAL_REASONS = [
+  "complete",
+  "ready",
+  "clipped",
+  "unreported",
+  "rescan",
+] as const;
 export type InboxRenewalReason = (typeof INBOX_RENEWAL_REASONS)[number];
 /** What a renewal did: the target it moved, kept in place or wrapped; no usable holder; a rescan
  *  that found the holder its last decision found; or none, its body off the page or no longer
@@ -157,7 +163,7 @@ export type InboxOpenMissedPaint = {
   renewals_more?: number;
   /** The bodies the watch asked to renew: shown with no visible target, and with a visible
    *  target whose paint came clipped, one count per body each pass. */
-  recover: { bodies: number; clipped: number };
+  recover: { bodies: number; clipped: number; unreported: number };
   /** The page changes the watch counted after it armed. */
   layout_changes: number;
 };

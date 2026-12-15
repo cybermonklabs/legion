@@ -47,11 +47,14 @@ export interface InboxOpenRenewalEvent {
   readonly outcome: InboxRenewalOutcome;
 }
 
-/** A shown Inbox body without a visible witness, or one whose visible target's latest paint was
- *  clipped: its renewal owner decides whether the page changed enough to renew it. */
+/** A shown Inbox body without a visible witness; one whose visible target's latest paint was
+ *  clipped; or one whose visible target Chromium has not reported although it reported a paint
+ *  of the result at `renderTime`: its renewal owner decides whether the page changed enough to
+ *  renew it. */
 export interface InboxOpenRecovery {
   readonly body: Element;
   readonly clipped?: { readonly target: Element; readonly renderTime: number };
+  readonly unreported?: { readonly target: Element; readonly renderTime: number };
 }
 
 export function latestInboxPaint(
@@ -357,6 +360,10 @@ export class BrowserDraws {
       inboxOpen === undefined
         ? undefined
         : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
+    // The latest paint of the result Chromium reported to this watch, taken or clipped. Chromium
+    // reports an element's first paint once, with the other paints of its frame: a visible target
+    // renewed before that paint and still unreported was painted without an entry.
+    let reported = Number.NEGATIVE_INFINITY;
     const owner = root.ownerDocument ?? document;
     // What an estimate's missed-paint record names, kept only for an Inbox open: every entry from
     // the press with the check it stopped at, the target changes and recoveries the watch saw, and
@@ -370,7 +377,7 @@ export class BrowserDraws {
             held: inboxOpen.held?.entries.length ?? 0,
             renewals: [...(inboxOpen.held?.renewals ?? [])],
             changes: [] as { at: number; change: InboxTargetChange; identifier: string }[],
-            recover: { bodies: 0, clipped: 0 },
+            recover: { bodies: 0, clipped: 0, unreported: 0 },
             layoutFrom: 0,
             last: undefined as { at: number; check: InboxOpenIncomplete } | undefined,
           };
@@ -598,16 +605,27 @@ export class BrowserDraws {
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) {
         const rejected: InboxOpenRecovery[] = [];
-        for (const element of visibleTargets.keys()) {
+        for (const [element, identifier] of visibleTargets) {
           const renderTime = clipped?.get(element);
           const body = element.closest(INBOX_OPEN_BODIES);
-          if (renderTime !== undefined && body !== null) {
+          if (body === null) continue;
+          if (renderTime !== undefined) {
             observeCandidates(body);
             rejected.push({ body, clipped: { renderTime, target: element } });
+          } else if (
+            reported !== Number.NEGATIVE_INFINITY &&
+            paints.get(element)?.identifier !== identifier
+          ) {
+            observeCandidates(body);
+            rejected.push({ body, unreported: { renderTime: reported, target: element } });
           }
         }
         if (rejected.length > 0) inboxOpen.recover(rejected, this.#layoutChanges);
-        if (journal !== undefined) journal.recover.clipped += rejected.length;
+        if (journal !== undefined) {
+          for (const { clipped: paint } of rejected) {
+            journal.recover[paint === undefined ? "unreported" : "clipped"]++;
+          }
+        }
         return stopAt(INBOX_OPEN_INCOMPLETE.targetUnpainted);
       }
       output({ at, context: { render_source: RENDER_SOURCE.element } });
@@ -647,6 +665,7 @@ export class BrowserDraws {
         journal?.checks.set(entry, check ?? INBOX_ENTRY_CHECK.noElement);
         return;
       }
+      reported = Math.max(reported, renderTime);
       if (!visible(element)) {
         clipped?.set(element, renderTime);
         journal?.checks.set(entry, INBOX_ENTRY_CHECK.notVisible);
