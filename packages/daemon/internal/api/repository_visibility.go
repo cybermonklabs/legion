@@ -54,5 +54,5 @@ func (s *server) repositoryVisibility(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusServiceUnavailable, "repository visibility could not be read")
 		return
 	}
-	s.writeAnswer(w, r, AnswerRepositoryVisibility, http.StatusOK, RepositoryVisibilityResponse{Visibility: visibility, ReadAt: readAt.UTC().Format(time.RFC3339Nano)})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, RepositoryVisibilityResponse{Visibility: visibility, ReadAt: readAt.UTC().Format(time.RFC3339Nano)})
 }

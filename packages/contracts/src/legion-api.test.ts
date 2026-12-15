@@ -735,7 +735,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-update": [LegionPodUpdateResponse],
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
-  "repository-visibility": [LegionRepositoryVisibilityResponse],
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
 };

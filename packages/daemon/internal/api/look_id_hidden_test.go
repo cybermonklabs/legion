@@ -657,6 +657,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":          {notRead: "records a turn-outcome report and returns only the claim's refused run and whether the report failed the claim"},
 		"POST /legion/v1/claims/activity":              {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
 		"POST /legion/v1/grants":                       {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
+		"POST /legion/v1/repositories/visibility":      {notRead: "returns only a served repository's visibility and when GitHub was read, reading no task or check"},
 		"POST /legion/v1/controller/secret":            {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
 		"POST /legion/v1/controller/notice":            {notRead: "serves a published controller notice, reading no claim or check"},
 		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},

@@ -1,15 +1,5 @@
 {
-  "answers": [
-    {
-      "answer": "repository-visibility",
-      "change": "add",
-      "noBody": false,
-      "addKeyPaths": [
-        "readAt",
-        "visibility"
-      ]
-    }
-  ],
+  "answers": [],
   "routes": [
     {
       "route": "POST /legion/v1/repositories/visibility",
@@ -21,14 +11,6 @@
       ]
     }
   ],
-  "answerRows": [
-    {
-      "id": "repository-visibility",
-      "routes": [
-        "POST /legion/v1/repositories/visibility"
-      ],
-      "noBody": false
-    }
-  ],
+  "answerRows": [],
   "enumeratedRows": []
 }
