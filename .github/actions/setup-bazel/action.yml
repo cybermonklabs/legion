@@ -14,7 +14,11 @@ description: >-
   /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved
-  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
+  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why). Its second line
+  puts Bazel's repo contents cache in that directory's `contents`, so a job links each
+  reproducible external repository that the fill fetched (every Go module go_deps names, gazelle's
+  own tools, archives of the module registry) instead of fetching it again
+  (.github/ci-notes/ci-caches.md#the-repo-contents-cache).
   ~/.bazelrc also names a downloader config, which fetches the rules_jvm_external 6.3 archive from
   mirror.bazel.build first and from its GitHub release URL second.
   The action restores the repository cache from the Actions cache unless `restore-cache` is 'false'.
