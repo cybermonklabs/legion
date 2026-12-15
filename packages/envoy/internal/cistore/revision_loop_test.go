@@ -450,7 +450,8 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 			r := newRevisionRig(t, evidenceBucketConfig())
 			handle, durable, recover := row.setup(t, r)
 			counted := &revisionsHandle{JetStream: handle}
-			loop, _ := r.startLoop(t, r.store, RevisionLoopConfig{Revisions: counted, Send: true, Clock: fake})
+			late := newLateArm(fake)
+			loop, _ := r.startLoop(t, r.store, RevisionLoopConfig{Revisions: counted, Send: true, Clock: fake, sendDoneHook: late.hold})
 			o := capturedRunAt(t, "queued")
 			head := evidenceHead(o)
 			observeEvidence(t, r.store, o)
@@ -461,9 +462,11 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 			failed := assertOwedAfterAFailure(t, r, head, row.reason)
 			if row.reason == failNoStream {
 				// A second head that owes while the stream refuses waits for the next probe.
+				probe := fake.Now().Add(revisionProbeEvery)
 				other := capturedRunAt(t, "queued")
 				other.SHA = "0123456789abcdef0123456789abcdef01234567"
 				observeEvidence(t, r.store, other)
+				late.awaitArmed(t, "the failed send's wait", fake.Now().Add(revisionRetry.Wait(0)))
 				fake.Advance(revisionProbeEvery / 2)
 				testwait.Until(t, "both heads waiting for the probe", func() (bool, bool) {
 					loop.mu.Lock()
@@ -473,6 +476,7 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 				if n := counted.attempts(); n != 1 {
 					t.Fatalf("%d sends while the stream refused, want the one probe", n)
 				}
+				fake.AwaitArmedAt(t, "the minute's probe", probe)
 				fake.Advance(revisionProbeEvery / 2)
 				testwait.Eventually(t, "the minute's probe", func() bool { return counted.attempts() == 2 })
 				testwait.Until(t, "the probe's failure", func() (bool, bool) {
@@ -485,6 +489,7 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 				}
 			}
 			durable = recover()
+			late.awaitArmed(t, "the wait the revision goes out again after", fake.Now().Add(row.after))
 			fake.Advance(row.after)
 			count := 1
 			if row.reason == failNoStream {
@@ -520,7 +525,8 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 		r := newRevisionRigOn(t, bustest.Fixture(admin), evidenceBucketConfig())
 		r.makeStream(t, nil)
 		durable := r.durable(t)
-		r.startLoop(t, r.store, RevisionLoopConfig{Revisions: userJS, Send: true, Clock: fake})
+		late := newLateArm(fake)
+		r.startLoop(t, r.store, RevisionLoopConfig{Revisions: userJS, Send: true, Clock: fake, sendDoneHook: late.hold})
 		o := capturedRunAt(t, "queued")
 		head := evidenceHead(o)
 		observeEvidence(t, r.store, o)
@@ -528,8 +534,14 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 		fake.AwaitArmedAt(t, "the publish's wait for its acknowledgement", fake.Now().Add(RevisionPublishWait))
 		fake.Advance(RevisionPublishWait)
 		failed := assertOwedAfterAFailure(t, r, head, failNoGrant)
+		probe := fake.Now().Add(revisionProbeEvery)
 		server.Regrant(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{">"}}}})
-		fake.Advance(revisionProbeEvery)
+		// The failed send's wait ends inside the minute; the probe that sends the revision is armed
+		// only once that wait's end puts the head back in the queue.
+		late.awaitArmed(t, "the failed send's wait", fake.Now().Add(revisionRetry.Wait(0)))
+		fake.Advance(revisionRetry.Wait(0))
+		fake.AwaitArmedAt(t, "the minute's probe", probe)
+		fake.Set(probe)
 		got := r.receive(t, durable, 1)[0]
 		if got.revision.Seq != failed.seq || !bytes.Equal(got.Data, failed.text) {
 			t.Fatalf("the revision went out as %d, want the failed revision %d with its first text", got.revision.Seq, failed.seq)
@@ -566,6 +578,35 @@ func assertOwedAfterAFailure(t *testing.T, r *revisionRig, head cievidence.Head,
 		t.Fatalf("no line logs the failed send's reason %q:\n%s", reason, r.logs.String())
 	}
 	return failedRevision{owed[0].Seq, text}
+}
+
+// lateArm holds the loop's arm of a failed send's wait (its sendDoneHook, hold) until the row waits
+// for that arm (awaitArmed), as a loaded machine may schedule it: a row that moves the fake before
+// it waits for the arm then leaves the wait unarmed, and the revision unsent, on every run, not only
+// on the rare run whose loop runs late.
+type lateArm struct {
+	fake     *clocktest.Fake
+	released chan struct{}
+	once     sync.Once
+}
+
+func newLateArm(fake *clocktest.Fake) *lateArm {
+	return &lateArm{fake: fake, released: make(chan struct{})}
+}
+
+func (l *lateArm) hold(ctx context.Context, _ cievidence.Head, _ int, wait time.Duration) {
+	if wait > 0 {
+		select {
+		case <-l.released:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func (l *lateArm) awaitArmed(t *testing.T, what string, at time.Time) {
+	t.Helper()
+	l.once.Do(func() { close(l.released) })
+	l.fake.AwaitArmedAt(t, what, at)
 }
 
 // The revision loop and the store make no stream and no bucket: a loop sending while no revisions
