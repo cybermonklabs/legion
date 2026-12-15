@@ -62,6 +62,21 @@ If validation fails before a new leg directory exists, no new artifact is upload
 Only a complete PASS for every requested label succeeds.
 A FLAKY result or any failed attempt fails the leg.
 
+## The merge bot's failed targets
+
+The merge bot splits a red group in halves unless it can name the cause: the member whose change reaches a failed test leaves, and a failure no member reaches lands.
+Each failed target's label, status and every repository file it reads is that evidence, in the format of `mergebot.FailedTargetsFile` (`packages/envoy/internal/dispatch/mergebot/cause.go`).
+The BEP holds the labels, the statuses and whether every requested target ran to a result, but not the files a target reads, so a step of the leg writes them while the checkout and the run's Bazel server are still there.
+
+`attribute`, after the leg's evidence upload and before the verdict, runs only on the `group` route (a merge group, the train and the merge bot's dispatch) and only where the ordinary run exited other than 0 or a test summary is not `PASSED`.
+It runs `bazel run //tools/bazelci/cmd/failed-targets`, which reads `leg/ordinary/bep.json` and `leg/ordinary/status`, queries `deps()` of the failed targets with the leg's startup options, adds what CI executes outside the graph (`repositoryinputs.ExecutedByCI`) and each workspace file a repository rule or a patch of MODULE.bazel reads (`//bazel:repository_inputs`, which `//bazel:repository_inputs_test` holds to MODULE.bazel), and writes `$RUNNER_TEMP/merge-bot/failed-targets.json`.
+The file says `complete: false`, with the reason, where any of that could not be read; the bot then never lands the group on it.
+The next step uploads the file, alone, as `bazel-failed-<job.check_run_id>`, the name the bot looks for: a check run id is new on each attempt, so a re-run of the leg leaves attempt 1's file beside its own.
+
+A leg that failed before its tests left no BEP and uploads no file, so the bot reads it by its failed step: a setup step's failure restarts the run.
+Both steps carry `continue-on-error`, and `attribute` exits 0 whatever happens, so a fault of the writer reads as a missing file, an unexplained failure that splits the group, and never changes the leg's verdict.
+The file holds no `failed_input_keys`: only the bot's identical-input retry reads them, against a record of `main` that no workflow publishes yet, so a flaky target counts as a failed one, with no retry: the member whose change reaches it leaves, and one no member reaches lands with the group.
+
 ## Memory: what Bazel reserves for the largest actions
 
 Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.

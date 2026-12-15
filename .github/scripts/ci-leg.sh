@@ -175,6 +175,22 @@
 #             comparator once, `bazel-cache daily` with a --target for each label of the set and
 #             --artifacts leg/daily, its status in leg/daily/status and its output in
 #             leg/daily/comparison.txt. It runs after a failed ordinary run too, so the pair is kept.
+#   attribute The merge bot's evidence of the leg's failure, after the ordinary run's evidence. On
+#             the group route (a merge group, the train and the merge bot's dispatch), where the
+#             ordinary run exited other than 0 or a test summary of its BEP is not PASSED (FLAKY
+#             among them, as the verdict fails it), it runs `bazel run
+#             //tools/bazelci/cmd/failed-targets` over leg/ordinary, which writes
+#             $RUNNER_TEMP/merge-bot/failed-targets.json: each failed target and every repository
+#             file it reads (`bazel query 'deps(...)'` with the leg's startup options, so the
+#             query reuses the run's server, and //bazel:repository_inputs, each workspace file a
+#             repository rule or a patch of MODULE.bazel reads), in the format of the bot's cause
+#             reader. It appends written=true to $GITHUB_OUTPUT when the file is written, so the
+#             next step uploads it as bazel-failed-<the job's check run id>. It writes nothing on
+#             another route, for a passing run, for a run that left no BEP (a leg that failed
+#             before its tests, which the bot reads by its failed step) or over a runtime.bazelrc
+#             the service step did not freeze. A writer's failure is a warning: the step always
+#             exits 0, so it never changes the leg's verdict, and the bot reads a failure with no
+#             file as unexplained.
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
@@ -189,7 +205,7 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images and
+# service, ordinary, daily and attribute do nothing. Then each exports the variables leg/images and
 # leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
@@ -200,10 +216,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|attribute|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | attribute:3 | verdict:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -224,6 +240,10 @@ fi
 if [ "$command" = evidence ] && [ "$4" != ordinary ] && [ "$4" != fresh ]; then
   echo "::error::ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" >&2
   exit 2
+fi
+# attribute never fails its step, whatever stops it.
+if [ "$command" = attribute ]; then
+  trap 'exit 0' EXIT
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
@@ -839,6 +859,40 @@ cmd_daily() {
   cat "$legdir/daily/comparison.txt"
   echo "ci-leg: $job leg $leg: the fresh run exited $(< "$legdir/fresh/status") and the comparator $status; the verdict step judges both"
   [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed with status $evidence (leg-evidence.sh, with its Go ledger)"
+}
+
+cmd_attribute() {
+  local route out=$RUNNER_TEMP/merge-bot/failed-targets.json bep=$legdir/ordinary/bep.json
+  route=$(field route)
+  if [ "$route" != group ]; then
+    echo "ci-leg: $job leg $leg: the $route route, whose failures the merge bot reads no cause of, so no failed-target file"
+    return 0
+  fi
+  if [ ! -f "$bep" ]; then
+    echo "ci-leg: $job leg $leg: the ordinary run left no BEP, so no failed-target file"
+    return 0
+  fi
+  local status=missing
+  [ ! -f "$legdir/ordinary/status" ] || status=$(< "$legdir/ordinary/status")
+  if [ "$status" = 0 ] && jq -ne 'all(inputs; .testSummary == null or .testSummary.overallStatus == "PASSED")' "$bep" > /dev/null 2>&1; then
+    echo "ci-leg: $job leg $leg: the ordinary run failed no target, so no failed-target file"
+    return 0
+  fi
+  local recorded=missing actual=
+  [ ! -f "$rc_record" ] || recorded=$(< "$rc_record")
+  [ ! -f "$rc" ] || actual=$(sha256sum < "$rc")
+  if [ "${actual%% *}" != "$recorded" ]; then
+    echo "::warning::ci-leg: $job leg $leg: $rc is not the file the service step froze, so no failed-target file" >&2
+    return 0
+  fi
+  mkdir -p "$RUNNER_TEMP/merge-bot"
+  if bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/failed-targets -- \
+    --leg "$legdir" --part "$part" --out "$out" --startup-flag="--bazelrc=$rc" \
+    --query-flag=--lockfile_mode=error --also=//bazel:repository_inputs && [ -f "$out" ]; then
+    echo "written=true" >> "${GITHUB_OUTPUT:?ci-leg: attribute writes its output to GITHUB_OUTPUT, which is unset}"
+    return 0
+  fi
+  echo "::warning::ci-leg: $job leg $leg: the failed-target writer wrote no file, so the merge bot reads this leg's failure as unexplained" >&2
 }
 
 problems=()

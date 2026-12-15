@@ -145,6 +145,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json with $STUB_TEST_WORK_JSON when set;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
+#   run //tools/bazelci/cmd/failed-targets -- ... --out FILE ...
+#         exits $STUB_WRITER_EXIT where set, else writes a failed-target file to FILE;
 #   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
@@ -247,6 +249,13 @@ case "$command" in
             ;;
           *) echo "stand-in bazel: no answer for bazel-cache $1" >&2; exit 2 ;;
         esac
+        ;;
+      //tools/bazelci/cmd/failed-targets)
+        [ -z "${STUB_WRITER_EXIT:-}" ] || exit "$STUB_WRITER_EXIT"
+        while [ "$#" -gt 0 ]; do
+          [ "$1" != --out ] || printf '{"version":1}\n' > "$2"
+          shift
+        done
         ;;
       *) echo "stand-in bazel: no answer for run $target" >&2; exit 2 ;;
     esac
@@ -352,7 +361,7 @@ new_case() {
   echo "case: $1"
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
-  unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
+  unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT STUB_WRITER_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
@@ -416,7 +425,7 @@ leg validate test-x86_64 2
 check "validate exits 0" "$(is "$status" 0)"
 check "leg/empty-part holds the manifest's SHA-256" "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
 check "says the part is a validated empty part" "$(contains "$out" "a validated empty part")"
-for step in prepare service ordinary daily; do
+for step in prepare service ordinary daily attribute; do
   leg "$step" test-x86_64 2
   check "$step exits 0" "$(is "$status" 0)"
   check "$step runs nothing" "$(contains "$out" "a validated empty part, so $step runs nothing")"
@@ -1036,6 +1045,76 @@ check "the ordinary status is kept" "$(is "$(cat "$temp/leg/ordinary/status")" 1
 check "the fresh run and the comparator ran" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json") $(count "$calls" "bazel-cache -- daily")" "1 1")"
 
+# ------------------------------------------------------------------- the merge bot's failed targets
+
+writer_call="--bazelrc=\$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/failed-targets -- --leg \$temp/leg --part \$temp/ci-targets/parts/test-arm64-1.txt --out \$temp/merge-bot/failed-targets.json --startup-flag=--bazelrc=\$temp/runtime.bazelrc --query-flag=--lockfile_mode=error --also=//bazel:repository_inputs"
+
+# attributed <route> <shape> <exit>: a test-arm64 leg 1 of route <route> through its ordinary run,
+# whose BEP is the captured <shape> and whose exit status is <exit>, then its attribute step, with
+# its GITHUB_OUTPUT in $temp/output.
+attributed() {
+  select_leg test-arm64 1 '["//:fail_test"]' '[]' ".route = \"$1\""
+  leg validate test-arm64 1
+  leg service test-arm64 1
+  export STUB_ORDINARY_BEP="$shapes/$2/bep.json" STUB_ORDINARY_EXIT=$3
+  leg ordinary test-arm64 1
+  GITHUB_OUTPUT="$temp/output" leg attribute test-arm64 1
+}
+
+new_case "attribute on the group route writes the failed targets of a failed ordinary run"
+attributed group failure 3
+check "exits 0" "$(is "$status" 0)"
+check "runs the writer over the leg's ordinary run, with the leg's startup options and the repository-input carrier" \
+  "$(has "$calls" "$(eval echo "$writer_call")")"
+check "the writer wrote the file" "$(is "$(test -f "$temp/merge-bot/failed-targets.json" && echo yes)" yes)"
+check "tells the upload step to keep it" "$(has "$(cat "$temp/output")" "written=true")"
+
+new_case "attribute on the group route writes the failed targets of a flaky run that Bazel ended 0"
+attributed group flaky 0
+check "exits 0" "$(is "$status" 0)"
+check "runs the writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 1)"
+check "tells the upload step to keep the file" "$(has "$(cat "$temp/output")" "written=true")"
+
+new_case "attribute writes nothing for a passing run, or for a failed run on a pull request"
+attributed group cold 0
+check "a passing run exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 0)"
+check "  says why" "$(contains "$out" "the ordinary run failed no target, so no failed-target file")"
+check "  tells the upload step nothing" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
+temp=$(mktemp -d "$work/temp.XXXXXX") && mkdir -p "$temp/ci-targets/parts"
+attributed pull_request failure 3
+check "a pull request's failed run exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 0)"
+check "  says why" "$(contains "$out" "the pull_request route, whose failures the merge bot reads no cause of")"
+
+new_case "attribute writes nothing for a leg that failed before its ordinary run, so the bot reads its setup step"
+select_leg test-arm64 1 '["//:fail_test"]' '[]' '.route = "group"'
+leg validate test-arm64 1
+GITHUB_OUTPUT="$temp/output" leg attribute test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs no Bazel command" "$(is "$calls" "")"
+check "says why" "$(contains "$out" "the ordinary run left no BEP, so no failed-target file")"
+check "tells the upload step nothing" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
+
+new_case "a writer's failure, a changed runtime.bazelrc and a missing manifest leave the attribute step at 0"
+export STUB_WRITER_EXIT=1
+attributed group failure 3
+check "a failed writer exits 0" "$(is "$status" 0)"
+check "  warns that the failure reads as unexplained" "$(contains "$err" "::warning::ci-leg: test-arm64 leg 1: the failed-target writer wrote no file")"
+check "  tells the upload step nothing" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
+unset STUB_WRITER_EXIT
+rm -f "$temp/bazel.log"
+chmod u+w "$temp/runtime.bazelrc"
+printf 'test:ci --test_env=LATE=1\n' >> "$temp/runtime.bazelrc"
+GITHUB_OUTPUT="$temp/output" leg attribute test-arm64 1
+check "a changed runtime.bazelrc exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$calls" "")"
+check "  warns why" "$(contains "$err" "is not the file the service step froze, so no failed-target file")"
+rm "$temp/ci-targets/selection.json"
+leg attribute test-arm64 1
+check "a missing manifest exits 0" "$(is "$status" 0)"
+check "  names it" "$(contains "$err" "no selection manifest")"
+
 # ------------------------------------------------------------------------- prepare and usage
 
 smoke_test=//packages/envoy/internal/smoke:smoke_test
@@ -1522,6 +1601,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|attribute|verdict <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

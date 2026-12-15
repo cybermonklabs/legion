@@ -15,9 +15,10 @@ import (
 // that id in each job's check_run_url (delivery.FetchedJob.CheckRunID). The zip must
 // hold only FailedTargetsName, which delivery.ReadArtifactFile reads.
 //
-// This reader does not supply the producer step. CI may have no producer, in which
-// case missing files leave causes unknown. A missing file can also mean that a job
-// failed outside the leg's verdict step or before the producer could run.
+// The producer is a step of each test leg of ci.yaml (.github/scripts/ci-leg.sh attribute), which
+// runs tools/bazelci/cmd/failed-targets on the group route after a failed ordinary run. A missing
+// file means that the job failed outside the leg's verdict step or before its tests ran, or that
+// the writer failed, and it leaves the cause unknown.
 //
 // A file may explain only the targets of the verdict step identified by
 // FailedTargetsStep, not other work in the job. The caller passes a file only

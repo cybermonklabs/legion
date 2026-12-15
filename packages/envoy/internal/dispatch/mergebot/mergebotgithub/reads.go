@@ -140,8 +140,8 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // them. A producer must upload each file as the artifact named
 // mergebot.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
 // jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
-// This reader does not supply the producer step. CI may have none, and missing
-// files leave causes unknown. Each conclusion is read by its class in the one table of
+// Each test leg of ci.yaml uploads it (.github/scripts/ci-leg.sh attribute), and a missing
+// file leaves the job's cause unknown. Each conclusion is read by its class in the one table of
 // conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
 // neutral and skipped) counts as passed: they carry no failed work to explain. Other
 // conclusions, including missing or unrecognized values, retain an unexplained entry.

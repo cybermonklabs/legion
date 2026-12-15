@@ -647,6 +647,24 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           overwrite: true
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-merge-bots-failed-targets
+      - &attribute
+        id: attribute
+        name: Write this leg's failed targets for the merge bot
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash .github/scripts/ci-leg.sh attribute "$GITHUB_JOB" "${{ matrix.leg }}"
+      - &failed-upload
+        name: Keep this leg's failed targets for the merge bot
+        if: ${{ !cancelled() && steps.attribute.outputs.written == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-failed-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/merge-bot/failed-targets.json
+          if-no-files-found: error
+          retention-days: 14
       - &verdict
         name: Judge this leg
         if: always()
@@ -876,6 +894,8 @@ jobs:
       - *evidence
       - *daily
       - *upload
+      - *attribute
+      - *failed-upload
       - *verdict
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
@@ -917,6 +937,8 @@ jobs:
       - *evidence
       - *daily
       - *upload
+      - *attribute
+      - *failed-upload
       - *verdict
 
   # The five native envoy-go legs, kept native until their port lands. Its display name keeps the
