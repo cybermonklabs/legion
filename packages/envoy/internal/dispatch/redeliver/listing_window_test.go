@@ -370,6 +370,33 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	}
 }
 
+// The same when the sweep then fails to read its records: a sweep given a window whose cap stops it
+// part way through its first page, and whose scan of its records then fails, still keeps its whole
+// window. Here the cap is one request, two deliveries failed, and a record the scan cannot decode
+// fails it.
+func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	older := h.fail("guid-older", http.StatusServiceUnavailable, 26*time.Minute)
+	newer := h.fail("guid-newer", http.StatusServiceUnavailable, 25*time.Minute)
+	if _, err := h.state.Put("guid.guid-garbled", []byte("not a record")); err != nil {
+		t.Fatalf("write the garbled record: %v", err)
+	}
+	capped := h.sweeper()
+	capped.MaxRequests = 1
+	if _, err := capped.Sweep(t.Context(), redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); err == nil {
+		t.Fatal("the sweep whose record scan met a garbled record returned no error")
+	}
+	if err := h.state.Delete("guid.guid-garbled"); err != nil {
+		t.Fatalf("delete the garbled record: %v", err)
+	}
+	h.clock.Advance(30 * time.Minute)
+	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
+	if got, want := h.requests(), []int64{newer.ID, older.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: the one the capped sweep made, then the failure its window still owed", got, want)
+	}
+}
+
 // A first sweep has no cursor, so it lists the 72 hours GitHub keeps: a delivery that failed a
 // minute inside them is asked for, and one a minute outside them is listed by nothing.
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {

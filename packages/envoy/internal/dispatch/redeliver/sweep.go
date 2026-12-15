@@ -529,6 +529,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		}
 	} else {
 		if unlisted, err = s.scanOpenRecords(run.decided); err != nil {
+			run.keepProgress()
 			return run.report, err
 		}
 	}
