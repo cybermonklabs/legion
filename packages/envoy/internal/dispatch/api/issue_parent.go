@@ -649,8 +649,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, targets); err != nil {
 		return err
 	}
-	// Only the edges that change are written: each written edge advances the issue's delivery-rank
-	// revision (store migration delivery_rank_link_trigger), and an unchanged set changes no input.
+	// Only changed edges are written, so an unchanged set does not advance the rank revision.
 	if _, err := tx.Exec(ctx, `
 		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
 	`, issue, targets); err != nil {

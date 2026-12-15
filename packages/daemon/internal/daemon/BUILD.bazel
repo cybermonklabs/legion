@@ -41,6 +41,7 @@ go_library(
         "issue_reads.go",
         "kept_role_message.go",
         "kubernetes.go",
+        "late_count_boot.go",
         "launch_profile.go",
         "launch_rounds.go",
         "launchers.go",
@@ -216,6 +217,14 @@ go_library(
     ],
 )
 
+_ENVOY_BINARIES = [
+    "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
+    "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+    "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+]
+
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
@@ -234,10 +243,9 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
-    "//packages/envoy:envoy_stack_go_srcs",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
     "//packages/pi-shared:src/workspace-recreated.ts",  # keep
-]
+] + _ENVOY_BINARIES
 
 go_test(
     name = "daemon_test",
@@ -577,6 +585,7 @@ go_test(
         "kept_relay_version_test.go",
         "kubernetes_test.go",
         "late_completion_live_test.go",
+        "late_count_fact_turn_test.go",
         "late_person_handover_prepare_test.go",
         "launch_profile_runs_test.go",
         "launch_spec_names_test.go",
@@ -594,6 +603,7 @@ go_test(
         "linked_pull_requests_test.go",
         "listener_credential_test.go",
         "live_agent_proof_test.go",
+        "live_final_wait_test.go",
         "live_issue_proof_test.go",
         "live_proof_test.go",
         "localruntime_live_test.go",
@@ -932,9 +942,9 @@ go_test(
         "review_reads_test.go",
         "review_round_delivery_test.go",
         "review_round_news_test.go",
+        "reviewer_assignment_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
-        "rig_cleanup_live_test.go",
         "rig_daemon_case_repository_test.go",
         "rig_daemon_live_test.go",
         "rig_daemon_moments_test.go",
@@ -1236,6 +1246,14 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
+        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+    },  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -1469,6 +1487,7 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    env = {},
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
@@ -1487,10 +1506,15 @@ go_test_part(
         ":commands_go_srcs",
         "//:.bun-version",
         "//packages/claude-envoy:tree",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+    },
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -1528,19 +1552,11 @@ go_srcs(
     deps = [":daemon_test"],
 )
 
-# Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
-# cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
-# The other three, the Envoy module's cmd/listener, internal/testnats/cmd/natsd and
-# internal/testnats/cmd/fixturebuckets, which daemon_test's tests build through
-# testbuild.EnvoyBinary and testbuild.ProvisionFixtureBuckets, are
-# //packages/envoy:envoy_stack_go_srcs in its data, since natsd's target is visible inside that
-# module alone. No test runs a binary Bazel built, so a run of daemon_test or of a part of it
-# compiles none of them.
+# cmd/legion is built by tests that exercise the host Go workflow.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/dispatch",
     ],
 )

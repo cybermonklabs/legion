@@ -706,10 +706,11 @@ func valueStripCases() map[string]valueStripCase {
 		},
 		// A pod recording the contract before shapedAnswersContract and the cyber-policy entry's
 		// number is served every claim view whose failure cause or pending cause is `cyber_policy`
-		// with `provider_error` in its place: the word arrived at that entry, after the field, and
-		// the pod's older process reads both with a `z.enum` of the seven words before it. The
-		// failure record's other keys stay, its `detail` naming cyber_policy among them, and so
-		// does every view naming another word. The pod's claim at the entry's number states its
+		// with `provider_error` in its place, and every one whose cause is `assigned_head_moved`
+		// (reviewAssignmentContract) with `launch_refused`: each word arrived at its entry, after the
+		// field, and the pod's older process reads both fields with a `z.enum` of the seven words
+		// before. The failure record's other keys stay, its `detail` naming the word among them, and
+		// so does every view naming another word. The pod's claim at the entry's number states its
 		// own contract and is in no pod's reckoning (podContracts), so the pod alone at it is
 		// served this daemon's own body. The field is older than the floor's records of it only
 		// through recordFieldsContract's band, which the low contract is above, so the case names
@@ -728,8 +729,11 @@ func valueStripCases() map[string]valueStripCase {
 				served := failureCausesServed(t, mixed)
 				for at, cause := range failureCausesServed(t, whole) {
 					want := cause
-					if cause == string(supervise.CauseCyberPolicy) {
+					switch cause {
+					case string(supervise.CauseCyberPolicy):
 						want = string(supervise.CauseProviderError)
+					case string(supervise.CauseAssignedHeadMoved):
+						want = string(supervise.CauseLaunchRefused)
 					}
 					if served[at] != want {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip rewrites the word the pod's %d process refuses and nothing else",

@@ -2525,6 +2525,79 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
 
+## Save the pods' unpushed work before a project moves
+
+Before a project moves to another database or another release, pause it and push the commits its
+issue pods hold and GitHub lacks.
+The project must be paused, and its pause must wait on no claim, or an agent can still change a
+working copy while it is read:
+
+```sh
+kubectl -n legion port-forward deploy/legion-widgets-daemon 13370:13370 &
+legion project pause --reason 'the move to the new engine' --port 13370 --operator-token-file operator-token
+legion state --port 13370 --operator-token-file operator-token
+legion project save-workspaces --work-dir ~/legion-cutover --port 13370
+```
+
+`save-workspaces` reads the pause from the daemon's state route, which takes no bearer, so it takes
+no `--operator-token-file`; it finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL`
+as `legion state` does.
+A pause that waits on no claim does not prove every agent stopped, so the run lists each pod's
+disk again once it has read it, and reports a pod whose disk changed meanwhile
+as not read; once every pod is read it reads the pause again, and its last line says whether the
+same pause still stands and waits on no claim.
+
+For each working copy of each issue pod, the commits under its HEAD that no branch, tag or pull
+request head on GitHub holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after
+it for a task's copy.
+Where the copy is a jj workspace whose working-copy commit holds an edit or a description, the
+run pushes that commit in the place of HEAD, so what jj snapshotted is saved too.
+That name can also be a task's branch, so the run creates such a branch, or takes one only where a
+run in the same `--work-dir` pushed its tip, and then moves it only by a fast-forward; any other
+branch of that name refuses the copy, even one that holds its commits.
+A push goes only to the repository the daemon's record of the pod's issue names, never to one a directory of the pod's disk names, and it names its commit by id once the leak guard has cleared it.
+Where the pod records a checker digest, the guard holds the shared check to that digest and
+withholds the push if it cannot resolve a matching check on the operator's machine.
+Where the pod records no checker digest, the guard runs any shared check the operator's machine
+resolves, without a digest comparison, and the report says the digest was not recorded.
+The run withholds a pod's pushes if its template records no checker digest and its Sandbox's push
+record names another pod.
+The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
+
+The run saves commits alone.
+Each tracked file that matches neither the copy's HEAD, nor its own bookmark's child of HEAD on
+origin, nor the jj working-copy commit that origin holds, is listed with
+its status, not saved: `M`, `D`, `T`, `A` (in the index and in no tree), `U` (unmerged), or `?` and
+why for a path the run could not compare, such as a submodule, which counts as not read.
+A file whose bytes differ only in line endings is listed as `M`, even where git normalizes them.
+A file holding the Git LFS object its pointer names is clean.
+A git worktree outside the workspaces, such as a pre-push check's scratch checkout, is no working
+copy: nothing of it is pushed, and its HEAD and its tracked files
+are compared as a ref's and a copy's are.
+A new file jj has not snapshotted yet is in no commit and no index, and is neither saved nor listed:
+to keep a pod's edits, carry them out by hand as
+[Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)
+says.
+
+Also listed and not pushed: each commit a clone's `HEAD`, a ref it keeps but a remote-tracking or
+jj ref (`refs/remotes/*`, `refs/jj/*`) — a branch, a tag, `refs/stash` and the stashes before it,
+`refs/notes`, a ref of any other name, a git worktree's own — or a head jj shows holds that
+origin lacks and no saved copy holds, where one of its commits has a change or a description; each
+commit that changes a file under `.github/workflows/`; each commit the leak guard refuses; and the
+working copies and refs of a clone of another repository than the issue's.
+A clone whose origin could not be fetched or whose jj view could not be read, a directory with a
+`.git` or a `.jj` that
+no git worktree names, and a kept volume no running pod mounts are reported as not read.
+The run changes nothing in the pods, and it exits 1 when it could not read something, did not save a
+commit that origin lacks, or the pause did not hold until the last pod was read.
+
+The machine it runs on needs `kubectl` with an operator's context that may list the namespace's
+persistent volume claims and Sandboxes, `docker`, and a `git` whose credential may push the repositories the
+daemon's records of the issues name; that git stores a pod's objects only once
+`git index-pack --strict` has checked each.
+[Saving every issue pod's unpushed work before a project moves](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#saving-every-issue-pods-unpushed-work-before-a-project-moves)
+says what it runs in a pod and why, how it reads jj's heads, and what `--work-dir` holds.
+
 ## Replay or discard a message the intake gave up
 
 The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the

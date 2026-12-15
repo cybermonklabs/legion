@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -107,6 +108,10 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = "completed"
 
+// resultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
+// that already has a narrower kind, such as the merge bot, keeps that kind.
+const resultsCaller = "results"
+
 // ciRun is one GitHub check run, with the fields a derived result is made of.
 type ciRun struct {
 	id          int64
@@ -138,6 +143,9 @@ type ciRun struct {
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
 // own read and a pass in one repository cannot hide a fail at the same commit in another.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+	if githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, resultsCaller)
+	}
 	var proved []provedCI
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {

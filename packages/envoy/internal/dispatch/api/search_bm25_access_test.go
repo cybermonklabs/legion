@@ -138,7 +138,7 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
-	arguments := searchBM25StatementArguments(searchQueryArguments(p), searchBM25Read{})
+	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{})
 	control := readStatementAnswer(t, ctx, f.database, strings.Replace(statement, predicate, "true", 1), arguments, nil)
 	if !slices.Contains(control.items, "issue/VAULT-1") {
 		t.Fatalf("control did not expose VAULT-1: %v", control.items)

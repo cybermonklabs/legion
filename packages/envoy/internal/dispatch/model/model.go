@@ -208,6 +208,10 @@ type Credential struct {
 	// is held to the run's event, workflow, repository, pull request's base and check run by the
 	// results route. Nil for every other credential, a broker's results token among them.
 	Actions *ActionsRun
+	// ServiceAccount is a Kubernetes projected service-account token verified by
+	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
+	// other credential, the deployment's shared agent token included.
+	ServiceAccount bool
 }
 
 // ActionsRun is the run a CI job's own GitHub Actions OIDC token names, as Dispatch's results

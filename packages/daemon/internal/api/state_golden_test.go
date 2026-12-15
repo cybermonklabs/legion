@@ -917,6 +917,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
 	golden(t, "child-rerun.json", EmptyResponse{})
+	golden(t, "review-assign.json", EmptyResponse{})
 }
 
 // The two routes of the owner's plan (contract 219) each have a fixture, named for its route as
