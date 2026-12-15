@@ -586,6 +586,10 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
     case "literal":
     case "date":
       return [];
+    // A transform maps a value its pipe's input already read (`readReason`'s fallback to
+    // `UNKNOWN_REASON`), so it refuses no member of its own.
+    case "transform":
+      return [];
     default:
       throw new Error(`strictPaths opens no ${def.type} schema (${at})`);
   }
