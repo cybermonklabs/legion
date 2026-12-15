@@ -60,8 +60,11 @@ on:
   pull_request:
     types: [labeled]
   schedule:
-    # Nightly. The one other schedule of this repository is dispatch-browser-nightly.yaml's,
-    # hours away at 02:17, so the two nightlies do not contend for runners.
+    # Nightly at 04:41 UTC, hours from the crons of dispatch-browser-nightly.yaml's full lane
+    # (02:17 daily), ci.yaml (16:37 daily) and dispatch-unit-repeat.yaml (09:23 on Saturdays),
+    # whose runs also start many machines at once, so that two such runs do not start together.
+    # GitHub can start a scheduled run hours late, and pull requests and merge groups use the
+    # account's runners too, so the spacing does not prevent a run from waiting for a runner.
     - cron: "41 4 * * *"
 
 # The jobs clone, download pinned tools and modules, and upload an artifact of the run's own.
