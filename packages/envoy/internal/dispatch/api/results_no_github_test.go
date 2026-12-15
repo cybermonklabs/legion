@@ -303,7 +303,10 @@ func TestAMissWakesTheIssueOnceTheBackgroundReadLands(t *testing.T) {
 			database := stack.rig.database
 			issue := issueOn(t, stack, "RNW", miss.verification)
 			miss.made(t, database, issue, pair.clock.now())
-			id := recordOn(t, stack, issue, miss.check, miss.commit)
+			var id string
+			unansweredWhile([]owedRead{miss.owed}, stack.github.failsPullsOf, func() {
+				id = recordOn(t, stack, issue, miss.check, miss.commit)
+			})
 			if miss.answers != nil {
 				miss.answers(stack.github, issue)
 			}

@@ -4396,9 +4396,11 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := issueInRepository(t, rig.handler, "RORP", "acme/widgets", "Opened after the record")
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+		github.failsPulls(true)
 		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
+		github.failsPulls(false)
 		// The pull request opens at the result's commit after the record, and nothing tells
-		// Dispatch: no row heads the commit, and no read of the commit's pull requests answered.
+		// Dispatch: no row heads the commit, and GitHub failed the record's read of its pull requests.
 		github.answersPulls(openPullAt(91, issue.Key))
 		settleAndQuiesce(t, rig, fixture.documents)
 		before := drainedSoFar(t, fixture)
@@ -4433,7 +4435,9 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		record := func(check, commit string) string {
 			return decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody(check, "pass", commit, nil))).Result.ID
 		}
+		github.failsPulls(true)
 		atHead := record("k1", headCommit)
+		github.failsPulls(false)
 		atMerge := record("k4", baseMergeCommit)
 		onIntegration := record("k4", integrationCommit)
 		onTrunk := record("k5", mergeCommit)
@@ -4538,17 +4542,27 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 // readOnlyResultsGitHub is the GitHub TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter
 // reads. The App is installed on acme/widgets alone, whose default branch is main and which holds
 // every commit asked about. A commit's pull requests are what the test set last, none until it
-// sets any; each pull request's commit messages are an empty page; and a compare read answers the
-// status the test set last, diverged until it sets one. It counts every request it is sent, and
-// apart the two reads the delivery reconcile makes for a results read's owes that a test sets
-// answers for: a commit's pull requests, and a compare.
+// sets any, and GitHub fails to list them while the test says so (failsPulls); each pull
+// request's commit messages are an empty page; and a compare read answers the status the test set
+// last, diverged until it sets one. It counts every request it is sent, and apart the two reads the
+// delivery reconcile makes for a results read's owes that a test sets answers for: a commit's pull
+// requests, and a compare.
 type readOnlyResultsGitHub struct {
 	mu          sync.Mutex
 	pulls       func(repo, sha string) string
+	failing     bool
 	compare     func(base, head string) string
 	requests    int
 	pullAsks    int
 	compareAsks int
+}
+
+// failsPulls makes GitHub answer 500, which no read retries, to each read of a commit's pull
+// requests while fail holds.
+func (g *readOnlyResultsGitHub) failsPulls(fail bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failing = fail
 }
 
 // answersPulls sets the JSON array of pull requests GitHub names for a commit from now on.
@@ -4630,8 +4644,13 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		github.mu.Lock()
 		github.pullAsks++
-		answer := github.pulls
+		answer, failing := github.pulls, github.failing
 		github.mu.Unlock()
+		if failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
 		if answer == nil {
 			fmt.Fprint(w, `[]`)
 			return

@@ -226,14 +226,16 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				row.seed(t, pair, issue)
 			}
 			checks := make([]string, len(row.commits))
-			for index, commit := range row.commits {
-				check := row.check
-				if check == "" {
-					check = []string{"k1", "k3"}[index]
+			unansweredWhile(row.owes, pair.github.failsPullsOf, func() {
+				for index, commit := range row.commits {
+					check := row.check
+					if check == "" {
+						check = []string{"k1", "k3"}[index]
+					}
+					checks[index] = check
+					pair.record(t, issue, check, commit)
 				}
-				checks[index] = check
-				pair.record(t, issue, check, commit)
-			}
+			})
 			if row.github != nil {
 				row.github(pair, issue)
 			}
@@ -309,7 +311,8 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 				linkPullRequests(t, s.rig.handler, issue, "https://github.com/"+parityLinkedRepo+"/pull/7")
 				storeParityHead(t, s.rig.database, 5, headCommit, issue, pair.clock.now().Add(-time.Hour))
 			})
-			pair.record(t, issue, "k1", toolsHead)
+			linkedPulls := []owedRead{{kind: "commit_pulls", repo: parityLinkedRepo, sha: toolsHead}}
+			unansweredWhile(linkedPulls, pair.github.failsPullsOf, func() { pair.record(t, issue, "k1", toolsHead) })
 			if row.branch {
 				pair.record(t, issue, "k4", toolsMerge)
 			}
@@ -327,7 +330,7 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 				t.Errorf("linked result names repo %q", got)
 			}
 			first.callsNone(t)
-			want := []owedRead{{kind: "commit_pulls", repo: parityLinkedRepo, sha: toolsHead}}
+			want := linkedPulls
 			if row.missing {
 				want = append(want, owedRead{kind: "default_branch", repo: parityLinkedRepo})
 			}
@@ -351,7 +354,9 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 	pair = newParityPair(t, appKey)
 	issue = pair.issue(t, project, ciCheckBlock("c1", ciCheckKept)+"\n"+parityBeforeMergeCheck)
 	pair.defaultBranches(t, parityRepo)
-	pair.record(t, issue, "k1", headCommit)
+	unansweredWhile([]owedRead{{kind: "commit_pulls", repo: parityRepo, sha: headCommit}}, pair.github.failsPullsOf, func() {
+		pair.record(t, issue, "k1", headCommit)
+	})
 	pair.github.answersPulls(func(string) string { return parityOpenPull(5, headCommit, issue) })
 	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	return pair, issue, fmt.Sprintf("pull request 5 at %.7s", headCommit)
@@ -504,15 +509,17 @@ func (c *parityClock) set(at time.Time) {
 // names for a commit of parityRepo (none until the test sets any), a
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
-// refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
-// (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
-// (linksTo). A row changes the script through parityScript, which makes each change on the script
-// of every stack.
+// refuses to list for a rate limit (limitsCommitsOf), the commits whose pull requests GitHub fails to
+// list (failsPullsOf), the check runs it lists at each of its commits (listsRuns), and
+// parityLinkedRepo, which the stand-in holds only once the test gives it one (linksTo). A row
+// changes the script through parityScript, which makes each change on the script of every stack.
 type parityGitHub struct {
 	mu      sync.Mutex
 	pulls   func(sha string) string
 	compare func(base, head string) (int, string)
 	limited map[int]bool
+	// failing holds, as repo@sha, each commit whose pull requests GitHub answers 500 for.
+	failing map[string]bool
 	runs    map[string][]map[string]any
 	details map[int]string
 	linked  *parityLinked
@@ -565,6 +572,17 @@ func (g *parityGitHub) limitsCommitsOf(number int) {
 		g.limited = map[int]bool{}
 	}
 	g.limited[number] = true
+}
+
+// failsPullsOf makes GitHub answer 500, which no read retries, to each read of the pull requests of
+// sha in repo while fail holds, and answer it as the script says once it does not.
+func (g *parityGitHub) failsPullsOf(repo, sha string, fail bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failing == nil {
+		g.failing = map[string]bool{}
+	}
+	g.failing[repo+"@"+sha] = fail
 }
 
 // listsRuns makes GitHub list runs as the check runs of parityRepo's commit sha from now on, on
@@ -623,6 +641,29 @@ func (s parityScript) linksTo(linked parityLinked) {
 
 func (s parityScript) namesLinkedPulls(sha, pulls string) {
 	s.pair.each(func(stack *parityStack) { stack.github.namesLinkedPulls(sha, pulls) })
+}
+
+func (s parityScript) failsPullsOf(repo, sha string, fail bool) {
+	s.pair.each(func(stack *parityStack) { stack.github.failsPullsOf(repo, sha, fail) })
+}
+
+// unansweredWhile runs records while GitHub fails, through fails, each read of a commit's pull
+// requests that owed names, so the record's read-through of each such commit stores no answered
+// read (delivery.ReadThroughCommitPulls), as a record whose read GitHub failed leaves it, and the
+// read after it owes that commit. GitHub answers those reads again once records returns, for the
+// reconcile's read of what the row owes.
+func unansweredWhile(owed []owedRead, fails func(repo, sha string, fail bool), records func()) {
+	for _, read := range owed {
+		if read.kind == "commit_pulls" {
+			fails(read.repo, read.sha, true)
+		}
+	}
+	records()
+	for _, read := range owed {
+		if read.kind == "commit_pulls" {
+			fails(read.repo, read.sha, false)
+		}
+	}
 }
 
 // holds is whether repo holds sha: parityLinkedRepo the commits the script names it, and
@@ -727,11 +768,17 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		sha := r.PathValue("sha")
 		script.mu.Lock()
+		failing := script.failing[repoOf(r)+"@"+sha]
 		pulls, named := script.pulls, ""
 		if repoOf(r) == parityLinkedRepo {
 			pulls, named = nil, script.linked.pulls[sha]
 		}
 		script.mu.Unlock()
+		if failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
 		if pulls != nil {
 			named = pulls(sha)
 		}

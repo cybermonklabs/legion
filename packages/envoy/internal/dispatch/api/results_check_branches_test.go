@@ -79,7 +79,7 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 
 	wholeMerged := partMerged.Add(time.Hour)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, finalHead, &wholeMerged)
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsAfterDrain(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "both pull requests merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 	whole := checkOf(t, read, "whole")
 	requireBranchCheck(t, "both pull requests merged", whole, []string{ciJobCommit, finalHead}, []string{finalHead}, "no", "")
@@ -115,6 +115,7 @@ func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
 	eachHeadResult(t, handler, issue.Key, "producer", "tester", "pass", eachHeadH1)
 	eachHeadResult(t, handler, issue.Key, "consumer", "tester", "pass", eachHeadH2)
 	eachHeadResult(t, handler, issue.Key, "wrong", "tester", "pass", eachHeadH1)
+	readResultsAfterDrain(t, handler, issue.Key)
 
 	for _, row := range []struct{ id, commit string }{{"producer", eachHeadH1}, {"consumer", eachHeadH2}} {
 		check := eachHeadRead(t, handler, issue.Key, row.id, "")
@@ -371,7 +372,7 @@ func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
 	recordStored(t, handler, issue.Key, "c", eachHeadH1)
 	recordStored(t, handler, issue.Key, "whole", eachHeadH1)
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	qHead, cHead := []string{eachHeadH2}, []string{eachHeadH3}
 	requireBranchCheck(t, "all pull requests open", checkOf(t, read, "q"), qHead, qHead, "yes", "")
 	consumer := checkOf(t, read, "c")
@@ -490,13 +491,13 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 
 // TestAMissingCommitPullsAnswerLeavesABranchCheckNotKnown reads a check that names a branch none
 // of the issue's stored pull requests is on (pull request 41 is open at headCommit on legion/work)
-// and that holds a pass at a commit no head names. Until an answered read of that commit's pull
-// requests is stored, the pull request Dispatch has not stored may be on the check's branch, so
-// the check compares with nothing for read_failed and its pass is not known, never
-// no_pull_request_on_branches, and the read asks GitHub nothing for it. A read-only caller reads
-// the same (results_read_only_test.go). The control is the same read once the delivery reconcile
-// has stored GitHub's answer naming no pull request: the check then compares with nothing for
-// no_pull_request_on_branches and its pass answers no.
+// and that holds a pass at a commit no head names, whose pull requests GitHub failed to list when
+// the pass was recorded. Until an answered read of that commit's pull requests is stored, the pull
+// request Dispatch has not stored may be on the check's branch, so the check compares with nothing
+// for read_failed and its pass is not known, never no_pull_request_on_branches, and the read asks
+// GitHub nothing for it. A read-only caller reads the same (results_read_only_test.go). The control
+// is the same read once the delivery reconcile has stored GitHub's answer naming no pull request:
+// the check then compares with nothing for no_pull_request_on_branches and its pass answers no.
 func TestAMissingCommitPullsAnswerLeavesABranchCheckNotKnown(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
@@ -505,16 +506,24 @@ func TestAMissingCommitPullsAnswerLeavesABranchCheckNotKnown(t *testing.T) {
 		unplaced    = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	)
 	var asked atomic.Int64
+	var failing atomic.Bool
 	handler, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil,
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, _ *http.Request) {
 			asked.Add(1)
+			if failing.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `{"message":"Server Error"}`)
+				return
+			}
 			fmt.Fprint(w, `[]`)
 		}})
 	issue := issueInRepository(t, handler, "FDR", parityRepo, "Work whose result commit no head names")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", branchCheck)
 	storeParityHead(t, database, 41, headCommit, issue.Key, time.Now().Add(-time.Hour))
+	failing.Store(true)
 	recorded := recordStored(t, handler, issue.Key, "b1", unplaced)
+	failing.Store(false)
 	wantCheck := func(read issueResults, phase, nothing, pass, reason, stands string) {
 		t.Helper()
 		check := checkOf(t, read, "b1")
@@ -532,8 +541,9 @@ func TestAMissingCommitPullsAnswerLeavesABranchCheckNotKnown(t *testing.T) {
 	if spent := asked.Load() - before; spent != 0 {
 		t.Errorf("the read asked GitHub for the commit's pull requests %d times, want none: it owes the read", spent)
 	}
+	before = asked.Load()
 	drainResultsComparisonPass(t, served)
-	if asked.Load() == 0 {
+	if asked.Load() == before {
 		t.Fatal("the delivery reconcile never read the owed commit's pull requests")
 	}
 	wantCheck(readResults(t, handler, issue.Key), "control: the answered read names no pull request",

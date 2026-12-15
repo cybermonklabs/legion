@@ -510,15 +510,14 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 // readOwedCommitPulls reads the pull requests GitHub names for the owed commit and writes each
 // one's head row (Attributor.readThroughCommitPulls, on the reconcile's clock), before the
 // settlement and in the head writer's own transactions. The settlement records the answered read in
-// commit_pull_reads, which the results read reads before it owes the commit again
-// (ReadStoredCommitPulls): for CommitPullSettledFor where GitHub named pull requests and none of
-// them heads the commit, and for CommitPullReadStaleAfter otherwise. That answered read stands once
-// stored: answerChanged where a pull request GitHub named heads the commit, which no stored head did
-// when the read was owed (the results read owes the read of a commit no stored head names), or
-// where no answered read was stored before, since a first answer that names no pull request, or
-// none headed at the commit, turns the result's unknown into an answer; answerSame otherwise. A head
-// row written again counts among the rows written, so that count says nothing of a change; a head
-// write that moved an attribution appended its own event.
+// commit_pull_reads (recordCommitPullRead), which the results read reads before it owes the commit
+// again (ReadStoredCommitPulls). That answered read stands once stored: answerChanged where a pull
+// request GitHub named heads the commit, which no stored head did when the read was owed (the
+// results read owes the read of a commit no stored head names), or where no answered read was
+// stored before, since a first answer that names no pull request, or none headed at the commit,
+// turns the result's unknown into an answer; answerSame otherwise. A head row written again counts
+// among the rows written, so that count says nothing of a change; a head write that moved an
+// attribution appended its own event.
 func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
 	written, atHead, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, key.repo, key.sha, now)
 	if err != nil {
@@ -527,23 +526,39 @@ func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, no
 		}
 		return nil, err
 	}
-	notBefore := now.Add(CommitPullReadStaleAfter)
-	if written > 0 && !atHead {
-		notBefore = now.Add(CommitPullSettledFor)
-	}
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		before, err := ReadStoredCommitPulls(ctx, tx, key.repo, key.sha, now)
 		if err != nil {
 			return answerNone, err
 		}
-		if _, err := tx.Exec(ctx, `
-			insert into commit_pull_reads (repo, sha, not_before, answered) values (lower($1), $2, $3, true)
-			on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true
-		`, key.repo, key.sha, notBefore); err != nil {
-			return answerNone, fmt.Errorf("record the read of the pull requests of %s@%s: %w", key.repo, key.sha, err)
+		if err := recordCommitPullRead(ctx, tx, key.repo, key.sha, commitPullReadStands(now, written, atHead)); err != nil {
+			return answerNone, err
 		}
 		return standingAnswer(atHead || before == AnswerMissing), nil
 	}, nil
+}
+
+// commitPullReadStands is until when an answered read of a commit's pull requests made at now
+// stands: for CommitPullSettledFor where GitHub named pull requests and none of them heads the
+// commit, and for CommitPullReadStaleAfter otherwise.
+func commitPullReadStands(now time.Time, written int, atHead bool) time.Time {
+	if written > 0 && !atHead {
+		return now.Add(CommitPullSettledFor)
+	}
+	return now.Add(CommitPullReadStaleAfter)
+}
+
+// recordCommitPullRead records in q that GitHub answered the pull requests of sha in repo,
+// standing until notBefore: the one write of commit_pull_reads, for the delivery reconcile's owed
+// read (readOwedCommitPulls) and the result write's read-through (ReadThroughCommitPulls) alike.
+func recordCommitPullRead(ctx context.Context, q dbWriter, repo, sha string, notBefore time.Time) error {
+	if _, err := q.Exec(ctx, `
+		insert into commit_pull_reads (repo, sha, not_before, answered) values (lower($1), $2, $3, true)
+		on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true
+	`, repo, sha, notBefore); err != nil {
+		return fmt.Errorf("record the read of the pull requests of %s@%s: %w", repo, sha, err)
+	}
+	return nil
 }
 
 // readOwedDefaultBranch reads the owed repository's default branch. The settlement stores it

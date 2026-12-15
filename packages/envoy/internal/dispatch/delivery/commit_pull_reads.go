@@ -11,9 +11,10 @@ import (
 // commit_pull_reads.go holds how long an answer about the pull requests of a commit stands
 // before a results read owes GitHub another read of them. It is branch.go's twin: that file holds
 // how long an answer about a commit's place on a branch is believed, this one how long a read of
-// the pull requests of a commit is. The delivery reconcile records each answered read in
-// commit_pull_reads (readOwedCommitPulls), and the results read reads it before it owes the commit
-// again (ReadStoredCommitPulls, api/results_comparison.go's owePulls).
+// the pull requests of a commit is. The delivery reconcile's owed read (readOwedCommitPulls) and
+// the result write's read-through (ReadThroughCommitPulls) each record an answered read in
+// commit_pull_reads (recordCommitPullRead), and the results read reads it before it owes the
+// commit again (ReadStoredCommitPulls, api/results_comparison.go's owePulls).
 
 // CommitPullReadStaleAfter is how long one answered read of a commit's pull requests stands
 // before a results read owes another. Each read costs one GET
@@ -42,7 +43,7 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 const CommitPullSettledFor = time.Hour
 
 // ReadStoredCommitPulls is how the last read of the pull requests of sha in repoFull that GitHub
-// answered stands at now (commit_pull_reads, which readOwedCommitPulls writes): fresh while its
+// answered stands at now (commit_pull_reads, which recordCommitPullRead writes): fresh while its
 // not_before, CommitPullReadStaleAfter or CommitPullSettledFor past the read, is after now; stale
 // once it has passed; and missing where no answered read of the commit is stored. The repository
 // is compared in lower case, as the row keeps it.

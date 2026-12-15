@@ -1859,6 +1859,12 @@ func RepositoryUnreadable(err error) bool {
 // (api/results.go's readThroughPullRequests) and the delivery reconcile reads as an answer
 // (readOwedCommitPulls): the answer about that result stands as its stored rows leave it.
 //
+// A read that answered whole is recorded as the delivery reconcile records its own
+// (recordCommitPullRead), so the results read right after the result's write answers from it and
+// owes no second read of a commit GitHub has just answered. A read that failed, part-way included,
+// records nothing, and the results read owes the commit as it owes any commit no answered read
+// covers.
+//
 // Its reads wait between their tries on the real clock (clock.Real): it is the result write's
 // read. The delivery reconcile's read of an owed commit waits on the reconcile's clock instead
 // (readThroughCommitPulls).
@@ -1887,7 +1893,11 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	return a.readThroughCommitPulls(ctx, clock.Real(), pool, client, broker, repoFull, sha, now)
+	written, atHead, err = a.readThroughCommitPulls(ctx, clock.Real(), pool, client, broker, repoFull, sha, now)
+	if err != nil {
+		return written, atHead, err
+	}
+	return written, atHead, recordCommitPullRead(ctx, pool, repoFull, sha, commitPullReadStands(now, written, atHead))
 }
 
 // readThroughCommitPulls is ReadThroughCommitPulls whose reads wait between their tries on waits,

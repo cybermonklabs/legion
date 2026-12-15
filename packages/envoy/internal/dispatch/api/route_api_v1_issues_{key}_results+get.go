@@ -199,8 +199,9 @@ var _ = declareRoute(routeDecl{
 		"pull request opened, even when no event told Dispatch of that pull request.\n\n" +
 		"The delivery reconcile makes the lookup on its own clock: GET " +
 		"/repos/{owner}/{repo}/commits/{sha}/pulls of the stored result repository, or of the check issue's " +
-		"repository if none is stored, storing the heads GitHub returns. The result write itself also tries " +
-		"this lookup once.\n\n" +
+		"repository if none is stored, storing the heads GitHub returns. The result write itself also makes " +
+		"this lookup once and stores an answered one as the reconcile does, so a read right after the write " +
+		"answers from it.\n\n" +
 		"A stored open or merged pull request at the commit, whatever its issue, needs no lookup, unless that " +
 		"row's attribution was stored from a read missing a source (pull_request_heads.attribution_complete " +
 		"false) and names another issue or none, since the source it missed may name this issue. An " +

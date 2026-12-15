@@ -150,7 +150,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			}
 		}
 		recordStored(t, handler, issue.Key, "after", applicabilityMerge)
-		after := checkOf(t, readResults(t, handler, issue.Key), "after")
+		after := checkOf(t, readResultsAfterDrain(t, handler, issue.Key), "after")
 		if after.PassStands.Answer != model.PassStandsYes || len(after.ComparedWith) != 1 || after.ComparedWith[0].Repo != applicabilitySource || after.ComparedWith[0].Branch != "source-release" || after.ComparedWith[0].MergeCommit != applicabilityMerge {
 			t.Fatalf("after_merge selected the primary's merge or branch: %+v", after)
 		}
@@ -164,7 +164,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		// without attributing the landing or changing the issue's source merge.
 		writeHead(t, database, applicabilitySource, 11, applicabilityLive, "open", issue.Key)
 		recordStored(t, handler, issue.Key, "default", applicabilityLive)
-		check := checkOf(t, readResults(t, handler, issue.Key), "default")
+		check := checkOf(t, readResultsAfterDrain(t, handler, issue.Key), "default")
 		if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != applicabilityOther {
 			t.Fatalf("default_branch did not use the source repository's containing landing: %+v", check)
 		}
@@ -191,7 +191,7 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 			t.Fatalf("result %s was not stored with source repository ownership: %+v", result.ID, result)
 		}
 	}
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	comparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
 	standsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false)
 	check := checkOf(t, read, "default")
@@ -261,7 +261,9 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 		}
 	}
 	deploy(applicabilityPrimary, "wrong-program", applicabilityLive)
-	read := func() displaymodel.CheckBlock { return checkOf(t, readResults(t, handler, issue.Key), "live") }
+	read := func() displaymodel.CheckBlock {
+		return checkOf(t, readResultsAfterDrain(t, handler, issue.Key), "live")
+	}
 	if got := read(); got.PassStands.Answer == model.PassStandsYes || got.PassStands.Deploy != nil || got.PassStands.Reason != "no_deploy" {
 		t.Fatalf("source live check selected the primary's deployment: %+v", got)
 	}
@@ -298,13 +300,13 @@ func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
 				uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 					ciCheckBlock("own", `ci_repo="`+applicabilityPrimary+`" when="`+when+`"`))
 			})
-			read := readResults(t, handler, issue.Key)
+			read := readResultsAfterDrain(t, handler, issue.Key)
 			comparedNothing(t, read, "own", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 			if got := checkOf(t, read, "own").PassStands; got.Reason != model.PassStandsReasonReadFailed {
 				t.Fatalf("an unread branch with no result answered %+v, want unknown for read_failed", got)
 			}
 			recorded := recordStored(t, handler, issue.Key, "own", headCommit)
-			read = readResults(t, handler, issue.Key)
+			read = readResultsAfterDrain(t, handler, issue.Key)
 			comparedNothing(t, read, "own", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 			stands := standsAt(t, read, "own", recorded.ID, "a scoped result whose own branch could not be read", model.CommitUnknown, false)
 			if stands.Reason != model.ReasonRepositoryUnreadable {
