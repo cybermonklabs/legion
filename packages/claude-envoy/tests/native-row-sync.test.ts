@@ -60,11 +60,11 @@ async function savedWritten(file: string, key: string): Promise<boolean> {
 }
 
 /** The real file system, with each open, read (at its position) and fsync of a handle recorded
- *  in `events` (a directory's as `<name>/`); `syncing` runs before each fsync, and `fail` makes
- *  it throw. */
+ *  in `events` (a directory's as `<name>/`); `syncing` runs before each fsync, and while `fail`
+ *  names a code, read at each fsync, the fsync throws it. */
 function recordingFiles(
   events: string[],
-  options: { syncing?: (path: string) => Promise<void>; fail?: string } = {},
+  options: { syncing?: (path: string) => Promise<void>; fail?: string | undefined } = {},
 ): RowSyncFiles {
   return {
     async open(path) {
@@ -174,6 +174,65 @@ for (const code of ["EIO", "ENOSPC"] as const) {
     expect(restored.writeUnknown(keyOf(MESSAGE))).toBe(true)
   })
 }
+
+/** The id of a person's message, one for each `n` from 1 to 9. */
+const messageOf = (n: number) => `0000000${n}-0000-4000-8000-00000000000${n}`
+
+// One failed fsync holds for good each Send whose row the file held when it failed, also one no
+// sync had asked for yet, since the kernel may have dropped those pages and a retried fsync can
+// succeed without writing them. The transcript is append-only, so a Send whose row comes after
+// the failure gets an fsync of its own and its written receipt, and a later failure holds what
+// the file held then.
+test("after a failed fsync, a Send written later gets its written receipt, and each Send whose row the file held at a failure never does", async () => {
+  const first = messageOf(1)
+  const unasked = messageOf(2)
+  const later = messageOf(3)
+  const between = messageOf(4)
+  const failing = messageOf(5)
+  const last = messageOf(6)
+  const transcript = await transcriptOf(first, unasked)
+  const file = join(scratch(), "turns.json")
+  const events: string[] = []
+  const disk: { fail: string | undefined } = { fail: "EIO" }
+  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events, disk))
+  const all = [first, unasked, later, between, failing, last]
+  const state = userTurnState(file, reserved(...all), undefined, undefined, sync)
+  const posts: string[] = []
+  const settle = (messageId: string) =>
+    state.settleNativeWrite(keyOf(messageId), async () => {
+      posts.push(messageId)
+    })
+  await expect(settle(first)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  disk.fail = undefined
+  await appendFile(transcript, userRow(later))
+  await expect(settle(unasked)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  await settle(later)
+  await appendFile(transcript, `${userRow(between)}${userRow(failing)}`)
+  disk.fail = "EIO"
+  await expect(settle(failing)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  disk.fail = undefined
+  await appendFile(transcript, userRow(last))
+  await expect(settle(between)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  await settle(last)
+  await expect(settle(first)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  expect(posts).toEqual([later, last])
+  expect(events.filter((event) => event.startsWith("fsync"))).toEqual([
+    "fsync session.jsonl",
+    "fsync session.jsonl",
+    "fsync project/",
+    "fsync session.jsonl",
+    "fsync session.jsonl",
+  ])
+  expect(all.filter((messageId) => state.writeUnknown(keyOf(messageId)))).toEqual([
+    first,
+    unasked,
+    between,
+    failing,
+  ])
+  expect((await readUserTurnState(file)).sync_failed).toEqual(
+    [first, unasked, failing, between].map(keyOf),
+  )
+})
 
 // The transcript's directory is fsynced the first time the sync sees the file's inode, since a
 // new file's entry is not durable with its data, and not again for the same file. A transcript

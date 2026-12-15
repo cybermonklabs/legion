@@ -252,19 +252,25 @@ function crashableDisk() {
   return { files, afterCrash: (path: string) => durable.get(path)?.toString() }
 }
 
-/** Real files whose every fsync fails as a disk's EIO does. */
-const failingFsync: RowSyncFiles = {
-  async open(path) {
-    const handle = await open(path, "r")
-    return {
-      stat: () => handle.stat(),
-      read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
-      sync: async () => {
-        throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" })
-      },
-      close: () => handle.close(),
-    }
-  },
+/** Real files whose first `failures` fsyncs fail as a disk's EIO does, and whose later ones are
+ *  made. */
+function failingFsyncs(failures: number): RowSyncFiles {
+  let left = failures
+  return {
+    async open(path) {
+      const handle = await open(path, "r")
+      return {
+        stat: () => handle.stat(),
+        read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+        sync: async () => {
+          if (left <= 0) return await handle.sync()
+          left -= 1
+          throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" })
+        },
+        close: () => handle.close(),
+      }
+    },
+  }
 }
 
 /**
@@ -1306,8 +1312,9 @@ test("a machine crash right after a Send's written receipt, on a disk that comes
 
 // An fsync of the Send's row that fails holds its written receipt for good, since a retried fsync
 // can succeed though the row's pages were dropped: the Send's write cannot be told, and recovery
-// answers it with the error that says so.
-test("a Send whose row's fsync fails gets no written receipt and no second handoff, and recovery answers it once with the error that its write cannot be told", async () => {
+// answers it with the error that says so, coded `transcript_unread`, so Dispatch keeps the
+// attempt held rather than failed.
+test("a Send whose row's fsync fails gets no written receipt and no second handoff, and recovery answers it once with the error that its write cannot be told, coded transcript_unread", async () => {
   const fake = dispatchFake()
   const pane = await restoredPane({
     restored: { handled: [], receipt_states: [] },
@@ -1315,7 +1322,8 @@ test("a Send whose row's fsync fails gets no written receipt and no second hando
     fake,
     inboxRows: "attempt",
     bridge: (path) => bridgeStandIn(path, true),
-    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsync),
+    rowSync: (path) =>
+      claudeTranscriptRowSync(async () => path, failingFsyncs(Number.POSITIVE_INFINITY)),
   })
   try {
     const { state, router } = pane.routing()
@@ -1330,11 +1338,56 @@ test("a Send whose row's fsync fails gets no written receipt and no second hando
     expect(bridge.lines).toHaveLength(1)
     expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
     await router.recover()
-    const replied = [{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }]
+    const replied = [
+      {
+        key: Z1,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread" as const,
+        followUp: false,
+      },
+    ]
     expect(fake.replies).toEqual(replied)
     await router.recover()
     expect(fake.replies).toEqual(replied)
     expect(fake.writes()).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// One failed fsync holds only the Sends whose rows the transcript held when it failed: a later
+// Send's row comes after it in the append-only file, so its own fsync is made, and its written
+// receipt posts, while the Send the failure held gets recovery's error reply and never a receipt.
+test("after one failed fsync, a later Send gets its written receipt, and the Send the failure held still never does", async () => {
+  const fake = dispatchFake()
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (path) => bridgeStandIn(path, true),
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsyncs(1)),
+  })
+  try {
+    const { state, router } = pane.routing()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toBeInstanceOf(
+      NativeRowUnsyncedError,
+    )
+    expect(await pane.channel.enqueue(personSend(Y, 1), openDelivery)).toBe(true)
+    await waitFor(async () => state.receiptConfirmed(Y1), "Y/1's write receipt")
+    expect(state.writeUnknown(Z1)).toBe(true)
+    await router.recover()
+    expect(fake.writes()).toEqual([`written ${Y1}`])
+    expect(fake.replies).toEqual([
+      {
+        key: Z1,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread",
+        followUp: false,
+      },
+    ])
+    await router.recover()
+    expect(fake.writes()).toEqual([`written ${Y1}`])
   } finally {
     await pane.close()
   }

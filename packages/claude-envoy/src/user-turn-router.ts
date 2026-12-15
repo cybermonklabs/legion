@@ -1497,9 +1497,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
    *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
-   *  `NATIVE_WRITE_UNKNOWN_REPLY`, with reason `transcript_unread` where the bridge answered its
-   *  line so (`cannotTell`), then its record (`errorReplyRecorded`). A reply that fails rejects and
-   *  leaves the reservation to the next step. */
+   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`errorReplyRecorded`). The reply gives reason
+   *  `transcript_unread`, which keeps the attempt held at Dispatch rather than failed, where the
+   *  bridge answered its line so (`cannotTell`) or a failed fsync may have dropped its row
+   *  (`rowUnsynced`). A reply that fails rejects and leaves the reservation to the next step. */
   const answerUnknownWrite = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>,
   ): Promise<void> => {
@@ -1510,7 +1511,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       delivery,
       NATIVE_WRITE_UNKNOWN_REPLY,
       recordReply,
-      cannotTell.has(key) ? "transcript_unread" : undefined,
+      cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
     )
     cannotTell.delete(key)
   }

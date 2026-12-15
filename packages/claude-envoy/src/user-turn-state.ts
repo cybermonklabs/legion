@@ -67,9 +67,9 @@
 //     router watches for the Send's own row and the bridge's later `settled` line (`LateWrite`),
 //     with whether each has come, so a restarted server posts the write receipt once both have,
 //     in either order and across the restart.
-//   - the reservations whose transcript row's fsync failed (`sync_failed`, `NativeRowSync`): their
-//     write stays unknown and their receipt unposted, also across a restart, since a later fsync
-//     can succeed though the row's pages were dropped.
+//   - the reservations whose transcript row a failed fsync may have dropped (`sync_failed`,
+//     `NativeRowSync`): their write stays unknown and their receipt unposted, also across a
+//     restart, since a later fsync can succeed though the row's pages were dropped.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -178,7 +178,7 @@ export const UserTurnStateSchema = z.object({
   late_writes: z
     .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
     .optional(),
-  /** Reserved attempts whose transcript row's fsync failed (`NativeRowSync`). */
+  /** Reserved attempts whose transcript row a failed fsync may have dropped (`NativeRowSync`). */
   sync_failed: z.array(z.string()).optional(),
 })
 
@@ -197,18 +197,21 @@ export interface LateWrite {
 /** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
  *  posts its receipt (`claudeTranscriptRowSync`, `./claude-transcript`): it reads on to a row that
  *  holds one of `rows` written and fsyncs the handle that read it, answering `"synced"`, or
- *  `"failed"` where an fsync failed, which is never tried again. A step before any fsync that
+ *  `"failed"` where a failed fsync may have dropped that row, which is never tried again for it;
+ *  a row written after the failure gets a later fsync of its own. A step before any fsync that
  *  fails rejects, and the next sync tries it again. A host with no such transcript, Codex's,
  *  passes none. */
 export type NativeRowSync = (rows: ReadonlySet<string>) => Promise<"synced" | "failed">
 
-/** The receipt of attempt `key` is held: the fsync of its transcript row failed, so its write
- *  stays unknown. */
+/** The receipt of attempt `key` is held: a failed fsync may have dropped its transcript row, so
+ *  its write stays unknown. */
 export class NativeRowUnsyncedError extends Error {
   override readonly name = "NativeRowUnsyncedError"
 
   constructor(key: string) {
-    super(`the fsync of the transcript row of attempt ${key} failed, so its write receipt is held`)
+    super(
+      `a failed fsync may have dropped the transcript row of attempt ${key}, so its write receipt is held`,
+    )
   }
 }
 
@@ -325,9 +328,13 @@ export interface UserTurnState {
   /** Whether the reservation `key` names is still reserved and whether Claude Code has the Send
    *  cannot be told from what the bridge gave of it: a row or answer under its message's tag
    *  alone (`legacyUnknown`), or a guarded bridge's hold of its line for an earlier release's row
-   *  or line of the message (`legacyConflict`). No Stop withdraws or names such an attempt, and
-   *  recovery answers it with an error unless Dispatch's thread settles its row. */
+   *  or line of the message (`legacyConflict`); or whether its row survives a crash cannot be
+   *  told (`rowUnsynced`). No Stop withdraws or names such an attempt, and recovery answers it
+   *  with an error unless Dispatch's thread settles its row. */
   writeUnknown(key: string): boolean
+  /** Whether the reservation `key` names is still reserved and a failed fsync may have dropped
+   *  its transcript row (`sync_failed`, `NativeRowSync`). */
+  rowUnsynced(key: string): boolean
   /** Whether the reservation `key` names is still reserved and its native evidence is only
    *  message-scoped: a row Claude Code's transcript holds, read at the restore or appended live,
    *  under its message's tag (`inboxUserUUID`) and no row of its own attempt
@@ -409,15 +416,16 @@ export interface UserTurnState {
    *  (`stopAnswerDue`), and is saved so with the evidence. A write that fails rejects and leaves
    *  both in memory, and the next write saves them: `settleNativeWrite` writes again before it
    *  posts the receipt. Where the host syncs rows (`NativeRowSync`), the disk holds the write only
-   *  once the Send's transcript row is durable; a failed fsync of it rejects with
-   *  `NativeRowUnsyncedError` and holds the write unknown (`writeUnknown`) for good. */
+   *  once the Send's transcript row is durable; a row that a failed fsync may have dropped
+   *  rejects with `NativeRowUnsyncedError` and holds the write unknown (`writeUnknown`) for good. */
   recordNativeWrite(key: string): Promise<void>
   /** Persists a native write before confirming it, sharing an in-flight or successful receipt,
    *  and marks a withdrawal of the attempt as `recordNativeWrite` does. An observer that already
    *  started `recordNativeWrite` supplies that same promise as `recorded`, so confirmation waits
    *  for the record without writing the evidence twice. While the receipt waits for the Legion
    *  bridge's take (`takePending`), it records the write and posts nothing. The receipt is posted
-   *  only after the write is saved, so after its row's sync, and never where that fsync failed. */
+   *  only after the write is saved, so after its row's sync, and never for a row a failed fsync
+   *  may have dropped. */
   settleNativeWrite(
     key: string,
     receipt: () => Promise<void>,
@@ -878,7 +886,8 @@ export function userTurnState(
 
   /** The row syncs started, by attempt key (`syncRow`): one under way or that succeeded answers
    *  every later save of the write; one that rejected before any fsync is dropped, and the next
-   *  save tries it again. A failed fsync is held in `syncFailed` instead, which no save passes. */
+   *  save tries it again. A row a failed fsync may have dropped is held in `syncFailed` instead,
+   *  which no save passes. */
   const rowSyncs = new Map<string, Promise<void>>()
   /** The writes recorded in memory whose row no sync has made durable yet: the file holds them
    *  reserved, so no saved "written" outlives a row that never reached the disk. */
@@ -897,7 +906,8 @@ export function userTurnState(
     return candidates
   }
   /** Saves the native write of `key` recorded in memory, once its row is durable where the host
-   *  syncs rows. A failed fsync holds the write unknown and saves that, and rejects. */
+   *  syncs rows. A row a failed fsync may have dropped holds the write unknown and saves that,
+   *  and rejects. */
   const saveWritten = (key: string): Promise<void> => {
     if (syncRow === undefined) return write()
     let synced = rowSyncs.get(key)
@@ -1089,6 +1099,7 @@ export function userTurnState(
     nativeUnknown: (key) => transcriptUnread(key) || writeUnknown(key),
     transcriptUnread,
     writeUnknown,
+    rowUnsynced: (key) => syncFailed.has(key) && receipts.get(key) === "reserved",
     legacyUnknown: (key) => legacyUnknown.has(key) && receipts.get(key) === "reserved",
     acceptLegacyRow(key) {
       if (!legacyUnknown.has(key)) return false

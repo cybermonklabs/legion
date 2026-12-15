@@ -1038,10 +1038,15 @@ function writtenInputs(data: JsonObject): readonly string[] {
  * no handle has seen yet to a handle opened after it, and Claude Code, which wrote the file, never
  * fsyncs it.
  *
- * A failed fsync, of the file or its directory, answers `"failed"`, and every later sync of that
- * inode answers it with no fsync: a retried fsync can succeed though the pages it should have
- * written were dropped. A step before any fsync that fails rejects (a failed open or read, the row
- * not there within `ROW_SYNC_WAIT_MS`), and the next sync tries it again.
+ * A failed fsync of the file answers `"failed"`, and records the file's size after it: every later
+ * sync of a row that starts below that size answers it with no fsync, since the kernel may have
+ * dropped those dirty pages while still serving them from its cache, and a retried fsync can
+ * succeed without writing them. The transcript is append-only, so a row that starts at or past
+ * that size was written after the failure, and a later fsync that covers it is made; one that
+ * fails records the new size the same way. A failed fsync of the directory answers `"failed"` for
+ * every later sync of that inode: each row of the file needs the one directory entry, and a retry
+ * can succeed without writing it. A step before any fsync that fails rejects (a failed open or
+ * read, the row not there within `ROW_SYNC_WAIT_MS`), and the next sync tries it again.
  */
 export function claudeTranscriptRowSync(
   locate: () => Promise<string | undefined>,
@@ -1054,12 +1059,16 @@ export function claudeTranscriptRowSync(
     readonly inode: string
     /** Where the read of complete lines ended. */
     offset: number
-    /** The input ids the rows read so far hold written (`writtenInputs`). */
-    readonly written: Set<string>
+    /** Where the latest row read that holds each input id written starts (`writtenInputs`). */
+    readonly written: Map<string, number>
   }
   let read: Read | undefined
   const directoriesSynced = new Set<string>()
-  const failed = new Set<string>()
+  /** By inode, the file's size after its latest failed fsync: a row that starts below it may be
+   *  in pages that fsync dropped. */
+  const unsyncedBelow = new Map<string, number>()
+  /** The inodes whose directory's fsync failed. */
+  const entryUnsynced = new Set<string>()
   const decoder = new TextDecoder()
   let running: Promise<unknown> = Promise.resolve()
 
@@ -1087,7 +1096,7 @@ export function claudeTranscriptRowSync(
       for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
         const data = parseRow(decoder.decode(bytes.subarray(start, end)))
         for (const input of data === undefined ? [] : writtenInputs(data)) {
-          current.written.add(input)
+          current.written.set(input, current.offset + start)
         }
         start = end + 1
       }
@@ -1109,17 +1118,28 @@ export function claudeTranscriptRowSync(
       const { dev, ino, size } = await handle.stat()
       inode = `${dev}:${ino}`
       if (read?.path !== path || read.inode !== inode || size < read.offset) {
-        read = { path, inode, offset: 0, written: new Set() }
+        read = { path, inode, offset: 0, written: new Map() }
       }
       const current = read
-      const holds = (): boolean => [...wanted].some((row) => current.written.has(row))
-      if (!holds()) await readOn(current, handle, size)
-      if (!holds()) return undefined
-      if (failed.has(inode)) return "failed"
+      /** Where the latest row read that holds one of `wanted` starts. */
+      const rowStart = (): number | undefined => {
+        const starts = [...wanted].flatMap((row) => current.written.get(row) ?? [])
+        return starts.length === 0 ? undefined : Math.max(...starts)
+      }
+      if (rowStart() === undefined) await readOn(current, handle, size)
+      const start = rowStart()
+      if (start === undefined) return undefined
+      if (entryUnsynced.has(inode) || start < (unsyncedBelow.get(inode) ?? 0)) return "failed"
       try {
         await handle.sync()
       } catch {
-        failed.add(inode)
+        // A size that cannot be read holds every row of the file, as no row can be placed after
+        // the failure.
+        const after = await handle.stat().then(
+          (stats) => stats.size,
+          () => Number.POSITIVE_INFINITY,
+        )
+        unsyncedBelow.set(inode, Math.max(after, unsyncedBelow.get(inode) ?? 0))
         return "failed"
       }
     } finally {
@@ -1130,7 +1150,7 @@ export function claudeTranscriptRowSync(
     try {
       await directory.sync()
     } catch {
-      failed.add(inode)
+      entryUnsynced.add(inode)
       return "failed"
     } finally {
       await directory.close().catch(() => undefined)
