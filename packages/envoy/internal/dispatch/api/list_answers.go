@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -228,6 +229,18 @@ func encodeListAnswer(body any) (listAnswerBytes, error) {
 	return encoded.Bytes(), nil
 }
 
+// encodeHeldListAnswer is encodeListAnswer of body held to what r's caller sees of the writers
+// it names (heldAnswer): a list answer goes out as bytes of its own and is kept as them, so
+// WriteJSON's writer pass never reads it. The bytes are kept under a key that names that caller's
+// whole sight (listAnswerSight), so they are handed again only to a caller the hold reads alike.
+func (s *server) encodeHeldListAnswer(r *http.Request, body any) (listAnswerBytes, error) {
+	held, err := s.heldAnswer(r, body)
+	if err != nil {
+		return nil, err
+	}
+	return encodeListAnswer(held)
+}
+
 // gzipListAnswer is encoded compressed as the compression layer would have compressed it on its
 // way out: the same encoding, the same level and the same pool of compressors, which is that
 // layer's own (acquireGzip), so the kept bytes are the bytes that layer would have sent.
@@ -263,9 +276,12 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 
 // listAnswerSight is the part of a kept list answer's key that names whose answer it is: empty for
 // a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
-// otherwise a hash of the projects the viewer sees, sorted as access.Resolve answers them, so two
-// viewers share an answer only when they see the same projects. A request that carries no viewer
-// (viewerFrom) keys its answer apart from every viewer's.
+// otherwise a hash of the viewer as every clause binds it (access.VisibilityArgument): its person,
+// its session, whether it is open, the projects it sees, whether any project is private and the
+// projects its credential lists. So two viewers share an answer only where each clause, and the
+// writer pass, which reads the viewer's own session and whether it is open beside what it sees,
+// reads them alike. A request that carries no viewer (viewerFrom) keys its answer apart from every
+// viewer's.
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
 	switch {
@@ -274,12 +290,8 @@ func listAnswerSight(ctx context.Context) string {
 	case viewerSeesEveryRow(viewer):
 		return ""
 	}
-	digest := sha256.New()
-	for _, project := range viewer.Sees {
-		digest.Write([]byte(project))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
+	digest := sha256.Sum256(access.VisibilityArgument(viewer))
+	return hex.EncodeToString(digest[:])
 }
 
 // listETag closes a hash with the three lines both lists' ETags and an issue's references read's
