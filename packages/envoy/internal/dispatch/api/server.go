@@ -1257,16 +1257,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
-		// The sight gate, just inside the project check: a write to a row its caller does not see
-		// is answered as the same write to a row nobody holds, which is the project check's 403
-		// for a project-scoped credential and the route's own 404 for every other, and the login,
-		// sign-in and session checks outside answer first as they do for a missing row (sight.go).
-		handler = s.holdToSight(route, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
+		// The sight gate, just outside the project check: for a caller that does not see every
+		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
+		// one answer before the project check reads either, since that check answers a row of
+		// another project and a missing row differently. The session, login and sign-in checks
+		// outside answer first, as they do for a missing row (sight.go).
+		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no

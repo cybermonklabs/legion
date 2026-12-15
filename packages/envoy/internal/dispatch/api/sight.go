@@ -148,13 +148,14 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
-// write it runs inside the login, sign-in, session and project checks, and outside the keyed
-// layer, the body's spool and its decoder. So for a caller that does not see every row, a sightPath
-// route answers a row the caller does not see and a row nobody holds with one answer, the gate's
-// own 404 (sightNotFound), before any of those reads the request: no idempotency key is claimed,
-// no body is read, and no header or word of the route's own answer tells the two apart. A
-// project-scoped credential's write to another project's object meets the project check's 403
-// PROJECT_SCOPE first, as it did.
+// write it runs inside the login, sign-in and session checks, and outside the project check, the
+// keyed layer, the body's spool and the route's decoder. So for a caller that does not see every
+// row, a sightPath route answers a row the caller does not see and a row nobody holds with one
+// answer, the gate's own 404 (sightNotFound), before any of those reads the request: no
+// idempotency key is claimed, the route decodes no body, and no header or word of the route's own
+// answer tells the two apart. (The outer drain still reads what is left of the body while the
+// answer is written, alike for both.) A caller that sees every row meets the project check's 403
+// PROJECT_SCOPE for another project's object as before.
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
@@ -289,8 +290,10 @@ var sightStatements = map[projectPath]sightRow{
 		statement: `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`,
 	},
 	projectPathProject: {
+		// Trimmed as the Legion routes trim the key they read (legionProject), so no spelling a
+		// handler reads as a project the caller sees is refused, and none reads a hidden one.
 		value: "key", code: apicode.ProjectNotFound, noun: "project",
-		statement: `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = $1`,
+		statement: `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`,
 	},
 	projectPathArtifact: {
 		value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document",
