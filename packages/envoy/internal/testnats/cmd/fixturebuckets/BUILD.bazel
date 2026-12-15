@@ -21,10 +21,10 @@ go_binary(
 # keep
 go_binary(
     name = "fixturebuckets_test_plain",
+    testonly = True,
     basename = "fixturebuckets",
     embed = [":fixturebuckets_lib"],
     race = "off",
-    testonly = True,
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
