@@ -679,6 +679,80 @@ func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
 	return slices.Clone(fp.calls)
 }
 
+// r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
+// stand-in that answers, which logs each call on probes as the role stack's stand-in logs its own
+// (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered.
+// The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
+// from the request's Host leads back through the front, and each over a connection of its own,
+// which no transport retries. A call whose connection the stand-in drops has the process's dropped
+// too, logged with status 0 as the listener proxy logs a cut.
+func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn string) string {
+	t.Helper()
+	target, err := url.Parse(standIn)
+	if err != nil {
+		t.Fatalf("parse GitHub stand-in %s: %v", standIn, err)
+	}
+	forward := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
+		Transport: r4OneConnectionEach{},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			if rec, ok := w.(*statusRecorder); ok {
+				if conn, _, err := http.NewResponseController(rec).Hijack(); err == nil {
+					rec.status = 0
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}
+	probes.GitHubRequests = new(atomic.Int64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request := captureIdentifierHTTPRequest(r)
+		probes.GitHubRequests.Add(1)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			probes.recordGitHubCall(githubProxyCall{
+				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
+			})
+		}()
+		forward.ServeHTTP(rec, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// r4OneConnectionEach sends each request over a connection of its own, closed once its answer's
+// body is: a transport retries a request only on a connection it reused, and one that may not reuse
+// connections writes Connection: close on each request instead.
+type r4OneConnectionEach struct{}
+
+func (r4OneConnectionEach) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport := &http.Transport{DisableCompression: true}
+	resp, err := transport.RoundTrip(r)
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, err
+	}
+	resp.Body = r4ClosingBody{ReadCloser: resp.Body, closed: transport.CloseIdleConnections}
+	return resp, nil
+}
+
+// r4ClosingBody is an answer's body that calls closed once it is closed.
+type r4ClosingBody struct {
+	io.ReadCloser
+	closed func()
+}
+
+func (b r4ClosingBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.closed()
+	return err
+}
+
 func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4NativeEphemeralStack {
 	t.Helper()
 	dbURL := opts.DatabaseURL
@@ -723,19 +797,29 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		envoyURL = listenerProxy.URL()
 	}
 
-	ghCount := new(atomic.Int64)
-	ghURL := opts.CustomGitHubURL
-	if ghURL == "" {
-		ghURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-			ghCount.Add(1)
+	probes := &identifierExternalProbes{
+		ListenerProxy:    listenerProxy,
+		ListenerNATS:     listenerNATSProxy,
+		Broker:           opts.Rig.broker,
+		BrokerFront:      startIdentifierBrokerFront(t, opts.Rig.broker),
+		AgentStreamStops: new(atomic.Int64),
+		NATSConn:         nc,
+		NATSJetStream:    js,
+	}
+	standIn := opts.CustomGitHubURL
+	if standIn == "" {
+		standIn = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}})
 	}
+	probes.GitHubURL = r4StartGitHubFront(t, probes, standIn)
 
-	blobBucket := "idref-" + strings.ToLower(strings.ReplaceAll(opts.Role, "_", "-")) + "-blobs"
-	blobStore := filestest.NewS3Server(t, blobBucket)
-	s3Endpoint := *blobStore.Config().BaseEndpoint
+	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
+	// calls of two stacks name one bucket in their paths.
+	blobStore := filestest.NewS3Server(t, idRefBlobBucket)
+	probes.BlobStore, probes.BlobBucket = blobStore, idRefBlobBucket
+	probes.BlobProxy = startIdentifierBlobProxy(t, *blobStore.Config().BaseEndpoint)
 	noneAWS := filepath.Join(t.TempDir(), "aws-none")
 
 	env := map[string]string{
@@ -745,17 +829,17 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		"DISPATCH_SIGNIN_CLIENT_ID":                 opts.Rig.clientID,
 		"DISPATCH_SIGNIN_CLIENT_SECRET":             opts.Rig.clientSecret,
 		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
-		"DISPATCH_AGENT_SECRETS_URL":                opts.Rig.broker.Server.URL,
+		"DISPATCH_AGENT_SECRETS_URL":                probes.BrokerFront.URL(),
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": opts.Rig.brokerAccountFile,
-		"DISPATCH_APP_CLIENT_ID":                    "Iv1.idrefe2e",
+		"DISPATCH_APP_CLIENT_ID":                    idRefGitHubAppClientID,
 		"DISPATCH_APP_PEM_B64":                      opts.Rig.githubPEM,
-		"DISPATCH_GITHUB_API_BASE":                  ghURL,
-		"DISPATCH_FILE_STORE_BUCKET":                blobBucket,
+		"DISPATCH_GITHUB_API_BASE":                  probes.GitHubURL,
+		"DISPATCH_FILE_STORE_BUCKET":                idRefBlobBucket,
 		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
-		"AWS_ENDPOINT_URL_S3":                       s3Endpoint,
+		"AWS_ENDPOINT_URL_S3":                       probes.BlobProxy.URL(),
 		"AWS_REGION":                                "us-east-1",
 		"AWS_ACCESS_KEY_ID":                         "test",
-		"AWS_SECRET_ACCESS_KEY":                     "test",
+		"AWS_SECRET_ACCESS_KEY":                     idRefS3Secret,
 		"AWS_CONFIG_FILE":                           noneAWS,
 		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
 		"AWS_EC2_METADATA_DISABLED":                 "true",
@@ -777,19 +861,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 			NATSServer:  natsSrv,
 			NATSURL:     directNATS,
 			Listener:    listener,
-			Probes: &identifierExternalProbes{
-				ListenerProxy:    listenerProxy,
-				ListenerNATS:     listenerNATSProxy,
-				Broker:           opts.Rig.broker,
-				BrokerFront:      opts.Rig.brokerFront,
-				GitHubURL:        ghURL,
-				GitHubRequests:   ghCount,
-				AgentStreamStops: new(atomic.Int64),
-				BlobStore:        blobStore,
-				BlobBucket:       blobBucket,
-				NATSConn:         nc,
-				NATSJetStream:    js,
-			},
+			Probes:      probes,
 		},
 		NATSServer:    natsSrv,
 		DirectNATSURL: directNATS,
@@ -807,6 +879,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	}
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
+	registerR4WindowStack(t, stack)
 	if faultProxy != nil {
 		faultProxy.pool = pool
 	} else {
@@ -843,6 +916,7 @@ func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	})
 	identifierObserveOutput(proc)
 	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)

@@ -5,7 +5,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,6 +18,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -79,10 +85,12 @@ func identifierDeclaredTables(req identifierBuiltRequest) []string {
 }
 
 // identifierR4Window is one R4 request's window: a row snapshot of every table of the stack's schema
-// public before the request. Its end is the request's delta, every row inserted, updated or
-// deleted between the window's two snapshots in any table, which the case compares on the
-// request's observed answer (identifierObservedAnswer.RequestEffects) under its W-to-B and B-to-H
-// comparisons, with the effect bindings every request delta takes (compareIdentifierRequestEffects).
+// public before the request, and what the stack's fronts had recorded by then. Its end is the
+// request's delta, every row inserted, updated or deleted between the window's two snapshots in any
+// table and every call the stack's fronts logged between their two readings (r4WindowFronts), which
+// the case compares on the request's observed answer (identifierObservedAnswer.RequestEffects) under
+// its W-to-B and B-to-H comparisons, with the effect bindings every request delta takes
+// (compareIdentifierRequestEffects).
 // No table is left out, and no whole table is compared across stacks: only the rows the window
 // changed. The tables whose rows a stack writes for its own process alone, its renewals, its
 // event_horizon and its worker cursors, which no row of another stack can match, are judged there
@@ -95,14 +103,30 @@ type identifierR4Window struct {
 	before      identifierEffectSnapshot
 	images      map[string]*identifierTableImage
 	presentedAt int
+	// stack is the stack whose fronts the window reads (r4WindowStackOf), nil where none is; fronts
+	// is what they had recorded as the window opened, and readyReports the listener_ready reports
+	// the stack's listener had logged by then.
+	stack        *identifierRoleStack
+	fronts       identifierEffectSnapshot
+	readyReports int
 }
 
 // beginR4Window opens a request's window on the database at pool just before the request, after
 // the case's own seeding, and once every worker that passes each event in turn has passed every
-// event committed before it (r4AwaitCursors).
+// event committed before it (r4AwaitCursors). Where the window reads a stack's fronts, it first
+// waits, as the core's capture does, for a listener_ready report due within
+// identifierCaptureReadyLead (r4AwaitListenerReady) and until no Dispatch process holds a broker
+// answer (identifierBrokerCacheWait), introspection included, since the window cannot see whether
+// its request presents a broker token: each side's request then asks the broker itself.
 func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
 	t.Helper()
-	w := &identifierR4Window{pool: pool, label: label}
+	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool)}
+	if w.stack != nil {
+		r4AwaitListenerReady(t, w.stack, label)
+		if front := w.stack.Probes.BrokerFront; front != nil {
+			front.awaitAnswerCaches(true)
+		}
+	}
 	w.before = w.snapshot(t)
 	if r4AwaitCursors(t, pool, label, w.before) {
 		w.before = w.snapshot(t)
@@ -112,6 +136,12 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 		t.Fatalf("%s R4 window images: %v", label, err)
 	}
 	w.images, w.presentedAt = images, identifierPresentedCount(pool.Config().ConnString())
+	if w.stack != nil {
+		w.readyReports = w.stack.listenerReadyReports()
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		w.fronts = w.readFronts(t, ctx)
+	}
 	return w
 }
 
@@ -170,7 +200,8 @@ const r4WindowSettleBound = r4PreparedWait
 // its table, a digest of its key and its worker; so does a new row still to settle once the bound
 // has passed, so a stream of new rows each settled by its first reading cannot hold the window
 // open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
-// passes through here.
+// passes through here. Where the window reads a stack's fronts, the delta also carries what they
+// logged (endFronts).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -194,6 +225,9 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			}
 			for _, table := range drop {
 				delete(delta.Tables, table)
+			}
+			if w.stack != nil {
+				w.endFronts(t, delta)
 			}
 			return delta
 		}
@@ -226,6 +260,218 @@ func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
 		t.Fatalf("%s R4 window snapshot: %v", w.label, err)
 	}
 	return snap
+}
+
+// endFronts puts on delta what the stack's fronts logged inside the window, read once the wakes the
+// request owes the listener have settled (settleListenerWakes), as the core's capture reads them. A
+// listener_ready report the listener logged inside the window, which it publishes on its own
+// schedule and no request causes, leaves the delta's effects unexamined, as it leaves the core's.
+func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEffectDelta) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	if err := w.stack.settleListenerWakes(ctx); err != nil {
+		t.Fatalf("%s R4 window: %v", w.label, err)
+	}
+	effects := &identifierEffectConfig{TokenKeys: r4WindowTokenKeys(t, w.stack.Rig), S3Secret: idRefS3Secret}
+	if err := r4WindowFronts(delta, w.fronts, w.readFronts(t, ctx), w.stack.effectEndpoints(), effects); err != nil {
+		t.Fatalf("%s R4 window calls: %v", w.label, err)
+	}
+	if ready := w.stack.listenerReadyReports(); ready != w.readyReports {
+		delta.Failure = identifierFailedEffects("listener-ready-in-window",
+			fmt.Errorf("%s listener logged %d listener_ready reports inside the window", w.stack.Role, ready-w.readyReports)).Failure
+	}
+}
+
+// readFronts reads what the stack's fronts have recorded as the core's capture reads them
+// (captureEffectSnapshotResult with its calls): their counters, their call logs, each call whole as
+// the first reading of it converted it (r4KeepWindowLogs), and the notification stream, whose
+// messages the snapshot reads on ctx.
+func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) identifierEffectSnapshot {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	snap, err := captureEffectSnapshotResult(ctx, w.pool, w.stack.Probes, nil, true)
+	if err != nil {
+		t.Fatalf("%s R4 window calls: %v", w.label, err)
+	}
+	snap.Calls = r4KeepWindowLogs(w.stack.Probes, snap.Calls)
+	snap.Tables, snap.Rows, snap.Unlisted = nil, nil, nil
+	snap.At = time.Now()
+	return snap
+}
+
+// r4WindowFronts puts on delta, a window's changed rows, what a stack's fronts recorded between two
+// readings of them, before and after (readFronts): each counter's delta, each call log the stack
+// has a front for and the notification stream's new messages, the host each front answers on
+// (endpoints), how the stack signs what it sends (effects), and the window's end at after's
+// reading. A log the stack has no front for stays out of Calls, so a comparison names it not
+// collected rather than reading it as an observed empty log.
+func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifierEffectSnapshot, endpoints map[string]string, effects *identifierEffectConfig) error {
+	fronts, err := identifierRequestEffectsDelta(before, after)
+	if err != nil {
+		return err
+	}
+	delta.Probes, delta.Calls, delta.StreamHead = fronts.Probes, fronts.Calls, fronts.StreamHead
+	delta.Endpoints, delta.EffectConfig = endpoints, effects
+	delta.Window.End = after.At
+	return nil
+}
+
+// r4WindowRoute names on delta, the window of one request of method and path whose stack's fronts
+// it read, the calls that request makes at once (identifierBroadcastLookups), whose run its
+// comparison then compares as a set, as the core's comparison of the same request does. It answers
+// delta.
+func r4WindowRoute(delta *identifierRequestEffectDelta, method, path string) *identifierRequestEffectDelta {
+	if delta.EffectConfig != nil {
+		delta.EffectConfig.ConcurrentCalls = identifierBroadcastLookups(method, path)
+	}
+	return delta
+}
+
+// r4WindowStacks is, by the pool a window opens on, the stack whose fronts the window reads
+// (registerR4WindowStack). A database no stack is registered on gets windows of its rows alone, as
+// the API host's, which has no front, does.
+var (
+	r4WindowStacksMu sync.Mutex
+	r4WindowStacks   = map[*pgxpool.Pool]*identifierRoleStack{}
+)
+
+// registerR4WindowStack makes s, whose Pool and Probes are set, the stack of every window opened on
+// s.Pool until t ends.
+func registerR4WindowStack(t testing.TB, s *identifierRoleStack) {
+	pool, probes := s.Pool, s.Probes
+	r4WindowStacksMu.Lock()
+	r4WindowStacks[pool] = s
+	r4WindowStacksMu.Unlock()
+	t.Cleanup(func() {
+		r4WindowStacksMu.Lock()
+		if r4WindowStacks[pool] == s {
+			delete(r4WindowStacks, pool)
+		}
+		r4WindowStacksMu.Unlock()
+		r4WindowLogsMu.Lock()
+		defer r4WindowLogsMu.Unlock()
+		for key := range r4WindowLogs {
+			if key.front == any(probes) || key.front == any(probes.ListenerProxy) || key.front == any(probes.BlobProxy) || key.front == any(probes.BrokerFront) {
+				delete(r4WindowLogs, key)
+			}
+		}
+	})
+}
+
+// r4WindowStackOf is the stack registered on pool while the run compares effects
+// (idRefEffectCapture), since a front keeps a call's request only then; nil otherwise.
+func r4WindowStackOf(pool *pgxpool.Pool) *identifierRoleStack {
+	if !idRefEffectCapture.Load() {
+		return nil
+	}
+	r4WindowStacksMu.Lock()
+	defer r4WindowStacksMu.Unlock()
+	return r4WindowStacks[pool]
+}
+
+// r4WindowLogs keeps, by front and log, each call as the first reading of it converted it: that
+// reading (captureIdentifierProbeCalls) lets the call's captured request go, so without the kept
+// copy a window opened inside another, whose opening reads the front, would leave the outer
+// window's calls before it without their requests.
+var (
+	r4WindowLogsMu sync.Mutex
+	r4WindowLogs   = map[r4WindowLogKey][]map[string]any{}
+)
+
+// r4WindowLogKey names one call log of one front: the proxy or broker front that logs it, or the
+// probes that hold any other log.
+type r4WindowLogKey struct {
+	front any
+	log   string
+}
+
+func r4WindowLogKeyOf(probes *identifierExternalProbes, log string) r4WindowLogKey {
+	switch {
+	case log == "listener" && probes.ListenerProxy != nil:
+		return r4WindowLogKey{probes.ListenerProxy, log}
+	case log == "blob" && probes.BlobProxy != nil:
+		return r4WindowLogKey{probes.BlobProxy, log}
+	case (log == "broker" || log == "broker-introspection") && probes.BrokerFront != nil:
+		return r4WindowLogKey{probes.BrokerFront, log}
+	}
+	return r4WindowLogKey{probes, log}
+}
+
+// r4KeepWindowLogs answers calls, a reading of probes' logs, with each call an earlier reading
+// converted as that reading converted it.
+func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[string]any) map[string][]map[string]any {
+	r4WindowLogsMu.Lock()
+	defer r4WindowLogsMu.Unlock()
+	out := make(map[string][]map[string]any, len(calls))
+	for name, log := range calls {
+		key := r4WindowLogKeyOf(probes, name)
+		kept := r4WindowLogs[key]
+		if len(kept) > len(log) {
+			out[name] = log
+			continue
+		}
+		kept = append(kept, log[len(kept):]...)
+		r4WindowLogs[key] = kept
+		out[name] = slices.Clone(kept)
+	}
+	return out
+}
+
+// r4AwaitListenerReady waits, before a window opens on s, for the listener_ready report s's
+// listener owes within identifierCaptureReadyLead (idRefListenerReadyInterval after the last it
+// logged), so the report, which the listener publishes on its own schedule, lands before the window
+// rather than inside it. The report's line is what it waits for, and one not logged 15 s past its
+// due time fails the case, named. A listener that has logged no report, or none whose time reads,
+// gives no due time; a report inside the window then leaves the window's effects unexamined
+// (endFronts).
+func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string) {
+	t.Helper()
+	if s.Listener == nil || s.natsDisabled {
+		return
+	}
+	count, at := latestListenerReadyLog(s.Listener.Output.String())
+	if count == 0 || at.IsZero() {
+		return
+	}
+	due := time.Until(at.Add(idRefListenerReadyInterval))
+	if due > identifierCaptureReadyLead {
+		return
+	}
+	r4PreparedPoll(t, label+" listener_ready report due before the R4 window", max(due, 0)+15*time.Second, func() (string, bool) {
+		logged, _ := latestListenerReadyLog(s.Listener.Output.String())
+		return fmt.Sprintf("listener_ready reports=%d", logged), logged > count
+	})
+}
+
+// r4WindowKeys are, by rig, the keys that verify what a stack of the rig signs, as the core's
+// comparisons take them (identifierRefusalsHarness.signingKeys): the GitHub App's key, which signs
+// each App JWT under the App's client ID, and the sign-in issuer's key set, which signs the listener
+// account token.
+var (
+	r4WindowKeysMu sync.Mutex
+	r4WindowKeys   = map[*identifierSharedRig]map[string]*rsa.PublicKey{}
+)
+
+// r4WindowTokenKeys is rig's keys (r4WindowKeys). Where the issuer's key set cannot be read, the
+// tokens it signs stay unverified, so a comparison records each that differs.
+func r4WindowTokenKeys(t *testing.T, rig *identifierSharedRig) map[string]*rsa.PublicKey {
+	t.Helper()
+	r4WindowKeysMu.Lock()
+	defer r4WindowKeysMu.Unlock()
+	if keys, ok := r4WindowKeys[rig]; ok {
+		return keys
+	}
+	keys := map[string]*rsa.PublicKey{}
+	if rig.githubKey != nil {
+		keys[identifierTokenKeyName(idRefGitHubAppClientID, "")] = &rig.githubKey.PublicKey
+	}
+	if err := readIssuerKeys(rig.issuerURL, keys); err != nil {
+		t.Logf("R4 window: signed credentials stay unverified: %v", err)
+		return keys
+	}
+	r4WindowKeys[rig] = keys
+	return keys
 }
 
 // r4Held names the asynchronous request effects a case holds on purpose on a stack, which a
@@ -1515,5 +1761,186 @@ func TestR4SettleWaitsForAnArmedDocumentSettlement(t *testing.T) {
 		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
 			t.Errorf("%s owes no settlement: %+v", name, got)
 		}
+	}
+}
+
+// TestIdentifierR4WindowComparesItsCalls holds an R4 window to the calls its stack's fronts logged
+// in it (r4WindowFronts): two sides whose windows logged the same call compare equal, a call that
+// differs on one side fails, and a front the stack lacks leaves its log out of the window, named not
+// collected, never read as an observed empty log.
+func TestIdentifierR4WindowComparesItsCalls(t *testing.T) {
+	capturing := idRefEffectCapture.Load()
+	idRefEffectCapture.Store(true)
+	t.Cleanup(func() { idRefEffectCapture.Store(capturing) })
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"sent"}`)
+	}))
+	t.Cleanup(listener.Close)
+	client := &http.Client{Timeout: 10 * time.Second}
+	window := func(session string) (r4Observation, *identifierRequestEffectDelta) {
+		proxy := startIdentifierListenerProxy(t, listener.URL)
+		probes := &identifierExternalProbes{ListenerProxy: proxy}
+		read := func() identifierEffectSnapshot {
+			return identifierEffectSnapshot{Probes: map[string]int64{}, Calls: r4KeepWindowLogs(probes, captureIdentifierProbeCalls(probes)), At: time.Now()}
+		}
+		before := read()
+		resp, err := client.Post(proxy.URL()+"/v1/messages/send", "application/json", strings.NewReader(`{"target_session":"`+session+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("send through the listener proxy: status=%d err=%v", resp.StatusCode, err)
+		}
+		r4PreparedPoll(t, "the listener proxy logging the send", 10*time.Second, func() (string, bool) {
+			proxy.mu.Lock()
+			defer proxy.mu.Unlock()
+			return fmt.Sprintf("logged=%d", len(proxy.inventoryCalls)), len(proxy.inventoryCalls) == 1
+		})
+		endpoint, err := url.Parse(proxy.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Window: identifierTimeWindow{Start: before.At}}
+		if err := r4WindowFronts(delta, before, read(), map[string]string{"listener": endpoint.Host}, &identifierEffectConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "send", delta)
+		return obs, delta
+	}
+	b, delta := window("r4-window-a")
+	t.Run("the same call on each side compares equal", func(t *testing.T) {
+		h, _ := window("r4-window-a")
+		if res := compareR4BToH(b, h, r4ComparisonConfig{}); !res.Equal {
+			t.Fatalf("differences: %s", strings.Join(res.Differences, "; "))
+		}
+	})
+	t.Run("a call that differs on one side fails", func(t *testing.T) {
+		h, _ := window("r4-window-b")
+		res := compareR4BToH(b, h, r4ComparisonConfig{})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "effect:listener-calls[0]") }) {
+			t.Fatalf("equal=%t differences=%s", res.Equal, strings.Join(res.Differences, "; "))
+		}
+	})
+	t.Run("a front the stack lacks is not collected, not an empty log", func(t *testing.T) {
+		if len(delta.Calls["listener"]) != 1 {
+			t.Fatalf("the window logged %d listener calls, want the one send", len(delta.Calls["listener"]))
+		}
+		missing := identifierUnexaminedEffectDimensions(delta)
+		for _, log := range []string{"broker", "broker-introspection", "github", "blob", "nats"} {
+			if _, observed := delta.Calls[log]; observed || !slices.Contains(missing, log+".method") {
+				t.Errorf("%s: observed=%t, want no log and %s.method not collected", log, observed, log)
+			}
+		}
+		if slices.Contains(missing, "listener.method") || slices.Contains(missing, "listener.payload") {
+			t.Errorf("the listener's log holds its call whole, yet %v are named not collected", missing)
+		}
+	})
+}
+
+// TestIdentifierR4WindowJudgesTheTokensTheRigPresents holds an R4 stack's senders to the ledger
+// of presented credentials its windows judge token rows by (identifierRecordPresentation): a
+// token that a request presents to a process registered as an R4 stack's launch registers its own
+// (identifierServesDatabase), sent by the prepared rig's call or by r4PreparedSend, may move its
+// row's last_used_at, and a token no request presented still may not.
+func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	address, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(address.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]string{"called": "dsp_r4-window-called", "sent": "dsp_r4-window-sent", "unpresented": "dsp_r4-window-unpresented"}
+	s := &r4PreparedStack{
+		identifierRoleStack: &identifierRoleStack{
+			Role:        "B",
+			DatabaseURL: "postgres://r4-window-presented.invalid/" + strconv.Itoa(port),
+			Process:     &dispatchProcess{port: port},
+			DirectHTTP:  server.Client(),
+			Creds:       identifierCredentials{PersonalPersonToken: tokens["called"]},
+		},
+		harness: &identifierRefusalsHarness{},
+	}
+	identifierServesDatabase(s.Process.url(""), s.DatabaseURL)
+	from := identifierPresentedCount(s.DatabaseURL)
+	window := identifierTimeWindow{Start: time.Now()}
+	if answer := s.call(t, credPersonalPerson, http.MethodGet, "/api/v1/issues", "", nil); answer.status != http.StatusNoContent {
+		t.Fatalf("the rig's call: status=%d", answer.status)
+	}
+	request, err := http.NewRequest(http.MethodGet, s.Process.url("/api/v1/issues"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+tokens["sent"])
+	if sent := r4PreparedSend(server.Client(), request); sent.err != nil || sent.answer.status != http.StatusNoContent {
+		t.Fatalf("r4PreparedSend: status=%d err=%v", sent.answer.status, sent.err)
+	}
+	window.End = time.Now()
+	used := window.End.UTC().Format(time.RFC3339Nano)
+	before, after := map[string]map[string]any{}, map[string]map[string]any{}
+	for name, token := range tokens {
+		before[name] = map[string]any{"id": name, "token_hash": `\x` + sha256HexString(token), "last_used_at": nil}
+		after[name] = map[string]any{"id": name, "token_hash": `\x` + sha256HexString(token), "last_used_at": used}
+	}
+	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierPresentedSince(s.DatabaseURL, from), window)
+	if want := "agent_tokens row unpresented is the row of no token a request in the window presented"; len(violations) != 1 || violations[0] != want {
+		t.Fatalf("violations=%q, want only %q", violations, want)
+	}
+}
+
+// TestIdentifierR4WindowVerifiesCallsByItsStacksKeys holds an R4 window's comparison to the keys its
+// stack signs with, which the window's delta carries (identifierDeltaEffectConfig): two App JWTs,
+// each signed in its own side's window, bind where both sides' deltas carry the App's key, and stay
+// a difference where one side's delta carries none.
+func TestIdentifierR4WindowVerifiesCallsByItsStacksKeys(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwt := func(iat time.Time) string {
+		claims, err := json.Marshal(map[string]any{"iss": idRefGitHubAppClientID, "iat": iat.Unix(), "exp": iat.Add(10 * time.Minute).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(claims)
+		sum := sha256.Sum256([]byte(signing))
+		signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signing + "." + base64.RawURLEncoding.EncodeToString(signature)
+	}
+	keys := map[string]*rsa.PublicKey{identifierTokenKeyName(idRefGitHubAppClientID, ""): &key.PublicKey}
+	window := func(at time.Time, effects *identifierEffectConfig) r4Observation {
+		call := identifierProbeCall(http.MethodGet, "/app/installations", http.StatusOK, &identifierCapturedRequest{
+			Host: "127.0.0.1:1", EscapedPath: "/app/installations", RequestURI: "/app/installations", Query: map[string]any{},
+			Header: map[string]any{"Authorization": []any{"Bearer " + jwt(at)}},
+		})
+		before := identifierEffectSnapshot{Probes: map[string]int64{}, Calls: map[string][]map[string]any{"github": {}}, At: at}
+		after := identifierEffectSnapshot{Probes: map[string]int64{}, Calls: map[string][]map[string]any{"github": {call}}, At: at.Add(time.Second)}
+		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Window: identifierTimeWindow{Start: at}}
+		if err := r4WindowFronts(delta, before, after, map[string]string{"github": "127.0.0.1:1"}, effects); err != nil {
+			t.Fatal(err)
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "pass", delta)
+		return obs
+	}
+	start := time.Now().Truncate(time.Second)
+	b := window(start, &identifierEffectConfig{TokenKeys: keys})
+	if res := compareR4BToH(b, window(start.Add(time.Minute), &identifierEffectConfig{TokenKeys: keys}), r4ComparisonConfig{}); !res.Equal {
+		t.Fatalf("App JWTs each signed in its own window by the key both deltas carry: %s", strings.Join(res.Differences, "; "))
+	}
+	if res := compareR4BToH(b, window(start.Add(time.Minute), nil), r4ComparisonConfig{}); res.Equal {
+		t.Fatal("an App JWT one side's delta carries no key for must stay a difference")
 	}
 }
