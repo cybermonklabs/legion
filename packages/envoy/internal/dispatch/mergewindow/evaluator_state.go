@@ -492,9 +492,9 @@ func createExternalID(head string, attempt int64) string {
 // recoverLostCreates finds the run of each create of head whose answer was lost (unanswered: its
 // attempt holds no receipt) by the external_id that create sent (createExternalID), and records it
 // as that attempt's receipt, as the create's answer would have. Where that run is GitHub's latest
-// at the head, it becomes the head's posted run in the same transaction (posted is updated once it
-// commits), so the plan patches the run the lost create made rather than create a second one. It
-// answers the attempts it recorded a receipt for.
+// at the head, it becomes the head's posted run in the same transaction, posted at now, and once
+// that commits posted holds the row it wrote, so the plan patches the run the lost create made
+// rather than create a second one. It answers the attempts it recorded a receipt for.
 func recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered []int64, observed publicationObservation,
 	posted map[string]verdictRow, now time.Time) ([]int64, error) {
 	var found []int64
@@ -520,13 +520,14 @@ func recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head str
 		}
 	}
 	latest := observed.latest
+	latest.postedAt = now
 	if adopt {
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 			values ($1,$2,$3,$4,$5,$6,$7,true)
 			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, now); err != nil {
+			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt); err != nil {
 			return nil, err
 		}
 	}

@@ -123,6 +123,36 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	w.require(t, "the backlog out of the hour", patch(fresh))
 }
 
+// A run the window adopts from a lost create is posted, for the order of a wait's numbers, when the
+// pass adopts it, as its row says, and not at the start of time. Here #1's wait is created and its
+// answer lost, and #3's wait was posted ten minutes earlier. When #2 enters the queue, the pass
+// adopts #1's run and both waits' numbers change; with one attempt left of the share, #3's older
+// numbers are patched, and #1's wait until the backlog leaves the hour.
+func TestAnAdoptedRunIsPostedWhenThePassAdoptsIt(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.Reconcile()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: heads[1], Conclusion: "failure", LoseResponse: true})
+	h.Pass()
+	w.require(t, "an empty queue at a cap of 1, #1's answer lost", create(heads[2], "success", freeTitle(2)),
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+	if _, _, _, ok := published(t, h, heads[1]); ok {
+		t.Fatal("#1's lost create left a posted row, so the pass adopts nothing")
+	}
+	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, heads[3], h.Clock.Now().Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	backlog(t, h, 2)
+	group := h.Enqueue(2)
+	h.Pass()
+	w.require(t, "#2 in the queue", retitle(heads[2], queuedTitle(2)), create(group, "success", mergeGroupTitle), patch(heads[3]))
+	h.Clock.Advance(time.Minute + time.Second)
+	h.Pass()
+	w.require(t, "the backlog out of the hour", patch(heads[1]))
+}
+
 // A queue stay's patch keeps the run published at its head, title and all, but it is no patch of
 // a wait's numbers even where that run is a wait for the queue cap: it posts on the whole of each
 // bound, before the patches of a wait's numbers, as any other patch does. Here #1 waits for the
