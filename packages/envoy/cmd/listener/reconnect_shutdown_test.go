@@ -457,14 +457,11 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	// outlasts the test binary, so it ends at the drain however long the stop takes: the row reads
 	// the shutdown, not whether the shutdown beat the recovery's backoff or a request's wait.
 	//
-	// One ordering costs the row time and decides nothing: the startup bind loop waits 100 ms after
-	// the released lookup's refusal (durableBindIntervalBuild) before it tries again, and a listener
-	// that handles the signal later than that sends one more lookup, the start's check of the durable,
-	// which the proxy withholds too. That check ends at its own 10 s (durableNamesTimeout, which no
-	// build moves), the loop then reads the signal and the start shuts down, and the recoveries'
-	// binds are still in flight at the drain as above. Were that check held as long as a bind's
-	// lookup, the listener would not exit, and the row would fail at its give-up, slowly and never
-	// falsely.
+	// A late signal decides nothing either: the startup bind loop waits 100 ms after the released
+	// lookup's refusal (durableBindIntervalBuild) before it tries again, and a listener that handles
+	// the signal after the loop sends its next attempt, whose check of the durable the proxy
+	// withholds too, ends that attempt at the signal (startListenerSubscriptionWithin) and shuts
+	// down at once; the recoveries' binds are still in flight at the drain as above.
 	proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
 	listener.Terminate(t)
 	relay.release(t, publisher)
