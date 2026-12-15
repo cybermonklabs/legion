@@ -152,6 +152,7 @@ test(
         "/* #2100 */`",
         "\tc := '/'",
         "\t// UTF-8 and SHA-256 are no issue, nor is the placeholder ACME-3.",
+        "\t// ParseLink reads a link such as dispatch://ACME-12/ask/<id>.",
         "\treturn a + b + string(c)",
         "}",
         "",
@@ -172,6 +173,78 @@ test(
     const { status, output } = check(root);
     expect(status).toBe(0);
     expect(output).toMatch(/^check-comment-citations: 0 of [1-9][0-9]* added comment lines/m);
+  },
+  TIMEOUT
+);
+
+test(
+  "a path that holds a space is read",
+  () => {
+    const root = fixture("space");
+    write(root, "dir x/space.ts", ["// WIDGET-70 is cited in a path that holds a space."]);
+    commitAll(root);
+    const { status, rows } = check(root);
+    expect(rows.filter((row) => row.startsWith("dir x/space.ts:1: cites WIDGET-70:"))).toHaveLength(
+      1
+    );
+    expect(status).toBe(1);
+  },
+  TIMEOUT
+);
+
+test(
+  "a Go //line directive moves no comment off the file's own line",
+  () => {
+    const root = fixture("line-directive");
+    write(root, "generated.go", [
+      "package base",
+      "",
+      "//line generated.y:500",
+      "func Generated() {}",
+      "",
+      "// WIDGET-71 asked for this.",
+    ]);
+    commitAll(root);
+    const { status, rows } = check(root);
+    expect(rows.filter((row) => row.startsWith("generated.go:6: cites WIDGET-71:"))).toHaveLength(
+      1
+    );
+    expect(status).toBe(1);
+  },
+  TIMEOUT
+);
+
+test(
+  "comments after the last statement are read when a JSDoc comment ends the file",
+  () => {
+    const root = fixture("jsdoc-end");
+    write(root, "end.ts", [
+      "export const a = 1;",
+      "// WIDGET-72 is cited after the last statement.",
+      "/** WIDGET-73 ends the file. */",
+    ]);
+    commitAll(root);
+    const { status, rows } = check(root);
+    expect(rows.filter((row) => row.startsWith("end.ts:2: cites WIDGET-72:"))).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("end.ts:3: cites WIDGET-73:"))).toHaveLength(1);
+    expect(status).toBe(1);
+  },
+  TIMEOUT
+);
+
+test(
+  "lines are counted as git counts them, at LF alone, past U+2028 and a lone CR",
+  () => {
+    const root = fixture("line-breaks");
+    write(root, "separator.ts", ['export const s = "a\u2028b";', "// WIDGET-74 follows a U+2028."]);
+    write(root, "return.ts", ["/* a\rb */", "// WIDGET-75 follows a lone CR."]);
+    commitAll(root);
+    const { status, rows } = check(root);
+    expect(rows.filter((row) => row.startsWith("separator.ts:2: cites WIDGET-74:"))).toHaveLength(
+      1
+    );
+    expect(rows.filter((row) => row.startsWith("return.ts:2: cites WIDGET-75:"))).toHaveLength(1);
+    expect(status).toBe(1);
   },
   TIMEOUT
 );

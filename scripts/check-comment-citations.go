@@ -38,7 +38,7 @@ func main() {
 			if tok != token.COMMENT {
 				continue
 			}
-			first := file.Line(pos)
+			first := file.PositionFor(pos, false).Line
 			for offset, part := range strings.Split(lit, "\n") {
 				lines[first+offset] += part
 			}

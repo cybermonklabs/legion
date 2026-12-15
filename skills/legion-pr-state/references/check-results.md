@@ -59,7 +59,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
 5. **Use this neutral-cleanup procedure for tester and reviewer fixes.**
    Any proven behaviour-neutral cleanup is eligible, including a misspelled code identifier, a comment, wording, formatting or a document.
    Put all cleanup of the round in one commit.
-   A reviewer's deletion of comment, doc and prompt lines that are false, restate the code or record history is a second commit that holds only those deletions.
+   A reviewer's deletion of the comment, doc and prompt lines that its prompt names (false, or restating the code, narrating the change, recording history or an incident, quoting a Dispatch issue or leaving a TODO) is a second commit that holds only those deletions.
    The tester first runs its checks at the original head.
    Before passing the cleanup head, give an independent subagent each cleanup commit's SHA and `git show <sha>`, and every applicable non-CI `before_merge` check.
    Ask whether behaviour changes and which checks the commit can affect.
@@ -67,7 +67,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
    If neutrality is uncertain or disputed, or behaviour changes, return the change to implementation.
-   The tester fails the round, and the reviewer requests changes, or lists each line of a deletion that is not neutral for the implementer as a smaller finding.
+   The tester fails the round, and the reviewer requests changes.
    Run no check on that rejected own commit as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.

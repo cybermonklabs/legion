@@ -10,8 +10,7 @@
  *
  * It reads Go and TypeScript or JavaScript files, as HEAD's .gitattributes classes them, through
  * their own languages' scanners, so the test-data and history classes, whose files hold such
- * strings as data, are never read. Shell is not read: no program here tells its comments from its
- * here-documents, quoting and line continuations reliably.
+ * strings as data, are never read. Shell is outside this check's scope.
  *
  * Exit status: 0 when no added comment line cites one, 1 when one does, 2 when the check could not
  * read the change or found no Dispatch project.
@@ -25,7 +24,7 @@ const THIS_REPOSITORY: Record<string, true> = {
   "sjawhar/legion": true,
 };
 const LEGION_BRANCH = /^refs\/heads\/legion\/([A-Z][A-Z0-9]+)-[0-9]+$/;
-// AGENTS.md's neutral example key, which no deployment's project uses.
+// The placeholder project of this repository's docs and test fixtures.
 const PLACEHOLDER = "ACME";
 const PULL_REQUEST =
   /(?<![A-Za-z0-9_&#/.-])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#[0-9]{3,}(?![A-Za-z0-9_])/g;
@@ -122,7 +121,9 @@ function addedLines(base: string, head: string, classes: readonly string[]) {
     }
     const text = row.toString("latin1");
     if (text.startsWith("+++ ")) {
-      const name = unquote(row.subarray(4));
+      const header = row.subarray(4);
+      // git ends the line with a tab when the path holds a space.
+      const name = unquote(header[header.length - 1] === 9 ? header.subarray(0, -1) : header);
       path =
         name.subarray(0, 2).toString("latin1") === "b/" ? name.subarray(2).toString() : undefined;
     } else if (text.startsWith("@@ ") && path !== undefined) {
@@ -166,18 +167,23 @@ function goComments(texts: Map<string, string>): Map<string, Comments> {
 // The trivia before each token holds the comments before it: the comments on the previous token's
 // line, which TypeScript calls trailing, then the rest. The parser, not the scanner alone, tells a
 // regular expression from a division and JSX text from code. JSX text is no trivia, and a JSDoc
-// node's children lie inside the comment that the next token's trivia already holds.
+// node is the text of a comment that the trivia of the token after it holds. Lines are counted at
+// LF alone, as git counts them; TypeScript's own count also breaks at CR, U+2028 and U+2029.
 function scriptComments(texts: Map<string, string>): Map<string, Comments> {
   const all = new Map<string, Comments>();
   for (const [path, text] of texts) {
     const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
     const comments: Comments = new Map();
     const seen = new Set<number>();
+    const breaks: number[] = [];
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) breaks.push(at);
     const visit = (node: ts.Node): void => {
-      if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
-        return;
-      }
-      const children = node.getChildren(source);
+      const children = node
+        .getChildren(source)
+        .filter(
+          (child) =>
+            child.kind < ts.SyntaxKind.FirstJSDocNode || child.kind > ts.SyntaxKind.LastJSDocNode
+        );
       for (const child of children) visit(child);
       if (
         children.length > 0 ||
@@ -194,7 +200,14 @@ function scriptComments(texts: Map<string, string>): Map<string, Comments> {
       for (const range of ranges) {
         if (seen.has(range.pos)) continue;
         seen.add(range.pos);
-        const first = source.getLineAndCharacterOfPosition(range.pos).line + 1;
+        let low = 0;
+        let high = breaks.length;
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if ((breaks[middle] as number) < range.pos) low = middle + 1;
+          else high = middle;
+        }
+        const first = low + 1;
         for (const [offset, part] of text.slice(range.pos, range.end).split("\n").entries()) {
           comments.set(first + offset, (comments.get(first + offset) ?? "") + part);
         }
@@ -224,7 +237,7 @@ function issueKeys(): RegExp {
     );
   }
   return new RegExp(
-    `dispatch://[A-Z][A-Z0-9]+-[0-9]+|(?<![A-Za-z0-9_-])(?:${[...projects].sort().join("|")})-[0-9]+(?![A-Za-z0-9_])`,
+    `dispatch://(?!${PLACEHOLDER}-)[A-Z][A-Z0-9]+-[0-9]+|(?<![A-Za-z0-9_-])(?:${[...projects].sort().join("|")})-[0-9]+(?![A-Za-z0-9_])`,
     "g"
   );
 }

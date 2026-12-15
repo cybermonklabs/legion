@@ -443,7 +443,8 @@ jobs:
   # why: .github/ci-notes/ci-job-lint.md#which-checks-run-on-a-pull-request
   # Its checks run through .github/scripts/harness-pool.sh, as lint's do. The checkout, Setup Bun,
   # the install, the bun.lock check and setup-bazel run before the first command is queued, and
-  # setup-go after the commands that run no go and before gofmt, the one command that runs go.
+  # setup-go after the commands that run no go and before the two that do, the comment citation
+  # check and gofmt.
   lint-fast:
     runs-on: ubuntu-24.04-arm
     # R4's line for a job that runs on a pull request (the note above): a run past 10 minutes is a

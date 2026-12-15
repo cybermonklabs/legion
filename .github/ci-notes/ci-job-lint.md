@@ -35,7 +35,7 @@ minutes, is a `timeout` from its own start. The ignored-directories case reads t
 `REPO.bazel` without Bazel.
 On a pull request and a merge group, a plain step after the Gazelle diff is queued fetches the commit the change lands onto, one commit deep without blobs.
 The comment citation check and gofmt are queued after setup-go, since each takes the PATH setup-go leaves: the check compares the change with that commit, and runs its Go helper with `go run`.
-The check reads Go through go/scanner and TypeScript and JavaScript through the TypeScript parser; it reads no shell, because no program here tells a shell comment from here-document text, quoting and line continuations reliably, and a shell comment that cites an issue is rare.
+The check reads Go through go/scanner and TypeScript and JavaScript through the TypeScript parser; shell is outside its scope.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
 The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are lint's one
