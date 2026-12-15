@@ -37,6 +37,7 @@ func sightTourRig(tour *routeTour) *brokerTokenRig {
 // otherwise than EMPTY's.
 func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
+	seedHiddenSessionReads(t, tour, f)
 	issue := tourIssue{Key: f.hidden.issue,
 		Document: f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)}
 	if second := createProjectDocument(t, tour.handler, sightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.hidden.document {
@@ -139,6 +140,8 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
 		}
 	}
+	seedHiddenRefsReads(t, tour, f)
+	seedHiddenOrgReads(t, tour, f)
 	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{
 		"/api/v1/comments/" + f.hidden.comment: "A remark on HIDDEN, corrected.",

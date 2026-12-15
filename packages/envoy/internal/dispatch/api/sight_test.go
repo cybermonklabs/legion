@@ -122,6 +122,9 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" {"+wildcard+"}"]; held {
 		return set
 	}
+	if set, held := f.readsPathValue(route, wildcard, of); held {
+		return set
+	}
 	switch wildcard {
 	case "session_id":
 		if of.key == sightHidden {
