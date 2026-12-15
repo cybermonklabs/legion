@@ -792,3 +792,12 @@ func TestNormalizeClaimClearsTheStartOfAClaimThatRecordsItsProcess(t *testing.T)
 		}
 	}
 }
+
+func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
+	want := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17}
+	start := StartWork{Agent: "worker", Obligation: want}
+	got := start.kept()
+	if got.Agent != "" || got.Obligation != want {
+		t.Fatalf("kept start = %+v, want no admission agent and original obligation %+v", got, want)
+	}
+}
