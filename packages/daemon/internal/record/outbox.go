@@ -1638,6 +1638,9 @@ type SuperviseRequest struct {
 	// Obligation is the exact open episode carried by this owed start. A legacy start has none;
 	// it must not be reconstructed from the claim's later task or phase.
 	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// ObligationGeneration is the original issue generation recorded when this episode opened.
+	// It is not the claim's launch fence, which can refer to a different generation.
+	ObligationGeneration uint64 `json:"obligationGeneration,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -4390,9 +4393,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if err := value.Obligation.validate(); err != nil {
 				return err
 			}
-			if value.Op != "start" || value.Generation == 0 || value.OwedEffect != value.Obligation.Episode {
+			if value.Op != "start" || value.ObligationGeneration == 0 || value.ObligationGeneration > maxInt64 || value.OwedEffect != value.Obligation.Episode {
 				return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
 			}
+		} else if value.ObligationGeneration != 0 {
+			return fmt.Errorf("an obligation generation requires its original obligation")
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err

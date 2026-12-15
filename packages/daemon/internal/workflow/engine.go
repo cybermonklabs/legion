@@ -4102,7 +4102,8 @@ type moveStart struct {
 	// (startMarks.owedEffect), 0 for a move the core did not owe.
 	owedEffect int64
 	// obligation is the exact original episode this move's start carries.
-	obligation *record.ObligationRef
+	obligation           *record.ObligationRef
+	obligationGeneration uint64
 }
 
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
@@ -4198,7 +4199,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation}, pull); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
 		return err
 	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
 		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {
