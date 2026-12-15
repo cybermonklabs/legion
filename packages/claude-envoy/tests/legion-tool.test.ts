@@ -226,7 +226,7 @@ test("answerLegionTool tells the host an update answered, after marking it in th
   // host nothing.
   const sent = requests.length
   await expectVerdictRefused(() =>
-    answerLegionTool(runtime, { op: "handoff_complete", summary: "tested", verdict: "pass" }, hook)
+    answerLegionTool(runtime, { op: "handoff_complete", summary: "tested", verdict: "pass" }, hook),
   )
   expect(requests).toHaveLength(sent)
   expect(calls).toEqual([])
@@ -486,7 +486,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
       op: "handoff_complete",
       summary: "Implemented it.",
       verdict: "pass",
-    })
+    }),
   )
   expect(lookups).toEqual(["implementing implementer"])
   expect(requests).toHaveLength(3)
