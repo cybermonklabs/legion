@@ -629,6 +629,31 @@ vetted all 1,786 packages (285 of the standard library, 783 of the module's depe
 the module itself), 347 s and 1,229 CPU seconds; through go-vet-tool.sh the first set vetted them
 and each later set only the 3 to 42 packages its tags build differently, 163 s and 433 CPU seconds.
 
+go_build_tags.py folds a file a later set can take into that set rather than adding one (its
+header says how), so the envoy module's darwin vet runs two sets where it ran eleven: every tag,
+and every tag but the ten that a `//go:build !tag` file needs left out. Each of the ten later sets
+had been added for one such tag, and four of them changed the export data of a package that
+internal/dispatch/api imports (identity/boot under cipher_no_github, cipher_no_google and
+cipher_no_kubernetes, mergebot under merge_bot_runtime_fast), so each compiled dispatch/api and
+vetted it again, its compile alone 42 to 70 s each time on the devbox: a change below
+dispatch/api compiled and vetted it five times, where the two sets do it twice. The files the
+sets compile are the same 8,106 for darwin/arm64 and 8,201 for linux/amd64, and the -race vets
+the same, read with both versions of the script at main 7a5969af. Measured on a shared devbox,
+each version on its own cache filled at 5284aea0 and then read at 9c05e999, two commits later
+with an envoy change between: 390 s for the eleven sets, 182 s for the two, whose second set was
+then new to its cache; and from those caches, with a line added to a store file, 373 s against
+171 s. On ubuntu-24.04, in envoy-go-build runs of a branch that ran that job alone, over the same
+added line and each version's own fill: the step took 563 s with the eleven sets (run
+49573948689) and 312 s with the two (run 49573998189), and the job 944 s and 661 s.
+
+dispatch/api still compiles once per set. intervals.go and intervals_fast.go, chosen by
+merge_bot_runtime_fast, give mergebot's exported constants different values (StepInterval is a
+minute or a second, and TreeInterval is a constant made from it), and no one set compiles both
+files, so the two sets compile mergebot with different export data and every package that imports
+it again. That second pass took 78 s of the fill's darwin vet on ubuntu-24.04 (ci-caches run
+49573070324, the set new to its cache). Only a change to how mergebot gets its test intervals,
+such as a value it reads at run time in place of a build tag, would remove it.
+
 ## Why the fills delete the module zips
 
 Go reads a module it has extracted from its tree, ~/go/pkg/mod/<module>@<version>. The zip that
