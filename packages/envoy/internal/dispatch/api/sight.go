@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -90,11 +91,58 @@ func (class sightClass) String() string {
 // viewerKey carries the viewer of a request's caller on its context (viewerFrom).
 type viewerKey struct{}
 
+// viewerCellKey carries the promise of that viewer, which the gate of a sightFiltered row makes
+// and the first reader keeps (viewerCell).
+type viewerCellKey struct{}
+
+// viewerCell is the viewer of a request's caller, resolved at the first read of it and not before.
+// The gate of a sightFiltered row carries one in place of a resolved viewer (holdToSight), because
+// such a row's handler judges every row it answers itself and the gate refuses nothing: a request
+// the handler answers without reading what its caller sees - a 304 of a validator the request
+// sent, which is most polls of the question map - then reads no row for a viewer nobody asks for.
+// Every other class resolves eagerly, since its refusal stands ahead of the handler and may not
+// depend on whether a handler reads a viewer.
+//
+// Its answer is one request's: resolved once under the Once, and the same for every reader after.
+// A resolve that fails leaves the empty viewer, which sees nothing, so a reader that asks only for
+// the viewer holds its answer to nothing rather than answer rows unheld; the error stands for
+// requestViewer, which the gate and the answer hold write (answer_hold.go).
+type viewerCell struct {
+	once    sync.Once
+	resolve func() (model.Viewer, bool, error)
+
+	viewer   model.Viewer
+	resolved bool
+	err      error
+}
+
+// read is the cell's viewer, whether its caller resolved one, and the error of a resolve that
+// failed. It resolves at most once, whatever the number of readers.
+func (cell *viewerCell) read() (model.Viewer, bool, error) {
+	cell.once.Do(func() {
+		cell.viewer, cell.resolved, cell.err = cell.resolve()
+		if cell.err != nil {
+			cell.viewer, cell.resolved = model.Viewer{}, true
+		}
+	})
+	return cell.viewer, cell.resolved, cell.err
+}
+
 // viewerFrom is the viewer ctx carries, and false where it carries none: a request the gate did not
-// resolve one for, a caller that did not authenticate, or a context made apart from a request.
+// resolve one for, a caller that did not authenticate, or a context made apart from a request. A
+// context carrying a promise of its caller's viewer (viewerCell) resolves it here, at this first
+// read; a resolve that failed answers the empty viewer, which sees nothing, so every reader of a
+// sight it could not read holds its answer to nothing.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
-	viewer, held := ctx.Value(viewerKey{}).(model.Viewer)
-	return viewer, held
+	if viewer, held := ctx.Value(viewerKey{}).(model.Viewer); held {
+		return viewer, true
+	}
+	cell, promised := ctx.Value(viewerCellKey{}).(*viewerCell)
+	if !promised {
+		return model.Viewer{}, false
+	}
+	viewer, resolved, _ := cell.read()
+	return viewer, resolved
 }
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
@@ -423,14 +471,26 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 // requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
-// else access.Resolve over the caller optionalActor resolves, carried beside that caller
+// the one its promise resolves (viewerCell, which the gate of a sightFiltered row carries), else
+// access.Resolve over the caller optionalActor resolves, carried beside that caller
 // (resolvedCallerKey) so no layer behind resolves either again. resolved is false, with r carrying
 // its caller's refusal, for a caller that did not authenticate, whose refusal a layer behind it
-// writes, and for a server with no store, which reads no row at all.
+// writes, and for a server with no store, which reads no row at all. A promise whose resolve
+// failed answers that failure here, as a resolve made here does, so the caller writes it.
 func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if viewer, held := viewerFrom(r.Context()); held {
+	if viewer, held := r.Context().Value(viewerKey{}).(model.Viewer); held {
 		return r, viewer, true, nil
 	}
+	if cell, promised := r.Context().Value(viewerCellKey{}).(*viewerCell); promised {
+		viewer, resolved, err := cell.read()
+		return r, viewer, resolved, err
+	}
+	return s.resolveViewer(r)
+}
+
+// resolveViewer is requestViewer's own read of the caller's viewer, for a request carrying
+// neither a viewer nor a promise of one, and the body of each promise the gate makes.
+func (s *server) resolveViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
@@ -449,6 +509,24 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
+}
+
+// promiseViewer is r carrying the promise of its caller's viewer, which the first reader of that
+// viewer resolves and every reader after it reads (viewerCell). A request that carries one
+// already, or a viewer already resolved, is left as it is.
+func (s *server) promiseViewer(r *http.Request) *http.Request {
+	if _, held := r.Context().Value(viewerKey{}).(model.Viewer); held {
+		return r
+	}
+	if _, promised := r.Context().Value(viewerCellKey{}).(*viewerCell); promised {
+		return r
+	}
+	promise := r
+	cell := &viewerCell{resolve: func() (model.Viewer, bool, error) {
+		_, viewer, resolved, err := s.resolveViewer(promise)
+		return viewer, resolved, err
+	}}
+	return r.WithContext(context.WithValue(r.Context(), viewerCellKey{}, cell))
 }
 
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
@@ -471,13 +549,13 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	case sightOwn, sightDeployment:
 		return next
 	case sightFiltered:
+		// The promise alone: such a row's handler judges every row it answers itself, and this
+		// gate refuses nothing, so a request it answers without reading what its caller sees -
+		// the 304 of a validator the request sent - resolves no viewer and reads no row. A
+		// resolve that fails is answered by the first reader of the viewer, which is the handler
+		// or the answer hold, each of which writes it (viewerCell).
 		return func(w http.ResponseWriter, r *http.Request) {
-			r, _, _, err := s.requestViewer(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			next(w, r)
+			next(w, s.promiseViewer(r))
 		}
 	case sightUntilPrivate:
 		return s.holdUntilPrivate(name, s.requestViewer, next)

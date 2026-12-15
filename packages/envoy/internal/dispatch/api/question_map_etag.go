@@ -118,6 +118,13 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 // questionMapAAD binds a sealed question-map ETag to the three lines listETag closes every list
 // validator with (trees variant, display parser version, build commit), the route, the source's
 // kind and canonical id, and the acting credential that the map's visibility rule reads.
+//
+// It binds no reading of what the caller sees, and needs none: the credential it binds is the
+// caller's own, so no tag opens for another, and the three revision stamps the tag names move on
+// every write that can change what this caller is answered, a project's access rule among them
+// (question_project_revisions). So a 304 is decided from the tag and one read of those stamps,
+// and this route resolves no viewer for a request it answers from a validator (sight.go's
+// viewerCell).
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
 	// ActingCredential answers nil or the proved author's JSON, which binds as it is written.
 	cred, _ := graphstore.ActingCredential(who).([]byte)
@@ -126,18 +133,6 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,
 		questionMapRoute, kind, canonicalID, string(cred),
 	)
-}
-
-// questionMapSightAAD is aad bound as well to what the caller whose request ctx carries sees
-// (listAnswerSight), where that caller does not see every row: a tag then opens only for a caller
-// that sees the projects it saw when the tag was sealed, so one whose sight has changed since is
-// answered the map anew, held to what it sees now, rather than 304. A caller that sees every row
-// binds nothing more, so its tags are sealed and opened as they were before.
-func questionMapSightAAD(ctx context.Context, aad []byte) []byte {
-	if sight := listAnswerSight(ctx); sight != "" {
-		return fmt.Appendf(aad, "sight=%q\n", sight)
-	}
-	return aad
 }
 
 // parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate
