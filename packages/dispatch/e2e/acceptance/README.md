@@ -903,6 +903,25 @@ OUTSIDE_EDGE_ADDRESS=192.0.2.10 OUTSIDE_EDGE_ROUTED=routed.txt \
 inputs are, how it reads an answer, when a signal ends it, and what its three test files hold;
 `cd packages/dispatch && bun test e2e/__tests__/outside-edge-refusals` runs them.
 
+`e2e/acceptance/anonymous-census.sh <origin>` is the census of what a Dispatch deployment answers
+a caller with no credential: every `routing.Mount` row, as `envoy-dispatch mounted-paths` prints
+them (or the file `CENSUS_MOUNTED_PATHS` names), and every row the deployment's `GET /api/v1` and
+`GET /api/v2` mark public, each asked once with no cookie and no token. An answer passes as a
+refusal (a 4xx, 501 or 503), a redirect, the static shell, a public row or a health probe
+(`/healthz`, `/livez`); any other 2xx is a FAIL, and no answer, or another 5xx, leaves the run
+UNKNOWN. A 2xx names its body by its SHA-256 and a redirect its target without its query, so two
+runs of one release, at a private origin and a public one, print alike. It needs bash 3.2 or
+later, curl, jq and `sha256sum` or `shasum`, and reads PASS (exit 0), FAIL (exit 1) or UNKNOWN
+(exit 2):
+
+```bash
+CENSUS_MOUNTED_PATHS=mounts.json bash anonymous-census.sh https://dispatch.example
+```
+
+`cd packages/dispatch && bun test e2e/__tests__/anonymous-census.test.ts` holds its rule for one
+answer and its runs with no target; `e2e/__tests__/restricted-sweep.test.ts` runs it against the
+e2e harness's stack.
+
 `e2e/acceptance/outside-agent-tailnet.sh` and `e2e/acceptance/outside-agent-public.sh` are the two
 legs of the outside agent's acceptance: what a person from outside the sign-in domain gets when
 their agents, on their own machine and on the public internet, work with ours through the edge
