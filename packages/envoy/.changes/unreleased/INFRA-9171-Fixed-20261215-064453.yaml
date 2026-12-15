@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A line that would open a typed block but ends in spaces or a tab after its braces is no typed
+  opening again, as in earlier releases. A comment's, message's or daemon reason's body is cut into
+  the same blocks on every build, so a save that read the body from one build and saves through
+  another gets no false `409 PRECONDITION_FAILED`. A document write of such a line is refused as
+  a malformed directive instead of opening an ask the ask gate never read, and a quoted line
+  indented four or more columns that reads like one followed by blanks is stored as paragraph text
+  again instead of being refused.
+time: 2026-12-15T06:44:53Z
+custom:
+  Issue: INFRA-9171

@@ -9,8 +9,11 @@
 # checkout (createHeadlessProof in packages/proof-editor/src/lib-headless.ts). A row agrees when
 # the server stores it and the strict reader reads the row and the stored text as one tree, when
 # both refuse it and the server's refusal holds the strict reader's reason, or when both refuse it
-# at the typed-block nesting bound naming the same line. The driver prints one line for each row
-# and a count of each; any row that disagrees fails the run.
+# at the typed-block nesting bound naming the same line. An `R1:` or `Mixed:` row, a typed block's
+# opening that spaces or a tab end, agrees when the server answers it as the row's own Go answer
+# (goRefusal) says: Dispatch reads that opening as no opening, as every build serving its database
+# does, where the strict reader reads it as the same opening with nothing after it. The driver
+# prints one line for each row and a count of each; any row that disagrees fails the run.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [DISPATCH_BIN=<envoy-dispatch>] \
@@ -28,14 +31,14 @@
 # the run's work directory keeps them.
 #
 # The negative control is DISPATCH_BIN built from the commit this change starts from
-# (8d2eb38266121b187acf5710b430b5fb2e18a838), against this checkout's strict reader. All 135
-# `R1:` rows and the one `Mixed:` row, 136 in all, print DISAGREE, and no other row does: the
-# base server refuses each of them as a malformed directive ("typed block directives use
-# :::name{...}; ..."), except the R1 row in a quote, which it stores. This
-# checkout's strict reader reads the 128 R1 rows within the nesting bound whose opening opens a
-# typed block, refuses the four R1 rows inside 32 typed blocks at that bound, refuses the three R1
-# rows whose opening continues a paragraph four columns in as an opening that continues a
-# paragraph, and refuses the Mixed row with the footnote definition's reason. The run then exits 1
+# (17616270ea62af8d6fc3891802362c65b048f57e), whose server reads such an opening as the same
+# opening with nothing after it. All 135 `R1:` rows and the one `Mixed:` row, 136 in all, print
+# DISAGREE, and no other row does: that server stores the 128 R1 rows within the nesting bound
+# whose opening opens a typed block, refuses the four R1 rows inside 32 typed blocks at that bound,
+# refuses the three R1 rows whose opening continues a paragraph four columns in as an opening that
+# continues a paragraph, and refuses the Mixed row with the footnote definition's reason, where
+# each row's Go answer refuses it as a malformed directive ("typed block directives use
+# :::name{...}; ..."), except the R1 row in a quote, which it stores. The run then exits 1
 # (scripts/e2e/docs/typed-block-parity.md gives the commands).
 #
 # The server serves on a port the kernel chose, held from that choice until it serves on it

@@ -7,11 +7,12 @@
  * A typed block standing directly in the document that its source leaves unclosed
  * (`typedDirectiveRefusal`): micromark ends such a block at the end of the document
  * (./directive-container.ts), where the service refuses it whatever it holds. Go makes a typed
- * block only of an opening line its block parser reads as one (`TYPED_BLOCK_OPENING`), so a
- * container written without braces, a bare `:::name`, is no typed block to it, and Go refuses that
- * line as a malformed directive before any check of its closing: such a container keeps the answer
- * it had. A typed block left unclosed inside a list item, a quote or another typed block ends with
- * what holds it, and every closed typed block reads as it did.
+ * block only of an opening line its block parser reads as one, so a container written without
+ * braces, a bare `:::name`, is no typed block to it, and Go refuses that line as a malformed
+ * directive before any check of its closing: such a container keeps the answer it had. This reader
+ * takes the openings of `TYPED_BLOCK_OPENING`, which also holds one that spaces or tabs end, a line
+ * Go refuses as a malformed directive too. A typed block left unclosed inside a list item, a quote
+ * or another typed block ends with what holds it, and every closed typed block reads as it did.
  *
  * A footnote definition inside a typed block (`typedDefinitionRefusal`): the service refuses such
  * a definition where a list item stands around it, inside the typed block or outside it, and
@@ -72,7 +73,7 @@ interface UnclosedTypedBlock {
  * The first child of `tree`, the document's root, that is a typed block with no closing line in
  * the parsed `file`, and Go's reason for it, or undefined where every typed block standing
  * directly in the document closes. A typed block here is a container directive whose opening
- * line, as written, is one Go reads as a typed block's (`TYPED_BLOCK_OPENING`). Whether it closes
+ * line, as written, is a typed block's (`TYPED_BLOCK_OPENING`). Whether it closes
  * is decided by `closingFenceOf`, the rule by which a drawn typed block shows its closing line. Go
  * checks this first of a typed block's refusals, and its `%q` of a typed block's name, which holds
  * only letters, digits, `_` and `-`, is the name's JSON string.

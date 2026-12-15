@@ -97,23 +97,24 @@ func (item markItem) label(builds *twoBuilds) string {
 		item.kind.name, item.id, markBodies[item.body].name, builds.buildName(item.writer))
 }
 
-// waitForItemIndexed waits until the block index of item has settled at the body the item stores:
-// its state row is owed nothing and holds that body's hash (itemblocks.BodySHA256), which is what
-// a blocks read takes for an indexed item (api's indexedBlocks). Each build indexes a comment or a
-// message in the transaction that writes it, and the block-index reconciliation indexes one a
-// build left owed, so the wait reads the state row both builds share rather than sleeping.
-func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
+// waitForItemIndexed waits until the block index of the item id of kind, which failures call
+// label, has settled at the body the item stores: its state row is owed nothing and holds that
+// body's hash (itemblocks.BodySHA256), which is what a blocks read takes for an indexed item (api's
+// indexedBlocks). Each build indexes a comment or a message in the transaction that writes it, and
+// the block-index reconciliation indexes one a build left owed, so the wait reads the state row
+// both builds share rather than sleeping.
+func waitForItemIndexed(t *testing.T, builds *twoBuilds, kind blockItemKind, id, label string) {
 	t.Helper()
 	query := `select i.body, st.owed_at is not null, st.body_sha256
-		from ` + item.kind.items + ` i
-		left join ` + item.kind.state + ` st on st.` + item.kind.column + ` = i.id
+		from ` + kind.items + ` i
+		left join ` + kind.state + ` st on st.` + kind.column + ` = i.id
 		where i.id = $1`
-	testwait.Until(t, item.label(builds)+": its block index to settle at its stored body", func() (withOutput[string], bool) {
+	testwait.Until(t, label+": its block index to settle at its stored body", func() (withOutput[string], bool) {
 		var body string
 		var owed bool
 		var sum *string
-		if err := builds.database.Pool.QueryRow(context.Background(), query, item.id).Scan(&body, &owed, &sum); err != nil {
-			t.Fatalf("%s: read its block state: %v", item.label(builds), err)
+		if err := builds.database.Pool.QueryRow(context.Background(), query, id).Scan(&body, &owed, &sum); err != nil {
+			t.Fatalf("%s: read its block state: %v", label, err)
 		}
 		want := itemblocks.BodySHA256(body)
 		if !owed && sum != nil && *sum == want {
@@ -138,19 +139,20 @@ type storedBlockRow struct {
 	Excerpt    string
 }
 
-// readStoredBlockRows reads item's current block rows from database, in body order.
-func readStoredBlockRows(t *testing.T, database *store.Store, item markItem) []storedBlockRow {
+// readStoredBlockRows reads the current block rows of the item id of kind from database, in body
+// order.
+func readStoredBlockRows(t *testing.T, database *store.Store, kind blockItemKind, id string) []storedBlockRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select position, block_id, type, text_sha256, excerpt from `+item.kind.blocks+`
-		where `+item.kind.column+` = $1 and position is not null
-		order by position`, item.id)
+		select position, block_id, type, text_sha256, excerpt from `+kind.blocks+`
+		where `+kind.column+` = $1 and position is not null
+		order by position`, id)
 	if err != nil {
-		t.Fatalf("read the block rows of %s %s: %v", item.kind.name, item.id, err)
+		t.Fatalf("read the block rows of %s %s: %v", kind.name, id, err)
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedBlockRow])
 	if err != nil {
-		t.Fatalf("read the block rows of %s %s: %v", item.kind.name, item.id, err)
+		t.Fatalf("read the block rows of %s %s: %v", kind.name, id, err)
 	}
 	return stored
 }
@@ -401,7 +403,7 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	}
 	for _, items := range written {
 		for _, item := range items {
-			waitForItemIndexed(t, builds, item)
+			waitForItemIndexed(t, builds, item.kind, item.id, item.label(builds))
 		}
 	}
 
@@ -409,8 +411,8 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	// build.
 	for index, ofPrevious := range written[0] {
 		ofCurrent := written[1][index]
-		previousRows := readStoredBlockRows(t, builds.database, ofPrevious)
-		currentRows := readStoredBlockRows(t, builds.database, ofCurrent)
+		previousRows := readStoredBlockRows(t, builds.database, ofPrevious.kind, ofPrevious.id)
+		currentRows := readStoredBlockRows(t, builds.database, ofCurrent.kind, ofCurrent.id)
 		if !slices.Equal(previousRows, currentRows) {
 			t.Errorf("the %s holding %s: the %s wrote the block rows\n%+v\nfor %s %s, and the %s wrote\n%+v\nfor %s %s: want the same rows for one body, each with its position, block id, type, text hash and excerpt",
 				ofPrevious.kind.name, markBodies[ofPrevious.body].name,

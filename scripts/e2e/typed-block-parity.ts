@@ -19,11 +19,16 @@
 // the stored text as one tree (block ids aside), or when both refuse it and the server's refusal
 // holds the strict reader's reason, or both refuse it at the typed-block nesting bound on the same
 // line, or both refuse a typed block's opening that continues a paragraph, which the two word
-// otherwise, naming the same line and quoting the same opening. The driver prints one line for
-// each row and a last line with the count of each. Once it has read every row it writes the rows
-// as JSON to `--out`, then exits 1 where a row disagrees and 0 where none does. It exits 2 on a
-// wrong call, and where the server does not sign the person in, does not take the project or the
-// issue, does not give back a text it stored, or does not answer at all.
+// otherwise, naming the same line and quoting the same opening. A row that names its control in
+// `sameAs` (an R1 or Mixed row: a typed block's opening that spaces or a tab end) is the one
+// exception: Dispatch reads that opening as no opening, as every build serving its database does,
+// where the strict reader reads it as the same opening with nothing after it, so such a row agrees
+// when the server answers it as the table's `goRefusal` says, refusing it with a message that holds
+// `goRefusal`, or storing it where the row gives none. The driver prints one line for each row and
+// a last line with the count of each. Once it has read every row it writes the rows as JSON to
+// `--out`, then exits 1 where a row disagrees and 0 where none does. It exits 2 on a wrong call,
+// and where the server does not sign the person in, does not take the project or the issue, does
+// not give back a text it stored, or does not answer at all.
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 // Erased before the driver runs: the root package does not depend on @legion/contracts, so bun
@@ -39,6 +44,10 @@ import {
 interface Row {
   readonly case: string;
   readonly markdown: string;
+  /** The control row of an R1 or Mixed row. */
+  readonly sameAs?: string;
+  /** Go's own refusal of an R1 or Mixed row, which Go stores where this is absent. */
+  readonly goRefusal?: string;
 }
 
 /** pmdoc's parity table, which Go's reader and the strict reader's own table test read too. */
@@ -239,7 +248,10 @@ for (const [index, row] of rows.entries()) {
     }
     const stored = text.body.markdown;
     const back = strictAnswer(stored);
-    const agree = "digest" in read && "digest" in back && back.digest === read.digest;
+    const agree =
+      row.sameAs !== undefined
+        ? row.goRefusal === undefined
+        : "digest" in read && "digest" in back && back.digest === read.digest;
     keep({ case: row.case, server: "stores it", stored, strict: strictText, agree });
   } else {
     const message = upload.kind === "refusal" ? upload.body.error : upload.text;
@@ -248,7 +260,10 @@ for (const [index, row] of rows.entries()) {
       case: row.case,
       server: `refuses (${upload.status} ${code}): ${message}`,
       strict: strictText,
-      agree: "refusal" in read && refusedAlike(read.refusal, message),
+      agree:
+        row.sameAs !== undefined
+          ? row.goRefusal !== undefined && message.includes(row.goRefusal)
+          : "refusal" in read && refusedAlike(read.refusal, message),
     });
   }
 }
