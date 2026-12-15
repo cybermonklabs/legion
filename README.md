@@ -242,8 +242,9 @@ environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the 
 `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
-and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`).
+and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set. Test binaries in one network
+namespace (every role of an issue pod shares the pod's) that name it by the same URL take it one test
+at a time, under any `-p`; on darwin, those that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise as
