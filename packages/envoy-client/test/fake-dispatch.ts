@@ -13,8 +13,8 @@
 //     with Dispatch's idempotency-key rules;
 //   * `fakeLatestHandoff` — the one call `findHandoffReport` makes of Dispatch.
 //
-// `RecordClient` and `LatestHandoff` live in packages that depend on this one, so the shapes they
-// need are declared here structurally rather than imported back.
+// `RecordClient` and `LatestOwnHandoff` live in packages that depend on this one, so the shapes
+// they need are declared here structurally rather than imported back.
 import {
   type CreateArtifactInput,
   type EditArtifactInput,
@@ -498,10 +498,9 @@ export function fakeRecordClient(options: FakeRecordClientOptions = {}): FakeRec
 }
 
 /**
- * The newest handoff record of an issue's phase, as pi-shared's `LatestHandoffRecord` is: its id,
- * its version and `body`, the record's exact text, which names the head the phase's work was done
- * against. Declared here structurally for the reason `FakeRecordClient` is: pi-shared depends on
- * this package.
+ * A handoff record as pi-shared's `LatestHandoffRecord` is: its id, its version and `body`, the
+ * record's exact text, which names the head the phase's work was done against. Declared here
+ * structurally for the reason `FakeRecordClient` is: pi-shared depends on this package.
  */
 export interface FakeHandoffRecord {
   readonly id: string;
@@ -509,8 +508,12 @@ export interface FakeHandoffRecord {
   readonly body: string;
 }
 
-/** The newest handoff record of an issue's phase, as pi-shared's `LatestHandoff` reads it. */
-export type FakeLatestHandoff = (issue: string, word: string) => Promise<FakeHandoffRecord>;
+/** The newest handoff record of an issue's phase that the pane's session wrote, or `undefined`
+ * where it wrote none, as pi-shared's `LatestOwnHandoff` reads it. */
+export type FakeLatestHandoff = (
+  issue: string,
+  word: string
+) => Promise<FakeHandoffRecord | undefined>;
 
 /** A Dispatch answering one thing for every phase's newest record, and every read it was asked. */
 export interface FakeHandoffDispatch {
@@ -521,7 +524,9 @@ export interface FakeHandoffDispatch {
 }
 
 /** A Dispatch answering `answer` for every phase's newest record, recording each read. */
-export function fakeLatestHandoff(answer: () => Promise<FakeHandoffRecord>): FakeHandoffDispatch {
+export function fakeLatestHandoff(
+  answer: () => Promise<FakeHandoffRecord | undefined>
+): FakeHandoffDispatch {
   const reads: string[] = [];
   return {
     latestHandoff: async (issue, word) => {

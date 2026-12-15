@@ -9,7 +9,6 @@ go_library(
         "departure_evidence.go",
         "group.go",
         "intervals.go",
-        "intervals_fast.go",  # keep
         "landing.go",
         "modes.go",
         "order.go",
@@ -80,6 +79,7 @@ go_test(
         "group_database_time_test.go",
         "group_test.go",
         "inactive_writes_test.go",
+        "intervals_test.go",
         "judgement_identity_test.go",
         "landing_log_test.go",
         "landing_stack_test.go",
@@ -125,6 +125,7 @@ go_test(
         "staging_half_obsolete_test.go",
         "staging_half_selection_test.go",
         "staging_head_intents_test.go",
+        "staging_intervals_test.go",
         "staging_job_timeout_test.go",
         "staging_lost_cas_test.go",
         "staging_missing_run_test.go",

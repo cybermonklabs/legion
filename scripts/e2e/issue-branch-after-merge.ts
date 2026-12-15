@@ -2,9 +2,10 @@
 // `handoff_complete` as the shipped plugin makes it, against the run's own daemon and Dispatch. The
 // plugin's own daemon client (`createLegionDaemonClient`, stating the contract this checkout's
 // pi-legion speaks, computed as owner-steps-client.ts computes it) runs the phase op itself
-// (`executePhaseOp`), with `handoffReport` the real `paneHandoffReport` on the session's envoy.json
-// by the pane's own rule (`sessionConfigFile("omp", …)`) and `branchHead` the real
-// `findPushedBranchHead`, as packages/pi-legion/extensions/legion.ts composes them. So the report
+// (`executePhaseOp`), with `env` the session's own environment, `handoffReport` the real
+// `paneHandoffReport` on the session's envoy.json by the pane's own rule
+// (`sessionConfigFile("omp", …)`) and `branchHead` the real `findPushedBranchHead` for the step,
+// as packages/pi-legion/extensions/legion.ts composes them. So the report
 // reads the issue's record from the daemon, the handoff record from Dispatch over HTTP with this
 // session's own credential, and the workspace `LEGION_WORKSPACE` names with PATH's jj. It names
 // itself as a script does (`DISPATCH_CLIENT_USER_AGENT`), not as the pi-legion that makes the same
@@ -92,7 +93,7 @@ const observed: { report: HandoffReport | null; error: string | null } = {
   report: null,
   error: null,
 };
-const handoffReport: HandoffReporter = async (phase, role, pullRequest) => {
+const handoffReport: HandoffReporter = async (issue, role) => {
   try {
     const report = await paneHandoffReport(
       sessionConfigFile("omp", process.env),
@@ -100,7 +101,7 @@ const handoffReport: HandoffReporter = async (phase, role, pullRequest) => {
       process.cwd(),
       session,
       DISPATCH_CLIENT_USER_AGENT
-    )(phase, role, pullRequest);
+    )(issue, role);
     observed.report = report;
     observed.error = null;
     return report;
@@ -117,8 +118,9 @@ try {
       daemon,
       claim: request.claim,
       build,
+      env: process.env,
       handoffReport,
-      branchHead: () => findPushedBranchHead({ env: process.env }),
+      branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
     },
     { op: "handoff_complete", summary: request.summary }
   );

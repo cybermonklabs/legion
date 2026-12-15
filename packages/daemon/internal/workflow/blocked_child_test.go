@@ -65,8 +65,8 @@ func seedTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 // clock: the tree the held children of these tests belong to.
 func seedHeldTree(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, gate)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
@@ -333,8 +333,8 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 }
 
 // R2: the notice that reports the move out of admitted carries no role. The gate's opening is
-// the one move out of that phase (Table), and admitted is the architect's own (phase.RoleFor), so
-// a role on the notice would tell the architect that its own phase ended. noticeFor writes the
+// the one move out of that phase (Table), and admitted is the architect's own, which no step of
+// the task's line names, so a role on the notice would tell the architect that its own phase ended. noticeFor writes the
 // notice of a move out of admitted with no role.
 func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	t.Parallel()
@@ -379,8 +379,8 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U", LingerUntil: &until})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedAdmittedChild(t, pool, "LEGION-210")
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")

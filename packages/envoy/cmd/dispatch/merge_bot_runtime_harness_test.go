@@ -133,6 +133,7 @@ type mergeBotRuntime struct {
 	jobNames                                                               []string
 	visible                                                                int
 	mode                                                                   string
+	fast                                                                   bool // DISPATCH_TEST_MERGE_BOT_FAST
 	scenario                                                               runtimeScenario
 	recorder, workerRecorder                                               runtimeRecorder
 	mu                                                                     sync.Mutex
@@ -212,7 +213,7 @@ func runtimeZip(name string, data []byte) []byte {
 
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
 	t.Helper()
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
 	h.visible = scenario.Members
 	if h.visible == 0 {
 		h.visible = 3
@@ -370,9 +371,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	}})
 	h.workerURL = proxy.URL
 	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
-	if fast {
-		flags = append(flags, "-tags", "merge_bot_runtime_fast")
-	}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
 	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
@@ -452,6 +450,9 @@ func (h *mergeBotRuntime) startServer() {
 	env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "allow"
 	if h.scenario.Gates != nil {
 		env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "block"
+	}
+	if h.fast {
+		env["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
 	}
 	env["GOMAXPROCS"] = "4"
 	if !h.scenario.NoRetrySetting {

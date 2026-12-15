@@ -200,10 +200,10 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 			{key: ungated, shown: "in_progress"},
 			{key: missing, shown: "in_progress", pairs: []record.DesignGateDocument{spec}},
 		} {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: seed.key, Tree: seed.key,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: seed.shown,
-				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}); err != nil {
+				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}, phase.Implementing); err != nil {
 				return err
 			}
 			for _, pair := range seed.pairs {
@@ -213,9 +213,10 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 				}
 			}
 		}
-		return records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main",
+		return records.PutStanding(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: child, Tree: done,
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: child})
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: child},
+			record.PhaseCopy{Phase: phase.Implementing})
 	}); err != nil {
 		t.Fatalf("seed the recorded gates: %v", err)
 	}

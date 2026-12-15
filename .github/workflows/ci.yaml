@@ -1,4 +1,8 @@
 name: CI
+# A dispatch is titled by its request_id, which `legion gh` sends and finds this run by after a
+# lost answer (docs/deployment.md); a run of any other start, a merge group's replacement and the
+# merge bot's staging push among them, keeps the title GitHub gives it.
+run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 # What a run tests, and where, is the Bazel graph's. `targets` validates the run's route
 # (.github/scripts/ci-route.sh), finds the commit the change is measured against, the tests the
@@ -23,13 +27,18 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   merge_group:
     types: [checks_requested]
-  # The merge bot's staging pushes (ci-route.sh's group route): each push of its numbered branch
-  # automation/merge-bot/<staging>/<n> starts the staging's CI.
+  # The merge bot's pushes (ci-route.sh's group route): a staging's automation/merge-bot/<staging>/<n>
+  # and an untested final tree's automation/merge-bot/<check>/<n> each start that tree's CI.
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   push:
     branches: ['automation/merge-bot/**']
   workflow_dispatch:
     inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
       job:
         description: >-
           The way to measure one lane: run that job alone, over its machine class's whole
@@ -411,7 +420,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1038 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"

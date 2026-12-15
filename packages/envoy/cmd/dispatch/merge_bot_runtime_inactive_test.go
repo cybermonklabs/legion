@@ -1,16 +1,15 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// runtimeFastStagingInterval is mergebot.StagingInterval in the fast build the inactive cases run
-// (intervals_fast.go; TestRuntimeFastStagingIntervalIsTheBotsOwn holds the two equal). The test
-// binary itself is not built fast, so it cannot read the server's value.
+// runtimeFastStagingInterval is the staging interval of mergebot.FastIntervals, which the inactive
+// cases' server runs on (TestRuntimeFastStagingIntervalIsTheBotsOwn holds the two equal).
 const runtimeFastStagingInterval = 2 * time.Second
 
 // inactiveStepsAfter counts the bot steps that returned after the step that recorded group. Inside
@@ -40,14 +39,11 @@ func inactiveStepDone(output, group string) bool {
 	return inactiveStepsAfter(output, group) > 0
 }
 
-// The inactive cases wait out a fast staging interval, so the constant must be the fast build's.
+// The inactive cases wait out a fast staging interval, so the constant must be the bot's
+// FastIntervals' (the server's DISPATCH_TEST_MERGE_BOT_FAST).
 func TestRuntimeFastStagingIntervalIsTheBotsOwn(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(runtimeSource(t), "packages", "envoy", "internal", "dispatch", "mergebot", "intervals_fast.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtimeFastStagingInterval != 2*time.Second || !strings.Contains(string(data), "StagingInterval = 2 * time.Second") {
-		t.Fatalf("runtimeFastStagingInterval is %s; intervals_fast.go must declare StagingInterval = 2 * time.Second", runtimeFastStagingInterval)
+	if got := mergebot.FastIntervals().Staging; runtimeFastStagingInterval != got {
+		t.Fatalf("runtimeFastStagingInterval is %s; the bot's FastIntervals().Staging is %s", runtimeFastStagingInterval, got)
 	}
 }
 

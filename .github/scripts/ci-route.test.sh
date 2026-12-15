@@ -1047,7 +1047,7 @@ class MergeBotPush(unittest.TestCase):
     def test_ci_yaml_runs_on_a_push_of_the_bots_branches_alone(self):
         triggers = load(CI_TEXT).get("on", load(CI_TEXT).get(True)) or {}
         self.assertEqual(triggers.get("push"), {"branches": ["automation/merge-bot/**"]})
-        self.assertNotIn("run-name", load(CI_TEXT))
+        self.assertNotIn("merge-bot", load(CI_TEXT)["run-name"])
         self.assertNotIn("merge-bot-staging", (triggers.get("workflow_dispatch") or {}).get("inputs") or {})
 
 

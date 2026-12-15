@@ -334,7 +334,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
-		if dbNow.Sub(push.SentAt) > StagingRunGrace {
+		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 		}
 		return false, nil
@@ -347,7 +347,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return true, nil
 	}
-	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > StagingRunGrace {
+	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 		return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)

@@ -206,6 +206,29 @@ class Expressions(unittest.TestCase):
 
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
+    def test_run_name_titles_a_keyed_dispatch_alone(self):
+        # `legion gh` finds a keyed dispatch's run by the request_id its title holds
+        # (recoverDispatch in packages/daemon/cmd/legion/gh_relay_dispatch.go). Every other run,
+        # the merge bot's staging push among them (the bot binds that run by its branch), keeps the
+        # title GitHub gives it.
+        request = "0123456789abcdef"
+        staging = "refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+        def title(event, ref, inputs):
+            return interpolate(CI_DOC["run-name"], Evaluator(make_context(CI_DOC, event, ref=ref, inputs=inputs)))
+        for name, event, ref, inputs, want in (
+            ("a keyed agent dispatch", "workflow_dispatch", "refs/heads/feature", {"request_id": request}, "CI · " + request),
+            ("a plain dispatch", "workflow_dispatch", "refs/heads/feature", {}, ""),
+            ("the merge bot's staging push", "push", staging, {}, ""),
+        ):
+            with self.subTest(name):
+                self.assertEqual(want, title(event, ref, inputs))
+        self.assertNotIn("merge-bot", CI_DOC["run-name"])
+        # recoverDispatch binds a run whose title holds the attempt's id, and ghDeclaresRequestID
+        # keys a workflow only where request_id is a string input its run-name carries.
+        self.assertIn(request, title("workflow_dispatch", "refs/heads/feature", {"request_id": request}))
+        self.assertIn("inputs.request_id", CI_DOC["run-name"])
+        self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
+
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))

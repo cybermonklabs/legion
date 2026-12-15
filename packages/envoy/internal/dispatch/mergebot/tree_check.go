@@ -87,9 +87,7 @@ const (
 	MembershipGrace = 10 * time.Minute
 	CISendLimit     = 3
 	// A claim outlives the lookup and POST, each bounded by OutcomeReadTimeout.
-	PostClaimGrace = 2 * OutcomeReadTimeout
-	// Keep the normal one-minute polling granularity for the CI start grace.
-	TreeInterval              = StepInterval
+	PostClaimGrace            = 2 * OutcomeReadTimeout
 	TreeReconcileReadsPerStep = 8
 )
 
@@ -299,8 +297,8 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			}
 		case TreeCIIntended:
 			// Persist the start before the push. A stopped sender resumes by lookup; a push that
-			// started no run is pushed again on the next branch after StagingRunGrace, and at
-			// CISendLimit the check ends as "CI could not be started".
+			// started no run is pushed again on the next branch after the bot's StagingRunGrace, and
+			// at CISendLimit the check ends as "CI could not be started".
 			to.State = TreeCISending
 		case TreeCISending:
 			run, found, err := b.treeCIRun(ctx, c)
@@ -309,7 +307,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			}
 			if found {
 				to.CIRun, to.State = run.ID, TreeCIRunning
-			} else if now.Sub(c.SendingAt) < StagingRunGrace {
+			} else if now.Sub(c.SendingAt) < b.intervals().StagingRunGrace {
 				return nil
 			} else if c.CISends < CISendLimit {
 				to.State = TreeCIIntended
