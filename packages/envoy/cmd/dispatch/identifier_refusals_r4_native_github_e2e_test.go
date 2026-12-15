@@ -2486,7 +2486,7 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 }
 
 // r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
-// run (W 6cece6d2, B 8a83649a and H, the tree under test, with paths under
+// run (W 6cece6d2, B b8d58194 and H, the tree under test, with paths under
 // packages/envoy/internal/dispatch), why none of the values they compare derives from a reconcile
 // window, so that they need no pass witness. r4NativeRequireNoPassValue checks it against the
 // values each case captures.

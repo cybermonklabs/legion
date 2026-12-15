@@ -2365,7 +2365,7 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 // decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
 // create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
 // and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
-// (rank_revision, from 666b4d3746, an ancestor of B 8a83649a, H and R and not of W); W has neither
+// (rank_revision, from 666b4d3746, an ancestor of B b8d58194, H and R and not of W); W has neither
 // member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()
@@ -4417,11 +4417,11 @@ const recoveryPruneInterval = time.Minute
 //   - the registry's prune (registry.go:83) deletes each row recoveryStartupPruneAge stale, with
 //     its rows of server_process_keyword_spec_vectors and the other per-process tables, once every
 //     recoveryPruneInterval: owed for a row that comes that stale within recoveryWindowSpan;
-//   - the maintenance sweep (startup_late_background.go:51) repairs the meaning-vector owners
-//     queued (api/maintenance.go:29-36) and sends each delivery attempt still pending
+//   - the maintenance sweep (startup_late_background.go:51, :58 at H) repairs the meaning-vector
+//     owners queued (api/maintenance.go:29-36) and sends each delivery attempt still pending
 //     (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
-//   - the Legion facts consumer (startup_late_background.go:32) reads the events, observations and
-//     delivery changes past its cursors (legionfacts/feeds.go:916-1000);
+//   - the Legion facts consumer (startup_late_background.go:32, :39 at H) reads the events,
+//     observations and delivery changes past its cursors (legionfacts/feeds.go:916-1000);
 //   - the reference excerpt reconciliation, the compaction sweep and the reference forms drain
 //     (startup_store_loops.go:173, :177, :209) work their queues;
 //   - delivery.DrainPending moves the pending changes at the target's boot (startup_database.go:99-104);

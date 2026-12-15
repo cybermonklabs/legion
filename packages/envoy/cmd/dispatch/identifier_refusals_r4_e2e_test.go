@@ -142,7 +142,7 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 // (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
 // this release, and its 4xx is stored where the existing rule stores it: a compat form's
 // keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
-// 4xx as it stores a 2xx, api/request_keys.go:75 at B, :76 at H).
+// 4xx as it stores a 2xx, api/request_keys.go:76-78 at B, :77-79 at H).
 func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
 	storesRefusal := entry.Keyed
 	if spec.Class == formClassCompat {

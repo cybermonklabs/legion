@@ -398,7 +398,7 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 	})
 	t.Run("historical-replay-echoes-the-key-its-side-sent", func(t *testing.T) {
 		// Each side replays its stored broadcast under the key the case sent on that side, and
-		// each answer names that key back (api/request_keys.go:562 at B, :569 at H). The comparison pairs the B
+		// each answer names that key back (api/request_keys.go:564 at B, :571 at H). The comparison pairs the B
 		// key with the H key and no other value.
 		for _, form := range r4PreparedHistoryIDForms {
 			if r4PreparedHoldsLoneCR(form.id) {
@@ -468,7 +468,7 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		// Each side's comment list carries the tag its own build's commentListETag and listETag
 		// derive from that side's own issue, list basis, display parser version and build commit.
 		// B and H write the raise and storage lines at a later parser version than W's (10 at B
-		// 8a83649a and H; this case stands in 9); W writes the older lines at version 8, and the
+		// b8d58194 and H; this case stands in 9); W writes the older lines at version 8, and the
 		// historical base seed the older lines at version 9
 		// (r4PreparedCommentListDerivationOf). The bodies are equal, so the tags compare by
 		// derivation.

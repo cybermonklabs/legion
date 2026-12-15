@@ -1034,7 +1034,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
 		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-		// boot_config_testing.go:34 at W 6cece6d2, :37 at B 8a83649a and H, set by
+		// boot_config_testing.go:34 at W 6cece6d2, :37 at B b8d58194 and H, set by
 		// startup_delivery.go:45-46 into reconcile.go:166 RunJittered, whose ticks run leasedPass,
 		// reconcile.go:177-178, at all three), is skipped until the prclose window gives the lease
 		// back for exactly one pass of the product's own loop (r4OnePass).

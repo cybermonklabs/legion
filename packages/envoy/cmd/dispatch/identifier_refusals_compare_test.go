@@ -1399,11 +1399,11 @@ type identifierGETFraming struct {
 
 // identifierFramedRoutes are the GET routes whose answer's framing is derived from its own bytes,
 // each with the handler line that writes its answer at this head. Every one, refusals included
-// (writeError and writeHandlerError, api/server.go:2833-2851 at B and :2836-2854 at H, and
+// (writeError and writeHandlerError, api/server.go:2868-2886 at B and :2871-2889 at H, and
 // api/handler_errors.go:142-180), writes its whole answer once, through WriteJSON's json.Encoder
-// (api/server.go:2807-2817 at B, :2810-2820 at H), and sets no Content-Length of its own. No layer
-// routeHandler puts between it and net/http (api/server.go:1201-1244, and the routeLayers it
-// calls, :1255-1398) flushes or sets one on a GET whose query names no as_of: typedWriter
+// (api/server.go:2842-2852 at B, :2845-2855 at H), and sets no Content-Length of its own. No layer
+// routeHandler puts between it and net/http (api/server.go:1236-1279, and the routeLayers it
+// calls, :1290-1433) flushes or sets one on a GET whose query names no as_of: typedWriter
 // passes each write on (api/response_compression.go:289-297) and compressingWriter compresses it
 // and drops any Content-Length (:206-222); taggingWriter holds a tagged read's JSON whole and
 // writes it once, before the handler net/http called returns (api/conditional_reads.go:251-264,
@@ -11791,7 +11791,7 @@ func identifierDurationInside(v any, win identifierTimeWindow) bool {
 // identifierCounterColumns names, by table, the columns a writer increments from the value it finds
 // rather than sets: a request's write moves them by an amount, and their value before it is each
 // side's own history (B stores forms H refuses). The writers are the same lines at W 6cece6d2, B
-// 8a83649a and H unless noted:
+// b8d58194 and H unless noted:
 //   - search_coverage_counts.items: foldDeltas adds the folded deltas (embedqueue/counts.go:121);
 //   - search_term_totals.items: the queue pass adds the items it counts (api/related_terms.go:251);
 //   - search_term_stats.ndoc: the queue pass writes the stored ndoc plus the change
@@ -11981,8 +11981,8 @@ func identifierXactOwn(w identifierXactWindow, kind identifierXactKind, v any, f
 // row: writeNearCopyCheck stores the server's Deps.BuildCommit (near_copy_checks.go:186), and the
 // Legion facts consumer stores its Deps.Build as issue_facts_computed.computed_build
 // (internal/dispatch/legionfacts/consumer.go:870 at W, :973 at B and H), which the server gives as
-// processBuild, the commit the build stamped into the binary (cmd/dispatch/build.go:37,
-// startup_late_background.go:34, the same at W, B and H). Each is the commit /healthz reports,
+// processBuild, the commit the build stamped into the binary (cmd/dispatch/build.go:37 at W, B and
+// H; startup_late_background.go:34 at W, :41 at B and H). Each is the commit /healthz reports,
 // which must be the commit the harness built for the stack (BuildCommit, BuiltCommit); a value is
 // never compared across sides.
 var identifierEffectBuildColumns = map[string]bool{
@@ -12550,9 +12550,9 @@ var identifierBlockIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-
 // identifierYjsBlockIDAt reports whether the string token i of a canonical Yjs update is the value
 // of an element's blockId attribute: an attribute item names its key as its parentSub, then holds
 // one lib0 Any string (tag 119). pmdoc writes each element's attributes sorted by name
-// (pmdoc/attrs.go:993, :1030; pmdoc/update.go:324, the same at W, B and H), so a heading's or a
-// paragraph's blockId is its first: in a spec's first update, the root element's blockId is token
-// 15.
+// (pmdoc/attrs.go:993, :1030 at W, B and H; pmdoc/update.go:324 at W, :328 at B and H), so a
+// heading's or a paragraph's blockId is its first: in a spec's first update, the root element's
+// blockId is token 15.
 func identifierYjsBlockIDAt(tokens []identifierYjsToken, i int) bool {
 	return i >= 3 && tokens[i-3].kind == 's' && tokens[i-3].value == "blockId" &&
 		tokens[i-2].kind == 'n' && tokens[i-2].value == "1" && tokens[i-1].kind == 'n' && tokens[i-1].value == "119"
@@ -12632,7 +12632,7 @@ func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior
 // identifierOutboxBackoff is the bounds of the wait the events outbox puts after an event's
 // attempt'th failed publish, jitter included: retry.Delay(attempt), which the record adds to the
 // database's clock, next_attempt_at = now() + make_interval(secs => o.delay) (outbox/publisher.go
-// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :844 and :1075 at B 8a83649a, :845 and
+// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :844 and :1075 at B b8d58194, :845 and
 // :1076 at H). Delay is Backoff{Base: BaseDelay, Cap: MaxDelay}.Ceiling, one second doubled per
 // attempt up to five minutes with no jitter (retry/retry.go:20, :24 and :34-35 at all three), so
 // both bounds are that one wait.
@@ -12688,7 +12688,7 @@ func identifierSettingDuration(settings map[string]string, name string, def time
 }
 
 // The stored listener answer's two TTLs (api/issue_route_status.go routeRosterTTL and
-// routeRosterSilenceTTL, :139-140 at W 6cece6d2 and B 8a83649a, :140-141 at H): an answered fetch's,
+// routeRosterSilenceTTL, :139-140 at W 6cece6d2 and B b8d58194, :140-141 at H): an answered fetch's,
 // which DISPATCH_TEST_ROUTE_ROSTER_TTL replaces, and a silence's, which no setting changes.
 const (
 	identifierRouteRosterTTL        = 5 * time.Second
@@ -12699,10 +12699,10 @@ const (
 // side, to its own row and its side's settings (identifierRosterExpiryOwn): storeRouteRosterQuery
 // writes an answered fetch's expiry as its sent_at plus the answered TTL, and a silence's as the
 // database's now() plus the silence TTL (api/issue_route_status.go:392-393, with the TTLs at :420,
-// at W 6cece6d2 and B 8a83649a; :393-394 and :421 at H). The answered TTL is
+// at W 6cece6d2 and B b8d58194; :393-394 and :421 at H). The answered TTL is
 // DISPATCH_TEST_ROUTE_ROSTER_TTL where the side's settings name it, which each build reads
 // (cmd/dispatch/boot_config_testing.go:27 at all three), hands on (startup_services.go:398 at W,
-// :377 at B and H) and takes as the stored answer's TTL (api/server.go:1037 at W, :1084 at B and H,
+// :377 at B and H) and takes as the stored answer's TTL (api/server.go:1037 at W, :1118 at B and H,
 // cmp.Or(deps.RouteRosterTTL, routeRosterTTL)), else routeRosterTTL.
 func (c *identifierEffectContext) bindRosterExpiry(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	written := func(prior, after map[string]any) bool {
@@ -13092,7 +13092,7 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 // confirmed_at is an hour old on that side's own database clock: identity.Membership.Confirm
 // returns at membership.go:75 while fresh holds (:137-138, ConfirmedAge, the now() - confirmed_at
 // that store/people.go:184 reads, under MembershipMaxAge, one hour, :21), and refreshes otherwise
-// (:92-127), the same lines at W 6cece6d2, B 8a83649a and H. Each side's confirmed_at is set by
+// (:92-127), the same lines at W 6cece6d2, B b8d58194 and H. Each side's confirmed_at is set by
 // its own stack's sign-in (store/people.go SignIn :105-110, SignInSubject :132-157) and its own
 // refreshes (:206-207, :219-220), so the two sides refresh at times of their own, and the two
 // columns hold values of each side's own. Every other column of such a row stays compared, and a
@@ -13167,7 +13167,7 @@ func (c *identifierEffectContext) leaveOutSignInRefreshes(res *identifierCompari
 // identifierEventOwners are the columns of an events row that name its owner, each with the table
 // and key column of the owner's row. An event's append sets the last_seq of the one owner it names
 // to the event's own seq in the insert's own statement (events/broker.go:256, :260 and :262 at W
-// 6cece6d2, :276, :280 and :282 at B 8a83649a and H); an event that names none advances nothing.
+// 6cece6d2, :276, :280 and :282 at B b8d58194 and H); an event that names none advances nothing.
 var identifierEventOwners = []struct{ column, table, key string }{
 	{"issue_key", "issues", "key"}, {"artifact_id", "artifacts", "id"}, {"project_key", "projects", "key"},
 }
@@ -13229,7 +13229,7 @@ func identifierOwnerSeqs(rows []r4TableRow, snap identifierEffectSnapshot) map[s
 // judgeOwedSeqs holds each events.owed_seq a window wrote to its own side, then leaves it out of
 // the cross-side comparison. The outbox's batch record writes the owner's last_seq that the batch
 // read, only while the event is unpublished and under the outbox's hold (outbox/publisher.go:1064
-// at W 6cece6d2, :1081 at B 8a83649a, :1082 at H), so the value follows when the batch ran. On each
+// at W 6cece6d2, :1081 at B b8d58194, :1082 at H), so the value follows when the batch ran. On each
 // side such a value must be null, or lie between the owner's last_seq the event's own append wrote,
 // which is the event's seq (identifierEventOwners), and the owner's last_seq after the window
 // (identifierRequestEffectDelta.OwnerSeqs); a value outside them is a difference, and so is a value
@@ -13584,15 +13584,16 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 }
 
 // The spans the CI reconcile's listings of a workflow's runs take from their clock
-// (cireconcile/ciresults.go, the same values at W 6cece6d2, B 8a83649a and H): CIResultsRetention,
+// (cireconcile/ciresults.go, the same values at W 6cece6d2, B b8d58194 and H): CIResultsRetention,
 // the watermark's floor (:24 at W, :23 at B and H); CIResultsSweepReach, CIResultsRerunLimit,
 // CIResultsRunTimeLimit and CIResultsRetention together (:51 at W, :50 at B and H, of :32, :41 and
 // :24 at W, :31, :40 and :23 at B and H); CIResultsRecentReach (:63 at W, :62 at B and H); and
 // Interval, the loop's period where DISPATCH_TEST_CI_RECONCILE_INTERVAL gives none
-// (cireconcile.go:127 at W, :124 at B and H), which each build reads
+// (cireconcile.go:127 at W, :129 at B and H), which each build reads
 // (cmd/dispatch/boot_config_testing.go:32 at W, :33 at B and H) and runs the loop and bounds each
-// pass at (startup_github_loops.go:98 at W, :96 at B and H; PassTimeout, cireconcile.go:140 at W,
-// :137 at B and H; Reconciler.period, cireconcile/cireconcile.go:415 at W, :416 at B and H).
+// pass at (startup_github_loops.go:98 at W, startup_application.go:59 at B and H; PassTimeout,
+// cireconcile.go:140 at W, :137 at B and H; Reconciler.period, cireconcile/cireconcile.go:415 at W,
+// :437 at B and H).
 const (
 	identifierCIResultsRetention   = 7 * 24 * time.Hour
 	identifierCIResultsSweepReach  = (30+35)*24*time.Hour + identifierCIResultsRetention
@@ -13618,7 +13619,7 @@ func identifierRunsListingCreated(call map[string]any) (string, bool) {
 
 // bindRunsListing binds two paired listings of a workflow's runs: the created=<since>..<until>
 // member fetchWorkflowRunsPage formats from the two ends it is handed (delivery/github_runs.go:264
-// at W 6cece6d2, :317 at B 8a83649a, :355 at H), the raw query and request URI that carry it, each
+// at W 6cece6d2, :317 at B b8d58194, :355 at H), the raw query and request URI that carry it, each
 // byte of which outside the range compares exactly, and the time its GitHub front received the
 // call (received_at). Each side's range and receive time bind to its own side's code and window,
 // both sides' to one form of that code (identifierRunsListingOwn), whether or not the two sides'
@@ -13677,12 +13678,12 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 }
 
 // identifierMergedWindowPattern is the merged: window of the merged search's query, each bound UTC
-// RFC3339 seconds (delivery/github_prs.go:537 mergedPullRequestQuery, at B 8a83649a and H).
+// RFC3339 seconds (delivery/github_prs.go:537 mergedPullRequestQuery, at B b8d58194 and H).
 var identifierMergedWindowPattern = regexp.MustCompile(` merged:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\.\.(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)`)
 
 // identifierPassCallWindow is the window a reconcile pass's GitHub call asks for: a workflow runs
 // listing's created window, with the workflow path it lists (delivery/github_runs.go:317-319 at B
-// 8a83649a, :355-357 at H), or the merged search's merged: window, with no path.
+// b8d58194, :355-357 at H), or the merged search's merged: window, with no path.
 type identifierPassCallWindow struct {
 	WorkflowPath string
 	Window       identifierWindowFragment
@@ -13893,11 +13894,11 @@ func identifierCallReceivedAt(call map[string]any) time.Time {
 // <since>..<until>, each end time.RFC3339 in UTC, on a side whose window is win, whose GitHub front
 // received the call at received, and whose CI reconcile's period is period, or why it is no form
 // of it. readCIResultsRuns takes until from the clock before it lists (cireconcile/ciresults.go:176
-// at W 6cece6d2, :173 at B 8a83649a and H), so until lies in the window and is no later than the
+// at W 6cece6d2, :173 at B b8d58194 and H), so until lies in the window and is no later than the
 // call's receive time, which itself lies in the window. since is a clock less a span, in one of
 // three forms: recent, a process's first pass's recentSince, the clock as that pass began less the
 // period and CIResultsRecentReach (r.clock().Add(-r.period() - CIResultsRecentReach), pass.go:234
-// at W, :237 at B and H), so the pass's start is since plus that span, which lies in the window
+// at W, :652 at B and H), so the pass's start is since plus that span, which lies in the window
 // and is no later than until, since recentUntil is the until of that same pass (ciresults.go:249
 // at W, :233 at B and H); sweep, until less CIResultsSweepReach (:311 at W, :295 at B and H); and
 // retention, until less CIResultsRetention, where the watermark the process keeps in memory is
@@ -14556,19 +14557,19 @@ func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 
 // identifierIDKindHolders names, for a kind of generated integer id a bound pair can carry, each
 // member besides the kind's own column that holds an id of that kind. The schema is the same at W
-// 6cece6d2, B 8a83649a and H (store/migrations). An events.id is held by:
+// 6cece6d2, B b8d58194 and H (store/migrations). An events.id is held by:
 //   - event_id: 0154_suggestion_outcome_cursor.up.sql:17, 20261101180039_comment_fallback_copies.up.sql:32,
 //     20261116085957_project_access_changes.up.sql:23, 20261118115645_block_index_event_cursors.up.sql:45,50,
 //     20261119050003_word_questions.up.sql:41,73, 20261120021308_search_text_versions.up.sql:73,90,
 //     20261124134448_outbox_role_copy_expiries.up.sql:44,69 and 20261207134734_event_write_ids.up.sql:39,
-//     and role.undelivered's payload (model/model.go:2176 at W, :2251 at B and H);
+//     and role.undelivered's payload (model/model.go:2176 at W, :2310 at B and H);
 //   - source_event: 20261109013400_graph_store.up.sql:45,60, 20261112024320_priority_nodes.up.sql:50,63 and
 //     20261116235202_workflow_nodes.up.sql:40,53;
 //   - source_seq, the global events.id and not the owner's events.seq (0032_refs_provenance.up.sql:3-11,
 //     0121_block_graph.up.sql:41, 0142_item_blocks.up.sql:109,123, 20261101143211_ask_blocks.up.sql:89), and
 //     legacy_source_seq (20261109013400_graph_store.up.sql:61);
 //   - event_ids, a write answer's write_recipients (model/write_recipients.go:8 at B and H; W has none);
-//   - opened_event_id, an opened ask's (api/v2_asks.go:97 at W, B and H; model/model.go:2427 at W, :2502 at
+//   - opened_event_id, an opened ask's (api/v2_asks.go:97 at W, B and H; model/model.go:2427 at W, :2629 at
 //     B and H).
 //
 // last_seq, event_seq and found_seq hold an owner's own event sequence, events.seq, and no events.id
@@ -14916,7 +14917,7 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 // identifierPairMints holds the mints (identifierConcurrentCalls.Mint) of the two sides' logs, as
 // identifierOrderConcurrent ordered them, of one window the spec applies to on both, and answers
 // the two logs with the mints past the fewer side's count taken out. Token minting collapses no
-// concurrent callers (githubapp/client.go:1200-1271 at B 8a83649a and H): each goroutine that finds
+// concurrent callers (githubapp/client.go:1200-1271 at B b8d58194 and H): each goroutine that finds
 // no live token mints one, so a side holds at least one mint and at most one for each goroutine
 // that carried an installation token, the Sequence's and the other's, whatever the other side
 // holds, and none where no goroutine carried one (a webhook redelivery sweep reads with the App's
@@ -15703,7 +15704,7 @@ var identifierIssueCommentRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/c
 // goroutines at once, each call to its goroutine by its kind: once the comment commits, the handler
 // queues each mention's send on the mention sender (api/comment_create.go:1246), which serves it
 // on a goroutine of its own (comment_mention_sender.go:451 m.work.Go), reading the mention's
-// target (envoy_resolve.go resolveDeliveryTarget, :182 and :187 at B 8a83649a, :183 and :188 at H:
+// target (envoy_resolve.go resolveDeliveryTarget, :182 and :187 at B b8d58194, :183 and :188 at H:
 // a role's GET /v1/roles/, a session's GET /v1/registry/, envoy/client.go :898 and :1060 at B,
 // :915 and :1077 at H) and sending to it (comment_delivery.go:268 Send and :401 PublishToRole, at
 // both: POST /v1/messages/send and /v1/messages/publish, client.go :1139-1140 at B, :1169-1170 at
@@ -15739,7 +15740,7 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 
 // identifierStartReadingApart names, among an R4 window's GitHub calls, the start reading of the
 // one Dispatch process the window launched, which reads GitHub on a goroutine of its own beside the
-// pass the window holds. The process starts it as it starts (startup_github_loops.go:226, go
+// pass the window holds. The process starts it as it starts (startup_github_loops.go:202, go
 // runRateReading; ratereading.go:124 and :136), and its first pass runs at once (run, :208-:211),
 // sending, in this order and each as that path sends it: the App's installation list (pass, :240;
 // githubapp/client.go:829 ReadInstallations, :844 GET /app/installations?per_page=100&page=1), the
@@ -15749,7 +15750,7 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 // /installation/repositories?per_page=1), the core counter on that repository (:492-:493 GET
 // /repos/<owner>/<repo>/actions/workflows?per_page=1) and the GraphQL counter (:432 GET
 // /rate_limit), each read through client.go:1483 ReadPastHold; every line is the same at B
-// 8a83649a and H.
+// b8d58194 and H.
 //
 // A pass sends two of those identities too, which no front tells from the reading's: its own
 // installation list, through ListInstallations, whose cache a launched process holds cold
@@ -15761,7 +15762,7 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 // (delivery/github_prs.go:477, cireconcile/apps.go:57; client.go:967-980 GET
 // /installation/repositories?per_page=100&page=1) is the pass's alone. Every other call is the
 // pass's, but for a call on one of the named paths with another method or query, which is of
-// neither. Each line is the same at B 8a83649a and H.
+// neither. Each line is the same at B b8d58194 and H.
 //
 // The token mint (client.go:1233, POST /app/installations/<id>/access_tokens), which the reading
 // or the pass may send, is a group of its own (identifierInstallationMint): token minting collapses
@@ -15784,11 +15785,11 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 	},
 	Pass:   []identifierCallIdentity{{http.MethodGet, "/installation/repositories", "per_page=100&page=1"}},
 	Mint:   identifierInstallationMint,
-	Source: "cmd/dispatch/startup_github_loops.go:226 starts the launched process's rate reading (ratereading.go:240, :400, :421, :516, :493, :432) beside the window's pass, which shares its installation list (delivery/github_prs.go:431, cireconcile/apps.go:49) and App read (prclose/records.go:214), at B 8a83649a and H",
+	Source: "cmd/dispatch/startup_github_loops.go:202 starts the launched process's rate reading (ratereading.go:240, :400, :421, :516, :493, :432) beside the window's pass, which shares its installation list (delivery/github_prs.go:431, cireconcile/apps.go:49) and App read (prclose/records.go:214), at B b8d58194 and H",
 }
 
 // identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1233
-// at B 8a83649a and H), whose answer's token a GitHub front logs beside it (answered_token).
+// at B b8d58194 and H), whose answer's token a GitHub front logs beside it (answered_token).
 var identifierInstallationMint = identifierCallIdentity{http.MethodPost, "/app/installations/*/access_tokens", ""}
 
 // identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
