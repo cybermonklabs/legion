@@ -115,6 +115,7 @@ type ghRelayCapturedRequest struct {
 	capturedRequest
 	method, uri string
 	headers     http.Header
+	body        string
 }
 
 func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
@@ -147,9 +148,19 @@ func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelay
 	p.relayAnswers[host+" "+method+" "+uri] = replies
 }
 
-func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request) bool {
+// answerRelay answers r, whose body is body, with the next reply relayReplies set for its host,
+// method and URI. A GraphQL request takes first the replies set for its URI followed by
+// `#<operation>`, the operation its query names, and a request with no reply set for its URI
+// takes those set for its path with the query `?*`, which stands for any.
+func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	p.mu.Lock()
 	key := r.Host + " " + r.Method + " " + r.URL.RequestURI()
+	if match := capturedOperation.FindStringSubmatch(string(body)); r.URL.Path == "/graphql" && match != nil && len(p.relayAnswers[key+"#"+match[1]]) > 0 {
+		key += "#" + match[1]
+	}
+	if len(p.relayAnswers[key]) == 0 {
+		key = r.Host + " " + r.Method + " " + r.URL.Path + "?*"
+	}
 	replies := p.relayAnswers[key]
 	if len(replies) == 0 {
 		p.mu.Unlock()
