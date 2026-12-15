@@ -417,6 +417,14 @@ instance : Wire AgentWaitIdentity where
     pure (⟨generation, since, agent, claimAgent⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire StartPlace where
+  put x rest := Wire.put x.task <| Wire.put x.place rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (place, bs) ← Wire.get (α := Int64) bs
+    pure (⟨task, place⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire OpenRun where
   put x rest := Wire.put x.generation <| Wire.put x.task <| Wire.put x.place <| Wire.put x.role <|
     Wire.put x.claim <| Wire.put x.entry <| Wire.put x.retroOpen rest
@@ -441,7 +449,7 @@ instance : Wire State where
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.roundCap <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
     Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
-    Wire.put x.openRuns <| Wire.put x.treeWaits rest
+    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
     let (tree, bs) ← Wire.get (α := String) bs
@@ -479,10 +487,12 @@ instance : Wire State where
     let (runningAgents, bs) ← Wire.get (α := List AgentOccupant) bs
     let (openRuns, bs) ← Wire.get (α := List OpenRun) bs
     let (treeWaits, bs) ← Wire.get (α := Bool) bs
+    let (mergeCannotLand, bs) ← Wire.get (α := Bool) bs
     pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
-      roundCap, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits⟩, bs)
+      roundCap, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
+      mergeCannotLand⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -557,7 +567,7 @@ instance : Wire PullRequestEvent where
 instance : Wire Event where
   put x rest := Wire.put x.kind <| Wire.put x.at <| Wire.put x.report <| Wire.put x.effect <|
     Wire.put x.point <| Wire.put x.pullRequest <| Wire.put x.agentGeneration <| Wire.put x.agentWithdrawal <|
-    Wire.put x.agentStart rest
+    Wire.put x.agentStart <| Wire.put x.starting rest
   get bs := do
     let (kind, bs) ← Wire.get (α := EventKind) bs
     let (at_, bs) ← Wire.get (α := Core.Time) bs
@@ -568,7 +578,8 @@ instance : Wire Event where
     let (agentGeneration, bs) ← Wire.get (α := Int64) bs
     let (agentWithdrawal, bs) ← Wire.get (α := Core.Withdrawal) bs
     let (agentStart, bs) ← Wire.get (α := Owe) bs
-    pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentWithdrawal, agentStart⟩, bs)
+    let (starting, bs) ← Wire.get (α := StartPlace) bs
+    pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentWithdrawal, agentStart, starting⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire StepRecord where
@@ -949,6 +960,9 @@ instance : Mark OpenRun where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
     Mark.mark (p + 4) x.role, Mark.mark (p + 5) x.claim, Mark.mark (p + 6) x.entry, Mark.mark (p + 7) x.retroOpen⟩
 
+instance : Mark StartPlace where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place⟩
+
 instance : Mark AgentWaiter where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
     Mark.mark (p + 4) x.role, Mark.mark (p + 5) x.claim, Mark.mark (p + 6) x.agent,
@@ -973,7 +987,7 @@ instance : Mark State where
     Mark.mark (p + 28) x.roundCap, Mark.mark (p + 29) x.linked, Mark.mark (p + 30) x.closeHeld,
     Mark.mark (p + 31) x.entries, Mark.mark (p + 32) x.agentWaiters,
     Mark.mark (p + 33) x.runningAgentsKnown, Mark.mark (p + 34) x.runningAgents,
-    Mark.mark (p + 35) x.openRuns, Mark.mark (p + 36) x.treeWaits⟩
+    Mark.mark (p + 35) x.openRuns, Mark.mark (p + 36) x.treeWaits, Mark.mark (p + 37) x.mergeCannotLand⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,
@@ -999,7 +1013,8 @@ instance : Mark PullRequestEvent where
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,
     Mark.mark (p + 4) x.effect, Mark.mark (p + 5) x.point, Mark.mark (p + 6) x.pullRequest,
-    Mark.mark (p + 7) x.agentGeneration, Mark.mark (p + 8) x.agentWithdrawal, Mark.mark (p + 9) x.agentStart⟩
+    Mark.mark (p + 7) x.agentGeneration, Mark.mark (p + 8) x.agentWithdrawal, Mark.mark (p + 9) x.agentStart,
+    Mark.mark (p + 10) x.starting⟩
 
 instance : Mark StepRecord where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,

@@ -741,16 +741,20 @@ def stepStanding (t : Task) : Int64 × Bool :=
   else if !(stepAt t t.«at»).2 then (0, false)
   else (t.«at», true)
 
-/-- Go's `runOver` (`settle.go`). -/
-def runOver (s : State) (r : OpenRun) : Bool :=
-  if r.retroOpen then false
+/-- Go's `runOver` (`settle.go`): `starting` is the place a start runs again, where a settle before a
+start names one. -/
+def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
+  if starting.any (fun p => r.task == p.task && r.place == p.place) then true
+  else if r.retroOpen then false
   else if r.generation != s.generation then true
   else
     let (ti, ok) := taskIndex s.tasks r.task
     if !ok then true
     else
-      let (place, stands) := stepStanding (s.tasks.getD ti default)
-      !stands || place != r.place
+      let t := s.tasks.getD ti default
+      let (place, stands) := stepStanding t
+      if !stands || place != r.place then true
+      else s.lingers && ((stepAt t place).1.phase != Merging || s.mergeCannotLand)
 
 /-- Go's `endedInStep` (`settle.go`). -/
 def endedInStep (st : Stepping) (r : OpenRun) : Bool :=
@@ -758,11 +762,11 @@ def endedInStep (st : Stepping) (r : OpenRun) : Bool :=
     e.kind == EffectEndStep && e.step.generation == 0 && e.step.task == r.task && e.step.place == r.place
 
 /-- Go's `endOverRuns` (`settle.go`). -/
-def endOverRuns (st : Stepping) : Stepping := Id.run do
+def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
   let mut st := st
   let mut kept : List OpenRun := []
   for r in st.s.openRuns do
-    if !runOver st.s r then
+    if !runOver st.s r starting then
       kept := kept ++ [r]
       continue
     if endedInStep st r then
@@ -833,7 +837,12 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st)))
+  let st := joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))
+  (st.s, st.effects)
+
+/-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/
+def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State × List Effect :=
+  let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
 /-- Go's `Step`. -/
@@ -847,6 +856,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventAgentWaitsWithdrawn then agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settle s e.«at»
+  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 

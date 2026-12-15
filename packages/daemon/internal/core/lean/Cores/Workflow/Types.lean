@@ -401,6 +401,7 @@ structure State where
   runningAgents : List AgentOccupant := []
   openRuns : List OpenRun := []
   treeWaits : Bool := false
+  mergeCannotLand : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -414,6 +415,13 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
+def EventSettleStart : EventKind := "settle_start"
+
+/-- `workflow.StartPlace`: the task and place a start runs again. -/
+structure StartPlace where
+  task : String
+  place : Int64
+  deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Write`. -/
 abbrev Write := String
@@ -485,6 +493,7 @@ structure Event where
   agentGeneration : Int64 := 0
   agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
+  starting : StartPlace := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -531,6 +540,11 @@ def NewSettle (at_ : Core.Time) : Event :=
 def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
   { kind := EventAwaitAgent, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, agentStart := start }
+
+/-- `workflow.NewSettleStart`. -/
+def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
+  { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place } }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
