@@ -1310,6 +1310,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // not take the Send, so no row of it is held: a frame of the attempt sent again hands
           // it over again.
           if (error instanceof InboxLegacyConflictError) {
+            // Beside a bridge that takes receipts this process syncs no row, so a Send's own row
+            // it recorded is no durable write, and the bridge's transcript_unread leaves it
+            // unknown too; its later settled line then posts the write receipt (`LateWatch`).
+            const row =
+              receiptBridge && error.code === "transcript_unread" && state.nativeWritten(key)
+            if (row) {
+              void state.rowUnsyncedAtBridge(key).catch((saveError: unknown) => {
+                warn(`could not save attempt ${key} unknown: ${messageFor(saveError)}`)
+              })
+            }
             state.legacyConflict(key)
             if (error.code === "transcript_unread" || error.code === "legacy_unknown") {
               rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
@@ -1328,7 +1338,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 messageId: turn.messageId,
                 confirm,
                 restored: false,
-                row: false,
+                row,
                 take: false,
               })
               saveLateWrites()

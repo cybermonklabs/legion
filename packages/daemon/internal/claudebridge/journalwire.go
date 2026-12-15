@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -83,16 +84,19 @@ func claudeConfigDir(env []string) (string, error) {
 //
 // No read, answer, stop or append waits on a sync: found keeps each row by where it lies in its
 // file (pending), and a goroutine of its own (syncAll) fsyncs each file such a row lies in, one
-// fsync at a time, and once for the file's inode its directory, since a new file's entry is not
-// durable with its data. A row counts once its directory's fsync and an fsync of its file have
-// succeeded where the file's size, taken by fstat before that fsync began, reaches the row's end:
-// a row appended while an fsync runs waits for a later one. A failed fsync is never tried again:
-// the kernel may have dropped what it failed to write and still serve it from its cache, so a
-// later fsync can succeed without it. So no row whose bytes start below the file's size at a failed
-// fsync of the file, taken by fstat once the fsync returned, ever counts; a row that starts at or
-// past that size was written after the failure, the file being append-only, and counts once a
-// later fsync covers it. No offset places a row after a directory entry the kernel dropped, so once
-// the directory's fsync fails no row of that file counts.
+// fsync at a time, and once for the file's inode each directory from its own up to the
+// configuration directory (root), since the entry of a new file or directory is durable with its
+// directory's fsync, not its own (syncDirs). A row counts once those directories' fsyncs and an
+// fsync of its file have succeeded where the file's size, taken by fstat before that fsync began,
+// reaches the row's end: a row appended while an fsync runs waits for a later one. A failed fsync
+// is never tried again: the kernel may have dropped what it failed to write and still serve it
+// from its cache, so a later fsync can succeed without it. So no row whose bytes start below the
+// file's size at a failed fsync of the file, taken by fstat once the fsync returned, ever counts;
+// a row that starts at or past that size was written after the failure, the file being
+// append-only, and counts once a later fsync covers it. No offset places a row after a directory
+// entry the kernel dropped, so once the fsync of a directory above a file fails no row of that
+// file counts, and neither does one of a file that, or a directory above which, cannot be stat'ed
+// or opened, since no sync can make it durable then.
 //
 // All of this rests on Claude Code never fsyncing its transcript, so that the bridge is the one
 // process that does: the kernel reports a writeback error once, to the handles open when it
@@ -102,29 +106,46 @@ func claudeConfigDir(env []string) (string, error) {
 // (gone), so each later error reaches it.
 //
 // A later bridge's first fsync of the file could succeed without what the kernel dropped too, so
-// each failure is recorded in the journal (JournalSyncFailed) before any row of its file counts,
-// and the failures the journal holds when it opens (opened) bar the rows of their files as this
-// bridge's own do; no row counts before it opens. Where the record cannot be made durable, this
-// bridge still bars those rows and a later one may not. Each row that counts or is lost wakes
+// each failure is recorded in the journal (JournalSyncFailed) before any later row of its file
+// counts, and the failures the journal holds when it opens (opened) bar the rows of their files
+// as this bridge's own do; no row counts before it opens. Where the record cannot be made durable
+// (unwritable), the later rows of that file wait, and the record is appended again once the
+// journal records again (recordsAgain) or opens again. Each row that counts or is lost wakes
 // changed, where set; lost keeps each row no sync can cover any more. log, where set, takes each
-// failed fsync and each failure the journal could not record; fsync, where set, syncs a file in
-// place of File.Sync; recording, where set, runs before each failure's record is appended.
+// failed fsync and each failure the journal could not record; fsync, where set, syncs a file or a
+// directory in place of File.Sync; recording, where set, runs before each failure's record is
+// appended.
 type transcriptRows struct {
-	mu        sync.Mutex
-	loaded    bool
-	rows      map[string]struct{}
-	pending   map[string]pendingRow
-	lost      map[string]struct{}
-	files     map[transcriptInode]*transcriptSync
-	syncing   bool
-	closed    bool
-	from      map[string]nativeFile
-	journal   *Journal
-	barred    map[transcriptInode]syncFailure
+	mu         sync.Mutex
+	loaded     bool
+	rows       map[string]struct{}
+	pending    map[string]pendingRow
+	lost       map[string]struct{}
+	files      map[transcriptInode]*transcriptSync
+	syncing    bool
+	closed     bool
+	unwritable bool
+	from       map[string]nativeFile
+	journal    *Journal
+	barred     map[transcriptInode]syncFailure
+	root       string
+	// pinned counts, by UUID, the takes whose rows a rewrite must not settle yet (pin).
+	pinned map[string]int
+	// dirs is what the fsyncs of each directory syncDirs fsynced covered. Only the goroutine that
+	// runs syncAll touches it, and one runs at a time (syncing).
+	dirs      map[transcriptInode]*dirSync
 	changed   chan struct{}
 	log       *log.Logger
 	fsync     func(*os.File) error
 	recording func()
+}
+
+// dirSync is what the fsyncs of one directory above the transcript's files covered: the entry of
+// each file or directory in it, by inode, that it held as an fsync of it that succeeded began;
+// or, where an fsync of it failed, why, which bars every file below it.
+type dirSync struct {
+	entries map[transcriptInode]bool
+	failed  error
 }
 
 // transcriptFile is the rows a read found in one file of the transcript: its path, its directory,
@@ -146,11 +167,11 @@ type pendingRow struct {
 }
 
 // transcriptSync is what the fsyncs of one inode of the transcript made durable: synced, the
-// file's size as the latest fsync of it that succeeded began, and directory, whether its
-// directory's fsync has succeeded. failure is what the failed fsyncs of it bar, this bridge's and
-// those the journal held when it opened, and journaled what of that the journal holds or could not
-// be made to hold; gone is its path naming another inode. path and dir are where the latest read
-// found it, and file the handle syncAll keeps of it.
+// file's size as the latest fsync of it that succeeded began, and directory, whether the fsyncs
+// of the directories above it have covered its entry (syncDirs). failure is what the failed
+// fsyncs of it bar, this bridge's and those the journal held when it opened, and journaled what
+// of that the journal holds; gone is its path naming another inode. path and dir are where the
+// latest read found it, and file the handle syncAll keeps of it.
 type transcriptSync struct {
 	path, dir          string
 	file               *os.File
@@ -163,8 +184,8 @@ type transcriptSync struct {
 func (s *transcriptSync) unrecorded() bool { return !s.journaled.covers(s.failure) }
 
 // syncFailure is what failed fsyncs of a transcript file bar: each row that starts below size, the
-// largest size the file had once an fsync of it failed, and where directory, its directory's fsync
-// having failed, every row.
+// largest size the file had once an fsync of it failed, and where directory, every row: the fsync
+// of a directory above it failed, or it or such a directory could not be stat'ed or opened.
 type syncFailure struct {
 	size      int64
 	directory bool
@@ -186,11 +207,11 @@ func syncFailureOf(r JournalRecord) syncFailure {
 }
 
 // opened gives t the journal once it is open: each failure it holds bars the rows of its file from
-// now on, and t records its own failures in it.
+// now on, and t records its own failures in it, those it could not record before among them.
 func (t *transcriptRows) opened(j *Journal) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.journal = j
+	t.journal, t.unwritable = j, false
 	for _, r := range j.Records() {
 		if r.Kind != JournalSyncFailed {
 			continue
@@ -292,8 +313,11 @@ func (t *transcriptRows) startSyncs() {
 	}
 }
 
-// toRecord is a file whose failure waits for its record.
+// toRecord is a file whose failure waits for its record, while the journal records.
 func (t *transcriptRows) toRecord() *transcriptInode {
+	if t.unwritable {
+		return nil
+	}
 	for inode, s := range t.files {
 		if s.unrecorded() {
 			return &inode
@@ -302,9 +326,20 @@ func (t *transcriptRows) toRecord() *transcriptInode {
 	return nil
 }
 
+// recordsAgain has each failure the journal could not record appended again, now that the
+// journal records again.
+func (t *transcriptRows) recordsAgain() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.unwritable {
+		t.unwritable = false
+		t.startSyncs()
+	}
+}
+
 // syncAll records each failure the journal does not hold yet, and fsyncs the files pending rows lie
-// in, one at a time, until no row is pending, or until a file or its directory cannot be opened,
-// which the next read's found tries again, or the bridge stops (close).
+// in, one at a time, until no row of a file whose failures the journal holds is pending, or the
+// bridge stops (close).
 func (t *transcriptRows) syncAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -338,14 +373,10 @@ func (t *transcriptRows) syncAll() {
 		}
 		file, path, dir, directory := s.file, s.path, s.dir, s.directory
 		t.mu.Unlock()
-		r, opened := t.syncFile(file, inode, path, dir, directory)
+		r := t.syncFile(file, inode, path, dir, directory)
 		t.mu.Lock()
 		if r.file != nil {
 			s.file = r.file
-		}
-		if !opened {
-			t.syncing = false
-			return
 		}
 		switch {
 		case r.gone:
@@ -354,13 +385,12 @@ func (t *transcriptRows) syncAll() {
 				_ = s.file.Close()
 				s.file = nil
 			}
-		case r.dirFailed:
+		case r.all:
 			s.failure.directory = true
 			if t.log != nil {
-				t.log.Printf("the native transcript's directory could not be synced at %s: %v; no row of %s then settles a take", r.at, r.err, path)
+				t.log.Printf("the native transcript could not be synced at %s: %v; no row of %s then settles a take", r.at, r.err, path)
 			}
 		case r.err != nil:
-			s.synced = max(s.synced, r.synced)
 			s.failure.size = max(s.failure.size, r.failed)
 			if t.log != nil {
 				t.log.Printf("the native transcript could not be synced at %s: %v; no row of %s below its %d bytes then settles a take", r.at, r.err, path, s.failure.size)
@@ -382,9 +412,11 @@ func (t *transcriptRows) syncAll() {
 	}
 }
 
-// record appends the failure of the file inode to the journal, outside the lock, before any row
-// of that file counts. Where the append fails, the rows of the file this bridge bars stay barred,
-// but a later bridge may count them: a failed fsync, then a failed journal write, then a restart.
+// record appends the failure of the file inode to the journal, outside the lock, before any later
+// row of that file counts. Where the append fails, the journal is unwritable to t until the bridge
+// says it records again (recordsAgain) or it opens again: the failure stays unrecorded, so those
+// rows wait, since a restart after a failed fsync, with no record of it, would count rows of the
+// file this bridge bars.
 func (t *transcriptRows) record(inode transcriptInode) {
 	s := t.files[inode]
 	failure, j := s.failure, t.journal
@@ -394,8 +426,12 @@ func (t *transcriptRows) record(inode transcriptInode) {
 	}
 	err := j.Append(JournalRecord{Kind: JournalSyncFailed, Dev: inode.dev, Ino: inode.ino, Size: failure.size, DirectoryFailed: failure.directory})
 	t.mu.Lock()
-	if err != nil && t.log != nil {
-		t.log.Printf("the failed fsync of the native transcript at %s could not be recorded in the journal: %v; a restarted bridge may settle a take by a row of it this bridge never settles", s.path, err)
+	if err != nil {
+		t.unwritable = true
+		if t.log != nil {
+			t.log.Printf("the failed fsync of the native transcript at %s could not be recorded in the journal: %v; no later row of it settles a take until the journal records it", s.path, err)
+		}
+		return
 	}
 	s.journaled = s.journaled.and(failure)
 	t.settle()
@@ -422,68 +458,131 @@ func (t *transcriptRows) closeFiles() {
 }
 
 // syncResult is what one sync of a transcript file did: synced is the file's size as its fsync
-// began; where that fsync or its directory's failed, err is why, at the path that failed, failed
-// the file's size by fstat once the fsync returned, and dirFailed whether it was the directory's;
-// gone is the file's path naming another inode; file is the handle the sync opened, where it
-// opened one.
+// began; where the sync failed, err is why, at the path that failed, and failed the file's size by
+// fstat once its fsync returned, or all where the failure bars every row of the file: a directory
+// above it failed (syncDirs), or it could not be stat'ed or opened; gone is the file's path naming
+// another inode; file is the handle the sync opened, where it opened one.
 type syncResult struct {
-	synced, failed  int64
-	err             error
-	at              string
-	gone, dirFailed bool
-	file            *os.File
+	synced, failed int64
+	err            error
+	at             string
+	gone, all      bool
+	file           *os.File
 }
 
 // syncFile fsyncs file, the handle of inode, opening it at path where it is nil, while path still
-// names inode, and its directory, dir, unless directory says that already succeeded; opened is
-// false where either could not be opened.
-func (t *transcriptRows) syncFile(file *os.File, inode transcriptInode, path, dir string, directory bool) (syncResult, bool) {
-	fsync := t.fsync
-	if fsync == nil {
-		fsync = (*os.File).Sync
-	}
-	var r syncResult
+// names inode, and the directories above it from dir up (syncDirs), unless directory says their
+// fsyncs covered it already.
+func (t *transcriptRows) syncFile(file *os.File, inode transcriptInode, path, dir string, directory bool) syncResult {
 	info, err := os.Stat(path)
 	if err != nil {
-		return r, false
+		return syncResult{err: err, at: path, all: true}
 	}
 	if !isInode(info, inode) {
-		return syncResult{gone: true}, true
+		return syncResult{gone: true}
 	}
+	var r syncResult
 	if file == nil {
 		if file, err = os.Open(path); err != nil {
-			return r, false
+			return syncResult{err: err, at: path, all: true}
 		}
 		if info, err = file.Stat(); err != nil || !isInode(info, inode) {
 			_ = file.Close()
-			return syncResult{gone: err == nil}, err == nil
+			return syncResult{err: err, at: path, all: err != nil, gone: err == nil}
 		}
 		r.file = file
 	}
 	if info, err = file.Stat(); err != nil {
-		return r, false
+		r.err, r.at, r.all = err, path, true
+		return r
 	}
 	r.synced = info.Size()
-	if err := fsync(file); err != nil {
+	if err := t.sync(file); err != nil {
 		r.err, r.at, r.failed = err, path, r.synced
 		if after, statErr := file.Stat(); statErr == nil {
 			r.failed = max(r.failed, after.Size())
 		}
-		return r, true
+		return r
 	}
-	if directory {
-		return r, true
+	if !directory {
+		if at, err := t.syncDirs(inode, dir); err != nil {
+			r.err, r.at, r.all = err, at, true
+		}
 	}
-	d, err := os.Open(dir)
+	return r
+}
+
+// syncDirs fsyncs dir, the directory of the file entry, and each directory above it up to root, so
+// that the entry naming each of them survives a crash. A directory's fsync covers the entries it
+// held as it began, so a directory is fsynced again only for an entry no fsync of it that
+// succeeded covered: a file or directory created after its last one. A directory whose fsync
+// failed fails every file below it, and one that cannot be opened fails this one; it answers the
+// directory that failed, and why.
+func (t *transcriptRows) syncDirs(entry transcriptInode, dir string) (string, error) {
+	for _, path := range dirsUp(dir, t.root) {
+		d, err := os.Open(path)
+		if err != nil {
+			return path, err
+		}
+		inode, err := fileInode(d)
+		if err != nil {
+			_ = d.Close()
+			return path, err
+		}
+		s := t.dirs[inode]
+		if s == nil {
+			s = &dirSync{entries: make(map[transcriptInode]bool)}
+			if t.dirs == nil {
+				t.dirs = make(map[transcriptInode]*dirSync)
+			}
+			t.dirs[inode] = s
+		}
+		if s.failed == nil && !s.entries[entry] {
+			if s.failed = t.sync(d); s.failed == nil {
+				s.entries[entry] = true
+			}
+		}
+		_ = d.Close()
+		if s.failed != nil {
+			return path, s.failed
+		}
+		entry = inode
+	}
+	return "", nil
+}
+
+// dirsUp is dir and each directory above it up to root, where dir lies below root, and dir alone
+// otherwise.
+func dirsUp(dir, root string) []string {
+	dirs := []string{dir}
+	if rel, err := filepath.Rel(root, dir); root == "" || err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return dirs
+	}
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
+		dirs = append(dirs, d)
+		if d == root {
+			return dirs
+		}
+	}
+}
+
+func (t *transcriptRows) sync(file *os.File) error {
+	if t.fsync != nil {
+		return t.fsync(file)
+	}
+	return file.Sync()
+}
+
+func fileInode(file *os.File) (transcriptInode, error) {
+	info, err := file.Stat()
 	if err != nil {
-		return r, false
+		return transcriptInode{}, err
 	}
-	err = fsync(d)
-	_ = d.Close()
-	if err != nil {
-		r.err, r.at, r.dirFailed = err, dir, true
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return transcriptInode{}, fmt.Errorf("no inode of %s", file.Name())
 	}
-	return r, true
+	return transcriptInode{dev: uint64(stat.Dev), ino: stat.Ino}, nil
 }
 
 func isInode(info os.FileInfo, inode transcriptInode) bool {
@@ -500,7 +599,28 @@ func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 		return false, errNoTranscriptRead
 	}
 	_, held := t.rows[a.UUID]
-	return held, nil
+	return held && t.pinned[a.UUID] == 0, nil
+}
+
+// pin keeps the take of uuid from settling in a rewrite (holds) until unpin: the owed mark that
+// makes that take owe its client a settled line is appended only once the take is durable
+// (holdUnsynced), and a rewrite between the two that dropped the take, its row being synced,
+// would leave the mark owing a line of no take, which never goes out.
+func (t *transcriptRows) pin(uuid string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.pinned == nil {
+		t.pinned = make(map[string]int)
+	}
+	t.pinned[uuid]++
+}
+
+func (t *transcriptRows) unpin(uuid string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.pinned[uuid]--; t.pinned[uuid] <= 0 {
+		delete(t.pinned, uuid)
+	}
 }
 
 // durable is whether a sync has made the row of uuid a read found durable.
@@ -729,6 +849,7 @@ func (b *bridge) journaled(err error) {
 		}
 		b.journalDurable(append(b.unconfirmed, ops...))
 		b.unconfirmed = nil
+		b.rows.recordsAgain()
 	case errors.Is(err, ErrJournalUnconfirmed):
 		// The records are in the file and the store may hold them: the journal sends that batch
 		// again before any later record, so they are made durable with Flush, never appended again.

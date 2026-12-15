@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A person's Send whose own transcript row the plugin had already seen, beside a Legion bridge that takes receipts, now gets the reply that says its write cannot be told, coded transcript_unread, when the bridge answers its line transcript_unread, rather than no reply at all. Beside such a bridge the plugin syncs no row, so a row it saw is no durable write; the write receipt still posts once, when the bridge's later settled line says it has synced the row.
+time: 2026-12-15T09:45:00Z
+custom:
+  Issue: pr7226

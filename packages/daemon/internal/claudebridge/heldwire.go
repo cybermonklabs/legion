@@ -152,12 +152,20 @@ func (b *bridge) endHeld() {
 }
 
 // Recovery restores unresolved frames to the session count even without a Dispatch target.
-// Only a durable positive take clears a person's attempt.
+// Only a durable positive take clears a person's attempt: an earlier attempt's take clears any hold
+// an earlier bridge reported of it, awaiting_take while its settled line waited for its row's sync
+// among them, also for a line marked row_seen whose owed mark the journal holds with no handover
+// (oweSeen). This bridge reports again the holds still due (awaitSettled).
 func (b *bridge) reportRecovered() {
 	if b.cfg.Held == nil {
 		return
 	}
 	for a, s := range b.attempts {
+		if s.handover == nil && s.taken && s.marked {
+			if target, ok := heldTarget(b.heldDelivery(a)); ok {
+				b.reportHeld(target, HeldNone)
+			}
+		}
 		if s.handover == nil || !s.earlier {
 			continue
 		}

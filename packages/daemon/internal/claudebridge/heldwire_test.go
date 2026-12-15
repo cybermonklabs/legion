@@ -343,9 +343,7 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
 			r.stepEnds()
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("the replayed Send's resubmission got %+v, want taken", got)
-			}
+			r.takenOnceSynced(inbox, "send")
 			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone})
 			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 		})
@@ -398,11 +396,19 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 		receipts := r.receiptClient("receipts")
 		r.release("start")
 		r.release("end")
-		receipts.receipt(JournalAckSettled, "first", exactUUID, 0)
-		var refused receiptLine
-		receipts.readLine(&refused)
-		if refused.Kind != JournalAckRefused || refused.ID != "send" || refused.Count != 1 {
-			t.Fatalf("the Send's receipt is %+v, want its first refusal", refused)
+		// The first frame's settled line waits for its row's sync, so the two lines come in
+		// either order.
+		lines := make(map[string]receiptLine)
+		for range 2 {
+			var line receiptLine
+			receipts.readLine(&line)
+			lines[line.Kind+" "+line.ID] = line
+		}
+		if first := lines[JournalAckSettled+" first"]; first.UUID != exactUUID {
+			t.Fatalf("the receipts lines are %+v, want the first frame's settled line", lines)
+		}
+		if refused := lines[JournalAckRefused+" send"]; refused.Count != 1 {
+			t.Fatalf("the receipts lines are %+v, want the Send's first refusal", lines)
 		}
 		retired(r, held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
 	})
@@ -771,9 +777,7 @@ func TestAPersonsSendRefusedUnrecordedIsHeldOnItsOwnAttemptUntilItsTake(t *testi
 	}
 	inbox.writeLine(line)
 	r.stepEnds()
-	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("the Send offered again got %+v, want taken", got)
-	}
+	r.takenOnceSynced(inbox, "send")
 	r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
 	calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 	if r.journalHolds(JournalTake, uuid) == nil {
