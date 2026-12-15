@@ -827,7 +827,8 @@ func TestTheEvidenceHeadFenceUsesTheWholeHeadFilter(t *testing.T) {
 
 // Every record an observation makes for a head the store holds no record of is not complete and
 // asks a whole read, whatever the observation: a run at its first state, queued; a suite at its
-// first, requested; a commit status, pending or success, though it carries its whole state; and a
+// first, requested; a commit status read for a pull request, pending or success, though it carries
+// its whole state, where one that names no pull request defers the read (statusesAlone); and a
 // workflow run's event of a suite, which names no pull request. No row's record holds a run or a
 // status for a read, which asks by itself (askForHeldRuns), and the last row's write makes no pull
 // request's record for the bridge to hold, so in each row the record's own making asks the read.

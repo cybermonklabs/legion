@@ -121,7 +121,7 @@
         "namespace": "Envoy/example-listener",
         "value": "1"
       },
-      "pattern": "%^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+head\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+suite\\s+record\\s+refused%"
+      "pattern": "%^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+head\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+suite\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+status\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+workflow\\s+suite\\s+event\\s+record\\s+refused%"
     },
     "protect": false,
     "retainOnDelete": false,
@@ -698,7 +698,7 @@
       "alarmActions": [
         "arn:example:example-listener-alarms"
       ],
-      "alarmDescription": "Envoy listener refused a webhook delivery (`\u003csource\u003e publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 hours, each later refusal logged `redelivery \u003cdelivery\u003e: \u003caction\u003e refused` and not counted. Only a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/example-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+      "alarmDescription": "Envoy listener refused a webhook delivery (`\u003csource\u003e publish refused`, `github ci record refused`, `github ci suite record refused`, `github ci status record refused` or `github workflow suite event record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 hours, each later refusal logged `redelivery \u003cdelivery\u003e: \u003caction\u003e refused` and not counted. Only a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/example-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
       "comparisonOperator": "GreaterThanOrEqualToThreshold",
       "evaluationPeriods": 1,
       "metricName": "WebhookRefusals",

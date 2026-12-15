@@ -177,14 +177,15 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 // (Dispatch's backfill of old heads, through kvask.Ask, which writes one where none waits) asks for.
 // The fold asks while the head's evidence record owes a whole read (evidenceValue.AskReason): a
 // record an observation made, a series made again after its head's expiry, a run or a status the
-// bridge holds, and a run whose completions differ (sourceTransition, askForHeldRuns). It renews the
-// request after each source write of such a head, changed or not, and after an answer that leaves
-// such a head with a cause newer than the answer's boundary (renewAsk), so a request Dispatch listed
-// before that write or that cause is never the one its answer deletes. Dispatch's CI verify loop
-// lists them beside the read requests (Writer.Asks), reads each head whole whatever Dispatch's rows
-// say of it, records the answer through the evidence record (Writer.RecordAnswer,
-// Writer.RecordPartialAnswer, Writer.RecordUnreadable), and deletes the request at the revision it
-// listed (Writer.DoneAsking).
+// bridge holds, and a run whose completions differ (sourceTransition, askForHeldRuns), but not
+// while commit statuses that name no pull request alone made and changed the record
+// (statusesAlone). It renews the request after each source write of such a head, changed or not,
+// and after an answer that leaves such a head with a cause newer than the answer's boundary
+// (renewAsk), so a request Dispatch listed before that write or that cause is never the one its
+// answer deletes. Dispatch's CI verify loop lists them beside the read requests (Writer.Asks),
+// reads each head whole whatever Dispatch's rows say of it, records the answer through the
+// evidence record (Writer.RecordAnswer, Writer.RecordPartialAnswer, Writer.RecordUnreadable), and
+// deletes the request at the revision it listed (Writer.DoneAsking).
 
 // askKeys is the watch filter of every read request of the contract and of nothing else: its key
 // (cievidence.AskKey) with each of its head's three segments a wildcard.
@@ -263,8 +264,12 @@ func (w *Writer) DoneAsking(ctx context.Context, head cievidence.Head, revision 
 // own read of the key ends, which against a delete still being replicated leaves the request
 // deleted. A write whose answer never came is an error, as is every other failure, so the caller
 // fails and its input is given again. Each update is sent under ctx (bus.KeyValue.UpdateWithin).
-// The exported kvask.Ask stays an external sender's create.
+// A reason statusesAlone prefixes asks no read yet, so renewAsk writes nothing for it. The
+// exported kvask.Ask stays an external sender's create.
 func (s *Store) renewAsk(ctx context.Context, head cievidence.Head, reason string) error {
+	if strings.HasPrefix(reason, statusesAlone) {
+		return nil
+	}
 	value, err := cievidence.EncodeReadRequest(cievidence.ReadRequest{Head: head, Reason: reason, AskedAt: s.clock.Now()})
 	if err != nil {
 		return err

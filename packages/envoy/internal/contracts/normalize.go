@@ -443,11 +443,13 @@ func checkName(name string) string {
 	return truncateWithEllipsis(name, maxEnvelopeTextRunes) + " " + hex.EncodeToString(digest[:8])
 }
 
-// StatusObservation is one commit status of a pull request's head for the CI state aggregator,
+// StatusObservation is one commit status of a head for the CI state aggregator,
 // in any state. A status is an entry of its own kind, apart from a check run of the same name.
 type StatusObservation struct {
-	Owner  string
-	Repo   string
+	Owner string
+	Repo  string
+	// Number is the pull request whose head it was read for, empty for a `status` webhook
+	// delivery's, which names none (GithubStatusEventObservation).
 	Number string
 	SHA    string
 	// ID and CreatorID are GitHub's decimal ids, as AppID and SuiteID represent them.
@@ -508,6 +510,23 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 		CreatorLogin: truncateWithEllipsis(nestedString(object, "creator", "login"), maxEnvelopeTextRunes),
 		CreatorID:    nestedNumberString(object, "creator", "id"),
 	}, true
+}
+
+// GithubStatusEventObservation maps the commit status a `status` webhook delivery carries, which
+// holds the status's own fields at the top of its body and its head's sha in sha, through
+// GithubStatusObservation. The delivery names no pull request, so Number is empty. It names no
+// creator either: its sender is the account whose call created the status, the account the
+// statuses listing names as its creator, so CreatorLogin and CreatorID are the sender's. ok is
+// false where GithubStatusObservation's is.
+func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool) {
+	owner, repo := githubRepo(body)
+	observation, ok := GithubStatusObservation(body, owner, repo, "", stringValue(body["sha"]))
+	if !ok {
+		return StatusObservation{}, false
+	}
+	observation.CreatorLogin = truncateWithEllipsis(nestedString(body, "sender", "login"), maxEnvelopeTextRunes)
+	observation.CreatorID = nestedNumberString(body, "sender", "id")
+	return observation, true
 }
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.

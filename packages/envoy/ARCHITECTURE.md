@@ -39,7 +39,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `cievidence/kvask` separately writes read requests through a JetStream KV handle, so readers of the contract need not build code that writes the store.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
-  Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
+  Dispatch's `internal/dispatch/cireconcile` records commit statuses from its reads of GitHub, and the listener records each GitHub `status` event, which names no pull request, in the head's evidence record alone; a pull request's record takes the status at that record's next write.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
 
 - `cmd/natstail` prints the envelopes on a NATS subject;

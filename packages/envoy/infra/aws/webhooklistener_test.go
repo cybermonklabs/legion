@@ -473,6 +473,27 @@ func TestEachWebhookListenerLogGroupHasAtMostFiveRegexFilters(t *testing.T) {
 	}
 }
 
+// CloudWatch Logs takes a metric filter pattern of at most 1,024 characters (PutMetricFilter's
+// filterPattern) and refuses a longer one at the apply, after the listener's other resources;
+// Pulumi's mocks take any length. The CI refusal filter repeats its date and time anchor in each
+// branch, so each refusal line it counts lengthens it. A pattern's bytes are no fewer than its
+// characters.
+func TestEachWebhookListenerFilterPatternFitsCloudWatch(t *testing.T) {
+	m, _, err := runListener(t, exampleListenerArgs(), true)
+	require.NoError(t, err)
+
+	filters := 0
+	for _, c := range childrenOf(t, m) {
+		if c.Type != metricFilterType {
+			continue
+		}
+		pattern := c.Inputs["pattern"].StringValue()
+		require.LessOrEqual(t, len(pattern), 1024, "%s's pattern: %s", c.Name, pattern)
+		filters++
+	}
+	require.NotZero(t, filters, "the listener declares metric filters")
+}
+
 // The CI filter is a standalone RE2-compatible expression between CloudWatch's % delimiters.
 // Check its matches on log messages, not its spelling; this is not a CloudWatch filter parser.
 func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
@@ -495,6 +516,10 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"P6 ci suite record refused, no reason", "2026/12/09 18:00:00 github ci suite record refused", true},
 		{"P7 ci record refused*, longer word", "2026/12/09 18:00:00 github ci record refusedX: y", true},
 		{"P8 ci suite record refused, no space after colon", "2026/12/09 18:00:00 github ci suite record refused:x", true},
+		{"P9 ci status record refused", "2026/12/09 18:00:00 github ci status record refused: nats: maximum payload exceeded", true},
+		{"P10 ci status record refused, no reason", "2026/12/09 18:00:00 github ci status record refused", true},
+		{"P11 workflow suite event record refused", "2026/12/09 18:00:00 github workflow suite event record refused: nats: maximum payload exceeded", true},
+		{"P12 workflow suite event record refused, no reason", "2026/12/09 18:00:00 github workflow suite event record refused", true},
 		{"N1 INFO slog JSON quoting ci record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"github ci record refused: quoted"}`, false},
 		{"N2 INFO slog JSON quoting ci suite record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"forwarded","text":"2026/12/09 18:00:00 github ci suite record refused: x"}`, false},
 		{"N3 plain INFO quoting ci record refused", "2026/12/09 18:00:00 INFO github ci record refused: quoted", false},
@@ -522,6 +547,21 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"N25 shorter result: refuse", "2026/12/09 18:00:00 github ci record refuse: x", false},
 		{"N26 case: GitHub", "2026/12/09 18:00:00 GitHub ci record refused: x", false},
 		{"N27 case: Refused", "2026/12/09 18:00:00 github ci suite record Refused: x", false},
+		{"N28 redelivery prefix, status shape", "2026/12/09 18:00:00 redelivery 1234: github ci status record refused: x", false},
+		{"N29 redelivery prefix, workflow shape", "2026/12/09 18:00:00 redelivery 1234: github workflow suite event record refused: x", false},
+		{"N30 INFO slog JSON quoting ci status record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"github ci status record refused: quoted"}`, false},
+		{"N31 plain INFO quoting ci status record refused", "2026/12/09 18:00:00 INFO github ci status record refused: quoted", false},
+		{"N32 plain INFO quoting workflow suite event record refused", `2026/12/09 18:00:00 INFO quoted "github workflow suite event record refused: x"`, false},
+		{"N33 the CI store's WARN of a status past its bound", `{"time":"2026-12-09T18:00:00Z","level":"WARN","msg":"ci record refused a commit status past its bound","context":"ci/build"}`, false},
+		{"N34 failed, not refused: ci status record failed", "2026/12/09 18:00:00 github ci status record failed: x", false},
+		{"N35 in process: ci status record in process", "2026/12/09 18:00:00 github ci status record in process: x", false},
+		{"N36 failed, not refused: workflow suite event record failed", "2026/12/09 18:00:00 github workflow suite event record failed: x", false},
+		{"N37 crossed shape: ci status refused", "2026/12/09 18:00:00 github ci status refused: x", false},
+		{"N38 wrong word: ci statuses record refused", "2026/12/09 18:00:00 github ci statuses record refused: x", false},
+		{"N39 crossed shape: ci status suite record refused", "2026/12/09 18:00:00 github ci status suite record refused: x", false},
+		{"N40 crossed shape: workflow suite record refused", "2026/12/09 18:00:00 github workflow suite record refused: x", false},
+		{"N41 crossed shape: ci workflow suite event record refused", "2026/12/09 18:00:00 github ci workflow suite event record refused: x", false},
+		{"N42 other source: slack ci status record refused", "2026/12/09 18:00:00 slack ci status record refused: x", false},
 		{"E1 leading space", " 2026/12/09 18:00:00 github ci record refused: x", true},
 		{"E2 double space after the date", "2026/12/09  18:00:00 github ci record refused: x", true},
 		{"E3 tabs between the fields", "2026/12/09\t18:00:00\tgithub\tci\trecord\trefused: x", true},
@@ -538,6 +578,8 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"E12 leading newline", "\n2026/12/09 18:00:00 github ci head record refused: x", true},
 		{"E13 carriage return between ci and record", "2026/12/09 18:00:00 github ci\rrecord refused: x", true},
 		{"E14 tab before refused, suite shape", "2026/12/09 18:00:00 github ci suite record\trefused: x", true},
+		{"E15 tab between status and record", "2026/12/09 18:00:00 github ci status\trecord refused: x", true},
+		{"E16 double space in the workflow shape", "2026/12/09 18:00:00 github workflow  suite event record refused: x", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			require.Equal(t, row.match, re.MatchString(row.line), "%q", row.line)

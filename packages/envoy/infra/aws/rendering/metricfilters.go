@@ -98,22 +98,26 @@ var ListenerLogSignals = []LogSignal{
 		// branch), matching `refused*` where a failure says `failed`: `<source> publish refused`
 		// by its fields, and the CI record's refusals by one regular expression with a branch for
 		// each, each anchored on the line's date and time. The branches match the lines the
-		// listener logs, `github ci record refused` and `github ci suite record refused`, and
-		// `github ci head record refused`, which an older listener logged. CloudWatch's regular
-		// expressions have no parentheses, so the union repeats the anchor in each branch, and \s+
-		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
-		// refusals after its first in a listener task are logged `redelivery <delivery>: …`,
-		// which no filter matches.
+		// listener logs (internal/webhook/github.go), `github ci record refused`, `github ci suite
+		// record refused`, `github ci status record refused` and `github workflow suite event record
+		// refused`, and `github ci head record refused`, which an older listener logged.
+		// CloudWatch's regular expressions have no parentheses, so the union repeats the anchor in
+		// each branch, within CloudWatch's 1,024 characters for a pattern, and \s+ splits the words
+		// on any run of whitespace, as a field pattern does. A GitHub delivery's refusals after its
+		// first in a listener task are logged `redelivery <delivery>: …`, which no filter matches.
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
 			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]`},
 			{"ci-record-refused-filter", `%^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+record\s+refused` +
 				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+head\s+record\s+refused` +
-				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused%`},
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+status\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+workflow\s+suite\s+event\s+record\s+refused%`},
 		},
-		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
-			"or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the " +
+		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused`, " +
+			"`github ci suite record refused`, `github ci status record refused` or `github workflow suite event " +
+			"record refused`, answered 422): the envelope is past what NATS takes or the " +
 			"commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted " +
 			"at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 " +
 			"hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. Only " +

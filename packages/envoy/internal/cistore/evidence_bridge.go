@@ -56,7 +56,9 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 //     evidence record where the store holds none, never made or gone, then fold's observation,
 //     and then the concluded runs those records carry, met with the runs as fold left them
 //     (takeCarriedFrom); the change renews the head's read request where the head it leaves owes a
-//     read.
+//     read. Where statusAlone, fold is a commit status that names no pull request (recordStatus),
+//     and the bucket holds no pull request's record of the head, a series the change makes, or one
+//     that defers its read, defers it still (statusesAlone); any other change asks it.
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
@@ -75,7 +77,7 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 // since the evidence record has taken it, so its runs reach the evidence record before this build
 // writes the record. It answers the evidence record as it stands and whether the write changed it
 // or the pull request's record. With no evidence bucket it writes nothing.
-func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
+func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool, statusAlone bool) (evidenceValue, bool, error) {
 	if !s.evidence.Opened() {
 		return evidenceValue{}, false, nil
 	}
@@ -92,9 +94,11 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		}
 		take := fold
 		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
+			deferring := statusAlone && len(records) == 0 && value.defersRead()
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
 			carried := value.takeCarriedFrom(records, seq)
+			value.settleDeferredRead(deferring)
 			return bridged || folded || carried
 		})
 		if err != nil {
@@ -268,7 +272,7 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 		}
 		return false, nil
 	}
-	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil)
+	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil, false)
 	return true, err
 }
 

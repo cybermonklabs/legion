@@ -61,11 +61,11 @@ body: |-
   request whose `opened`, `synchronize` or `reopened` delivery was lost, or one opened before the
   App was installed, has no row or no head move, so no pass takes that head up until its next
   event. With `ENVOY_CI_VERIFY` off, the listener's default, a head whose webhooks made its record
-  gets no commit status read at all, so a required status never reaches its record, the Legion
-  daemon never counts it green nor names it failed, and the merge window names no failed status;
-  set it on wherever required statuses matter. A status that changes after a head webhooks write
-  has settled reaches no record (the listener drops `status` events), nor the merge window's
-  failed checks. A close or a merge whose delivery was lost and that no branch push
+  gets no commit status read at all, so a required status reaches its record only through a
+  `status` webhook taken before the record's last write; otherwise the Legion daemon never counts
+  it green nor names it failed, and the merge window names no failed status; set it on wherever
+  required statuses matter. A status that changes after a head webhooks write has settled reaches
+  no new settlement, nor the merge window's failed checks. A close or a merge whose delivery was lost and that no branch push
   carries (a close that keeps its branch, a rebase merge, a batch merge's other pull requests)
   leaves the row open until the pull request's next event. A held fork head's approved CI reaches
   its record up to six hours late, at the pass's next read. GitHub lists only open pull requests

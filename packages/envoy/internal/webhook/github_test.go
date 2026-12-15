@@ -164,6 +164,7 @@ func TestGitHubHandler(t *testing.T) {
 		wantStatus     int
 		wantPublished  int
 		wantRecorded   int
+		wantStatuses   int
 		wantTopics     []string
 	}{
 		{
@@ -285,8 +286,8 @@ func TestGitHubHandler(t *testing.T) {
 		{
 			// A commit status is no event the listener normalizes, so it is published nowhere: it
 			// was published on the repository's comment topic with no payload, which the Legion
-			// daemon terminated as poison.
-			name:          "a commit status is answered 200 and published nowhere",
+			// daemon terminated as poison. It is recorded on its head before it is answered.
+			name:          "a commit status is recorded, answered 200 and published nowhere",
 			method:        "POST",
 			body:          commitStatus,
 			delivery:      "d-status",
@@ -294,6 +295,19 @@ func TestGitHubHandler(t *testing.T) {
 			secret:        "s",
 			wantStatus:    200,
 			wantPublished: 0,
+			wantStatuses:  1,
+		},
+		{
+			// GitHub records the delivery failed, and Dispatch's redelivery sweep asks for it again.
+			name:         "a commit status the CI store fails to record returns 503",
+			method:       "POST",
+			body:         commitStatus,
+			delivery:     "d-status-failed",
+			event:        "status",
+			secret:       "s",
+			recordErr:    errors.New("nats: timeout"),
+			wantStatus:   503,
+			wantStatuses: 1,
 		},
 		{
 			name:          "a webhook's ping is answered 200 and published nowhere",
@@ -404,6 +418,9 @@ func TestGitHubHandler(t *testing.T) {
 			if len(recorder.calls) != tc.wantRecorded {
 				t.Errorf("recorder calls = %d, want %d", len(recorder.calls), tc.wantRecorded)
 			}
+			if len(recorder.statusCalls) != tc.wantStatuses {
+				t.Errorf("status records = %d, want %d", len(recorder.statusCalls), tc.wantStatuses)
+			}
 			if len(tc.wantTopics) > 0 {
 				if len(pub.published) != len(tc.wantTopics) {
 					t.Fatalf("published topics = %d, want %d", len(pub.published), len(tc.wantTopics))
@@ -468,6 +485,9 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	checkSuite := `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 		`"pull_requests":[{"number":42}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	status := `{"id":42147483647,"sha":"6dcb09b5b57875f334f61aebed695e2e4193db5e","context":"local/library",` +
+		`"created_at":"2026-11-17T10:49:20Z","state":"success","sender":{"login":"octocat"},` +
+		`"repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`
 	tooLarge := fmt.Errorf("publish: %w", bus.ErrTooLarge)
 	unavailable := errors.New("nats: no response from stream")
 	for _, tc := range []struct {
@@ -480,6 +500,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", http.StatusUnprocessableEntity},
 		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", http.StatusServiceUnavailable},
 		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", http.StatusUnprocessableEntity},
+		{"a refused status", "status", status, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci status record refused", http.StatusUnprocessableEntity},
 		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -45,10 +45,12 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
+// CIRecorder folds check-run, check-suite and commit status observations into CI state, each
+// within ctx.
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
+	RecordStatus(context.Context, contracts.StatusObservation) error
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -177,6 +179,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					Owner: owner, Repo: repo, SHA: sha, SuiteID: suiteID, WorkflowEvent: workflowEvent,
 				}); err != nil {
 					failures.deliveryFailed(w, delivery, "github workflow suite event record", err)
+					return
+				}
+			}
+		}
+		// A commit status names a commit and no pull request. It is recorded on its head before the
+		// delivery is answered, and published nowhere (contracts.GithubEnvelopes).
+		if event == "status" {
+			if observation, ok := contracts.GithubStatusEventObservation(payload); ok {
+				if err := ci.RecordStatus(answer, observation); err != nil {
+					failures.deliveryFailed(w, delivery, "github ci status record", err)
 					return
 				}
 			}

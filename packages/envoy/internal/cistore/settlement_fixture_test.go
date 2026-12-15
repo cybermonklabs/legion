@@ -272,7 +272,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
 	// Each status goes through the reconcile's mapping into its writer, as Dispatch's CI reconcile
-	// records what it reads of GitHub: the listener drops every status webhook. They are recorded
+	// records what it reads of GitHub. They are recorded
 	// before the check runs, so the settlement that names every run already holds them. The writer
 	// takes every mapped status, and the record keeps a terminal one alone, so a status of another
 	// state changes nothing.

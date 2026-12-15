@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The listener records GitHub's `status` webhook event, where the App's webhook is subscribed to
+  it, in the head's CI evidence record, in any state, `pending` included: its id, context, state,
+  `created_at`, target URL, description and creator, the delivery's sender, since the event names
+  no creator. It answers the delivery `200` once the record holds the status, and `503` where the
+  write fails, so Dispatch's redelivery sweep asks GitHub for it again. The event names no pull
+  request, so it writes no pull request's CI record and publishes nothing on a GitHub topic: the
+  revision loop publishes the record's next revision with the status (`ENVOY_CI_REVISIONS=on`),
+  and a pull request's record takes the context's newest `success`, `failure` or `error` status in
+  `statuses` and its newest in any state in `all_statuses` at that record's next write, from a
+  webhook that names the pull request or a read of the head. A redelivered status, and one older
+  than the context's newest, change nothing. A status of a head the evidence store holds no record
+  of makes the record without requesting a GitHub read. The first check run that names the pull
+  request starts the usual read. A status that changes after its head settled reaches no new
+  settlement until a later write names the pull request.
+  The listener's `webhook-refused` alarm counts the first refusal of a status or workflow suite
+  record for a delivery in each listener task, not its redeliveries.
+time: 2026-12-15T08:15:31Z
+custom:
+    Issue: status-webhook

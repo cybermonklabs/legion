@@ -634,6 +634,99 @@ func TestAReadOfAHeadWithNoRunIsAnsweredComplete(t *testing.T) {
 	}
 }
 
+// GitHub's `status` event names a commit and no pull request, and fires for each commit a CI
+// service reports on, most of which no pull request names. Signed `status` deliveries of a head the
+// evidence store holds no record of -- a success, a newer pending status of the context, and an
+// older failure, which changes nothing -- make the head's record through the listener's real
+// webhook handler, and the verify loop, which reads whole from GitHub each head a read request of
+// the contract names, sends GitHub no request: a status alone asks no read. A check run that names
+// pull request 7 then asks the read a head's first record owes, and the next pass reads the head
+// whole and answers it complete, which is the control that the pass reads a head asked of it.
+// Pull request 7's record keeps the run, the context's newest terminal status and its newest status
+// in any state, with the creator the deliveries' sender named.
+func TestAStatusAloneCostsNoGitHubReadUntilAPullRequestNamesItsHead(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	// listed is a status of the context as GitHub's statuses list carries it, and delivered the
+	// `status` delivery of it, which holds its fields at the top of its body and names its creator as
+	// the sender alone.
+	listed := func(id int64, state, at string) object {
+		return object{"id": id, "context": "ci/preview", "state": state, "created_at": at, "updated_at": at,
+			"target_url": fmt.Sprintf("https://ci.example.com/%d", id), "description": "the preview build is " + state,
+			"creator": object{"login": "preview-bot[bot]", "id": 41}}
+	}
+	delivered := func(status object) string {
+		body := object{"sha": headSHA, "name": gitHubRepository, "sender": object{"login": "preview-bot[bot]", "id": 41, "type": "Bot"},
+			"repository": object{"name": gitHubName, "owner": object{"login": gitHubOwner}, "full_name": gitHubRepository}}
+		for key, value := range status {
+			if key != "creator" {
+				body[key] = value
+			}
+		}
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	success := listed(4020, "success", "2026-11-05T02:00:00Z")
+	pending := listed(4021, "pending", "2026-11-05T02:05:00Z")
+	older := listed(4019, "failure", "2026-11-05T01:55:00Z")
+	h.post("status", delivered(success), "d-success")
+	h.post("status", delivered(pending), "d-pending")
+	h.post("status", delivered(older), "d-older")
+	if statuses := h.mustEvidenceOf(head).Record.Statuses; len(statuses) != 1 || statuses[0].ID != 4021 || statuses[0].CreatorID != 41 {
+		t.Fatalf("the head's record holds the statuses %+v, want the delivered pending status 4021 with its creator", statuses)
+	}
+	advance := h.clockAt(harnessStart)
+	sent := h.github.count()
+
+	h.verifyPass()
+
+	if requests, answers := h.github.count()-sent, len(h.answeredLines(head)); requests != 0 || answers != 0 || h.asked(head) {
+		t.Fatalf("the verify pass after statuses alone sent GitHub %d requests and logged %d answers, and the head asks a read %t; want none",
+			requests, answers, h.asked(head))
+	}
+
+	run := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:04:00Z")
+	h.post("check_run", webhookBody("check_run", run), "d-run")
+	if !h.asked(head) {
+		t.Fatal("the check run that named pull request 7 asked no read of a head no read made the record of")
+	}
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.github.setStatuses(gitHubRepository, headSHA, pending, success, older)
+	advance(ReadRequestInterval)
+	h.verifyPass()
+
+	source := h.mustEvidenceOf(head)
+	if line := h.answeredLine(head); line["complete"] != true || recordSeq(t, line) != source.Seq || !source.Complete {
+		t.Fatalf("the answer's line is %v and the record complete %t, want a complete answer at the record's sequence %d", line, source.Complete, source.Seq)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+	state, _, ok := h.record()
+	if !ok {
+		t.Fatal("the bucket holds no record of pull request 7")
+	}
+	if check := state.Checks["build"]; check.CheckRunID != 1 || check.Conclusion != "success" {
+		t.Fatalf("pull request 7's record keeps the check %+v, want run 1 concluded success", check)
+	}
+	if terminal := state.Statuses["ci/preview"]; len(state.Statuses) != 1 || terminal.State != "success" || terminal.CreatedAt != "2026-11-05T02:00:00Z" {
+		t.Fatalf("pull request 7's record keeps the statuses %+v, want the context's newest terminal one, the success", state.Statuses)
+	}
+	if state.Ext == nil || len(state.Ext.AllStatuses) != 1 {
+		t.Fatalf("pull request 7's record keeps no newest status of each context: %+v", state.Ext)
+	}
+	if newest := state.Ext.AllStatuses["ci/preview"]; newest.State != "pending" || newest.CreatedAt != "2026-11-05T02:05:00Z" ||
+		newest.CreatorLogin != "preview-bot[bot]" || newest.CreatorID != 41 {
+		t.Fatalf("pull request 7's record keeps %+v as the context's newest status, want the pending one with its creator", newest)
+	}
+}
+
 // A head the App cannot read is answered by a revision of its record as it stands, not complete,
 // and a line naming why, so no reader asks for it for ever: GitHub's answer where the App cannot
 // read it (404, 410, the App not installed, 403) and the limit the read reached where it can (a

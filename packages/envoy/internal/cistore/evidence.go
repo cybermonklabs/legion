@@ -51,7 +51,8 @@ type evidenceValue struct {
 	// AskReason is why the head owes a whole read (sourceTransition, askForHeldRuns), "" where it
 	// owes none. While it is set, each source write of the head renews its read request of the
 	// contract, changed or not (changeEvidence), so a write whose renewal failed renews it when its
-	// input is given again.
+	// input is given again; a reason statusesAlone prefixes is owed and asked for by no request
+	// until a write of another kind drops the prefix.
 	AskReason string `json:"ask_reason,omitempty"`
 	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer,
 	// RecordPartialAnswer, RecordUnreadable).

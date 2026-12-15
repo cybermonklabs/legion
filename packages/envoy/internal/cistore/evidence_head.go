@@ -905,12 +905,39 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 // before the change that made the record.
 const askUnknownHead = "a record made for an unknown head"
 
+// statusesAlone prefixes the read a series owes while commit statuses that name no pull request, a
+// `status` webhook's (recordStatus), alone made it and changed it since: most commits a CI service
+// reports on are no pull request's head, so a read asked for such a status would spend the GitHub
+// App's budget on a head nothing settles. renewAsk writes no request for a reason it prefixes, and
+// the head's first source write of any other kind drops it (settleDeferredRead), so the series asks
+// its read from then on.
+const statusesAlone = "statuses alone: "
+
+// defersRead reports whether a source change of value may defer its read (statusesAlone): the
+// change makes the series (Seq 0), or the series defers its read already.
+func (value *evidenceValue) defersRead() bool {
+	return value.Seq == 0 || strings.HasPrefix(value.AskReason, statusesAlone)
+}
+
+// settleDeferredRead sets the read value owes after a source change of its head (writeHead):
+// prefixed with statusesAlone where alone, the change of a series that may defer its read made by
+// a commit status that names no pull request with no pull request's record of the head to bridge,
+// and unprefixed otherwise.
+func (value *evidenceValue) settleDeferredRead(alone bool) {
+	reason := strings.TrimPrefix(value.AskReason, statusesAlone)
+	if alone && reason != "" {
+		reason = statusesAlone + reason
+	}
+	value.AskReason = reason
+}
+
 // sourceTransition is one source change of snap's head (D3): the change's next sequence, a new
 // series where the head has none, and apply's change at that sequence. A new series asks a whole
 // read, whatever its first change: the head had no record (askUnknownHead), or only the receipt of
 // its expired series, which the new series names (headLedger.After) and whose history is gone
 // (askAfterExpiry). Only a read answer clears that reason (recordAnswer, and RecordUnreadable where
-// no cause newer than its boundary stands): every record an observation makes asks a read, and a
+// no cause newer than its boundary stands): every record an observation makes asks a read, though
+// one commit statuses that name no pull request alone made defers it (statusesAlone), and a
 // record an answer makes asks only for what the answer leaves held or unresolved (askForHeldRuns).
 // Where the change goes depends on the head's slots (headSnapshot.slot): it starts the current
 // revision, joins it, or keeps the current revision's text in the kept slot first; with both slots

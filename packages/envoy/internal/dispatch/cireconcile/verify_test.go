@@ -1367,8 +1367,8 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 }
 
 // A required commit status that lands a few seconds before its head's last check run completes --
-// as a repository's `ci` status from GitHub Actions does today -- reaches the settlement: the
-// listener drops `status` webhooks, and with ENVOY_CI_VERIFY on, the verify read
+// as a repository's `ci` status from GitHub Actions does today -- reaches the settlement with no
+// `status` webhook delivered: with ENVOY_CI_VERIFY on, the verify read
 // before each announcement takes the head's statuses where the token holds Commit statuses
 // (readWhole). The status it writes moves the record's snapshot, so the claim gives way, the
 // listener asks again for the new snapshot, and the settlement it then publishes names the status.

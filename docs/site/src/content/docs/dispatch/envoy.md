@@ -82,6 +82,7 @@ The groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped`, e
 A run GitHub concluded `neutral` is in `skipped`, as one concluded `skipped` is, since neither proves a pass.
 Where two GitHub Apps run a check of one name, `check_runs` names the run of highest id among them, and the name is in `failed` where any App's newest run of it failed.
 `statuses` names each context's newest commit status in `success`, `failure` or `error`, as `{context, state, created_at}`, and `all_statuses` each context's newest status in any state, `pending` included, with its `target_url`, `description`, `creator_login` and `creator_id`; each is left out where the record holds none.
+A `status` delivery, which names a commit and no pull request, publishes no event of its own: the listener records the status on its head, and a pull request's record takes it at that record's next write, so the next `checks` settlement of that pull request names it.
 
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
