@@ -108,12 +108,13 @@ func nodeAtCut(cut string) string {
 // itself; a handoff with handoff.recorded and a document version with artifact.version, both on
 // its lanes. A step's, a run's and a plan's write reaches the bus only from a build that publishes
 // step.recorded and plan.recorded, so workflow_nodes and workflow_tuples are cut where the fleet
-// began serving such a build, with a window for each rollback below it (historyBuilds). A node of
-// another kind has no cut and is not copied; workflow_nodes holds steps and plans alone. The
-// daemon's field changes are the one table Dispatch writes after the daemon publishes
-// (observationCuts); a row a whole read wrote carries the read's time and the time of the
-// project's whole read before it (wholeReads). The columns of artifact_versions are read from the
-// catalogue, so a column a later migration adds is copied unless it is one of historyBodyColumns.
+// began serving such a build, with a window for each rollback below it (historyBuilds). The cut
+// reads no node's kind: workflow_nodes holds steps and plans alone (workflowstore's KindStep and
+// KindPlan). The daemon's field changes are the one table Dispatch writes after the daemon
+// publishes (observationCuts); a row a whole read wrote carries the read's time and the time of
+// the project's whole read before it (walkWholeReads). The columns of artifact_versions are read
+// from the catalogue, so a column a later migration adds is copied unless it is one of
+// historyBodyColumns.
 //
 // Every caller of the store reads the history table, so the copy leaves out the rows Dispatch keeps
 // for their parties alone, which the bus never carries either: a document a session owns, with no

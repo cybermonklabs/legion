@@ -56,7 +56,8 @@ func TestHistoryAcceptance(t *testing.T) {
 	f.refusesOnAMissingGrant()
 	f.leavesTheStepsUntilABuildPublishesThem()
 	f.survivesKillsAndAnExpiredToken()
-	f.storesEveryRowBeforeItsCut("after the kills and the expiry")
+	f.storesEveryRowBeforeItsCut("after the kills and the expiry", 0)
+	f.seesADoubledRow()
 	f.decidesEachCutRowByName()
 	f.marksEachWholeReadsRows()
 	f.walksTheObservationsInAnyPageSize()
@@ -81,12 +82,16 @@ type historyTimes struct {
 	// Dispatch's announcements of the build its fleet serves, each found at that time by its
 	// database clock: a build before emits on day 15; an old build at noon on day 26, whose row
 	// also lists no event; at six that evening a build whose emits lists step.recorded alone; the
-	// build whose emits lists both at noon on day 27, which cuts the step, run and plan tables 10
-	// minutes later; the old build again at midnight on day 28, a rollback below that release; and
-	// another build whose emits lists both at noon that day, which closes the rollback's window 10
-	// minutes later. The window opens at the build cut: the announcement before the rollback, less
-	// the margin, falls before the cut.
-	olderAnnounced, oldAnnounced, halfAnnounced, buildAnnounced, rollbackAnnounced, rolledForwardAnnounced time.Time
+	// build whose emits lists both at noon on day 27, which cuts the step, run and plan tables
+	// (buildPublished); a next build whose emits lists both at eight that evening; the old build
+	// again at midnight on day 28, a rollback below that release, whose window opens at the next
+	// build's announcement less the margin; and another build whose emits lists both at noon that
+	// day, which closes the window 10 minutes later. Between the cut and the window, the copy's
+	// cut alone decides a step's row.
+	olderAnnounced, oldAnnounced, halfAnnounced, buildAnnounced, nextAnnounced, rollbackAnnounced, rolledForwardAnnounced time.Time
+	// buildPublished is when Dispatch published the build's announcement, an hour after it found
+	// the fleet serving the build, as a NATS outage would delay it.
+	buildPublished time.Time
 	// HIST's oldest state message commits at stateCommit and is published 30 s later; one commits
 	// 20 minutes in and is published 15 minutes after its commit.
 	stateCommit, lateCommit time.Time
@@ -101,13 +106,14 @@ type historyTimes struct {
 const historyMargin = 10 * time.Minute
 
 // The commits Dispatch's announcements name in this test: two builds that publish neither event, a
-// build that publishes step.recorded alone, the build that publishes both, and the next one after
-// it.
+// build that publishes step.recorded alone, the build that publishes both, the next one after it,
+// and the one the fleet rolls forward to after the rollback.
 const (
 	olderBuildCommit   = "0000000000000000000000000000000000000000"
 	oldBuildCommit     = "0000000000000000000000000000000000000001"
 	halfBuildCommit    = "0000000000000000000000000000000000000004"
 	stepEventsBuild    = "0000000000000000000000000000000000000002"
+	nextBuildCommit    = "0000000000000000000000000000000000000005"
 	rolledForwardBuild = "0000000000000000000000000000000000000003"
 )
 
@@ -122,6 +128,7 @@ func newHistoryTimes() historyTimes {
 		planPublished: base.Add(days(25) + 12*time.Hour), stepPublished: base.Add(days(27)),
 		olderAnnounced: base.Add(days(15) + time.Hour), oldAnnounced: base.Add(days(26) + 12*time.Hour),
 		halfAnnounced: base.Add(days(26) + 18*time.Hour), buildAnnounced: base.Add(days(27) + 12*time.Hour),
+		buildPublished: base.Add(days(27) + 13*time.Hour), nextAnnounced: base.Add(days(27) + 20*time.Hour),
 		rollbackAnnounced: base.Add(days(28)), rolledForwardAnnounced: base.Add(days(28) + 12*time.Hour),
 		stateCommit: stateCommit, lateCommit: stateCommit.Add(20 * time.Minute),
 		wholeRead19: base.Add(days(19)), failedRead: stateCommit.Add(5 * time.Minute),
@@ -304,7 +311,7 @@ func (f *historyFixture) stored(endpoint string) map[string][]string {
 }
 
 // storedCount counts the rows of the tables copied once, as they are stored, every duplicate
-// included.
+// included: loadStore stops the table's merges, so ClickHouse collapses no double before this count.
 func (f *historyFixture) storedCount() int {
 	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget+
 		" WHERE source_table NOT IN ('pull_request_heads', 'delivery_pull_requests')"))
@@ -409,7 +416,7 @@ func (f *historyFixture) publishStepEvents() {
 }
 
 // announce stores the message of the seeded announcement made at announced, as Dispatch builds it
-// (startup's Envelope), published a second later.
+// (startup's Envelope), published a second after Dispatch published it.
 func (f *historyFixture) announce(announced time.Time) {
 	f.t.Helper()
 	a, held := f.announced[announced]
@@ -428,7 +435,7 @@ func (f *historyFixture) announce(announced time.Time) {
 	if err := json.Unmarshal(text, &raw); err != nil {
 		f.t.Fatal(err)
 	}
-	f.insertRaw(startup.Subject, announced.Add(time.Second), raw)
+	f.insertRaw(startup.Subject, a.published.Add(time.Second), raw)
 }
 
 // leavesTheStepsUntilABuildPublishesThem runs the copy as production can before the release whose
@@ -478,6 +485,7 @@ func (f *historyFixture) leavesTheStepsUntilABuildPublishesThem() {
 	leaves("before-announcement", fmt.Sprintf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s",
 		startup.Subject, stepRecorded, planRecorded, built.commit, built.seq, built.at.UTC().Format(time.RFC3339)))
 	f.announce(at.buildAnnounced)
+	f.announce(at.nextAnnounced)
 	f.announce(at.rollbackAnnounced)
 	f.announce(at.rolledForwardAnnounced)
 	// The daily windows run comes first, as a deployment can run it before the one-time copy runs
@@ -486,17 +494,19 @@ func (f *historyFixture) leavesTheStepsUntilABuildPublishesThem() {
 	if out, err := f.runWindows("windows-before-steps"); err != nil {
 		t.Fatalf("the windows run before the step tables were copied: %v\n%s", err, out)
 	}
-	if got := f.stored(f.first); len(got["workflow_nodes"]) == 0 || len(got["workflow_tuples"]) == 0 {
+	got := f.stored(f.first)
+	if len(got["workflow_nodes"]) == 0 || len(got["workflow_tuples"]) == 0 {
 		t.Fatalf("the windows run before the step tables were copied stored %d nodes and %d tuples, so the case tests nothing",
 			len(got["workflow_nodes"]), len(got["workflow_tuples"]))
 	}
+	windowRows := len(got["workflow_nodes"]) + len(got["workflow_tuples"])
 	out, err := f.run("after-announcement")
 	if err != nil || strings.Contains(out, "history left") {
 		t.Fatalf("the run after the announcement of a build that publishes both events = %v, want it to copy every table:\n%s", err, out)
 	}
-	// The windows run and this run each stored the window's rows, which collapse on their keys.
-	f.admin(f.first, "OPTIMIZE TABLE "+historyTarget+" FINAL")
-	f.storesEveryRowBeforeItsCut("after a windows run and a second run, once an announcement holds both events")
+	// The windows run and this run each stored the window's rows, which collapse on their keys, so
+	// each of those is stored twice and every other row once.
+	f.storesEveryRowBeforeItsCut("after a windows run and a second run, once an announcement holds both events", windowRows)
 	f.admin(f.first, "TRUNCATE TABLE "+historyTarget+" SYNC")
 }
 
@@ -591,10 +601,22 @@ func firstKeyDifference(got, want []string) string {
 	return ""
 }
 
+// seesADoubledRow is the control of the physical count: it stores one stored row a second time
+// and holds the count to seeing it, since the table merges nothing while the test runs.
+func (f *historyFixture) seesADoubledRow() {
+	before := f.storedCount()
+	f.admin(f.first, "INSERT INTO "+historyTarget+" SELECT * FROM "+historyTarget+" WHERE source_table = 'events' LIMIT 1 "+
+		"SETTINGS insert_deduplicate = 0")
+	if after := f.storedCount(); after != before+1 {
+		f.t.Fatalf("a row stored a second time leaves %d physical rows, want %d: the count cannot see a doubled row", after, before+1)
+	}
+}
+
 // storesEveryRowBeforeItsCut holds the store to the rows read before the copy ran: each table holds
-// exactly the rows written before its cut that its parties do not alone read, each once, and each
-// stored row equals its source (checkRows).
-func (f *historyFixture) storesEveryRowBeforeItsCut(label string) {
+// exactly the rows written before its cut that its parties do not alone read, each once under FINAL
+// and doubled physically by exactly doubled rows, and each stored row equals its source
+// (checkRows).
+func (f *historyFixture) storesEveryRowBeforeItsCut(label string, doubled int) {
 	t := f.t
 	t.Helper()
 	got := f.stored(f.first)
@@ -609,8 +631,8 @@ func (f *historyFixture) storesEveryRowBeforeItsCut(label string) {
 			}
 		}
 	}
-	if n := f.storedCount(); n != f.physical {
-		t.Errorf("%s: %d physical rows of the tables copied once, want %d: none lost or doubled", label, n, f.physical)
+	if n := f.storedCount(); n != f.physical+doubled {
+		t.Errorf("%s: %d physical rows of the tables copied once, want %d: none lost, and %d doubled", label, n, f.physical+doubled, doubled)
 	}
 	checkRows(t, f.dispatch, f.rowCuts, f.nodeCutOf, f.marks, func(sql string) string { return f.admin(f.first, sql) })
 }
@@ -662,11 +684,12 @@ func (f *historyFixture) decidesEachCutRowByName() {
 		t.Errorf("the step whose step.recorded is stored carries id %q, want HIST-4/overlap, the record's", got)
 	}
 	// The step an old process wrote during the roll, after the first step.recorded and before the
-	// announcement that every live process serves the build that publishes it; the one an old
+	// announcement that every live process serves the build that publishes it; the one written
+	// after that announcement and before Dispatch published it, an hour later; the one an old
 	// process wrote during the roll back, after the build cut and before the rollback's own
 	// announcement; and the one written after that announcement, inside the window. No event
-	// carries any of them, so all three are the copy's.
-	for _, node := range []string{"step/HIST-6/rolling", "step/HIST-8/rolling-back", "step/HIST-7/rolled-back"} {
+	// carries any of them, so all four are the copy's.
+	for _, node := range []string{"step/HIST-6/rolling", "step/HIST-9/published-late", "step/HIST-8/rolling-back", "step/HIST-7/rolled-back"} {
 		if got := f.storedOne("SELECT count() FROM " + historyTarget + " FINAL WHERE source_table = 'workflow_nodes' AND source_id = '" + node + "'"); got != "1" {
 			t.Errorf("%s, which no event carries, is stored %s times, want once", node, got)
 		}
@@ -957,5 +980,5 @@ func (f *historyFixture) storesEveryRowUnderASmallerLimitAndAnIdleTimeout() {
 	if !strings.Contains(out, "Dispatch's database ended the session; connecting again") {
 		t.Fatalf("the server never ended the copy's idle session, so the case tested nothing:\n%s", out)
 	}
-	f.storesEveryRowBeforeItsCut("under the smaller limit and the idle timeout")
+	f.storesEveryRowBeforeItsCut("under the smaller limit and the idle timeout", 0)
 }

@@ -145,6 +145,11 @@ func (f *historyFixture) loadStore() {
 			}
 		}
 	}
+	// The history table merges nothing while the test runs, so a row stored twice counts twice in
+	// its physical rows (doubledRows) rather than being collapsed before the count.
+	for _, endpoint := range []string{f.first, f.second} {
+		f.admin(endpoint, "SYSTEM STOP MERGES "+historyTarget)
+	}
 	f.historyLogin("events_history", "24000000000")
 	f.admin(f.first, "TRUNCATE TABLE events.bus SYNC")
 	f.admin(f.first, "TRUNCATE TABLE events.bus_items SYNC")
@@ -327,17 +332,19 @@ func (f *historyFixture) seedLegion() {
 
 // seededAnnouncement is one row of server_build_announcements the seed writes.
 type seededAnnouncement struct {
-	commit string
-	seq    int64
-	at     time.Time
+	commit    string
+	seq       int64
+	at        time.Time
+	published time.Time
 }
 
 // seedBuildAnnouncements writes the announcements Dispatch made, in the order it made them, as
 // rows of server_build_announcements, each with the event types its build publishes: two builds
 // whose rows list none (written before the column), one whose row lists step.recorded alone, the
-// build whose row lists both, the old one again (a rollback), and the next one whose row lists
-// both. Their stored messages come later (refusesUntilEveryCutSourceIsStored), so a refusal is read
-// before any of them is on the bus.
+// build whose row lists both, a next one whose row lists both, the old one again (a rollback), and
+// the one after whose row lists both. Their stored messages come later (refusesUntilEveryCutSourceIsStored), so a refusal is read
+// before any of them is on the bus. Dispatch published each when it announced it, but the build's
+// announcement, which it published an hour later (buildPublished), as a NATS outage would delay it.
 //
 // The column emits is cybermonklabs/legion#9599's (its round 2), not yet in this branch's
 // migrations; the seed adds it, as text[] as tuple_kinds is, and IF NOT EXISTS makes that a no-op
@@ -348,34 +355,36 @@ func (f *historyFixture) seedBuildAnnouncements() {
 	both := []string{"issue.created", stepRecorded, planRecorded}
 	f.announced = map[time.Time]seededAnnouncement{}
 	for _, a := range []struct {
-		commit    string
-		announced time.Time
-		emits     []string
+		commit               string
+		announced, published time.Time
+		emits                []string
 	}{
-		{olderBuildCommit, at.olderAnnounced, nil},
-		{oldBuildCommit, at.oldAnnounced, nil},
-		{halfBuildCommit, at.halfAnnounced, []string{"issue.created", stepRecorded}},
-		{stepEventsBuild, at.buildAnnounced, both},
-		{oldBuildCommit, at.rollbackAnnounced, nil},
-		{rolledForwardBuild, at.rolledForwardAnnounced, both},
+		{olderBuildCommit, at.olderAnnounced, at.olderAnnounced, nil},
+		{oldBuildCommit, at.oldAnnounced, at.oldAnnounced, nil},
+		{halfBuildCommit, at.halfAnnounced, at.halfAnnounced, []string{"issue.created", stepRecorded}},
+		{stepEventsBuild, at.buildAnnounced, at.buildPublished, both},
+		{nextBuildCommit, at.nextAnnounced, at.nextAnnounced, both},
+		{oldBuildCommit, at.rollbackAnnounced, at.rollbackAnnounced, nil},
+		{rolledForwardBuild, at.rolledForwardAnnounced, at.rolledForwardAnnounced, both},
 	} {
 		var seq int64
 		if err := f.dispatch.QueryRow(f.ctx, `INSERT INTO server_build_announcements (commit, announced_at, published_at, emits)
-			VALUES ($1, $2, $2, $3) RETURNING seq`, a.commit, a.announced, a.emits).Scan(&seq); err != nil {
+			VALUES ($1, $2, $3, $4) RETURNING seq`, a.commit, a.announced, a.published, a.emits).Scan(&seq); err != nil {
 			f.t.Fatal(err)
 		}
-		f.announced[a.announced] = seededAnnouncement{commit: a.commit, seq: seq, at: a.announced}
+		f.announced[a.announced] = seededAnnouncement{commit: a.commit, seq: seq, at: a.announced, published: a.published}
 	}
 }
 
 // buildCut is the step, run and plan tables' cut, and inWindow whether at falls in the window the
-// rollback opened, each read here from the seed's times rather than from the copy.
+// rollback opened, each read here from the seed's times rather than from the copy. The cut is the
+// later of the build's announcement and its publish, which the seed puts an hour apart.
 func (f *historyFixture) buildCut() time.Time {
-	return f.times.buildAnnounced.Add(historyMargin)
+	return f.times.buildPublished.Add(historyMargin)
 }
 
 func (f *historyFixture) inWindow(at time.Time) bool {
-	opens := f.times.buildAnnounced.Add(-historyMargin)
+	opens := f.times.nextAnnounced.Add(-historyMargin)
 	if opens.Before(f.buildCut()) {
 		opens = f.buildCut()
 	}

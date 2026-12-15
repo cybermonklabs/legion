@@ -231,9 +231,12 @@ A build publishes them when its own row of `server_build_announcements` says so:
 process writes the event types its build publishes into that row's `emits`
 (cybermonklabs/legion#9599), and a row with no list, written by a build before that column,
 publishes none.
-So their cut is the `started_at` of the first stored announcement of a build whose `emits` lists
-both, plus the margin; a stored `server.started` names its row by its event id,
-`dispatch-server-started-<commit>-<seq>`.
+So their cut is the later of two times of the first stored announcement of a build whose `emits`
+lists both, plus the margin: when Dispatch found the fleet serving it (`announced_at`) and when it
+published the announcement (`published_at`). An announcement published long after the fleet served
+the build, as a NATS outage would delay it, then cuts after the step events the stream may no
+longer hold, not before them.
+A stored `server.started` names its row by its event id, `dispatch-server-started-<commit>-<seq>`.
 While the step, run and plan tables have no cut, the copy copies every other table and leaves
 those two for a later run, naming them and why in its log (`history left the step, run and plan
 tables for a later run`), and exits 0: while the stream holds no `step.recorded` or
@@ -241,8 +244,9 @@ tables for a later run`), and exits 0: while the stream holds no `step.recorded`
 the stream holds no announcement of one, naming the first one Dispatch made.
 Every write after a stored announcement reaches the store as an event, and one after an
 announcement the stream no longer held might not.
-A later run, once such an announcement is stored, copies them; every other table goes on after
-the highest key it stored, so that run stores none of their rows twice.
+A later run, once such an announcement is stored, copies them; every other table that resumes goes
+on after the highest key it stored, so that run stores none of their rows twice (the credit tables
+are written again at every run, by design, below).
 
 One gap remains: a roll to a build without the events that is stopped and rolled back before
 every process serves it is never announced (`internal/dispatch/startup`'s `started.go`: a rolling
@@ -256,8 +260,9 @@ During a roll back an old process writes from the moment it starts, and its buil
 only once every process serves it, so the only time that bounds its start is the announcement
 before, when every live process still served a build that publishes the events.
 So each announcement of a build that publishes neither event opens a window at the announcement
-before it, less the margin and never before the cut, and the next announcement of a build that
-publishes both closes it, plus the margin; the copy's start closes a window still open.
+before it (its `announced_at`), less the margin and never before the cut, and the next
+announcement of a build that publishes both closes it, at the later of its two times, plus the
+margin; the copy's start closes a window still open.
 Two such announcements in a row give two windows that close together, so the count of windows is
 the count of those announcements after the cut.
 The copy reads every announcement Dispatch ever made from `server_build_announcements`, whatever

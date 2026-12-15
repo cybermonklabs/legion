@@ -121,10 +121,11 @@ SELECT 'step', 'gone-' || n, CASE WHEN n % 2 = 0 THEN 'part_of' ELSE 'role' END,
 FROM generate_series(1, 40) n;
 
 -- Rows written before their cut that change after it. The step, run and plan tables are cut 10
--- minutes after Dispatch announced, at noon on day 27, that every live process serves a build whose
--- emits lists step.recorded and plan.recorded; the rollback announced at midnight on day 28 opens a
--- window in that cut at that cut, the announcement before it less the margin, never before the
--- cut, until the next such announcement, at noon on day 28, closes it at 12:10. The Dispatch lanes'
+-- minutes after the later of two times: Dispatch announced, at noon on day 27, that every live
+-- process serves a build whose emits lists step.recorded and plan.recorded, and published that
+-- announcement an hour later, so the cut is 13:10; Dispatch announced a next such build at 20:00;
+-- the rollback announced at midnight on day 28 opens a window at that announcement before it less
+-- the margin, 19:50, until the next such announcement, at noon on day 28, closes it at 12:10. The Dispatch lanes'
 -- cut is about 25 days 12 minutes in.
 -- - A step node made on the first day gains a rating on day 29, after the window closed, as a value
 --   tuple records.
@@ -136,8 +137,11 @@ FROM generate_series(1, 40) n;
 -- - The step whose step.recorded is the first stored is made a second before it, on day 27.
 -- - A step made at six on day 27 is an old process's write during the roll: after that first
 --   step.recorded and before the announcement, so no event carries it.
--- - A step made at six in the evening of day 27 is an old process's write during the roll back:
---   after the build cut and before the rollback's own announcement, so no event carries it.
+-- - A step made at 12:40 on day 27 is after the announcement and before Dispatch published it, so
+--   no stored event carries it, and a cut at the announcement alone would lose it: no window
+--   covers it.
+-- - A step made at ten in the evening of day 27 is an old process's write during the roll back:
+--   after the next build's announcement and before the rollback's own, so no event carries it.
 -- - A step made at six on day 28 is inside the rollback's window, and no event carries it either.
 -- - An event of day 24 is published on day 26, after the dispatch cut, and one of day 1 the second
 --   after it is made.
@@ -167,14 +171,18 @@ VALUES ('step', 'HIST-4/overlap', 'part_of', 'issue', 'HIST-4', :'base'::timesta
 INSERT INTO workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 VALUES ('step', 'HIST-6/rolling', 'step', 'public', 'live', '{"issue":"HIST-6","project":"HIST","role":"implementer"}',
         :'base'::timestamptz + interval '27 days 6 hours', '{"kind":"session","id":"daemon"}', 0),
+       ('step', 'HIST-9/published-late', 'step', 'public', 'live', '{"issue":"HIST-9","project":"HIST","role":"implementer"}',
+        :'base'::timestamptz + interval '27 days 12 hours 40 minutes', '{"kind":"session","id":"daemon"}', 0),
        ('step', 'HIST-8/rolling-back', 'step', 'public', 'live', '{"issue":"HIST-8","project":"HIST","role":"implementer"}',
-        :'base'::timestamptz + interval '27 days 18 hours', '{"kind":"session","id":"daemon"}', 0),
+        :'base'::timestamptz + interval '27 days 22 hours', '{"kind":"session","id":"daemon"}', 0),
        ('step', 'HIST-7/rolled-back', 'step', 'public', 'live', '{"issue":"HIST-7","project":"HIST","role":"implementer"}',
         :'base'::timestamptz + interval '28 days 6 hours', '{"kind":"session","id":"daemon"}', 0);
 INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 VALUES ('step', 'HIST-6/rolling', 'part_of', 'issue', 'HIST-6', :'base'::timestamptz + interval '27 days 6 hours',
         '{"kind":"session","id":"daemon"}', 0),
-       ('step', 'HIST-8/rolling-back', 'part_of', 'issue', 'HIST-8', :'base'::timestamptz + interval '27 days 18 hours',
+       ('step', 'HIST-9/published-late', 'part_of', 'issue', 'HIST-9', :'base'::timestamptz + interval '27 days 12 hours 40 minutes',
+        '{"kind":"session","id":"daemon"}', 0),
+       ('step', 'HIST-8/rolling-back', 'part_of', 'issue', 'HIST-8', :'base'::timestamptz + interval '27 days 22 hours',
         '{"kind":"session","id":"daemon"}', 0),
        ('step', 'HIST-7/rolled-back', 'part_of', 'issue', 'HIST-7', :'base'::timestamptz + interval '28 days 6 hours',
         '{"kind":"session","id":"daemon"}', 0);
