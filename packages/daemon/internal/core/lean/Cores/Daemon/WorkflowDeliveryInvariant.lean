@@ -102,6 +102,151 @@ theorem NoticeFrame.onNoticeIdx (st : Delivery.St) (i : Nat) (f : Delivery.Notic
     (hf : ∀ n, noticeKey (f n) = noticeKey n) : NoticeFrame st (st.onNoticeIdx i f) :=
   noticeKey_modifyIdx f hf i st.s.notices
 
+theorem NoticeFrame.cancel (st : Delivery.St) (id : Core.EffectID) :
+    NoticeFrame st (st.cancel id).1 := by
+  unfold Delivery.St.cancel
+  split
+  · exact NoticeFrame.refl _
+  · split <;> rfl
+
+theorem NoticeFrame.unneed (st : Delivery.St) (n : Delivery.Notice) :
+    NoticeFrame st (st.unneed n) := by
+  unfold Delivery.St.unneed
+  split <;> rfl
+
+theorem NoticeFrame.emit (st : Delivery.St) (f : Delivery.Effect) :
+    NoticeFrame st (st.emit f) := rfl
+
+theorem NoticeFrame.emitAwaited (st : Delivery.St) (f : Delivery.Effect) :
+    NoticeFrame st (st.emitAwaited f).1 := rfl
+
+theorem NoticeFrame.onSession (st : Delivery.St) (agent : String) (f : Delivery.Session → Delivery.Session) :
+    NoticeFrame st (st.onSession agent f) := rfl
+
+theorem NoticeFrame.voidPublishing (st : Delivery.St) (i : Nat) (n : Delivery.Notice) :
+    NoticeFrame st (st.voidPublishing i n).1 := by
+  unfold Delivery.St.voidPublishing
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact NoticeFrame.refl _
+    | exact NoticeFrame.cancel _ _
+    | (apply NoticeFrame.trans (NoticeFrame.cancel _ _)
+       apply NoticeFrame.onNoticeIdx
+       intro
+       rfl)
+
+theorem NoticeFrame.noticeRoute (st : Delivery.St) (i : Nat) (n : Delivery.Notice) :
+    NoticeFrame st (st.noticeRoute i n).1 := by
+  unfold Delivery.St.noticeRoute
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact NoticeFrame.refl _
+    | (apply NoticeFrame.trans (NoticeFrame.unneed _ _)
+       apply NoticeFrame.onNoticeIdx
+       intro
+       rfl)
+
+theorem NoticeFrame.noticeVoid (st : Delivery.St) (i : Nat) :
+    NoticeFrame st (st.noticeVoid i).1 := by
+  unfold Delivery.St.noticeVoid
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact NoticeFrame.refl _
+    | exact NoticeFrame.voidPublishing _ _ _
+    | (apply NoticeFrame.onNoticeIdx; intro; rfl)
+
+theorem NoticeFrame.noticeSend (st : Delivery.St) (i : Nat) :
+    NoticeFrame st (st.noticeSend i).1 := by
+  unfold Delivery.St.noticeSend
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact NoticeFrame.refl _
+    | (apply NoticeFrame.trans (NoticeFrame.emitAwaited _ _)
+       apply NoticeFrame.onNoticeIdx
+       intro
+       rfl)
+    | (apply NoticeFrame.trans (NoticeFrame.onSession _ _ _)
+       exact NoticeFrame.emit _ _)
+
+theorem NoticeFrame.dispatchNotice (st : Delivery.St) (i : Nat) :
+    NoticeFrame st (st.dispatchNotice i).1 := by
+  unfold Delivery.St.dispatchNotice
+  dsimp only
+  split
+  · exact NoticeFrame.refl _
+  · exact (NoticeFrame.noticeRoute _ _ _).trans
+      ((NoticeFrame.noticeVoid _ _).trans (NoticeFrame.noticeSend _ _))
+
+theorem NoticeFrame.ask (st : Delivery.St) (agent : String) : NoticeFrame st (st.ask agent).1 := by
+  unfold Delivery.St.ask
+  dsimp only
+  split <;> rfl
+
+theorem NoticeFrame.openDeliver (st : Delivery.St) (agent id : String) :
+    NoticeFrame st (st.openDeliver agent id) := by
+  unfold Delivery.St.openDeliver
+  dsimp only
+  repeat' split <;> rfl
+
+theorem NoticeFrame.relaunchRecord (st : Delivery.St) (agent : String) :
+    NoticeFrame st (st.relaunchRecord agent).1 := by
+  unfold Delivery.St.relaunchRecord
+  dsimp only
+  repeat' split
+  all_goals first | rfl | exact NoticeFrame.openDeliver _ _ _
+
+theorem NoticeFrame.send (st : Delivery.St) (agent : String) : NoticeFrame st (st.send agent).1 := by
+  unfold Delivery.St.send
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem NoticeFrame.foldPair {α : Type} (f : Delivery.St × Bool → α → Delivery.St × Bool)
+    (hf : ∀ p x, NoticeFrame p.1 (f p x).1) :
+    ∀ (xs : List α) (p : Delivery.St × Bool), NoticeFrame p.1 ((xs.foldl f p).1)
+  | [], p => NoticeFrame.refl p.1
+  | x :: xs, p => by
+    rw [List.foldl_cons]
+    exact (hf p x).trans (NoticeFrame.foldPair f hf xs (f p x))
+
+theorem NoticeFrame.roundSessions (st : Delivery.St) (changed : Bool) :
+    NoticeFrame st (st.roundSessions changed).1 := by
+  unfold Delivery.St.roundSessions
+  apply NoticeFrame.foldPair
+  intro p agent
+  rcases p with ⟨s, c⟩
+  dsimp only
+  exact (NoticeFrame.ask s agent).trans
+    ((NoticeFrame.relaunchRecord _ agent).trans (NoticeFrame.send _ agent))
+
+theorem NoticeFrame.roundNotices (st : Delivery.St) (changed : Bool) :
+    NoticeFrame st (st.roundNotices changed).1 := by
+  unfold Delivery.St.roundNotices
+  apply NoticeFrame.foldPair
+  intro p i
+  rcases p with ⟨s, c⟩
+  exact NoticeFrame.dispatchNotice s i
+
+theorem NoticeFrame.round (st : Delivery.St) : NoticeFrame st st.round.1 := by
+  unfold Delivery.St.round
+  exact (NoticeFrame.roundSessions _ _).trans (NoticeFrame.roundNotices _ _)
+
+theorem NoticeFrame.dispatchN : ∀ n st, NoticeFrame st (Delivery.dispatchN n st)
+  | 0, st => NoticeFrame.refl st
+  | n + 1, st => by
+    unfold Delivery.dispatchN
+    dsimp only
+    split
+    · exact (NoticeFrame.round st).trans (NoticeFrame.dispatchN n _)
+    · exact NoticeFrame.round st
+
+theorem NoticeFrame.dispatch (st : Delivery.St) : NoticeFrame st st.dispatch :=
+  NoticeFrame.dispatchN _ _
+
+
 theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
     (hb : t.notices = s.notices) (ht : t.workflow.table.entries = s.workflow.table.entries) :
@@ -162,6 +307,46 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.onNotice
 /-- info: 'Daemon.NoticeFrame.onNoticeIdx' depends on axioms: [propext] -/
 #guard_msgs in #print axioms NoticeFrame.onNoticeIdx
+/-- info: 'Daemon.NoticeFrame.cancel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.cancel
+/-- info: 'Daemon.NoticeFrame.unneed' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.unneed
+/-- info: 'Daemon.NoticeFrame.emit' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.emit
+/-- info: 'Daemon.NoticeFrame.emitAwaited' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.emitAwaited
+/-- info: 'Daemon.NoticeFrame.onSession' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.onSession
+/-- info: 'Daemon.NoticeFrame.voidPublishing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.voidPublishing
+/-- info: 'Daemon.NoticeFrame.noticeRoute' depends on axioms: [propext] -/
+#guard_msgs in #print axioms NoticeFrame.noticeRoute
+/-- info: 'Daemon.NoticeFrame.noticeVoid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.noticeVoid
+/-- info: 'Daemon.NoticeFrame.noticeSend' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.noticeSend
+/-- info: 'Daemon.NoticeFrame.dispatchNotice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.dispatchNotice
+/-- info: 'Daemon.NoticeFrame.ask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.ask
+/-- info: 'Daemon.NoticeFrame.openDeliver' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.openDeliver
+/-- info: 'Daemon.NoticeFrame.relaunchRecord' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.relaunchRecord
+/-- info: 'Daemon.NoticeFrame.send' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.send
+/-- info: 'Daemon.NoticeFrame.foldPair' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.foldPair
+/-- info: 'Daemon.NoticeFrame.roundSessions' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.roundSessions
+/-- info: 'Daemon.NoticeFrame.roundNotices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.roundNotices
+/-- info: 'Daemon.NoticeFrame.round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.round
+/-- info: 'Daemon.NoticeFrame.dispatchN' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.dispatchN
+/-- info: 'Daemon.NoticeFrame.dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.dispatch
 /-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_of_notice_frame
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
