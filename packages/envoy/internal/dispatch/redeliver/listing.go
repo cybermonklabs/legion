@@ -14,7 +14,8 @@ import (
 
 // The listing is how a sweep reads GitHub's attempts: one page of up to 100 at a time, newest
 // first, deciding the deliveries of each page before it asks for the next, so what a sweep holds
-// is one page and the deliveries it decided, never the attempts it listed. A running sweep reads
+// is one page, the deliveries it decided, and the deliveries whose OK redelivery it listed
+// (sweepRun.delivered), never the attempts it listed. A running sweep reads
 // the newest attempts first, back to where the last sweep that read them started, then acts on the
 // deliveries its index says are due, and only then reads on into any older stretch an earlier
 // sweep left unfinished: a backlog larger than one sweep's requests holds back no newer failure and
@@ -94,7 +95,10 @@ type sweepRun struct {
 	// than one page, or that both the listing and the index name, is decided once.
 	decided map[string]bool
 	// delivered holds each delivery whose OK redelivery the listing returned, which GitHub lists
-	// before the failed attempts it delivered, since it is newer.
+	// before the failed attempts it delivered, since it is newer, so a failed attempt of it on a
+	// later page closes it rather than asks for it again. No cap bounds it: redeliveries are what
+	// grow it, not the webhook's traffic, at most the sweeps' 300 requests each for the 72 hours
+	// GitHub keeps, about 260,000, and those a person asks GitHub for.
 	delivered map[string]bool
 	// progress is how far this sweep's listing got, and saved what the bucket holds.
 	progress, saved listingProgress
