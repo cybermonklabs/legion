@@ -33,6 +33,7 @@ import { join } from "node:path";
 
 const TOKEN = /UR[A-Z][A-Z0-9]*-[0-9a-f]{10}/g;
 const MODEL = "claude-sonnet-4-5";
+const ARGV_SESSION_BOUND_MS = 5_000;
 function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
@@ -276,6 +277,10 @@ async function monitor(args: string[]) {
   const claude = flag(args, "--claude");
   const live = new Map<string, Proc & { lastSeen: number }>();
   const ignored = new Set<string>();
+  // A process caught between its fork and the end of its exec shows Claude Code's binary with an
+  // argv that is still empty, so a Claude Code process is recorded only once its argv names its
+  // session, or with the reason once ARGV_SESSION_BOUND_MS has passed without one.
+  const firstSeen = new Map<string, number>();
   for (;;) {
     const seen = new Set<string>();
     for (const pid of pids()) {
@@ -301,6 +306,13 @@ async function monitor(args: string[]) {
         ignored.add(key);
         continue;
       }
+      if (facts.program === "claude" && "session" in facts && facts.session === undefined) {
+        const since = firstSeen.get(key) ?? Date.now();
+        firstSeen.set(key, since);
+        if (Date.now() - since < ARGV_SESSION_BOUND_MS) continue;
+        Object.assign(facts, { argvUnread: `no --session-id or --resume in its argv within ${ARGV_SESSION_BOUND_MS} ms` });
+      }
+      firstSeen.delete(key);
       live.set(key, { ...proc, lastSeen: Date.now() });
       write({ kind: "start", pid, start: proc.start, ppid: proc.ppid, exe, ...facts });
     }

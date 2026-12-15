@@ -613,6 +613,17 @@ after_relaunch() {
   end_case "${case_name}_daemon_head"
 }
 pane_claude() { jq -R -s -c --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .session != null)] | last' "$evidence/processes.jsonl"; }
+argv_unread() { jq -R -s -c --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .argvUnread != null) | {pid, argvUnread}]' "$evidence/processes.jsonl"; }
+# The monitor records a Claude Code process only once its argv names its session, so a pane started
+# a moment ago may not be in its record yet.
+recorded_pane_claude() {
+  local claude deadline=$((SECONDS + 10))
+  until claude=$(pane_claude) && [ "$claude" != null ]; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "the monitor recorded no Claude Code of $issue whose argv names its session in 10 s; unread: $(argv_unread)"
+    sleep 0.2
+  done
+  printf '%s\n' "$claude"
+}
 
 run_case_C() {
   local s1 s2 claude pid
@@ -621,7 +632,7 @@ run_case_C() {
   delay "$s1" 60000
   send_now "$(spec S1 "$s1" "Upgrade row case C, Send S1, taken and in flight when the pane's Claude Code is killed: reply with $s1." "$session")" S1
   soft_wait 90 "S1's turn to reach the stand-in" requested "$s1" || true
-  claude=$(pane_claude)
+  claude=$(recorded_pane_claude) || exit 1
   pid=$(jq -r .pid <<<"$claude")
   [ "$(proc_start "$pid")" = "$(jq -r .start <<<"$claude")" ] || fail "the pane's Claude Code $pid is not the process the monitor recorded"
   kill -KILL "$pid"
@@ -636,7 +647,7 @@ run_case_D() {
   old_pane_under_head D
   s1=$(token_of D S1)
   delay "$s1" 60000
-  claude=$(pane_claude)
+  claude=$(recorded_pane_claude) || exit 1
   from=$(stat -c %s "$evidence/logs/D_daemon_head.log")
   s2=$(token_of D S2)
   helper watch-c --log "$evidence/logs/D_daemon_head.log" --from "$from" --claim "$token" --claude-pid "$(jq -r .pid <<<"$claude")" \
