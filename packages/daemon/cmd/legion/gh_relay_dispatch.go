@@ -196,14 +196,22 @@ func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Respons
 	return response
 }
 
-// ghDeclaresRequestID says whether workflow, a workflow file, declares the input request_id under
-// `on.workflow_dispatch.inputs`. A file that does not parse declares none.
+// ghDeclaresRequestID says whether workflow, a workflow file, takes a keyed dispatch: it declares
+// the input request_id under `on.workflow_dispatch.inputs`, and its top-level run-name carries
+// `inputs.request_id` into the run's title, where a run of the dispatch again looks for it
+// (recoverDispatch). A workflow that declares the input without such a run-name is no keyed one:
+// its run could never be found, and the input may mean something of its own. A file that does not
+// parse takes none.
 func ghDeclaresRequestID(workflow []byte) bool {
 	var document yaml.Node
 	if yaml.Unmarshal(workflow, &document) != nil || len(document.Content) != 1 {
 		return false
 	}
-	node := document.Content[0]
+	root := document.Content[0]
+	if title := ghYAMLMember(root, "run-name"); title == nil || title.Kind != yaml.ScalarNode || !strings.Contains(title.Value, "inputs.request_id") {
+		return false
+	}
+	node := root
 	for _, name := range []string{"on", "workflow_dispatch", "inputs", "request_id"} {
 		if node = ghYAMLMember(node, name); node == nil {
 			return false

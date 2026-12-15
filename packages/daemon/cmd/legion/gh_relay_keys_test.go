@@ -220,13 +220,20 @@ const ghRelayDispatchPath = "/repos/acme/widgets/actions/workflows/4242/dispatch
 
 // ghRelayWorkflowAt has the fake answer the reads of workflow 4242, whose file is
 // .github/workflows/e2e.yaml, and of that file at any ref: a workflow_dispatch that declares
-// request_id beside its own input where declares says so, and its own input alone where not.
+// request_id beside its own input, with a run-name that carries it into the run's title, where
+// declares says so, and its own input alone where not.
 func ghRelayWorkflowAt(proxy *captureProxy, declares bool) {
-	inputs := "      script:\n        type: string\n"
+	inputs, title := "      script:\n        type: string\n", ""
 	if declares {
 		inputs += "      request_id:\n        type: string\n"
+		title = "run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}\n"
 	}
-	file := "name: E2E proofs\non:\n  workflow_dispatch:\n    inputs:\n" + inputs + "jobs: {}\n"
+	ghRelayWorkflowFile(proxy, "name: E2E proofs\n"+title+"on:\n  workflow_dispatch:\n    inputs:\n"+inputs+"jobs: {}\n")
+}
+
+// ghRelayWorkflowFile has the fake answer the reads of workflow 4242, whose file is
+// .github/workflows/e2e.yaml, and of that file at any ref, with file.
+func ghRelayWorkflowFile(proxy *captureProxy, file string) {
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242",
 		ghRelayReply{Status: 200, Body: `{"id":4242,"path":".github/workflows/e2e.yaml"}`})
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml?*",
@@ -1090,6 +1097,31 @@ func TestADispatchOfAWorkflowWithNoRequestIDInputIsSentAsItIs(t *testing.T) {
 	}
 	if reads := len(ghRelayPosts(seen, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml")); reads != 1 {
 		t.Fatalf("the two dispatches read the workflow's file %d times, want once: the read is kept for the ref", reads)
+	}
+}
+
+// The relay finds a keyed dispatch's run by its title, so a workflow is keyed only where its
+// run-name carries inputs.request_id. One that declares the input without such a run-name is
+// dispatched as before, with the agent's own inputs alone: a key there could never find its run,
+// and a value the agent never asked for would reach an input that may mean something of its own.
+func TestADispatchOfAWorkflowWhoseTitleCarriesNoRequestIDIsSentAsItIs(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowFile(proxy, "name: E2E proofs\nrun-name: E2E ${{ inputs.script }}\non:\n  workflow_dispatch:\n    inputs:\n"+
+		"      script:\n        type: string\n      request_id:\n        type: string\njobs: {}\n")
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"}}`})
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 204})
+
+	if run := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:]); run.code != 0 {
+		t.Fatalf("the dispatch = exit %d: %s", run.code, run.stderr)
+	}
+
+	posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+	if len(posts) != 1 {
+		t.Fatalf("the dispatch sent %d, want one", len(posts))
+	}
+	if inputs := ghRelayDispatchInputs(t, posts[0]); len(inputs) != 1 || inputs["script"] != "child-adoption" {
+		t.Fatalf("the dispatch's inputs = %v, want its own input alone: the workflow's title carries no request_id", inputs)
 	}
 }
 
