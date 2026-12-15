@@ -251,9 +251,6 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			// the grants route refuses it once it has gone stale.
 			grantID := tester.grant(t)
 			written := tester.report("test", 1)
-			if !tc.inTurn {
-				endTurn(t, h, tester.token)
-			}
 			h.makeStale(t, tester.token, tester.session, tester.secret, stale)
 			c := h.stored(tester.token)
 			if c.UpdateRound != "" {

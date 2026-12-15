@@ -102,6 +102,10 @@ type State struct {
 	AgentWaiters       []AgentWaiter
 	RunningAgentsKnown bool
 	RunningAgents      []AgentOccupant
+
+	OpenRuns        []OpenRun
+	TreeWaits       bool
+	MergeCannotLand bool
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -155,6 +159,7 @@ type Task struct {
 	JoinAttempt      int64
 	Wait             string
 	JoinBlocked      bool
+	JoinUnqueued     bool
 	PullState        string
 	PullHead         string
 	PullMergeForward MergeForward
@@ -275,9 +280,22 @@ const (
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
 	EventRestart   EventKind = "restart"
+	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
+	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
+	// release of its own retro held for children once nothing holds it, and the join of its own tasks
+	// that a re-admission carried a join wait for. It is the one settler of those decisions for the
+	// issue's own objects; what a settle decides of other issues of the tree stays the engine's.
+	EventSettle EventKind = "settle"
+	// EventSettleStart is the settle before a start of a step (the engine's settleStart): it ends
+	// the issue's own runs that are over, the run of the place starting again among them, and runs
+	// no other pass of a settle.
+	EventSettleStart EventKind = "settle_start"
 
 	EventAgentAvailable      EventKind = "agent_available"
 	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
+	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
+	// the core holds the one wait for that agent: the engine writes no wait of its own.
+	EventAwaitAgent EventKind = "await_agent"
 )
 
 type Event struct {
@@ -291,6 +309,17 @@ type Event struct {
 
 	AgentGeneration int64
 	AgentWithdrawal core.Withdrawal
+	AgentStart      Owe
+
+	Starting StartPlace
+}
+
+// StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
+// in force: its Task and its Place, 0 for a place that line does not hold (the retro beside the
+// merge among them).
+type StartPlace struct {
+	Task  string
+	Place int64
 }
 
 // WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
@@ -356,6 +385,17 @@ func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
 }
 
+// NewSettle runs the settle pass over the issue's loaded state after a legacy fact decided it.
+func NewSettle(at core.Time) Event {
+	return Event{Kind: EventSettle, At: at}
+}
+
+// NewSettleStart runs the settle before a start of task's step at place (the engine's settleStart):
+// it ends the issue's own runs that are over, the run of that place among them.
+func NewSettleStart(at core.Time, task string, place int64) Event {
+	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
+}
+
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
@@ -364,6 +404,13 @@ func NewAgentAvailable(at core.Time, generation int64) Event {
 // NewAgentWaitsWithdrawn withdraws a generation's waits when its lifecycle ends.
 func NewAgentWaitsWithdrawn(at core.Time, generation int64, by core.Withdrawal) Event {
 	return Event{Kind: EventAgentWaitsWithdrawn, At: at, AgentGeneration: generation, AgentWithdrawal: by}
+}
+
+// NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy
+// for: its Claim, Role, Task, Place and Phase, MovedBack, the Report it carries, its Reason and the
+// input it is Failed for, as an await_agent's Owe names them.
+func NewAwaitAgent(at core.Time, start Owe) Event {
+	return Event{Kind: EventAwaitAgent, At: at, AgentStart: start}
 }
 
 const EventPullRequest EventKind = "pull_request"
@@ -438,18 +485,20 @@ type Effect struct {
 	Message Message
 }
 
-// The results a move ends a run with.
+// The results a move ends a run with, and the end of a run no move named.
 const (
-	ResultPassed = "passed"
-	ResultFailed = "failed"
+	ResultPassed  = "passed"
+	ResultFailed  = "failed"
+	ResultStopped = "stopped"
 )
 
 // StepRecord is a write to the Dispatch step record of one run, named by its Task, Place, Role,
 // Claim and Entry. end_step carries the Result of the move that ended the run, the place the work
 // returns to (ReturnedTo, 0 for none), the handoff Record the run's completion wrote and the Commit
-// the run ends at ("" where the runner reads the head of the run's pull request); report_step
-// carries the Record of a report of a run a move already ended; rate_retro carries the retro's
-// Rating of the plan and its Reason.
+// the run ends at ("" where the runner reads the head of the run's pull request); the end of a run
+// the settle finds over carries Result stopped and the run's Generation, which is 0 on every other
+// write, each of a run of the issue's own generation; report_step carries the Record of a report of
+// a run a move already ended; rate_retro carries the retro's Rating of the plan and its Reason.
 type StepRecord struct {
 	Task       string
 	Place      int64
@@ -462,6 +511,7 @@ type StepRecord struct {
 	Commit     string
 	Rating     int64
 	Reason     string
+	Generation int64
 }
 
 type Owe struct {
