@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -176,6 +177,12 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// PrivateWatch answers whether any project is private, one read shared by every ask made after
+	// the same announcement (access.PrivateWatch). An access change's recheck asks it for a socket
+	// whose person's last viewer saw every row, and while no project is private reads nothing more
+	// for that socket (stillReads). Nil answers that some project may be, so every recheck resolves
+	// its person's viewer.
+	PrivateWatch *access.PrivateWatch
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
 	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
@@ -697,6 +704,7 @@ type Service struct {
 	// recheckViewers is what each person with an open document socket sees, resolved once per round
 	// for all of that person's sockets (recheckViewer).
 	recheckViewers recheckViewers
+	privateWatch   *access.PrivateWatch
 	// schemaSwitches counts the schema switches this process has run (CloseDocumentSockets). A
 	// socket's admission reads it before it reads the document and again once the socket is
 	// held, so a switch between the two, whose close found nothing to close, closes the socket
@@ -1242,6 +1250,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		privateWatch:      deps.PrivateWatch,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

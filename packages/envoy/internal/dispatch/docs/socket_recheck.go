@@ -17,13 +17,14 @@ import (
 // (personSeesDocument), and the socket goes on only while that person still does. An access change
 // - a project's owner, visibility or access list, a group, or what a session is tied to - is
 // announced on store.AccessChangedChannel or events.SessionAccessChannel, which cmd/dispatch hears on
-// the process's shared listener and hands to AccessChanged, and every socket reads its room again.
-// The schema admission's re-check asks again every live window (RunSchemaAdmission), for a change
-// whose notification this process did not hear, but only of the sockets whose person's viewer does
-// not see every row (recheckSocketsHeldToRows). A socket whose person no longer sees its room closes
-// with contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects and the
-// reconnect's admission decides again; a recheck whose read fails closes it too, since it can no
-// longer tell.
+// the process's shared listener and hands to AccessChanged, and every socket reads its room again,
+// but for one whose person's viewer saw every row while no project is private (Deps.PrivateWatch),
+// which reads nothing more. The schema admission's re-check asks again every live window
+// (RunSchemaAdmission), for a change whose notification this process did not hear, but only of the
+// sockets whose person's viewer does not see every row (recheckSocketsHeldToRows). A socket whose
+// person no longer sees its room closes with contracts.DocumentAdmissionRevokedCloseCode, on which
+// the provider reconnects and the reconnect's admission decides again; a recheck whose read fails
+// closes it too, since it can no longer tell.
 
 // documentSocket is one document socket this process serves: the room it joined, the person it was
 // admitted as, and the cancel of the context ygo serves it on, which the schema switch
@@ -113,8 +114,19 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 
 // stillReads answers nil while socket's person still sees its room under the viewer a recheck of
 // round resolves for them (recheckViewer), errAccessRevoked once they do not, and the read's error
-// when that cannot be read. It records on socket whether that viewer sees every row.
+// when that cannot be read. It records on socket whether that viewer sees every row. A socket whose
+// last viewer saw every row still does while no project is private, which the private watch
+// answers with one read for every recheck of the same announcement, so it resolves nothing then.
 func (s *Service) stillReads(ctx context.Context, round uint64, socket *documentSocket) error {
+	if socket.seesEveryRow.Load() {
+		private, err := s.privateWatch.AnyPrivate(ctx)
+		if err != nil {
+			return err
+		}
+		if !private {
+			return nil
+		}
+	}
 	viewer, err := s.recheckViewer(ctx, round, socket.person)
 	if err != nil {
 		return err

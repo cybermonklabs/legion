@@ -60,14 +60,21 @@ const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedClos
 // reconnect, with the document the page held before, is admitted to an instance loaded from the
 // store. This holds for a page that sent no count as well, since the room is stale whoever joins
 // it, and the row is read for it only where a room is resident.
-func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room string) (fence deleteFence, refused bool) {
+//
+// Each of those answers tells the document from a room nobody holds, so each first asks whether an
+// access change heard since the admission read what person sees took the room from them
+// (refuseLost), after the read it answers from, and such a person is answered 404 as a room nobody
+// holds.
+func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) (fence deleteFence, refused bool) {
 	query := r.URL.Query()
 	var count int64
 	if query.Has(deleteCountParameter) {
 		var err error
 		count, err = strconv.ParseInt(query.Get(deleteCountParameter), 10, 64)
 		if err != nil || count < 0 {
-			http.Error(w, deleteCountParameter+" is the document's count of deletes, a whole number from 0", http.StatusBadRequest)
+			if !s.refuseLost(w, r, person, room, sight) {
+				http.Error(w, deleteCountParameter+" is the document's count of deletes, a whole number from 0", http.StatusBadRequest)
+			}
 			return deleteFence{}, true
 		}
 		fence.page = &count
@@ -76,11 +83,15 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 		return fence, false
 	}
 	deletes, err := readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	if errors.Is(err, pgx.ErrNoRows) {
 		// The document was deleted, or has gone, since the read of its issue a moment ago.
 		http.Error(w, "document not found", http.StatusNotFound)
 		return deleteFence{}, true
+	}
+	if s.refuseLost(w, r, person, room, sight) {
+		return deleteFence{}, true
+	}
+	switch {
 	case err != nil:
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return deleteFence{}, true
@@ -93,7 +104,9 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 	// judged is the room that is resident now. The door closes a stale instance, and the join,
 	// which no other reader may take as absent, is refused: ygo would join the instance.
 	if _, stale := s.roomOrStale(room, deletes); stale {
-		s.refuseStaleRoom(w, r, room, deletes)
+		if !s.refuseLost(w, r, person, room, sight) {
+			s.refuseStaleRoom(w, r, room, deletes)
+		}
 		return deleteFence{}, true
 	}
 	return fence, false
