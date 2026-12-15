@@ -78,8 +78,8 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 		t.Fatalf("seed a wake mark: %v", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through %d: %v", oneOpenResumeVersion, err)
+	if applied := migrateThrough(t, store, oneOpenResumeVersion); applied != 1 {
+		t.Fatalf("migrate through %d applied %d migrations, want it alone", oneOpenResumeVersion, applied)
 	}
 
 	for _, want := range []struct {

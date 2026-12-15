@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // ownerStepsMigration is the migration whose header carries the way back of the release whose
@@ -29,6 +30,26 @@ const (
 // tests roll through, which the release that stops holding an issue for a stopped task no longer
 // writes (record names it no more).
 const stoppedThen = record.HoldReason("task-stopped")
+
+// holdForTheStop is the hold those releases put on the issue ($1) of a task its owner stopped:
+// held from the phase ($2) the stop found it in, for stoppedThen. This release's record writes the
+// stop alone and refuses that hold, so a test writes the hold as the release before left it.
+const holdForTheStop = `update issues set phase = 'held', held_from = $2, hold_reason = 'task-stopped' where key = $1`
+
+// seedHeldForTheStop seeds issue with the one task of its plan stopped at the place of from, as
+// this release's record writes a stop (recordtest.SeedStopped), on acme/widgets at main where it
+// names no repository (putRunIssue), and then the hold the release before put on its issue
+// (holdForTheStop).
+func seedHeldForTheStop(t *testing.T, st *Store, issue record.Issue, from phase.Phase) {
+	t.Helper()
+	if issue.Repo == "" {
+		issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "acme/widgets", "acme/widgets", "main"
+	}
+	recordtest.SeedStopped(t, st.Pool(), issue, from)
+	if _, err := st.Pool().Exec(context.Background(), holdForTheStop, issue.Key, string(from)); err != nil {
+		t.Fatalf("hold %s from %s for its stopped task, as the release before held it: %v", issue.Key, from, err)
+	}
+}
 
 // ownerStepsProjectPredicate is how each queue delete of the way back names the project whose daemon
 // rolls back: the project of a row is the part of its issue column before the first hyphen, since a
@@ -291,8 +312,13 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			for _, h := range holds {
 				hold := h.reason
 				project := strings.SplitN(h.key, "-", 2)[0]
-				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
-					Generation: 1, Status: "testing", Rank: "U"})
+				issue := record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Generation: 1, Status: "testing", Rank: "U"}
+				if hold.Reason == stoppedThen {
+					seedHeldForTheStop(t, store, issue, hold.From)
+					continue
+				}
+				issue.Phase, issue.Hold = phase.Held, &hold
+				putRunIssue(t, store, issue)
 			}
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)

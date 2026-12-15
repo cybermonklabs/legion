@@ -209,8 +209,11 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 }
 
 // The release's one transaction: the view it decides on, the rows it queues and the mark that
-// records it commit together, and the mark's boundary is the first row's id. A decision that
-// releases nothing writes nothing, and a second release never starts behind the first.
+// records it commit together, and the mark's range is its rows' ids, its boundary the row that
+// says so. A decision that releases nothing writes nothing, and a second release never starts
+// behind the first. The release is that of a pod no claim owns, the one this release makes (its
+// idle release of a pod a claim holds is gone, plan-v50 p-agents): the launcher's workspace check
+// and the teardown, its boundary, under a mark of the unowned kind that names no role.
 func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -218,7 +221,8 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
+		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -236,13 +240,13 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		t.Fatalf("outbox rows = %d, want none written by a decision that released nothing", rows)
 	}
 
+	teardown := IdleReleaseRow{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}
 	var seen pods.IdleView
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
+			teardown,
 		}}, nil
 	}, nil)
 	if err != nil || !marked {
@@ -267,20 +271,20 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		ids, kinds = append(ids, id), append(kinds, kind)
 	}
 	queued.Close()
-	if len(kinds) != 3 || kinds[0] != "issue_bundle" || kinds[1] != "supervise" || kinds[2] != "issue_release" ||
-		ids[1] <= ids[0] || ids[2] <= ids[1] {
-		t.Fatalf("queued rows = %v (%v), want the workspace check, then the role stop, then the teardown", kinds, ids)
+	if len(kinds) != 2 || kinds[0] != "issue_bundle" || kinds[1] != "issue_release" || ids[1] <= ids[0] {
+		t.Fatalf("queued rows = %v (%v), want the workspace check, then the teardown", kinds, ids)
 	}
 	var first, boundary, last, generation int64
-	var role string
-	if err := st.Pool().QueryRow(ctx, `select first_row, boundary_row, last_row, generation, role from issue_releases
-		where project='legion' and issue=$1`, rootIssue).Scan(&first, &boundary, &last, &generation, &role); err != nil {
+	var role, kind string
+	if err := st.Pool().QueryRow(ctx, `select first_row, boundary_row, last_row, generation, role, kind from issue_releases
+		where project='legion' and issue=$1`, rootIssue).Scan(&first, &boundary, &last, &generation, &role, &kind); err != nil {
 		t.Fatal(err)
 	}
-	// The mark names its own rows: the workspace check, the role stop that is its boundary, and the
-	// teardown, which is how a row of this release is told from a row of one that is over.
-	if first != ids[0] || boundary != ids[1] || last != ids[2] || generation != 1 || role != "implementer" {
-		t.Fatalf("mark = rows %d..%d boundary %d, generation %d, role %s; want the rows %v", first, last, boundary, generation, role, ids)
+	// The mark names its own rows: the workspace check and the teardown, which is its boundary and
+	// is how a row of this release is told from a row of one that is over.
+	if first != ids[0] || boundary != ids[1] || last != ids[1] || generation != 1 || role != "" || kind != "unowned" {
+		t.Fatalf("mark = rows %d..%d boundary %d, generation %d, role %q, kind %q; want the rows %v, no role and the unowned kind",
+			first, last, boundary, generation, role, kind, ids)
 	}
 
 	// A second release never starts behind the first: the decision is asked, sees the mark, and
@@ -289,9 +293,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		if !view.Releasing {
 			t.Error("the second decision was handed a view that does not report the release in progress")
 		}
-		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-		}}, nil
+		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{teardown}}, nil
 	}, nil)
 	if err != nil || again {
 		t.Fatalf("a second release = %t, %v; want none", again, err)
@@ -299,8 +301,8 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 3 {
-		t.Fatalf("outbox rows = %d, want the first release's three alone", rows)
+	if rows != 2 {
+		t.Fatalf("outbox rows = %d, want the first release's two alone", rows)
 	}
 
 	if err := st.ClearIssueRelease(ctx, "legion", rootIssue); err != nil {

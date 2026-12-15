@@ -15,12 +15,14 @@
 -- is converted.
 --
 -- The way back, run with every daemon stopped before an older release boots, restores the
--- constraint, the column and the index that release reads. The claims this migration moved stay
--- suspended by the daemon, which that release resumes by its own rule.
+-- constraint as 20261214120300 left it, and the column and the index that release reads. It leaves
+-- `released` out of the constraint: the way back of 20261214120300, which a rollback runs next,
+-- admits it again. The claims this migration moved stay suspended by the daemon, which that
+-- release resumes by its own rule.
 --
 -- begin;
 -- alter table claims drop constraint if exists claims_suspended_by_check;
--- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'released', 'controller'));
+-- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'controller'));
 -- alter table claims add column if not exists stopped_at timestamptz;
 -- create index if not exists pod_releases_issue_suspending on pod_releases (project, issue, id) where roles <> '';
 -- delete from schema_version where version=20261214120400;

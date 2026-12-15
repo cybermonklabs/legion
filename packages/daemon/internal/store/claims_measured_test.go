@@ -845,6 +845,7 @@ func measuredStatement(matcher *claimwalk.Matcher, key string, sent []*pgplan.St
 }
 
 func TestMeasuredStatementNamesTheRequestedRead(t *testing.T) {
+	t.Parallel()
 	matcher := (claimwalk.Result{Statements: []claimwalk.Statement{
 		{Package: "test", Function: "read", Order: 1, Text: "select token from claims where token = $1"},
 		{Package: "test", Function: "read", Order: 2, Text: "select token from claims where issue = $1"},

@@ -67,8 +67,8 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 		t.Fatalf("record a release before the migration: %v", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the teardown's note: %v", err)
+	if applied := migrateThrough(t, store, releaseTeardownVersion); applied != 1 {
+		t.Fatalf("migrate through the teardown's note applied %d migrations, want it alone", applied)
 	}
 
 	// The release before the migration writes its mark as it did, and the mark reads `reached`; its

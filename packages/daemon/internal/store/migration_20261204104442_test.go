@@ -17,9 +17,9 @@ import (
 // compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
-// idleReleaseRemovedVersion is 20261214120300_idle_release_removed.up.sql, the newest migration,
-// whose way back a rollback runs first: it makes again the pod_resumes the declared waits' way back
-// rewrites.
+// idleReleaseRemovedVersion is 20261214120300_idle_release_removed.up.sql, which drops the
+// pod_resumes the declared waits' way back rewrites; its own way back makes that table again.
+// idleReleaseRemovedRelease names the release whose way back its header carries.
 const (
 	idleReleaseRemovedVersion = 20261214120300
 	idleReleaseRemovedRelease = "the release with no idle pod release"
@@ -130,9 +130,12 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 				values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
+			// A rollback runs the way back of each migration above the declared waits' first, newest
+			// first: that of 20261214120300 makes again the pod_resumes the declared waits' way back
+			// rewrites, and that of 20261214120400 first gives back the check 20261214120300 left.
+			runTheWaysBack(t, openWayBackConn(t, st), 20261208231848, 0, "LEGION")
 			for run := 1; run <= 2; run++ {
-				execAll(t, st, wayBackOf(t, idleReleaseRemovedVersion, idleReleaseRemovedRelease), wayBackOf(t, 20261208231848, "declared waits"),
-					wayBackOf(t, stepRunsVersion, stepRunsRelease))
+				execAll(t, st, wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 				if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
 					t.Fatalf("way-back run %d left %q, want the other rows whole %q and all three feature kinds gone", run, got, pending)
 				}
