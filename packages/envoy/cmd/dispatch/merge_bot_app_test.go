@@ -233,7 +233,7 @@ func (g *botAppGitHub) mint(w http.ResponseWriter, app *botAppIdentity, body []b
 }
 
 // graphQL answers a queue entry or removal as GitHub answers one it applied, and a timeline read
-// with the merge bot App's one queue entry.
+// with the merge bot App's one queue entry, whose actor GraphQL names by the App's bare login.
 func (g *botAppGitHub) graphQL(w http.ResponseWriter, body []byte) {
 	var request struct {
 		Query     string         `json:"query"`
@@ -255,7 +255,7 @@ func (g *botAppGitHub) graphQL(w http.ResponseWriter, body []byte) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
 			"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil},
 			"nodes": []any{map[string]any{"__typename": "AddedToMergeQueueEvent", "createdAt": "2026-12-15T00:00:02Z",
-				"actor": map[string]any{"__typename": "Bot", "login": g.bot.slug + "[bot]"}}},
+				"actor": map[string]any{"__typename": "Bot", "login": g.bot.slug}}},
 		}}}}})
 		return
 	}

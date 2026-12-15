@@ -60,7 +60,7 @@ func TestQueueReadsBindHeadAndReadEveryQueuePage(t *testing.T) {
 // The queue timeline counts an event as the bot's only where its actor is the bot user of the App
 // the bot writes through: Dispatch's own App, or the App WrittenBy names.
 func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
-	const writerAdded = `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-writer[bot]"}}]`
+	const writerAdded = `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-writer"}}]`
 	for _, tc := range []struct {
 		name, nodes, page, want string
 		wantErr                 bool
@@ -74,7 +74,7 @@ func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
 		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true, false},
 		{"added by the writer's App", writerAdded, `{"hasNextPage":false,"endCursor":null}`, "added", false, true},
 		{"the writer's App beside a reader that writes nothing", writerAdded, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, false},
-		{"the reader's App where another writes", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, true},
+		{"the reader's App where another writes", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
