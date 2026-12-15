@@ -1969,12 +1969,11 @@ var twoBuildCLIDir string
 // work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
 // the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
 // copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
-// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
-// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
-// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
-// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
-// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// such as dispatch_alone_test's run of the rows whose bound is on time, alone (BUILD.bazel). A
+// copy run as the server makes neither template: it runs main and exits before MainEager. Only
+// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
+// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
+// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {

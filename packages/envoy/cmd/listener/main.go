@@ -345,11 +345,9 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // the listener's binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s"
 // (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
 // too, and send_state_test.go's secondListenerBinary). No shared test give-up reaches a child
-// process, so those rigs set a value past every guard that runs their rows: envoy-go-race's
-// 30-minute -timeout for cmd/listener, the job that runs its untagged tests
-// (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
-// (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (the native assignments in .github/go-legs.yaml exclude it); a guard raised past it moves it.
+// process, so those rigs set a value past every guard that runs their rows: the 30-minute deadline
+// of cmd/listener's race targets, listener_test and listener_group1_test, which run its untagged
+// tests (deadline = 1800 in its BUILD.bazel); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,

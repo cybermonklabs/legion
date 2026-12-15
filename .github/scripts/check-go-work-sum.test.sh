@@ -12,7 +12,7 @@
 # with SIGKILL while a stand-in Go is writing to the copy.
 #
 # Run from anywhere: .github/scripts/check-go-work-sum.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_go_work_sum_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

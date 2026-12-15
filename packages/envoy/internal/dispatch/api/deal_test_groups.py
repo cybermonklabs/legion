@@ -5,9 +5,11 @@
     --list <file> --run <run id>=<dir> [--run <run id>=<dir> ...] --targets <seconds>,<seconds>
 
 --list is the output of the package's race test binary run with `-test.list .`: every top-level
-test the race legs can run. Each --run names one CI run and the directory its
-bazel-bep-envoy-go-race-api-legs-* artifacts were unpacked into; each .../test.log under it is read
-for the time each top-level test took. --targets are the modelled seconds the first two groups take;
+test the race legs can run. Each --run names one CI run and a directory holding that run's test
+logs of api_test, api_group1_test and api_group2_test: from each of its bazel-bep-<job>-<leg>
+artifacts, ordinary/testlogs/packages/envoy/internal/dispatch/api/<target>/
+(.github/scripts/leg-evidence.sh). Each .../test.log under it is read for the time each top-level
+test took. --targets are the modelled seconds the first two groups take;
 the last group holds the rest. PLACED puts the heaviest tests in their groups before the deal.
 
 It rewrites test_groups.bzl beside this file: the header, NO_DATABASE as the file holds it, and
@@ -28,8 +30,7 @@ RESULT = re.compile(r"^\s*--- (?:PASS|FAIL|SKIP): (\S+) \(([\d.]+)s\)")
 # Tests a group must hold, each with the comment written above its name there.
 PINNED = {
     "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce": (2, [
-        "# In group 2: the leg of ci-job-envoy-go-race-api.yaml whose targets hold api_group2_test",
-        "# alone installs the PostgreSQL 18 client this restore test runs.",
+        "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
     ]),
 }
 

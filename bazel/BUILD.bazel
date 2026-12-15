@@ -30,8 +30,6 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
-        "//.github/scripts:go_build_tags.py",
-        "//.github/scripts:go_legs.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
     ] + glob([

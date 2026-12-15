@@ -2,7 +2,7 @@
 
 ## The forced-order execution and time budget
 
-Four targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
+Six targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the four below run the envoy module's, and `forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test` the daemon module's.
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links.
 `forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
@@ -30,7 +30,7 @@ It reads `DISPATCH_TEST_DATABASE_URL`, which the shell test macro adds to the `e
 The leg reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-Every target keeps the job's 10-minute `GO_TEST_TIMEOUT`.
+Each of the four targets sets a 10-minute `GO_TEST_TIMEOUT`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 `internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.

@@ -21,14 +21,6 @@
       "uncached_seconds": 40.5,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/ci/jobs:envoy-go-race-docs_steps": {
-      "uncached_seconds": 0.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/ci/jobs:envoy-go_steps": {
-      "uncached_seconds": 0.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:actionlint": {
       "uncached_seconds": 18.9,
       "uncached_runs": ["49384048764"]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The dispatch-ui job's build of the dashboard and the checks over it, in their order
-# (//packages/dispatch:build, which runs it from this package's directory of its copy; run it from
+# The build of the dashboard and the checks over it, in their order, as //packages/dispatch:build
+# runs them in a test-arm64 leg of ci.yaml (from this package's directory of its copy; run it from
 # packages/dispatch). It changes no directory itself, so the census of the package's scripts
 # (web/scripts/census/groups/scripts.ts) reads each command it runs from that directory.
 #

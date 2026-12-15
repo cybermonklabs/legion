@@ -42,7 +42,6 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"synthetic-pass", 0, ""},
 		{"empty", 3, "jobs"},
 		{"missing-leg", 1, "test-x86_64 (2)"},
-		{"missing-native-leg", 1, "envoy-go-race-docs"},
 		{"extra-leg", 1, "test-browser (3)"},
 		{"plain-verdict-name", 1, "ci-ok"},
 		{"private-names-missing", 1, "private-names"},

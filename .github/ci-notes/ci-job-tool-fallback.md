@@ -268,8 +268,8 @@ second digest in an action to read it out of, which is the point.
 
 What the machine had, every second from here to the report of the `Report what this job ran on` step: free disk, the memory
 the kernel reports available, and the one-minute load, one line per second, then the
-worst each of them reached (.github/scripts/disk_watch.py, which envoy-smoke drives
-around its live-tests step and which prints the series there too).
+worst each of them reached (.github/scripts/disk_watch.py, which the tool-fallback-arm job of
+this workflow drives the same way).
 The job record times every step boundary, so a reader lines any step of this job up
 against the second it ran in. That is what this job could not answer on 2026-11-10,
 when one of its runs lost its hosted runner and GitHub's annotation named starvation of

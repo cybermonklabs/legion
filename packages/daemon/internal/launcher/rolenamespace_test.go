@@ -51,10 +51,11 @@ var readRoleLeftovers func(microVM bool) string
 
 // requireRoleNamespaces skips a test that cannot create the namespaces a role generation runs
 // in, or cannot mount inside them. Unprivileged user namespaces are refused on a host whose
-// AppArmor sysctl restricts them (Ubuntu 24.04's default), and the job that must run these
-// tests turns the restriction off and proves it (the daemon-go job of
-// .github/workflows/ci.yaml), so a refusal under GITHUB_ACTIONS is a failure and never a skip,
-// as namespace_test's rig has it.
+// AppArmor sysctl restricts them (Ubuntu 24.04's default), and the leg that must run these tests
+// turns the restriction off (launcher_test carries the requires-userns tag, for which
+// .github/scripts/ci-leg.sh prepare sets kernel.apparmor_restrict_unprivileged_userns=0 in a
+// test-x86_64 leg of .github/workflows/ci.yaml), so a refusal under GITHUB_ACTIONS is a failure
+// and never a skip, as namespace_test's rig has it.
 func requireRoleNamespaces(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {

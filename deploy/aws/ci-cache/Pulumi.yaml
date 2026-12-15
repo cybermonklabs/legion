@@ -281,7 +281,8 @@ resources:
   # with it on every event and ref of this repository: the bazel-remote that
   # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. The trust also
   # admits docs-site.yaml, dispatch-browser.yaml and worker-image.yaml, whose jobs carry the called
-  # file's job_workflow_ref; none of their jobs passes setup-bazel the cache inputs. A fork's run
+  # file's job_workflow_ref; docs-site.yaml's and dispatch-browser.yaml's jobs pass setup-bazel the
+  # cache inputs, and worker-image.yaml's pass none. A fork's run
   # gets no secret and no OIDC token. The retired cache-upload.yaml at main remains in the trust.
   writer:
     type: aws:iam:Role

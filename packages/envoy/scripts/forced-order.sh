@@ -50,7 +50,7 @@
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
+# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
 set -euo pipefail
 
@@ -258,7 +258,6 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
   mkdir -p "$events_dir"
 fi
-# go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"

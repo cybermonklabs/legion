@@ -1914,7 +1914,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE),
     ],  # keep
-    # After its tests pass, envoy-go-race-api's database-skip count over this run's log.
+    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
@@ -2256,7 +2256,7 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
+# The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
 # bound and every xid window row, by its prefix, so a row added later lands here.
 # keep
 go_test_part(
@@ -2300,7 +2300,7 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# The six tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
 # builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
@@ -2328,8 +2328,7 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
-# files, alone on a runner.
+# The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner.
 # keep
 go_test_part(
     name = "api_claim_model_test",

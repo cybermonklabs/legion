@@ -17,7 +17,6 @@ A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test wit
 A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
 A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
-The envoy-go legs and the document service's race legs still run natively, in the jobs `envoy-go-legs` and `envoy-go-race-docs`; no run selects a Bazel target tagged `native-envoy-go`, every test of which one of those jobs runs.
 
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
@@ -109,14 +108,6 @@ The declared tools are:
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
 
-- `postgresql_server` declares the native `pg_config` selection, its server, share and extension files, and resolved host-library bytes.
-  It preserves the host installation and its absolute `pg_config --bindir` discovery.
-  Where `PATH` holds a native `pg_config`, repository resolution requires Linux, `python3`, `ldd` and a `--bindir` that holds executable `initdb` and `postgres`, and a failed capture fails analysis.
-  Where `PATH` holds no `pg_config`, `initdb` or `postgres`, the tool declares that no server is present: targets still analyse, and a test that starts its own server skips outside CI and fails on GitHub Actions, as without Bazel.
-  A host with `initdb` or `postgres` on `PATH` but no `pg_config` is refused, since that server's files cannot be declared.
-  Client-only packages and service connections are not substitutes for a native server installation.
-  It starts no service and does not make a host-dependent target cacheable.
-
 - `quint` declares the CLI and Rust evaluator pinned by `.github/ci-tools.yaml`, installed by `.github/actions/install-model-tools/install.sh` without Java.
   It puts the CLI on `PATH` and sets `QUINT_HOME` to the declared evaluator tree.
   Repository resolution requires the native installer's Linux, Bash, curl, tar and Python-with-PyYAML prerequisites.
@@ -132,6 +123,6 @@ Service connection addresses remain ordinary connection settings, never proof th
 The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
 The full-lane and pull-request browser shards use it; it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
 An opt-out requires declared inputs and target-owned services where the test uses services.
-The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
+The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

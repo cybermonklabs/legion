@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "calloutd_lib",
@@ -24,16 +23,17 @@ go_binary(
 go_test(
     name = "calloutd_test",
     srcs = ["main_test.go"],
-    data = [":commands_go_srcs"],  # keep
+    data = [":calloutd"],  # keep
     embed = [":calloutd_lib"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    # Its tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    tools = ["go"],  # keep
+    # Its tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "calloutd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :calloutd)",
+        }],
+    })},  # keep
+    tags = ["daily-compare"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
@@ -158,10 +158,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":calloutd"],
 )

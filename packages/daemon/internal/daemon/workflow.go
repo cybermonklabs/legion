@@ -136,8 +136,8 @@ type workflowRuntime struct {
 	// once awaitStop has returned. Two of those close it at once when the stop's budget runs out
 	// (closeNATS), so the field is held atomically rather than leaving each reader to prove its
 	// own ordering, and internal/daemon runs under the race detector in CI
-	// (.github/workflows/ci.yaml, the step "Test the concurrent packages under the race
-	// detector").
+	// (//packages/daemon/internal/daemon:daemon_test and its group parts set race = "on", in the
+	// test-x86_64 legs of .github/workflows/ci.yaml).
 	conn      atomic.Pointer[nats.Conn]
 	consumers *intake.Consumers
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime

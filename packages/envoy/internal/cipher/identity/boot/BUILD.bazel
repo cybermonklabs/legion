@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The test that lists the envoy module's packages with the host go, which boot_boundary_test runs.
+# keep
+BOUNDARY = ["TestEachProviderStaysInItsPackage"]
 
 go_library(
     name = "boot",
@@ -36,19 +40,22 @@ go_test(
         "refusal_text_test.go",
         "stored_principals_test.go",
     ],
+    # BOUNDARY runs in boot_boundary_test below.
+    args = [
+        "-test.skip",
+        anchored(BOUNDARY),
+    ],  # keep
+    # TestConfigDeclaresNoProviderKind reads internal/cipher/config's files, and
+    # TestEachRegisteredProviderRunsTheContract the test files of each provider the registry holds
+    # (boot.Kinds()): a provider added to the registry needs its package's all_files here.
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:tree",  # keep
+        "//packages/envoy/internal/cipher/config:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
     ],
     embed = [":boot"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
-    # runner's module cache.
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    tools = ["go"],  # keep
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
@@ -66,4 +73,28 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+)
+
+# BOUNDARY lists every package of the envoy module with go list ./..., the host go in the checkout
+# (testcheckout) with the runner's module cache, so it reads the module's whole tree and the root
+# go.work, outside the sandbox. It runs as a part of its own, so the rest of boot_test does not run
+# again on every change under packages/envoy.
+# keep
+go_test_part(
+    name = "boot_boundary_test",
+    of = "boot_test",
+    args = [
+        "-test.run",
+        anchored(BOUNDARY),
+    ],
+    data = [
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
 )

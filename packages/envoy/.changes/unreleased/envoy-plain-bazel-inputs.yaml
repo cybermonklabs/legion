@@ -1,11 +1,10 @@
 kind: Changed
 body: |-
-  Envoy's plain Go unit targets declare their runtime tools and files for Bazel and
-  join the daily cached-versus-fresh comparison. Tests that read a job-owned
-  Postgres service remain uncached until their services belong to the target.
-  The broker store's test target declares the host's native PostgreSQL server; on
-  a host with none, its own-server tests skip outside CI and fail on GitHub
-  Actions, as they do outside Bazel.
-time: 2026-12-12T23:30:00Z
+  Envoy's Go tests run only as Bazel test targets that the build graph selects: CI's
+  native envoy-go and envoy-go-race-docs jobs, which ran every package with
+  `go test -count=1` on every call, are gone. A target that reads Postgres or S3 starts
+  its own server (`services`), so Bazel reuses its passing result until one of its
+  inputs changes; the document service's tests keep the race and cleanup detectors.
+time: 2026-12-15T20:13:00Z
 custom:
   Issue: INFRA-8754

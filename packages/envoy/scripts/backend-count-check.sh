@@ -3,13 +3,13 @@
 #
 # The check the two store-form targets run after their tests pass (`check` of
 # //packages/envoy/cmd/cipher:cipher_backend_count_test and
-# //packages/envoy/internal/cipher/api:api_backend_count_test; bazel/go/defs.bzl runs it): envoy-go
-# skips's step "Count the store-form rows on each backend" (.github/workflows/ci-job-envoy-go.yaml),
-# taken here over this run of the one target. As the step does for each target that ran, it
-# converts the test's log with `go tool test2json -p <package>` and runs backend-count.sh --report
-# over those events with the target's store-form tests, so each of them must pass on every store
-# the registry holds (internal/cipher/secretstore/backends). The tests are the names of the
-# target's own -test.run, `^(Name|Name|...)$`, which are the ones the step named for that target.
+# //packages/envoy/internal/cipher/api:api_backend_count_test; bazel/go/defs.bzl runs it): the
+# store-form count, taken over this run of the one target. It converts the test's log with
+# `go tool test2json -p <package>` and runs backend-count.sh --report over those events with the
+# target's store-form tests, so each of them must pass on every store the registry holds
+# (internal/cipher/secretstore/backends). The tests are the names of the target's own -test.run,
+# `^(Name|Name|...)$`. .github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts says what
+# the count holds the rows to.
 #
 # Usage (the wrapper's call): backend-count-check.sh <test log> <the arguments the test ran with>...
 # TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy.
@@ -18,7 +18,7 @@
 # The log holds each test's events only when rules_go's wrapper ran the test with
 # -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
 # Without it the count cannot be taken: in CI (CI set) that fails the target; elsewhere the check
-# says so and passes, as the step's count ran in CI alone.
+# says so and passes.
 #
 # Exits with backend-count.sh's status, or 2 when it could not run (no log, no TEST_TARGET, a
 # target outside packages/envoy, no -test.run list of test names).

@@ -37,7 +37,7 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 		job := raw.(map[string]any)
 		seen[job["name"].(string)] = true
 	}
-	for _, name := range []string{"targets", "pr-title (staging)", "test-arm64 (1)", "test-x86_64 (2)", "test-browser (1)", "private-names (staging)", "ci-ok (staging)", "envoy-go-legs / envoy-go (leg 5)", "envoy-go-race-docs / envoy-go-race-docs (leg 3)"} {
+	for _, name := range []string{"targets", "pr-title (staging)", "test-arm64 (1)", "test-x86_64 (2)", "test-browser (1)", "private-names (staging)", "ci-ok (staging)"} {
 		if !seen[name] {
 			t.Errorf("staging jobs lack %q", name)
 		}

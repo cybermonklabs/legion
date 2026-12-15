@@ -77,9 +77,10 @@ const (
 	xidQuotaSlack   = 5 * time.Millisecond
 )
 
-// xidQuotaChild is the child, in Python, which envoy-go's job already runs (scripts/callout-check.sh): one thread,
-// which the runtime never hands to another, so no runtime of the child's own sleeps it - a Go
-// child's locked goroutine, preempted every 10 ms, sleeps its thread until another thread hands
+// xidQuotaChild is the child, in Python, which CI's runners already run
+// (//packages/envoy/scripts:callout_check_stack_test runs python3 in scripts/callout-check.sh): one
+// thread, which the runtime never hands to another, so no runtime of the child's own sleeps it - a
+// Go child's locked goroutine, preempted every 10 ms, sleeps its thread until another thread hands
 // its P back, which under the quota waits for the next period, and an unlocked one moves between
 // threads. In mode spin it spins for the stretch; in mode sleep it runs 1 ms of CPU and sleeps
 // 10 ms, again and again. It prints one line, which xidQuotaLine reads.

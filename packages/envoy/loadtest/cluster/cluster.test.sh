@@ -197,8 +197,8 @@
 # loaded machine holds the daemon's start for, start_daemon ends non-zero, naming the daemon's
 # end, once a daemon has ended without writing it, and a shell with job control on starts a
 # daemon that lives; (gg) nats_provision makes its log before its port-forward starts, so its
-# first read of the forwarded port never meets a missing file; (hh) the suite's waits end at the
-# pool's bound for the suite, which envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS,
+# first read of the forwarded port never meets a missing file; (hh) the suite's waits end at
+# Bazel's bound for the part, which the target cluster_test hands it as LEGION_PROOF_DEADLINE_MS,
 # where it is set, naming their fact, and only on their fact where it is not; (ii) up labels each
 # pod it makes (six manifests applied and the runner pod created) with the first of OMP_SESSION_ID,
 # DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, names it in one note and records
@@ -6313,10 +6313,10 @@ provision_seen=$tmp/provision-log-seen
 rm -f -- "$fake/lock.json"
 pass "nats_provision makes its log before it starts the port-forward, so its first read of the forwarded port never meets a missing file"
 
-# (hh) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
-# command hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait give up
-# at it; with none set, as on a person's machine, a wall-time guard of the suite's own would fail
-# a healthy run that a loaded machine only made slow, so there is none. A probe sources
+# (hh) The suite's guard is Bazel's bound for the part and nothing else, which the target
+# cluster_test hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait
+# give up at it; with none set, as on a person's machine, a wall-time guard of the suite's own
+# would fail a healthy run that a loaded machine only made slow, so there is none. A probe sources
 # proof-wait.sh as this suite does and waits for a fact that holds at its third poll, its clock
 # reading a year later from the second poll on: with a deadline already past it fails at its first
 # poll, naming the fact; with none it holds at the third, which no guard the suite made up for

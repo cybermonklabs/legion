@@ -140,8 +140,8 @@ skip.
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
 `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
-(`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
-the repository root show how CI runs each.
+(`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
+how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
@@ -466,7 +466,7 @@ Evidence remains in `packages/envoy/out/e2e/` after the run:
 The OS chooses the NATS and listener ports, and the run builds each URL from the port its own process reports.
 `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
 The session opens no port of its own.
-CI runs the driver as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+CI runs the driver as `//packages/envoy/scripts:e2e_local`, in a `test-arm64` leg of `.github/workflows/ci.yaml`.
 
 ## The listener's session consumers
 

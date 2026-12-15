@@ -416,7 +416,6 @@ filegroup(
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
         "//packages/envoy/internal/testpg:all_files",
-        "//packages/envoy/internal/testpg/roundtrips:all_files",
         "//packages/envoy/internal/testpg/testdb:all_files",
         "//packages/envoy/internal/testport:all_files",
         "//packages/envoy/internal/tests3:all_files",
@@ -835,7 +834,6 @@ filegroup(
         "//packages/envoy/internal/testnats/hooktest:context_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:context_files",
         "//packages/envoy/internal/testpg:context_files",
-        "//packages/envoy/internal/testpg/roundtrips:context_files",
         "//packages/envoy/internal/testpg/testdb:context_files",
         "//packages/envoy/internal/testport:context_files",
         "//packages/envoy/internal/tests3:context_files",
@@ -897,15 +895,13 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, the two step
-# targets of //.github/ci/jobs, whose setup-go reads it, and bus_test of
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
 # //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
@@ -924,8 +920,8 @@ exports_files(
 # Job test-x86_64: "Build the merge window worker's image", its image target, which runs that step's
 # build: the root context through its .dockerignore, this Dockerfile, loaded into the runner's
 # Docker under the tag MERGE_WINDOW_IMAGE, legion-merge-window:<commit>, the tag that step gave it.
-# Its job set that tag in its environment. Here the target's wrapper, merge-window-image.sh, sets it
-# from the checkout's HEAD and fails naming it when there is none. Then the wrapper runs
+# The target's wrapper, merge-window-image.sh, sets that tag from the checkout's HEAD and fails
+# naming it when there is none. Then the wrapper runs
 # `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
 # this command names. Its data are the Dockerfile, the .dockerignore and each COPY source: the two
 # notices scripts, go.mod and go.sum, and the three directories the Dockerfile copies whole, as the
@@ -1205,8 +1201,8 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
-# (bazel/go/defs.bzl, go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# Job test-x86_64: the go vet of envoy for darwin, its tagged tests included (bazel/go/defs.bzl,
+# go_vet_darwin). The test takes the leg's GOCACHE (--test_env=GOCACHE).
 # exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
@@ -1220,7 +1216,13 @@ go_vet_darwin(
     ],
 )
 
-# rules_go's go_test runs no vet, so the native command's Linux analysis needs its own target.
+# rules_go's go_test runs no vet, so the analysis native go test ran before each package's tests
+# needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
+# SDK, in the checkout (checkout.sh) and outside the sandbox, where go vet writes its build cache.
+# Its inputs are declared: the module's every file (:tree), the workspace and module files with
+# their go.sum (//:go_work) and the SDK; the modules it reads are the ones go.sum pins, which go
+# checks against go.sum, so cacheable lifts the external no-sandbox adds, and daily-compare runs it
+# uncached each day beside its cached result.
 # keep
 sh_binary(
     name = "go_vet_linux_command",
@@ -1244,20 +1246,19 @@ with_tools_test(
         "vet",
         "./...",
     ],
+    cacheable = True,
     env = {"GOOS": "linux"},
     tags = [
         "daily-compare",
         "no-sandbox",
-        "requires-network",
     ],
     test = ":go_vet_linux_command",
     tools = ["go"],
 )
 
-# Job test-x86_64: "Check Go formatting", as the step runs it: `gofmt -l packages/envoy` from the
-# root, which fails naming each file gofmt would change. The host gofmt is setup-go's, the release
-# go.mod names. Its data are the module's tree, every file gofmt reads.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# Job test-x86_64: `gofmt -l packages/envoy` from the root, which fails naming each file gofmt would
+# change. The host gofmt is setup-go's, the release go.mod names. Its data are the module's tree,
+# every file gofmt reads. .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 step_test(
     name = "gofmt",
@@ -1275,11 +1276,10 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Pack envoy binaries", as the step runs it from this directory
-# (scripts/pack-envoy-binaries.sh): for each envoy target of .github/go-release-targets.json, the
-# host go's GOOS=linux build of ./cmd/listener, its THIRD_PARTY_NOTICES and the release's archive,
-# which go to the test's outputs in place of the step's out/pr-artifacts. x86_64, as the job: only
-# there does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
+# Job test-x86_64: scripts/pack-envoy-binaries.sh, run from this directory: for each envoy target of
+# .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
+# THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
+# does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
 # .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 step_test(
@@ -1305,8 +1305,8 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Check that envoy-dispatch links every package that declares an operating limit",
-# as the step runs it from the root: .github/scripts/check-operating-limits-linked.sh, which lists
+# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
+# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
 # go.
 # keep
@@ -1328,11 +1328,11 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Lint the migrations this change adds with Squawk", as the step runs it
+# Job test-x86_64: the Squawk lint of the migrations this change adds
 # (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
 # added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
-# .github/ci-images.yaml run through Docker, and the step's 3-minute bound. x86_64, as the job: the
-# image is published for linux/amd64 alone.
+# .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
+# published for linux/amd64 alone.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -1357,8 +1357,8 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Check that no migration a database may have run is edited without its replaces
-# line", as the step runs it from the root: the edited-migrations command with `--base`, the commit
+# Job test-x86_64: the check that no migration a database may have run is edited without its
+# replaces line, run from the root: the edited-migrations command with `--base`, the commit
 # the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
 # through git. `env` runs the command by its runfiles path, which checkout.sh expands.
 # keep
@@ -1595,17 +1595,6 @@ go_srcs(
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
-    ],
-)
-
-# What .github/scripts/pg-connection-ceiling.sh builds with `go run`
-# (//.github/ci/jobs:pg_connection_ceiling): the connections command's sources, compiling nothing.
-# keep
-go_srcs(
-    name = "pg_connections_go_srcs",
-    visibility = ["//.github/ci/jobs:__pkg__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store/cmd/connections",
     ],
 )
 
@@ -1950,7 +1939,6 @@ go_srcs(
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
         "//packages/envoy/internal/testpg",
-        "//packages/envoy/internal/testpg/roundtrips",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/tests3",
@@ -2345,7 +2333,6 @@ filegroup(
         "//packages/envoy/internal/testnats/hooktest:go_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:go_files",
         "//packages/envoy/internal/testpg:go_files",
-        "//packages/envoy/internal/testpg/roundtrips:go_files",
         "//packages/envoy/internal/testpg/testdb:go_files",
         "//packages/envoy/internal/testport:go_files",
         "//packages/envoy/internal/tests3:go_files",

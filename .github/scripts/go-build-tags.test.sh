@@ -6,7 +6,7 @@
 # the macro's real command, over it.
 #
 # Run from anywhere: .github/scripts/go-build-tags.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:go_build_tags_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

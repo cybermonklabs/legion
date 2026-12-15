@@ -9,7 +9,7 @@
 # the job's artifact. Locally only the temporary report is written, and it is removed on exit.
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...]
-#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
+#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE... | --package IMPORT_PATH...]
 #
 # PACKAGE is a pattern under packages/envoy: `./dir/`, that package alone, or `./dir/...`, it
 # and every package under it. With none it counts DEFAULT_PACKAGES below, the broker's packages,
@@ -43,6 +43,11 @@
 # whose test the pattern leaves out (-run does not name it, or -skip does) is not held; every
 # other line is, whether or not the package still has its test, so a deleted or renamed test's
 # line reads UNKNOWN in the report whose pattern takes it. Both are refused without --report.
+# `--package IMPORT_PATH`, beside --report alone and in place of a PACKAGE, names a package of the
+# report by the import path the report names it with, and takes it to have test files, so no
+# go list runs: a Bazel target's check (database-skips-check.sh) counts its own test binary's report
+# in the sandbox, where no module of the checkout is there to list a pattern in. It repeats, and is
+# refused without --report and beside a PACKAGE.
 #
 # It prints each skipped test of a package the patterns name (as `go list` names them under the
 # run's own flags) as `SKIP PACKAGE TEST`, then `database_skips=N`, and for a run of its own
@@ -74,10 +79,9 @@ cd "$(dirname "$0")/.."
 # package of each opens the broker's Postgres, named by BROKER_TEST_DATABASE_URL, or skips.
 # DEFAULT_EXCEPT is a `grep -Ev` pattern over the import paths `go list` prints for
 # DEFAULT_PACKAGES, and a run with no PACKAGE runs the packages it keeps; empty, it takes none out.
-# It is for a race lane package under the broker's tree that opens no database, whose run here
-# would count nothing. It names none (DEFAULT_EXCEPT is empty). The auth service's natscallout is
-# in the race lane, and its hold rows open the broker's Postgres and skip without it, so this
-# counter runs it too.
+# It is for a package under the broker's tree that opens no database, whose run here would count
+# nothing. It names none (DEFAULT_EXCEPT is empty). The auth service's natscallout opens the
+# broker's Postgres in its hold rows and skips them without it, so this counter runs it too.
 DEFAULT_PACKAGES=(./internal/cipher/... ./cmd/cipherd/ ./internal/holdrecord/)
 DEFAULT_EXCEPT=''
 
@@ -176,7 +180,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...])" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE... | --package IMPORT_PATH...])" >&2
   exit 1
 }
 
@@ -219,6 +223,7 @@ count_table=""
 from_report=""
 left_out=""
 packages=()
+imported=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --var)
@@ -263,6 +268,11 @@ while [ $# -gt 0 ]; do
       left_out=yes
       shift
       ;;
+    --package)
+      [[ "${2:-}" =~ ^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$ ]] || usage "--package needs an import path, not \"${2:-}\""
+      imported+=("$2")
+      shift 2
+      ;;
     ./*) packages+=("$1"); shift ;;
     *) usage "unknown argument $1: a package is a pattern under packages/envoy that starts with ./" ;;
   esac
@@ -276,9 +286,13 @@ fi
 if [ -n "$count_table" ] && [ ${#packages[@]} -eq 0 ]; then
   usage "--count-table counts the table's packages among the packages it is given, so it needs a PACKAGE"
 fi
+if [ ${#imported[@]} -gt 0 ]; then
+  [ -n "$from_report" ] || usage "--package names a package of a --report, so it is refused without --report"
+  [ ${#packages[@]} -eq 0 ] || usage "--package names a package in place of a PACKAGE, so it is refused beside one"
+fi
 # The default table: the import paths go list prints for DEFAULT_PACKAGES under the run's own
 # flags, less DEFAULT_EXCEPT, which the go list and go test below take as they take a pattern.
-if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
+if [ ${#imported[@]} -eq 0 ] && { [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; }; then
   go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
@@ -295,11 +309,15 @@ if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
   [ ${#table[@]} -gt 0 ] || unknown "DEFAULT_EXCEPT takes every package of ${DEFAULT_PACKAGES[*]} out, so no test ran"
 fi
 # runs is what is counted, and what the go list below is given: the patterns as written, the
-# default table, or with --count-table the table's packages among the patterns' (given is then
-# every package the patterns name, which go test runs). The messages name the patterns.
+# import paths --package names, the default table, or with --count-table the table's packages
+# among the patterns' (given is then every package the patterns name, which go test runs). The
+# messages name the patterns.
 given=()
 none=""
-if [ ${#packages[@]} -eq 0 ]; then
+if [ ${#imported[@]} -gt 0 ]; then
+  packages=("${imported[@]}")
+  runs=("${imported[@]}")
+elif [ ${#packages[@]} -eq 0 ]; then
   packages=("${DEFAULT_PACKAGES[@]}")
   runs=("${table[@]}")
 elif [ -n "$count_table" ]; then
@@ -325,9 +343,12 @@ fi
 
 # The packages the patterns name, as go lists them under the run's own flags (GOFLAGS, -race):
 # each by its canonical import path, which is how the report names it whatever spelling the
-# pattern used, with how many test files it has.
+# pattern used, with how many test files it has. A package --package names is listed by that
+# import path as one with test files, and no go list runs (the header).
 if [ -n "$none" ]; then
   : >"$work/listed"
+elif [ ${#imported[@]} -gt 0 ]; then
+  printf '%s 1 0\n' "${imported[@]}" >"$work/listed"
 else
   go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
@@ -349,7 +370,6 @@ if [ -z "$report" ]; then
   artifacts=()
   if [ -n "${RUNNER_TEMP:-}" ]; then
     mkdir -p "$RUNNER_TEMP/go-test-events"
-    # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)

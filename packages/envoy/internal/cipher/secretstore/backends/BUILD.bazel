@@ -33,14 +33,7 @@ go_test(
         "-test.skip",
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
-    # TestEachStoreStaysInItsPackage, which backends_listing_test below runs with these tags (a
-    # part inherits them), runs the host go in the checkout (testcheckout), with the runner's
-    # module cache.
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["daily-compare"],  # keep
     deps = [
         ":backends",
         "//packages/envoy/internal/cipher/secretstore",
@@ -62,10 +55,10 @@ go_test(
     ],
 )
 
-# TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...` in
-# the checkout (loadListing), so it reads the module's whole tree and the root go.work. It runs as
-# a part of its own, so the store contract tests above do not start on every change under
-# packages/envoy.
+# TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...`, the
+# host go in the checkout (loadListing, testcheckout) with the runner's module cache, so it reads
+# the module's whole tree and the root go.work, outside the sandbox. It runs as a part of its own,
+# so the store contract tests above do not start on every change under packages/envoy.
 # keep
 go_test_part(
     name = "backends_listing_test",
@@ -78,7 +71,6 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     tags = [
         "daily-compare",
         "no-sandbox",

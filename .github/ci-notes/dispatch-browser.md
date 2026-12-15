@@ -1513,7 +1513,7 @@ exactly one - and the only thing that can read a count back is the fake embedder
 no project of another lane can carry it and e2e/search-tiers.e2e.ts skips everywhere else.
 This job is where it runs.
 
-The pull-request caller runs these rows on a pull request; the full caller runs them on merge groups and direct runs.
+The nightly's dispatch-browser job, this file's one caller, runs these rows; ci.yaml's test-x86_64 legs run the embedder target wherever a change reaches it.
 
 Its rows upload no blob report, as the multiprocess job's do not: the merge job joins the
 shard and alone legs, and this job's own conclusion is what the calling job (the nightly's

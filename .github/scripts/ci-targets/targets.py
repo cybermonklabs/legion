@@ -37,9 +37,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
      test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh).
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4), and native-envoy-go, whose tests
-     the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
-     moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
+     image targets the image leg's preparation builds (step 4); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
@@ -47,8 +45,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included (a retained native
-     leg job selects nothing here).
+     keeps only the named job's class, slow and merge-group-placement included.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -135,10 +132,6 @@ IMAGE_JOB = "test-x86_64"
 # seconds, the developing-ci bar above which a suite runs in the merge group only.
 SLOW_SECONDS = 600
 ROUTES = ("pull_request", "group", "full", "release", "named")
-# The retained native leg jobs a dispatch may name: they select no test of the graph.
-NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
-# The tag of the tests a retained native leg job runs: no route selects them.
-NATIVE_TAG = "native-envoy-go"
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
@@ -471,7 +464,7 @@ def leg_minutes(limit, setup, predicted_seconds):
 def select(args):
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
-    if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
+    if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     changed = set()
     if args.route == "pull_request":
@@ -489,8 +482,6 @@ def select(args):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
-    elif args.route == "named" and args.job in NATIVE_JOBS:
-        universe = []
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
@@ -519,7 +510,7 @@ def select(args):
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
-        if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
+        if AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue

@@ -143,10 +143,11 @@ step reuses this build's layers from the same builder: the job builds the image 
 ## What the smoke test's 5-minute bound covers
 
 5m bounds only what the test does: start both containers behind the test's own 60 s health wait, and
-assert. The docker job pre-pulls nothing, so unlike envoy-smoke it also pulls NATS
-(testnats.HubImage), unretried. envoy-smoke has measured 1.82 s, 3.16 s and 1.88 s, and a loaded
-devbox 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus that pull, not
-a build budget.
+assert. The docker job pre-pulls nothing, so unlike `//packages/envoy/internal/smoke:smoke_test` in
+ci.yaml's test-x86_64 legs, which pull the test images first, it also pulls NATS
+(testnats.HubImage), unretried. The envoy-smoke job measured the test at 1.82 s, 3.16 s and 1.88 s,
+and a loaded devbox at 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus
+that pull, not a build budget.
 
 ## What mode=min provenance attaches, and what the two env settings drop
 
@@ -453,8 +454,9 @@ read-back, or a digest mismatch, which leaves the tag naming another digest.
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
 The release just tagged is the previous build every pull request and merge group from now on
-resolves for ci.yaml's dispatch-two-builds job, and that job only restores it: the fill of this push
-in .github/workflows/ci-caches.yaml ran before the tag existed and built the release before. So the
+resolves for the release-comparison targets of ci.yaml's test-x86_64 legs, and those legs only
+restore it: the fill of this push in .github/workflows/ci-caches.yaml ran before the tag existed
+and built the release before. So the
 step asks ci-caches.yaml on main to fill the Dispatch builds alone (`only: dispatch-builds`). A
 workflow_dispatch made with release_publish's GITHUB_TOKEN creates a run, and actions: write lets
 the token make it. Plain gh, as release_publish runs no script but release-push.sh

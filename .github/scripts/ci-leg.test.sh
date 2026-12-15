@@ -27,7 +27,7 @@
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
 #     while the step succeeds, and a fresh dispatch;
-#   - the run's Go ledger for go_cpu_record.py: invocations.jsonl, targets.txt and an empty
+#   - the run's Go ledger, which tools/bazelci/cmd/ci-test-results reads: invocations.jsonl, targets.txt and an empty
 #     executed.jsonl before Bazel starts, then bep.json and go-targets.txt, which lists a go_test
 #     and a Go service_test and never a shell service_test; none for a leg that runs no bazel test,
 #     only the pre-execution part for a run that left no BEP, and the fresh run's own;
@@ -1117,7 +1117,7 @@ check "lists public Go targets, never the harness or the inners" \
 //pkg:service_test
 //pkg:timed_test")"
 
-# The run's Go ledger, which go_cpu_record.py's bazel_cache_evidence reads from the run's
+# The run's Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: ordinary writes invocations.jsonl, targets.txt and an empty executed.jsonl
 # before Bazel starts; evidence adds bep.json and go-targets.txt, the Go results the BEP
 # configured. A Go service_test, whose data holds its ci-inner go_test, is one; a shell
@@ -1205,7 +1205,7 @@ export STUB_INHERITS=$inherits_all CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ff
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
-check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
+check "starts it, waits for it, and reads back its two settings" \
   "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
 exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries

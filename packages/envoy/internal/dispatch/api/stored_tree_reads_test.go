@@ -235,7 +235,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// never needs. Armed pastTheRun out, it does not run beside the read, and the quiet wait
 		// below, which counts an armed settlement due before its deadline, does not wait for it.
 		// An hour's delay can be due before that deadline under a -timeout over an hour, as the
-		// API race step's 70 minutes is, and the wait then waits the hour out.
+		// race targets' 70-minute deadline is, and the wait then waits the hour out.
 		settle: pastTheRun,
 	})
 	bodies := []string{

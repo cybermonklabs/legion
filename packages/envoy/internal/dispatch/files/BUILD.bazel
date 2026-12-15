@@ -40,13 +40,13 @@ go_test(
         "s3_test.go",
     ],
     embed = [":files"],
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
-    # Its S3 tests start a SeaweedFS container through testcontainers (tests3).
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres and SeaweedFS servers its services start (DISPATCH_TEST_DATABASE_URL,
+    # TESTS3_ENDPOINT), not a container.
+    services = [
+        "postgres",
+        "seaweedfs",
+    ],
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

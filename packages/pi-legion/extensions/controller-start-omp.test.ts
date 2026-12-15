@@ -245,9 +245,10 @@ await connection.close();`,
 
 /**
  * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
- * to make a stream. CI's pi-legion job runs nats:2.10 with no JetStream, where no stream can capture
- * a relay subject and `deleteRelayCapturingStreams` deletes nothing (the relay case above runs that
- * path there); a pod's `nats-server -js` runs them.
+ * to make a stream. ci.yaml's test-x86_64 leg, where //packages/pi-legion:bun_test runs this file,
+ * gives a NATS service of nats:2.15.1 on its image's default configuration, with no JetStream,
+ * where no stream can capture a relay subject and `deleteRelayCapturingStreams` deletes nothing
+ * (the relay case above runs that path there); a pod's `nats-server -js` runs them.
  */
 const natsJetStream =
   natsUrl === undefined

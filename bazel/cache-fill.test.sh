@@ -22,7 +22,7 @@ X86_PART='(attr(tags, "\bx86_64\b", $t) except attr(tags, "\bbrowser\b", $t))'
 BROWSER_PART='attr(tags, "\bbrowser\b", $t)'
 
 # make_fixture <name> <ci.yaml jobs>: a checkout holding cache-fill.sh, a ci.yaml whose jobs are
-# the text given, a called workflow with one retained legs job, and the stand-in Bazel.
+# the text given, a called workflow with one job, and the stand-in Bazel.
 make_fixture() {
   local name=$1 jobs=$2
   local root="$work/$name"
@@ -32,7 +32,7 @@ make_fixture() {
 name: legs
 on: [workflow_call]
 jobs:
-  envoy-go-legs:
+  legs:
     runs-on: ubuntu-22.04
     steps:
       - uses: ./.github/actions/setup-bazel
@@ -108,7 +108,7 @@ FIXTURE_JOBS='  targets:
       - uses: ./.github/actions/setup-bazel
         with:
           restore-cache: "false"
-  envoy-go-legs:
+  legs:
     uses: ./.github/workflows/ci-job-legs.yaml'
 
 echo "case: platforms emits one entry per (os, arch) of the jobs that restore the repository cache"

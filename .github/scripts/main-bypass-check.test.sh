@@ -17,7 +17,7 @@
 # another commit of the push.
 #
 # Run from anywhere: .github/scripts/main-bypass-check.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:main_bypass_check_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -448,7 +448,7 @@ not_counted "$(gm77_run success "$passed_ci_ok" "$(produce_inputs "$(jq -c 'del(
 not_counted "$(gm77_run success "$passed_ci_ok" "$(produce_inputs "$(jq -c '.inputs.job = "test-arm64"' <<<"$event")")")" \
   "run 49311924628 on force-march/gM77 was dispatched with job test-arm64, which runs one job alone"
 not_counted "$(gm77_run success "$passed_ci_ok" "$(produce_inputs "$(jq -c '.inputs["two-builds-previous"] = "previous"' <<<"$event")")")" \
-  "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous previous, which runs the two-build job alone"
+  "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous previous, which runs the release comparison alone"
 
 echo "case: group 77's landing starts nothing"
 # The push of its last commit, from the commit under it: no merge-group run has the commit at its
@@ -519,7 +519,7 @@ not_counted "$(gm77_run "" "$(list "$(dispatch_ci_ok "")")")" \
 echo "case: a group run dispatched to run one job alone does not count"
 not_counted "$(gm77_run success "$passed_ci_ok" \
   "$(jq -c '. + {"two-builds-previous": "6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d"}' <<<"$gm77_inputs")")" \
-  "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous 6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d, which runs the two-build job alone"
+  "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous 6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d, which runs the release comparison alone"
 not_counted "$(gm77_run success "$passed_ci_ok" "$(jq -c '. + {"formal-models-deep": "true"}' <<<"$gm77_inputs")")" \
   "run 49311924628 on force-march/gM77 was dispatched with formal-models-deep true, which runs formal-models alone"
 

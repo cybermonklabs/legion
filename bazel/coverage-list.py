@@ -134,15 +134,13 @@ services), and one with neither fails the list. Then, by its rule:
                        (checkout.sh --in <dir> -- <command>) each *.sh, *.ts or *.py file its
                        command's words name from <dir>, and each browser test its Playwright
                        script lists;
-  job-steps.sh         each test file among its job's step files, which run when the job does;
+  job-steps.sh         (the step-file check of the jobs a past run still ran outside Bazel) each
+                       test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Each job of ci.yaml that runs in a merge group (its `if:` holds in a merge group's context, or
 reads what this reader cannot settle) and runs no unit also holds the tests its own steps run,
 through local workflow calls with their typed inputs.
-Native Go-leg commands run their real go_legs.py lister for every full-inventory leg, with the
-command's build flags; a projected matrix uses the command's explicit full manifest count.
-This includes packages the lister assigns to the last leg at run time.
 Native Bun commands use their package.json script and path filters.
 A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
 projects from Playwright itself, listed as `browser` tests.
@@ -185,8 +183,8 @@ from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent
 
-# The stems of the events files the old workflows wrote from a -race run: go_legs.py's daemon and
-# envoy race legs, race-unit.sh, race_memory.py, and forced-order.sh, which passes -race itself.
+# The stems of the events files the old workflows wrote from a -race run: the daemon and envoy race
+# legs, race-unit.sh, the race memory sampler, and forced-order.sh, which passes -race itself.
 RACE_STEMS = ("daemon-race", "envoy-race", "race-unit", "race-memory", "forced-order")
 RACE_IMPOSSIBLE = "race-impossible"
 # The tags the script that wrote a stem's events passes go test itself, whichever test files ran:
@@ -1218,8 +1216,8 @@ def playwright_tests(checkout, directory, command):
 
 
 def native_step_tests(checkout, step):
-    """The tests a step of a job runs itself: the harnesses, Go packages (through the go_legs.py
-    lister it runs), Python modules, Bun files and Playwright tests its script names."""
+    """The tests a step of a job runs itself: the harnesses, Python modules, Bun files and
+    Playwright tests its script names."""
     run = step.get("run")
     if not isinstance(run, str):
         return set()
@@ -1232,33 +1230,6 @@ def native_step_tests(checkout, step):
                 held.add(("harness", path))
     for line in run.replace("\\\n", " ").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if "go_legs.py" in line:
-            legs = (step.get("_matrix") or {}).get("leg") or []
-            if not isinstance(legs, list) or not legs:
-                # A PR projection is not the complete native inventory. The lister still takes
-                # its full manifest count, which it validates against the manifest at run time.
-                command = shlex.split(re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", "1", line))
-                at = next((at for at, word in enumerate(command) if os.path.basename(word) == "go_legs.py"), None)
-                count = command[at + 4] if at is not None and len(command) > at + 4 else ""
-                if not count.isdigit() or int(count) < 1:
-                    raise Failed(f"native go_legs.py command has no static full leg count: {line}")
-                legs = range(1, int(count) + 1)
-            for leg in legs:
-                expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
-                expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
-                command = shlex.split(expanded)
-                pipe = command.index("|") if "|" in command else len(command)
-                lister = command[:pipe]
-                if "${{" in " ".join(lister):
-                    raise Failed(f"unresolved native go_legs.py inventory: {line}")
-                packages = shlex.split(native_command(checkout, lister, base))
-                tags, race, _ = go_flags(shlex.split(str((step.get("_env") or {}).get("GOFLAGS", ""))) + command)
-                for package in packages:
-                    if not package.startswith("-"):
-                        path = os.path.normpath(os.path.join(base, package))
-                        if checkout.go_test_files(path):
-                            held.add(("go", go_test(path, tags, race)))
             continue
         command = command_words(line)
         if command and command[0].endswith(".sh"):
@@ -1347,13 +1318,11 @@ def job_steps(checkout, document, job, source, seen, inputs=None):
                 pass
             yield from job_steps(checkout, inner, name, called, seen, given)
         return
-    env = {**(document.get("env") or {}), **(definition.get("env") or {})}
     default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
-        yield source, {**step, "_env": {**env, **(step.get("env") or {})},
-                       "_matrix": (definition.get("strategy") or {}).get("matrix") or {}}
+        yield source, step
 
 
 def held_by_units(units, tests, rules, checkout, listing):

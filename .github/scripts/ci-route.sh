@@ -8,8 +8,7 @@
 # two in agreement: one case per route and per refusal, each run through this script and through
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
-# The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py), every one
-# without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
+# The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
 #   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
@@ -60,8 +59,8 @@
 # Usage: .github/scripts/ci-route.sh
 set -euo pipefail
 
-# The jobs of ci.yaml a dispatch may name: the test jobs and the two retained native leg jobs.
-WORK_JOBS=(test-arm64 test-x86_64 test-browser envoy-go-legs envoy-go-race-docs)
+# The jobs of ci.yaml a dispatch may name: the test jobs.
+WORK_JOBS=(test-arm64 test-x86_64 test-browser)
 # The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/

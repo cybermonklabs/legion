@@ -14,7 +14,7 @@ import (
 // two tests in two files: this file's TestOneExpressionDecidesWhoWaits, which reads every answer
 // for the same ask and the same person, and TestOneExpressionDecidesWhoWaitsInOneSpelling in
 // one_expression_guard_test.go, which holds the six reads to the one constant and, under
-// `//go:build !race`, runs in the text-check job. The check's `run` names
+// `//go:build !race`, runs in api_source_guards_test. The check's `run` names
 // TestOneExpressionDecidesWhoWaits and anchors nothing, so it matches both; that is why the test
 // and the file here carry that name rather than the package's sentence-style one, and why the
 // other test is spelled as a longer form of it.

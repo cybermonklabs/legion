@@ -13,8 +13,7 @@
 # pinned Bun. Options:
 #   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command), as
-#                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#                         test`: Bun gives the flags to the script's last command)
 #   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
 #                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
 #                         with the command's environment; the test fails with the check's status

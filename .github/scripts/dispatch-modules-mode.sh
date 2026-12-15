@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# dispatch-modules-mode prints the check that the lint job's step "Dispatch reaches Envoy through
-# public packages" (.github/workflows/ci-job-lint.yaml) runs first: `check --exact` or `check`, the
-# arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
+# dispatch-modules-mode prints the check that "Dispatch reaches Envoy through public packages"
+# (dispatch-boundary.sh, which //.github/scripts:dispatch_boundary runs) runs first: `check --exact`
+# or `check`, the arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
 # notes decide. check --exact also holds them to the bytes `write` makes. The choice:
@@ -26,7 +26,7 @@
 # edited-migrations-base.sh does. When it cannot fetch or read the first parent, it prints an
 # ::error and exits 2, a choice that could not be made: it never falls back to check, which would
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
-# that command's status, so the step fails closed.
+# that command's status, so the check fails closed.
 #
 # Its inputs: CI_COMPARISON_KIND, the no-base fact, of which any value but none exits 2; and
 # GITHUB_EVENT_NAME, the event, as Actions sets it. Stdout holds `check --exact` or `check` and

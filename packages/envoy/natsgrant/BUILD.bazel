@@ -39,11 +39,7 @@ go_test(
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["daily-compare"],  # keep
     deps = [
         ":natsgrant",
         "//packages/envoy/consumernames",

@@ -185,19 +185,6 @@ harness_test(
     ],
 )
 
-# The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh.
-# Cases exercise fixture Go modules and current or historical job evidence without network reads.
-harness_test(
-    name = "go_cpu_record_test",
-    src = "go_cpu_record.test.sh",
-    data = glob(["testdata/go-cpu/**"]) + [
-        "go-cpu-runner.py",
-        "go_build_tags.py",
-        "go_cpu_record.py",
-        "test-lib.sh",
-    ],
-)
-
 # Job test-arm64: the Bun pin check.
 harness_test(
     name = "check_bun_version_test",
@@ -397,10 +384,10 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the Azure CLI lock check, which lint runs on every change. Every case copies the
-# worker image's requirements.in and its lock into a fixture of its own, and the first passes over
-# the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH hold that the
-# check runs none of them.
+# Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change. Every
+# case copies the worker image's requirements.in and its lock into a fixture of its own, and the
+# first passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH
+# hold that the check runs none of them.
 harness_test(
     name = "check_azure_cli_lock_test",
     src = "check-azure-cli-lock.test.sh",
@@ -849,8 +836,8 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the fetch of main's history and the release tags that the two-build jobs and the
-# browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+# Job test-arm64: the fetch of main's history and the release tags that ci.yaml's test-x86_64 job
+# and the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
 harness_test(
     name = "fetch_main_history_test",
     src = "fetch-main-history.test.sh",
@@ -1029,20 +1016,6 @@ harness_test(
         "check-go-work-sum.sh",
         "test-lib.sh",
         "//packages/daemon:go.mod",
-    ],
-)
-
-# Job test-arm64: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go test,
-# go run, go vet and go list through the wrapper over a scratch module that imports nothing, with a
-# build cache, module cache and GOFLAGS of its own; its runner cases read fixtures captured from
-# real runners.
-harness_test(
-    name = "go_cpu_test",
-    src = "go-cpu.test.sh",
-    data = glob(["testdata/go-cpu/**"]) + [
-        "go-cpu-exec.py",
-        "go-cpu-runner.py",
-        "test-lib.sh",
     ],
 )
 
@@ -1600,9 +1573,8 @@ harness_test(
 
 # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says how),
 # in packages/envoy. The host go installs golangci-lint and fetches the modules the job's module
-# cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME), as the step
-# did, to choose check or check --exact. Its data are the files the step reads, so a change to any
-# of them reaches it, as such a change reached the step's go_notices gate.
+# cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to choose check
+# or check --exact. Its data are the files the check reads, so a change to any of them reaches it.
 harness_test(
     name = "dispatch_boundary",
     timeout = "long",
@@ -1689,7 +1661,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The scripts the native envoy-go jobs, browser targets, docs build and other tests read.
+# The scripts the browser targets, docs build and other tests read.
 exports_files(
     [
         "check-private-names.sh",
@@ -1709,22 +1681,15 @@ exports_files(
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",
-        # The test job's step runs its real Runner.Worker case on the step's shell.
+        # ci-leg.sh prepare runs its real Runner.Worker case on a test leg's shell.
         "gh-read.test.sh",
-        "go-cpu-runner.py",
         "go-vet-tool.sh",
         "go_build_tags.py",
-        "go_legs.py",
-        "pg-connection-ceiling.sh",
-        "postgres-roundtrips.sh",
-        "postgres-service-address.sh",
         "postgres-service-settings.sh",
-        "race_memory.py",
         "repo-paths.sh",
     ],
     visibility = [
         "//:__pkg__",
-        "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
@@ -1743,10 +1708,11 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
 )
 
-# Service-wrapped Go tests run this CPU recorder from any package.
+# The merge bot's staging proof (//packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test)
+# runs merge-group-entries.sh, the reader of a merge group's range.
 exports_files(
-    ["go-cpu-exec.py"],
-    visibility = ["//visibility:public"],
+    ["merge-group-entries.sh"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The comment citation check (//scripts:check_comment_citations) runs through with-legion-base.sh,
@@ -1768,10 +1734,9 @@ exports_files(
 )
 
 # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the script
-# and through each job condition of ci.yaml (and of the two native leg workflows it calls) with the
-# shared evaluator, the broken copies that must disagree, ci-ok's verdict over fixtures of its
-# needs, the jobs each route starts with each test job at its most legs (targets.py's JOBS), and
-# the steps an empty leg runs.
+# and through each job condition of ci.yaml with the shared evaluator, the broken copies that must
+# disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts with each test
+# job at its most legs (targets.py's JOBS), and the steps an empty leg runs.
 harness_test(
     name = "ci_route_test",
     src = "ci-route.test.sh",
@@ -1784,7 +1749,7 @@ harness_test(
 )
 
 # The targets job's selection: each route's population, the classes, the slow, merge-group-placement,
-# merge-group-excluded, native-envoy-go and graph-audit exclusions, the release population, the bootstrap's dealt partition and
+# merge-group-excluded and graph-audit exclusions, the release population, the bootstrap's dealt partition and
 # the times table's packed one, each leg's flags and time limit, the manifest and the browser rows
 # it writes, the placement tags that cannot be combined, and bazel-diff's invocation, over a
 # fixture graph a fake `bazel query` answers

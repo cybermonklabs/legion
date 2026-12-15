@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-modules-mode.sh`: the check that the lint job's step "Dispatch reaches Envoy
-# through public packages" runs first, `check --exact` or `check`, for each event and each kind of
-# change.
+# Tests for `dispatch-modules-mode.sh`: the check that "Dispatch reaches Envoy through public
+# packages" (//.github/scripts:dispatch_boundary) runs first, `check --exact` or `check`, for each
+# event and each kind of change.
 #
 # The fixture origin's main: a root that holds the two outputs (packages/envoy/.golangci-boundaries.yml,
 # with two generated rules between its markers, and packages/envoy/internal/dispatch/tables/lint-packages.txt)
@@ -18,7 +18,7 @@
 # CI, CI_COMPARISON_KIND=none, under which it chooses check, reads no event and fetches nothing.
 #
 # Run from anywhere: .github/scripts/dispatch-modules-mode.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_modules_mode_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

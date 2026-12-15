@@ -87,8 +87,8 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. These and the race build
-      # were the builds of the daemon-go job, which the graph-only CI deleted
+      # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
+      # reader is the daemon module's forced-order targets in ci.yaml's test-x86_64 legs
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       - name: Build the daemon module's test binaries and race build
         if: runner.arch == 'X64'
@@ -158,7 +158,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries envoy-e2e-local and envoy-session-stall build.
+      # The three binaries scripts/e2e-local.sh and envoy-client's test/envoy-stack.ts build.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -252,7 +252,7 @@ jobs:
       # The import closure of the skill scenarios' parser of Dispatch's blocks, under the
       # -trimpath that parser's build passes, which no other build of this family uses. Only
       # x86_64: its one reader, pi-legion, runs on ubuntu-24.04.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under-trimpath
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
       - name: Build the import closure of the skill scenarios' parser under -trimpath
         if: runner.arch == 'X64'
         run: go build -trimpath ./internal/dispatch/api ./internal/dispatch/docs ./internal/dispatch/model ./internal/dispatch/pmdoc ./internal/dispatch/routes
@@ -270,7 +270,7 @@ jobs:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
       # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
-      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
+      # alone builds them, since the test-arm64 legs that run those tests run there. The assignment
       # is a line of its own, so that under bash -e a failed read fails the step.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
@@ -294,8 +294,9 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build and sizing program retained for the native race/docs lane,
-  # on ubuntu-24.04-arm. Bazel's own caches hold the moved targets' objects.
+  # go-envoy-race: the race build and sizing program the host go of ci.yaml's test-arm64 legs
+  # reads (the forced-order targets' race builds and pg-connection-ceiling.sh's sizing program),
+  # on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
   # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
@@ -330,18 +331,18 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The race lane's packages, each test binary built and started as go test starts it, running
-      # no test. The lane's tests are Bazel runs (--config=race), whose objects Bazel's caches
-      # hold, so the host go of the lane reads two parts of this build:
-      # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
-      # race standard library, the packages it shares and their vet facts, for the `go test -tags
-      # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
-      # cmd/listener, internal/dispatch/legion and internal/topology against a hooked copy of
-      # nats-server in a directory of its own (nats-server, and what imports it, compile there). A trial fill for
-      # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
-      # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
-      # is not measured, so the fill stays the lane's race build.
-      - name: Build what the envoy race lane builds
+      # The race build of the packages go-envoy-race-fill-build.sh lists, each test binary built and
+      # started as go test starts it, running no test. Their tests run as Bazel race targets, whose
+      # objects Bazel's caches hold, so the host go of ci.yaml's test-arm64 legs reads two parts of
+      # this build: the sizing program's objects below, in every leg, and, in the forced-order
+      # targets alone, the race standard library, the packages it shares and their vet facts, for
+      # the `go test -tags odatrace -race` that forced-order.sh runs on hooktest, internal/bus,
+      # consumernames, cmd/listener, internal/dispatch/legion and internal/topology against a hooked
+      # copy of nats-server in a directory of its own (nats-server, and what imports it, compile
+      # there). A trial fill for hooktest and cmd/listener alone left no vet facts (the reader ran
+      # 916 vet actions, 896 on packages the trial compiled, 39.1 s of command CPU, in the pod), and
+      # the download it saves is not measured, so the fill keeps this broad race build.
+      - name: Build the race test binaries and the sizing program
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
 
@@ -457,9 +458,10 @@ jobs:
 
       # The readers' host go builds, compiled and not run: both vets, the darwin one as
       # //packages/envoy/infra:go_vet_darwin runs it (bazel/go/defs.bzl, go_vet_darwin), and on the
-      # x86_64 leg the test binaries of release-envoy-infra.yaml's go test. envoy-infra-build's race
-      # tests and envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
-      - name: Build what envoy-infra-build and envoy-infra-go build
+      # x86_64 leg the test binaries of release-envoy-infra.yaml's go test. The module's tests under
+      # the race detector and in their natslive builds are Bazel targets, whose objects Bazel's
+      # caches hold.
+      - name: Build the infra module's host-go vets and test binaries
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: ../../../.github/scripts/go-envoy-infra-fill-build.sh
         working-directory: packages/envoy/infra

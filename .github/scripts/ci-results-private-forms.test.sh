@@ -16,7 +16,7 @@
 # see if the script let jq fail. The values are placeholders, never a deployment's.
 #
 # Run from anywhere: .github/scripts/ci-results-private-forms.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:ci_results_private_forms_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

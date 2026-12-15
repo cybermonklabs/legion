@@ -353,10 +353,9 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     env.pop("GO_TEST_RUN_FROM_BAZEL", None)
     given = service_env("go_test " + _label(name), services, env)
     run_env = {
-        "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
         "SERVICE_TEST_INNER": "$(rlocationpath %s)" % src,
     }
-    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh", "//.github/scripts:go-cpu-exec.py"])
+    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh"])
     run_data = merge_data(run_data, data)
     if tools:
         declared = tool_attributes(tools)

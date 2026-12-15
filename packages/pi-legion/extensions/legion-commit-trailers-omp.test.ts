@@ -43,7 +43,7 @@ import { until } from "@legion/test-fixtures/wait";
 // overlay there. It has no LEGION_ISSUE_TRAILER, so the overlay has no `Dispatch:` line.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
 // legion-background-subagent-omp.test.ts. A run without both skips, except on GitHub Actions,
-// where the pi-legion job supplies both (`ompNatsGuard`).
+// where ci.yaml's test-x86_64 leg supplies both (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 /** The roles whose subagents the case runs. */

@@ -24,8 +24,9 @@
 # test's, and a named test that lives in none of the packages reads 0 on every store. The database
 # broker suites' skips are database-skips.sh's count, not this one's.
 #
-# On CI, tee keeps the same report in $RUNNER_TEMP/go-test-events/backend-count-*.jsonl for
-# the job's artifact. Locally only the temporary report is written, and it is removed on exit.
+# Where RUNNER_TEMP is set, tee keeps the same report in
+# $RUNNER_TEMP/go-test-events/backend-count-*.jsonl. Locally only the temporary report is written,
+# and it is removed on exit.
 #
 # It exits 1 when no package or no test is named (without --report), when --report is given with
 # a package or names a missing or empty file, when a package is not a ./ path, when a name is
@@ -114,7 +115,6 @@ else
   artifacts=()
   if [ -n "${RUNNER_TEMP:-}" ]; then
     mkdir -p "$RUNNER_TEMP/go-test-events"
-    # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")")
   fi
   pipeline_status=(0 0)

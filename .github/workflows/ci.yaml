@@ -36,9 +36,9 @@ on:
       job:
         description: >-
           The way to measure one lane: run that job alone, over its machine class's whole
-          population (test-arm64, test-x86_64, test-browser, envoy-go-legs or envoy-go-race-docs),
-          and no other test job. Leave it empty only on a dispatch of main, which runs every job; a
-          dispatch of any other ref must name a job or two-builds-previous.
+          population (test-arm64, test-x86_64 or test-browser), and no other test job. Leave it
+          empty only on a dispatch of main, which runs every job; a dispatch of any other ref must
+          name a job or two-builds-previous.
         type: string
         required: false
       fresh:
@@ -60,15 +60,7 @@ on:
           release before each one it tags. Not on main, and not beside job.
         type: string
         required: false
-      round-trips:
-        description: >-
-          Envoy Postgres timing for the envoy-go legs. default adds no control or delay and is used
-          on pull requests, merge groups and the daily run. plain adds a control. delay-0.5ms and
-          delay-1ms also add delay. sample-alone adds the same control as plain.
-        type: choice
-        options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
-        default: default
-      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
+      # The merge bot's two inputs (six inputs in all, of GitHub's 25). merge-bot-staging true,
       # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
       # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
       # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof
@@ -936,29 +928,6 @@ jobs:
       - *upload
       - *verdict
 
-  # The five native envoy-go legs, kept native until their port lands. Its display name keeps the
-  # check runs `envoy-go / envoy-go (leg N)`, while dispatch names its job id.
-  # why: .github/ci-notes/ci-job-envoy-go.md#why-the-native-legs-remain
-  envoy-go-legs:
-    name: envoy-go
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-legs' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci-job-envoy-go.yaml
-    with:
-      round-trips: ${{ inputs.round-trips }}
-
-  # The three native race legs of the document service, kept native until their port lands: leg 3
-  # on every route that starts the call, legs 1 and 2 off pull requests (the called file's two jobs).
-  # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-this-package-keeps-the-race-and-cleanup-detectors
-  envoy-go-race-docs:
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-race-docs' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
-
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
   # every route that starts every job, and on no dispatch that names a job or a release. A
@@ -970,7 +939,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, private-names]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

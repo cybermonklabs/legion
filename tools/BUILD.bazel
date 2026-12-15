@@ -136,7 +136,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Job test-arm64: "Check the Go daemon's formatting", for this module, which no other job formats:
+# Job test-arm64: the gofmt check of this module, which no other target formats:
 # gofmt -l tools, failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox,
 # over the module's files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go
 # version, which is that gofmt's.

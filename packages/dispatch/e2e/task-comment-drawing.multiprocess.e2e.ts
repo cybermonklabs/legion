@@ -32,8 +32,9 @@
  * `envoy-dispatch` that `packages/envoy/scripts/build-dispatch-build.sh --commit
  * f6e969538d9747d457ad3cf40e39593b7e7e07c6` wrote, whose `COMMIT` beside it names that commit,
  * and `DISPATCH_E2E_WEB_DIST_B` its `web/`. With any other B - this tree, or the previous release
- * CI's multiprocess and two-build jobs give it - there is no pinned main to hold the head to, and
- * every row is skipped naming the build it found (`notPinned`).
+ * that dispatch-browser.yaml's multiprocess job and //packages/dispatch:e2e_cross_build_previous
+ * give it - there is no pinned main to hold the head to, and every row is skipped naming the
+ * build it found (`notPinned`).
  */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";

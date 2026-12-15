@@ -1,5 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
+
+# The test that builds this package's tests again with coverage counters, with the declared Go SDK
+# in the checkout (counted_work_test.go's countedBinary): specform_counted_test.
+# keep
+COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
 
 go_library(
     name = "specform",
@@ -48,16 +53,14 @@ go_test(
         "visible_test.go",
         "work_test.go",
     ],
-    data = glob(["testdata/**"]) + [":counted_go_srcs"],
-    embed = [":specform"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+    # The counted row is specform_counted_test's.
+    args = [
+        "-test.skip",
+        anchored(COUNTED),
     ],  # keep
-    tools = ["go"],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":specform"],
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -65,6 +68,29 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
     ],
+)
+
+# The counted row: it builds this package's tests again with coverage counters, with the declared
+# Go SDK (tools) in the checkout (testcheckout), outside the sandbox, where go writes its build
+# cache. Every input of that build is declared: the counted packages' sources (counted_go_srcs),
+# the workspace and module files with go.sum (the go tool's //:go_work) and the SDK; the modules it
+# reads are the ones go.sum pins, which go checks. So cacheable lifts the external no-sandbox adds,
+# and daily-compare runs it uncached each day beside its cached result.
+# keep
+go_test_part(
+    name = "specform_counted_test",
+    of = "specform_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
+    ],
+    cacheable = True,
+    data = glob(["testdata/**"]) + [":counted_go_srcs"],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+    ],
+    tools = ["go"],
 )
 
 # keep

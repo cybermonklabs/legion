@@ -37,7 +37,7 @@
 #                       go-targets.txt, the labels of leg/go-tests the BEP configured (executed or
 #                       reused); with no leg/go-tests it says so and writes no go-targets.txt.
 # leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>: the run's Go ledger before Bazel
-# starts, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's
+# starts, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: bazel/invocations.jsonl names the one invocation, `{"name": "<job>-<leg>"}`, and
 # bazel/<job>-<leg>/ holds targets.txt, a copy of the labels file (the labels the run requests),
 # and an empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.

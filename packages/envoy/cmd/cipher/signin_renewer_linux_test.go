@@ -41,9 +41,10 @@ import (
 // its floor: a command that waits looks for a dead renewer once each renewerWatch (1 s,
 // signin_renewer.go), and the renewer has a third of the lease for each renewal call. Under -race on
 // a loaded dev box, 3 s once failed TestAPersonApprovedGrantOutlivesTheSignInsLease in about one
-// run in ten of these tests together. CI runs these tests without -race (envoy-go leg 2 alone lists
-// cmd/cipher). A test's rows each wait several leases on a rig of their own, so they run beside each
-// other, and the test takes about as long as its longest row.
+// run in ten of these tests together. CI runs these tests without -race:
+// //packages/envoy/cmd/cipher:cipher_test, which runs them, sets no race. A test's rows each wait
+// several leases on a rig of their own, so they run beside each other, and the test takes about as
+// long as its longest row.
 //
 // The margin: the first lease starts at the update in newRenewalRig, so the first command, the
 // start of the two-process renewer and its first renewal fit in one lease while the other rows run
@@ -53,7 +54,7 @@ import (
 // renewer stops once nothing has used the sign-in for a lease. The waits (testwait.Until) ask
 // every 10 ms, and several rows scan /proc and ask Postgres at that pace at once.
 //
-// Run 20 times each in one go test on 4 CPUs, and then beside envoy-go leg 2's packages as CI runs
+// Run 20 times each in one go test on 4 CPUs, and then beside envoy-go leg 2's packages as CI ran
 // them, these tests failed twice at 2 s: in one run in 20 the request_cancelled row lapsed its first
 // lease before the renewer's first renewal, and in one run in 20 of TestCommandsAtOnceKeepOneRenewer
 // a round of eight commands outlasted the half lease left, so the renewer stopped as unused. So the
@@ -75,10 +76,15 @@ const renewalSecretValue = "test-secret-v1"
 // state directories, and a sign-in record naming an enrollment the rig's broker holds under that
 // person, with the sign-in's box key as the enrollment's key.
 type renewalRig struct {
-	t            *testing.T
-	ctx          context.Context
-	broker       *ciphertest.Rig
-	machine      *chainRig
+	t       *testing.T
+	ctx     context.Context
+	broker  *ciphertest.Rig
+	machine *chainRig
+	// executable is the rig's binary as its renewers name it: the command and the first stage each
+	// start os.Executable, which on Linux is /proc/self/exe, the binary's path with every symbolic
+	// link resolved. Under Bazel the binary is a runfile, a link into the output base, so a
+	// renewer's first argument is not the path the rig runs.
+	executable   string
 	enrollmentID string
 	lease        time.Duration
 }
@@ -89,8 +95,12 @@ func newRenewalRig(t *testing.T, lease time.Duration) *renewalRig {
 	broker := ciphertest.NewRig(t, ciphertest.WithLease(lease))
 	machine := newChainRig(t, chainBinary(t), nil)
 	machine.env["AGENT_SECRETS_URL"] = broker.URL
+	executable, err := filepath.EvalSymlinks(machine.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
 	enrollmentID, key := broker.NewSession(t, broker.Operator)
-	rig := &renewalRig{t: t, ctx: testwait.Context(t), broker: broker, machine: machine, enrollmentID: enrollmentID, lease: lease}
+	rig := &renewalRig{t: t, ctx: testwait.Context(t), broker: broker, machine: machine, executable: executable, enrollmentID: enrollmentID, lease: lease}
 	// The session's lease is the rig's, as the broker's own registration gives one: InsertSession
 	// writes an hour.
 	rig.setEnrollmentLease(enrollmentID, lease)
@@ -226,7 +236,7 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 }
 
 // renewerPIDs is every agent-secrets renewer of this rig's sign-in that runs now: a process of the
-// rig's binary whose arguments are `renew --sign-in` and whose HOME is the rig's.
+// rig's binary (executable) whose arguments are `renew --sign-in` and whose HOME is the rig's.
 func (r *renewalRig) renewerPIDs() []int {
 	r.t.Helper()
 	entries, err := os.ReadDir("/proc")
@@ -244,7 +254,7 @@ func (r *renewalRig) renewerPIDs() []int {
 			continue
 		}
 		args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
-		if len(args) != 3 || args[0] != r.machine.binary || args[1] != "renew" || args[2] != "--sign-in" {
+		if len(args) != 3 || args[0] != r.executable || args[1] != "renew" || args[2] != "--sign-in" {
 			continue
 		}
 		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))

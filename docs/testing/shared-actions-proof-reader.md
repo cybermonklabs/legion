@@ -12,7 +12,7 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | Profile | Fixed source | Status |
 | --- | --- | --- |
 | `kept-go-v9` | Unchanged `kept.py` version 9, embedded here | Implemented for executed base/head Go reports. |
-| `race-api-976` | Unchanged `go_legs.py` and `go_legs_groups.py` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here | Implemented for the exact-head API model, three groups and parallelism eight. |
+| `race-api-976` | The unchanged leg helper and group dealer of `.github/scripts/` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here from `tools/bazelci/cmd/ci-test-results/pinned/` | Implemented for the exact-head API model, three groups and parallelism eight. |
 | `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, for Bazel units with the same race setting and tags, and for native reports as a `DECLARED` row naming each side's producing step. |
 | `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 | `ci-reading-v18` | `ci-reading.py` version 18, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, as below. |
@@ -25,8 +25,8 @@ No earlier reader computes the same-suite or run-provenance checks, so those two
 | Asset | SHA256 |
 | --- | --- |
 | `kept.py` v9 | `8288496517dc353422c6d76309cd7c72ffb098e0c096dc76192c402c8dc1ed1c` |
-| `go_legs.py` | `c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25` |
-| `go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
+| Leg helper, `tools/bazelci/cmd/ci-test-results/pinned/go_legs.py` | `c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25` |
+| Group dealer, `tools/bazelci/cmd/ci-test-results/pinned/go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
 | `ci-reading.py` v18 copy | `61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
 | `ci-reading.py` v23 copy | `296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
 
@@ -396,8 +396,8 @@ Include this top-level `race` field in the manifest, with each referenced artifa
 ```
 
 The test list comes from a bound exact-head artifact, not a new test-list build in this provider.
-The pinned `go_legs.TEST_NAME` filters it.
-The model calls the pinned `go_legs_groups.timings` and `deal(names, seconds, parallel, 3, 8)` and prints `sum(load.values())`.
+The pinned leg helper's `TEST_NAME` filters it.
+The model calls the pinned group dealer's `timings` and `deal(names, seconds, parallel, 3, 8)` and prints `sum(load.values())`.
 Every listed test needs measured timing data: the algorithm's untimed median fallback is not accepted as proof.
 Every terminal test JSON event needs its own `Elapsed`.
 The named parallel test must have a parent `--- PASS` line in `pass_log`, and its `timings` seconds must equal the maximum raw `--- PASS` duration across that test and its subtests.
@@ -479,7 +479,7 @@ A proof also compares the event fields' event with the live run's and requires a
 Each head report takes its suite's route.
 A fast suite's head report comes from the pull request's own `pull_request` run.
 A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
-No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs the fast suites the build graph selects, such as `lint` and `text-checks`.
+No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs jobs outside them.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
 The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either.
 Since #8936, `ci.yaml` no longer declares `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
@@ -490,7 +490,7 @@ The creation commit is the commit the event fields name: a dispatch's own commit
 A head run, a pull-request run or a dispatch, and a base dispatch that supply reports of one suite need equal effective inputs.
 A row whose `ci.yaml` inputs cannot be read fails.
 A difference stands only in the keys an `input_exceptions` entry names for a report.
-Those keys may be only `as-pull-request-labels` and `migration-base`, and the report must be a native report of an `envoy-go` or `envoy-go-race-docs` leg job, `<suite> / <job> (leg <n>)`.
+Those keys may be only `as-pull-request-labels` and `migration-base`, and the report must be a native leg report of a run recorded before every Go test ran in the test legs, `<suite> / <job> (leg <n>)`, whose suite `nativeLeg` in `tools/bazelci/cmd/ci-test-results/runs.go` names.
 That covers the ruling that these two inputs may differ between one base run and one head run of those native legs, and names no run.
 Any other difference fails the head row, naming the report, the keys and the base run.
 

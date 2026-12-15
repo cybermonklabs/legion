@@ -24,9 +24,9 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: "Check Go formatting", as the step runs it: `gofmt -l packages/envoy/infra` from
-# the root, which fails naming each file gofmt would change. The host gofmt is setup-go's, the
-# release go.mod names. Its data are the module's tree, every file gofmt reads.
+# Job test-arm64: `gofmt -l packages/envoy/infra` from the root, which fails naming each file gofmt
+# would change. The host gofmt is setup-go's, the release go.mod names. Its data are the module's
+# tree, every file gofmt reads.
 step_test(
     name = "gofmt",
     command = [

@@ -185,9 +185,9 @@ bun_script_test(
     ],
 )
 
-# Job test-arm64: "Check the Go daemon's formatting" for scripts/check-comment-citations.go, which
-# `go run` runs alone, outside any module: gofmt -l over the file (.github/scripts/gofmt-check.sh);
-# //:go_work holds go.work's Go version, which is the gofmt's on PATH.
+# Job test-arm64: the gofmt check of scripts/check-comment-citations.go, which `go run` runs
+# alone, outside any module: gofmt -l over the file (.github/scripts/gofmt-check.sh); //:go_work
+# holds go.work's Go version, which is the gofmt's on PATH.
 harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",

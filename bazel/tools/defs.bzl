@@ -24,7 +24,6 @@ TOOLS = {
     ),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
-    "postgresql_server": struct(path = ["@postgresql_server//:pg_config"]),
     "quint": struct(
         path = ["@quint//:quint"],
         dirs = {"QUINT_HOME": "@quint//:quint_home"},

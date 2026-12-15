@@ -37,12 +37,12 @@ import (
 // variable), which stay serial and run before the rest. go test's default of GOMAXPROCS would run
 // hundreds at once on a dev box, each with a database and pools of its own (storetest.Open),
 // past the connections testlimits.ServerConnections sizes the test server for, and under the race
-// detector past the memory envoy-go-race-docs allows its binary (RACE_MEM_LIMIT_KB).
+// detector past the memory the package's race targets reserve (resources:memory in BUILD.bazel).
 //
 // Six was chosen before testcleanup.Add, when three runs at eight under the race detector on
-// 4 vCPU peaked at 7.0, 7.7 and 7.9 GB of the step's 8 GB RACE_MEM_LIMIT_KB, most of it memory
-// that finished tests held. Since that fix, runs at six peak at 4.77 to 5.31 GB (the build-cluster
-// soak, legion-race-docssoak-*); eight has not been measured again.
+// 4 vCPU peaked at 7.0, 7.7 and 7.9 GB of the 8 GB the native race job then allowed, most of it
+// memory that finished tests held. Since that fix, runs at six peak at 4.77 to 5.31 GB (the
+// build-cluster soak, legion-race-docssoak-*); eight has not been measured again.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const docsTestParallelism = 6

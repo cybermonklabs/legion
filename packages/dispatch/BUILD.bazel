@@ -621,8 +621,8 @@ step_test(
 
 # Job test-x86_64: its two browser targets, which run cross-build.multiprocess against an earlier
 # build (e2e/cross-build-run.sh): the directory DISPATCH_PREVIOUS_BUILD or
-# DISPATCH_FIRST_ROLLOUT_BUILD names where a job's steps built it
-# (//packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build), else a build
+# DISPATCH_FIRST_ROLLOUT_BUILD names where the caller built it
+# (packages/envoy/scripts/build-dispatch-build.sh), else a build
 # each prepares under its own $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring them over
 # :e2e_data puts the web app, contracts, envoy-client and Dispatch server into their graph, so a

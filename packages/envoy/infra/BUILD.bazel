@@ -118,8 +118,8 @@ go_vet_darwin(
     tags = ["exclusive"],
 )
 
-# The smoke job's stamped provider schema, read through the real Pulumi CLI after the host Go
-# build. Each run writes the provider binary under its own TEST_TMPDIR.
+# The stamped provider schema, as release-envoy-infra.yaml's smoke test reads it, read through the
+# real Pulumi CLI after the host Go build. Each run writes the provider binary under its own TEST_TMPDIR.
 # keep
 step_test(
     name = "plugin_schema",

@@ -864,10 +864,10 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // aloneListenerBinary, which new_durable_replay_test.go's rig builds too), so the routes and the
 // bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
 // the bus clients' request wait (listenerRequestWaitOptions: what bus.WithRequestWait names)
-// outlast every guard that runs the rows on a loaded node: envoy-go-race's 30-minute -timeout for
-// cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml) and envoy-go's 20-minute one
-// (.github/workflows/ci-job-envoy-go.yaml), and a guard raised past 2 h moves the alone rigs'
-// value. No verdict reads the overridden value. It is empty in every other build, and a build that
+// outlast every guard that runs the rows on a loaded node: the 30-minute deadline of cmd/listener's
+// race targets, listener_test and listener_group1_test (deadline = 1800 in its BUILD.bazel), and a
+// guard raised past 2 h moves the alone rigs' value. No verdict reads the overridden value. It is
+// empty in every other build, and a build that
 // set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
@@ -4553,7 +4553,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // whose budget is longer than production's (sendRequestBound), and kept at 1 s in every other
 // build, the 350 ms one included: the write's bound is its own on purpose, so the build that
 // shortens the budget does not shorten it. In the alone rigs' 2 h build it is about 34 minutes,
-// past envoy-go-race's 30-minute -timeout for cmd/listener by only 4 minutes, so a guard raised
+// past the 30-minute deadline of cmd/listener's race targets by only 4 minutes, so a guard raised
 // past it moves the build's budget.
 func knownRecordWriteBound() time.Duration {
 	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))

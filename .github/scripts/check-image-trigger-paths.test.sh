@@ -814,9 +814,9 @@ for shape in "false" "vars.RUN_IT == 'true'" "always() && vars.RUN_IT" "always()
 done
 
 echo "case: needs.<job>.result is neutral only when it admits 'skipped'"
-# The live shape this guards: envoy-smoke tidied up to reuse envoy-go's setup. always() does not
-# free the build from envoy-go's gate, because `result == 'success'` re-imposes it - GitHub
-# skips the smoke on a change that skips envoy-go, which is #1562's regression exactly. The push
+# The shape this guards is #1562's regression: a smoke job tidied up to reuse another job's setup.
+# always() does not free the build from that job's gate, because `result == 'success'` re-imposes
+# it - GitHub skips the smoke on a change that skips the job it needs. The push
 # trigger leaves .dockerignore out, so a build the gatekeeper's gate reaches owes push nothing and
 # passes, and one it does not reach fails on that file.
 # result_gate <fixture> <docker job's if:>: the docker job needs the gatekeeper under that if:.

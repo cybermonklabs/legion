@@ -204,7 +204,8 @@ func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 // answers the read, and it answers on the connection the daemon asked through: a clean workspace
 // reads as no work, and a change in the working copy reads as work, the changed working-copy commit
 // counted. The read runs as the pod runs it, in its own namespace (useContainedWorkspaceRead), so
-// this case needs a role's namespaces (requireRoleNamespaces), which CI's daemon-go job has.
+// this case needs a role's namespaces (requireRoleNamespaces), which the leg that runs
+// launcher_test has.
 //
 // The repository's and the workspace's configuration are a role's to write, and the launcher holds
 // every role's launcher token, so the read runs no program that any configuration names, whichever

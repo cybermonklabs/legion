@@ -4,7 +4,6 @@ load(":defs.bzl", "go_sdk_tool")
 exports_files(
     [
         "bun-checkout.sh",
-        "postgresql-server.py",
         "with-tools.sh",
     ],
     visibility = ["//visibility:public"],

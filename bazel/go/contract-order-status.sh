@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The workspace status of daemon-go's merge-order unit (bazel test --stamp
-# --workspace_status_command=bazel/go/contract-order-status.sh): STABLE_DAEMON_CONTRACT_ORDER, the
-# daemon API's contract entries in main's first-parent merge order as
-# scripts/daemon-contract-order.sh --stamp HEAD prints them, which
+# The workspace status of the test runs that link the daemon API's contract order (bazel test
+# --stamp --workspace_status_command=bazel/go/contract-order-status.sh, which
+# .github/scripts/ci-leg.sh gives a CI leg that holds such a target):
+# STABLE_DAEMON_CONTRACT_ORDER, the daemon API's contract entries in main's first-parent merge
+# order as scripts/daemon-contract-order.sh --stamp HEAD prints them, which
 # //packages/daemon/internal/api:api_merge_order_test links into api.contractOrder (x_defs), as a
-# release build links it. The unit's job fetches main's history first; a shallow clone fails here,
+# release build links it. That leg fetches HEAD's whole history first; a shallow clone fails here,
 # and Bazel fails the build with this script. scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 

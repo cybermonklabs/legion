@@ -150,17 +150,19 @@
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
-# ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
-# docs-site.yaml's build job, which ci.yaml's docs job and docs-pages.yaml's build job call; over
-# the packed plugin in ci-job-claude-envoy.yaml's claude-envoy job, through
-# .github/actions/private-names-packed-plugin; and over a pull request's text through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft,
-# when a draft is marked ready and on the merge queue's group, and
-# pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
-# private-names-port job, which run with placeholder terms of their own and no release
-# credential: the test job receives no secret, and the private-names-port job only the three
-# cache secrets.
+# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as
+# //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's private-names
+# job on a merge group, the daily run and the merge bot's dispatch; over the built site as
+# //docs/site:build in ci.yaml's test-x86_64 job, and in docs-site.yaml's build job, which
+# docs-pages.yaml's build job calls; over the packed Claude Code plugin's dist/ and legion/ as
+# //packages/claude-envoy:pack (its tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a
+# pull request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull
+# request that is not a draft, when a draft is marked ready and on the merge queue's group, and
+# pr-title.yaml when the pull request is edited); and in its tests,
+# //.github/scripts:check_private_names_test, check_private_names_terms_test,
+# check_private_names_keys_test and check_private_names_port_test in ci.yaml's test-arm64 job,
+# which run with placeholder terms of their own and no release credential: that job receives only
+# the cache secrets.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.

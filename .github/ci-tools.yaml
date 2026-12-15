@@ -600,8 +600,8 @@ tools:
     second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-x64.tar.gz
     second_member: ""
 
-  # helm, which .github/actions/install-helm installs for the envoy-go-checks job, whose cluster
-  # suite renders the load test's NATS manifests with
+  # helm, which .github/actions/install-helm installs for the test-x86_64 legs of ci.yaml, whose
+  # //packages/envoy/loadtest:cluster_test renders the load test's NATS manifests with
   # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
   # it answers the version the script's `HELM=` line names, and builds helm with `go run`
   # otherwise, so this row's version is that line's.

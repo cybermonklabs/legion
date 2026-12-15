@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "dev-proxy-stands_lib",
@@ -41,16 +40,17 @@ go_test(
         "load_test.go",
         "main_test.go",
     ],
-    data = [":commands_go_srcs"],  # keep
+    data = [":dev-proxy-stands"],  # keep
     embed = [":dev-proxy-stands_lib"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    tools = ["go"],  # keep
+    # Its tests start the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "dev-airlock-stands",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :dev-proxy-stands)",
+        }],
+    })},  # keep
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/secrets",
@@ -61,10 +61,4 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testwait",
     ],
-)
-
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":dev-proxy-stands"],
 )

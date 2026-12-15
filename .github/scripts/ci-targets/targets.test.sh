@@ -6,7 +6,7 @@
 # select: each route's population (a merge group or the train selects every required test, whatever
 # the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
 # .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
-# native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
+# graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
@@ -143,8 +143,6 @@ GRAPH = {
     "//packages/dispatch:e2e_chromium_bus": {"kind": "sh_test",
                                             "tags": ["browser", "e2e-project:chromium-bus", "exclusive"],
                                             "data": [E2E_DATA]},
-    # A test whose tests a retained native leg job runs: no route selects it.
-    "//packages/envoy/internal/cistore:cistore_test": {"kind": "go_test", "tags": ["native-envoy-go"]},
     # A graph audit, which .github/scripts/graph-checks.sh runs itself: no route selects it.
     "//a:graph_audit_test": {"kind": "sh_test", "tags": ["graph-audit"]},
     # The tests that read the listener image through env_inherit: one the image itself, one the
@@ -184,12 +182,12 @@ def git(*args, cwd):
 
 
 # The fixture's CI files. A run of its ci.yaml executes the called workflow, the local action and
-# the script beside it, targets.py, ci-leg.sh and the script it runs beside it, and go_legs.py and
+# the script beside it, targets.py, ci-leg.sh and the script it runs beside it, and lister.py and
 # the module it imports. It executes none of the rest: a script named only in a comment or a
 # message, a test of a script, and another workflow with its own script.
 EXECUTED = [".github/workflows/ci.yaml", ".github/workflows/ci-job-leg.yaml", ".github/actions/setup/action.yml",
             ".github/actions/setup/helper.sh", ".github/scripts/ci-targets/targets.py", ".github/scripts/ci-leg.sh",
-            ".github/scripts/leg-evidence.sh", ".github/scripts/go_legs.py", ".github/scripts/go_legs_groups.py"]
+            ".github/scripts/leg-evidence.sh", ".github/scripts/lister.py", ".github/scripts/lister_groups.py"]
 EXECUTION_DATA = [".github/ci-images.yaml", ".github/ci-tools.yaml"]
 NOT_EXECUTED = [".github/scripts/commented.sh", ".github/scripts/messaged.sh", ".github/scripts/ci-leg.test.sh",
                 ".github/workflows/other.yaml", ".github/scripts/other.sh", "a/a_test.go"]
@@ -207,16 +205,16 @@ CI_TREE = {
             steps:
               - run: bash .github/scripts/ci-leg.sh ordinary
         """),
-    ".github/workflows/ci-job-leg.yaml": "jobs:\n  leg:\n    steps:\n      - run: python3 ../../.github/scripts/go_legs.py\n",
+    ".github/workflows/ci-job-leg.yaml": "jobs:\n  leg:\n    steps:\n      - run: python3 ../../.github/scripts/lister.py\n",
     ".github/actions/setup/action.yml": "runs:\n  using: composite\n  steps:\n    - run: '\"${{ github.action_path }}/helper.sh\"'\n      shell: bash\n",
     ".github/actions/setup/helper.sh": "#!/usr/bin/env bash\n",
     ".github/scripts/ci-targets/targets.py": "#!/usr/bin/env python3\n",
     ".github/scripts/ci-leg.sh": "#!/usr/bin/env bash\n# not .github/scripts/commented.sh\nhere=$(dirname \"$0\")\n\"$here/leg-evidence.sh\" \"$@\" ||\n"
                                  "  echo \"::error::read .github/scripts/messaged.sh first\"\n",
     ".github/scripts/leg-evidence.sh": "#!/usr/bin/env bash\n",
-    ".github/scripts/go_legs.py": '"""Not .github/scripts/messaged.sh."""\nimport go_legs_groups\n'
-                                  'raise SystemExit(f"{go_legs_groups} is .github/scripts/messaged.sh\'s")\n',
-    ".github/scripts/go_legs_groups.py": "GROUPS = []\n",
+    ".github/scripts/lister.py": '"""Not .github/scripts/messaged.sh."""\nimport lister_groups\n'
+                                 'raise SystemExit(f"{lister_groups} is .github/scripts/messaged.sh\'s")\n',
+    ".github/scripts/lister_groups.py": "GROUPS = []\n",
     ".github/scripts/commented.sh": "#!/usr/bin/env bash\n",
     ".github/scripts/messaged.sh": "#!/usr/bin/env bash\n",
     ".github/scripts/ci-leg.test.sh": "#!/usr/bin/env bash\nbash .github/scripts/ci-leg.sh\n",
@@ -470,19 +468,6 @@ class Routes(unittest.TestCase):
                 "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
             self.assertEqual(placed, want, route)
 
-    def test_native_envoy_go_is_left_out_of_every_route(self):
-        native = "//packages/envoy/internal/cistore:cistore_test"
-        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
-                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
-                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
-                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
-                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
-            graph = Graph()
-            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
-            self.assertNotIn(native, [label for job in JOBS for label in graph.labels(job)], route)
-            if route != "named":
-                self.assertIn("//a:arm_test", graph.labels("test-arm64"), route)
-
     def test_a_graph_audit_is_left_out_of_every_route(self):
         audit = "//a:graph_audit_test"
         for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
@@ -509,8 +494,6 @@ class Routes(unittest.TestCase):
             ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}, True),
             ("named", {"job": "test-arm64", "event": "workflow_dispatch"}, False),
             ("named", {"job": "test-browser", "event": "workflow_dispatch"}, False),
-            ("named", {"job": "envoy-go-legs", "event": "workflow_dispatch"}, False),
-            ("named", {"job": "envoy-go-race-docs", "event": "workflow_dispatch"}, False),
         ):
             with self.subTest(route=route, kwargs=kwargs):
                 graph = Graph(graph=fixture)
@@ -521,12 +504,11 @@ class Routes(unittest.TestCase):
 
     def test_every_test_is_in_exactly_one_class_population(self):
         # Every test that is neither ci-inner nor graph-audit is in exactly one class population,
-        # never two or none: the scheduled full run keeps every placement. A native-envoy-go test is
-        # the retained native legs' until those jobs move to Bazel, so it is in none either.
+        # never two or none: the scheduled full run keeps every placement.
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         placed = [label for job in JOBS for label in graph.labels(job)]
-        left_out = {"ci-inner", "graph-audit", "native-envoy-go"}
+        left_out = {"ci-inner", "graph-audit"}
         tests = sorted(label for label, rule in GRAPH.items() if rule["kind"].endswith("_test")
                        and not left_out & set(rule.get("tags", [])))
         self.assertEqual(sorted(placed), tests)
@@ -601,10 +583,6 @@ class Routes(unittest.TestCase):
         result = graph.select("named", job="test-x86_64", event="workflow_dispatch", ref="refs/heads/feature")
         self.assertEqual(result.returncode, 0, graph.stderr)
         self.assertSelected(graph, [], X86 + ["//x:x86_slow_test"], [], IMAGE)
-        native = Graph()
-        self.assertEqual(native.select("named", job="envoy-go-race-docs", event="workflow_dispatch").returncode, 0)
-        self.assertSelected(native, [], [], [])
-        self.assertEqual(native.queries(), [])
         unknown = Graph()
         self.assertEqual(unknown.select("named", job="lint").returncode, 1)
         self.assertIn("no job a dispatch can name", unknown.stderr)

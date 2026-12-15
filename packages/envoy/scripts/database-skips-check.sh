@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/database-skips-check.sh
 #
-# The check the Dispatch API's race targets run after their tests pass (`check` of
-# //packages/envoy/internal/dispatch/api:api_test, :api_group1_test and :api_group2_test;
-# bazel/go/defs.bzl runs it): the job envoy-go-race-api-database-skips's count
-# (.github/workflows/ci-job-envoy-go-race-api.yaml), which ran database-skips-targets.py over the
-# legs' test logs, taken here over this run of the one target. As database-skips-targets.py does
-# for each target, it converts the test's log with `go tool test2json -p <package>` and runs
-# database-skips.sh --report over those events and ./<package>/, with -run= and -skip= the
-# target's own -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name, or
-# a package that shows no test ran, fails the target.
+# The check a Go target of packages/envoy whose tests open a database runs after its tests pass
+# (its `check`; bazel/go/defs.bzl runs it): database-skips.sh's count, taken over this run of the
+# one target. The Dispatch API's race targets run it (//packages/envoy/internal/dispatch/api:api_test,
+# :api_group1_test and :api_group2_test), and so does each target of the broker's packages
+# (internal/cipher/..., cmd/cipherd and internal/holdrecord, database-skips.sh's DEFAULT_PACKAGES)
+# whose tests open the broker's Postgres. It converts the test's log with
+# `go tool test2json -p <package>` and runs database-skips.sh --report over those events with
+# --package <package> and with -run= and -skip= the target's own -test.run and -test.skip, so a
+# database skip that EXPECTED_SKIPS does not name, or a log that shows no test ran, fails the
+# target.
 #
 # Usage (the wrapper's call): database-skips-check.sh <test log> <the arguments the test ran with>...
-# TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy.
-# database-skips.sh runs from the checkout, as the job ran it, since it lists the package with the
-# host go; the targets that run this check run outside the sandbox.
+# TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy, whose
+# import path is the envoy module's, github.com/sjawhar/envoy, then the package's directory.
+# Neither command reads the checkout, so a target that starts its own servers runs it in the
+# sandbox: database-skips.sh runs from the target's runfiles (this check's data), and --package
+# names the package, so it runs no go list; go tool test2json runs in TEST_TMPDIR, outside any
+# module, with the go of the PATH the test runs with (.bazelrc: test --test_env=PATH), as
+# backend-count-check.sh runs it.
 #
 # The log holds each test's events only when rules_go's wrapper ran the test with
 # -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
 # Without it the count cannot be taken: in CI (CI set) that fails the target; elsewhere the check
-# says so and passes, as the job's count ran in CI alone.
+# says so and passes.
 #
 # Exits with database-skips.sh's status, or 2 when it could not run (no log, no TEST_TARGET, a
 # target outside packages/envoy).
@@ -55,8 +60,7 @@ case $package in
 esac
 
 # The last value of each selection flag, given as two words or as flag=value, as Go's flag package
-# and database-skips-targets.py (bazel_patterns.flag_value) read them; a flag with no word after it
-# is no value.
+# reads them; a flag with no word after it is no value.
 run='' run_set='' skip='' skip_set=''
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -71,10 +75,9 @@ selection=()
 [[ -z $run_set ]] || selection+=("-run=$run")
 [[ -z $skip_set ]] || selection+=("-skip=$skip")
 
-root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
-module=$(sed -n 's/^module //p' "$root/packages/envoy/go.mod")
+import="github.com/sjawhar/envoy/$package"
 events=$(mktemp)
 trap 'rm -f "$events"' EXIT
-(cd "$root" && go tool test2json -p "$module/$package") <"$log" >"$events"
+(cd "$TEST_TMPDIR" && go tool test2json -p "$import") <"$log" >"$events"
 echo "database-skips-check: //packages/envoy/$package:${label##*:}"
-"$root/packages/envoy/scripts/database-skips.sh" --report "$events" "${selection[@]}" "./$package/"
+"$TEST_SRCDIR/_main/packages/envoy/scripts/database-skips.sh" --report "$events" "${selection[@]}" --package "$import"

@@ -10,6 +10,7 @@ def _bun_checkout_impl(rctx):
     for workspace in workspaces:
         if root.get_child(workspace + "/node_modules").exists:
             members.append(workspace + "/node_modules")
+
     # An archive is a runfile of the actual install bytes, not a glob that follows
     # node_modules' workspace links recursively. bun-checkout.sh writes it in the one canonical
     # form that its publisher also verifies an existing install in.
@@ -95,90 +96,4 @@ quint_tools = repository_rule(
         "installer": attr.label(default = "//.github/actions/install-model-tools:install.sh", allow_single_file = True),
     },
     doc = "The pinned Quint CLI and complete Rust evaluator, installed by the native installer without Java.",
-)
-
-def _postgresql_server_absent(rctx):
-    # With no server on PATH the tool adds no pg_config, so ownServer finds none, skips outside CI
-    # and fails on GitHub Actions, as without Bazel. A server on PATH without pg_config would be read
-    # undeclared, so it is refused rather than declared absent.
-    for name in ("initdb", "postgres"):
-        program = rctx.which(name)
-        if program != None:
-            fail("postgresql_server: %s is on PATH but pg_config is not, so its files cannot be declared" % program)
-    for directory in rctx.os.environ.get("PATH", "").split(":"):
-        if directory.startswith("/"):
-            for name in ("pg_config", "initdb", "postgres"):
-                rctx.watch(rctx.path(directory).get_child(name))
-    rctx.file("bin/no-native-server", "", executable = False)
-    rctx.file("host-runtime.json", json.encode({"server": "absent"}), executable = False)
-    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
-filegroup(
-    name = "files",
-    srcs = ["host-runtime.json"],
-)
-filegroup(
-    name = "pg_config",
-    srcs = ["bin/no-native-server"],
-    data = [":files"],
-)
-""")
-
-def _postgresql_server_impl(rctx):
-    if rctx.os.name != "linux":
-        fail("postgresql_server requires a native Linux PostgreSQL server install")
-    pg_config = rctx.which("pg_config")
-    if pg_config == None:
-        _postgresql_server_absent(rctx)
-        return
-    runtime = rctx.path(rctx.attr._runtime)
-    rctx.watch(runtime)
-    rctx.watch(pg_config)
-    rctx.watch(pg_config.realpath)
-    result = rctx.execute(
-        ["python3", "-B", runtime, pg_config],
-        timeout = 120,
-        environment = {"LC_ALL": "C", "LD_LIBRARY_PATH": ""},
-    )
-    if result.return_code != 0:
-        fail("postgresql_server: cannot capture the native server runtime:\n" + result.stdout + result.stderr)
-    manifest = json.decode(result.stdout)
-    for name, directory in manifest["directories"].items():
-        root = rctx.path(directory)
-        rctx.watch_tree(root)
-        rctx.symlink(root, "host/" + name)
-
-    # A distro pg_config launcher can select a newly installed server major.
-    for directory in manifest["selection_roots"]:
-        rctx.watch_tree(rctx.path(directory))
-    for path in list(manifest["libraries"]) + list(manifest["support_files"]):
-        source = rctx.path(path)
-        rctx.watch(source)
-        rctx.watch(source.realpath)
-        rctx.symlink(source, "runtime" + path)
-    cache = rctx.path("/etc/ld.so.cache")
-    if cache.exists:
-        rctx.watch(cache)
-    rctx.symlink(pg_config, "bin/pg_config")
-    rctx.file("host-runtime.json", result.stdout, executable = False)
-    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
-filegroup(
-    name = "files",
-    srcs = ["host-runtime.json"] + glob(["bin/**", "host/**", "runtime/**"]),
-)
-filegroup(
-    name = "pg_config",
-    srcs = ["bin/pg_config"],
-    data = [":files"],
-)
-""")
-
-postgresql_server = repository_rule(
-    implementation = _postgresql_server_impl,
-    attrs = {
-        "_runtime": attr.label(default = "//bazel/tools:postgresql-server.py", allow_single_file = True),
-    },
-    environ = ["PATH"],
-    configure = True,
-    local = True,
-    doc = "The native pg_config selection, server files and resolved host-library digests, without starting a service.",
 )

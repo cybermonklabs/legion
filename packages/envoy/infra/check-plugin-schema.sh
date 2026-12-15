@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the same stamped provider schema that the native smoke job reads through Pulumi.
+# Check the stamped provider schema that release-envoy-infra.yaml's smoke test reads through Pulumi.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"

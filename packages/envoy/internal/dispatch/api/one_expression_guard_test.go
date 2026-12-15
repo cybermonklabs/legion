@@ -7,7 +7,7 @@
 // compiles it nor walks packages/envoy a second time to run it (lock_level_test.go's header weighs
 // that walk).
 //
-// The tag is also what puts this check in the job its subject asks for. R15 of
+// The tag is also what keeps this check out of the product suite, as its subject asks. R15 of
 // dispatch://INFRA-1066's spec has a test whose subject is a file's words run in a text-check job
 // with a filter of its own, never inside a product suite; this one holds one SQL rule to one
 // spelling in the module's source, which is words. It arrived from main inside who_waits_test.go,
@@ -16,8 +16,9 @@
 // job there was envoy-go-race-api, whose filter did not name packages/envoy/**: an edit under
 // packages/envoy/cmd or packages/envoy/infra reached what this check reads while selecting no job
 // that ran it, so the red landed on whatever pull request next touched that
-// job's own closure, or on none. Here it is the text-check job's to run by name
-// (the text-check targets run it, and envoy-go's targets skip it), once per run of the router.
+// job's own closure, or on none. Here it is api_source_guards_test's to run by name, in the plain
+// build: that target holds //packages/envoy:tree in its data, so an edit anywhere under
+// packages/envoy selects it.
 //
 // What it holds is one of the two tests the Go half of dispatch://INFRA-1576's
 // c-one-expression-decides is written as: TestOneExpressionDecidesWhoWaitsInOneSpelling here,
@@ -26,14 +27,14 @@
 // ask and the same person. That check's own `run` names the shorter name and anchors
 // nothing, so one `-run TestOneExpressionDecidesWhoWaits` matches both tests; that is why the
 // test here is spelled as a longer form of that name. The `!race` tag above is what puts the two
-// in different jobs: the race build does not compile this file, so the text-check job runs this
-// test by name while the behaviour test runs with the package's Postgres-backed tests.
+// in different targets: the race build does not compile this file, so api_source_guards_test runs
+// this test by name while the behaviour test runs with the package's Postgres-backed tests.
 
 package api
 
 // main's #3429 put this check in who_waits_test.go, a behaviour file of this package, where
 // the race job was the only one that ran it and the module walk under it was declared by
-// nobody. It is a file of its own under `//go:build !race`, so the text-check job runs it.
+// nobody. It is a file of its own under `//go:build !race`, so api_source_guards_test runs it.
 
 import (
 	"fmt"

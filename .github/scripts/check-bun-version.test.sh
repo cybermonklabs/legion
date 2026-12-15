@@ -9,12 +9,13 @@
 # root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
 # root, and imports the module from the .github/scripts under it.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every Bun install reads .bun-version"), on every
-# change, so a case here would only run that same check a second time in the same CI run.
+# No case runs the gate over this repository's own tree: the target
+# //.github/scripts:check_bun_version does ("Check every Bun install reads .bun-version"), in a
+# test leg of ci.yaml, on every change (its data is //:tree, the whole tree), so a case here would
+# only run that same check a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-bun-version.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and

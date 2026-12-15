@@ -1,8 +1,8 @@
 // broker_test.go drives the client under dispatch_token_broker against the real secrets broker
 // (packages/envoy's own httptest server, mounted through ciphertest.NewRig) and a stand-in for
 // Dispatch that records what reaches it. It skips without BROKER_TEST_DATABASE_URL (the rig's own
-// skip), except on GitHub Actions, where the daemon's test job sets it and a skip would hide that
-// it stopped (newBrokerRig).
+// skip), except on GitHub Actions, where the test jobs of .github/workflows/ci.yaml set it and a
+// skip would hide that it stopped (newBrokerRig).
 //
 // It is the only file of this package that imports anything under github.com/sjawhar/envoy/...,
 // and only through the public facades, because Go's internal-package rule refuses this module an

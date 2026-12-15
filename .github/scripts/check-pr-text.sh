@@ -472,8 +472,8 @@ if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/repo
   echo "    edit history, which anyone who can read the repository can open; a submitted review"
   echo "    cannot be deleted, so edit its body and delete the old revision from that history."
   echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    lint, which also posts the push's pr-title, and pr-title.yaml's run once for each other"
-  echo "    event that is red (\`gh run rerun <run-id> --failed\`)."
+  echo "    ci.yaml's pr-title job, which posts the push's pr-title, and pr-title.yaml's run once for"
+  echo "    each other event that is red (\`gh run rerun <run-id> --failed\`)."
   echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
   echo "    its check lands on that head, not the current one."
 fi

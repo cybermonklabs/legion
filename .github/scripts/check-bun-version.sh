@@ -67,7 +67,8 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_version, and its tests as
+# //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -122,9 +123,9 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 PIN_FILE = ".bun-version"
 SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
-# Every image a CI job fetches is a copy in this package, named by digest (ci.yaml's ci-images
-# job publishes it from CI_IMAGES), so a Dockerfile's Bun base names a digest and no version.
-# The row that digest belongs to is what says which Bun it is.
+# Every image a CI job fetches is a copy in this package, named by digest (image-publish.yaml's
+# ci-images job copies it from CI_IMAGES), so a Dockerfile's Bun base names a digest and no
+# version. The row that digest belongs to is what says which Bun it is.
 CI_IMAGES = Path(".github/ci-images.yaml")
 # The manifest that pins the digest of the Bun each build variant installs, which the wrapper's
 # last step holds the bun on PATH to (rule 9).
@@ -584,7 +585,7 @@ for dockerfile in dockerfiles:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"its rows, which image-publish.yaml's ci-images job copies"
                 )
             elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(

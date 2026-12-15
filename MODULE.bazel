@@ -175,7 +175,3 @@ deb_package(
 quint_tools = use_repo_rule("//bazel/tools:repositories.bzl", "quint_tools")
 
 quint_tools(name = "quint")
-
-postgresql_server = use_repo_rule("//bazel/tools:repositories.bzl", "postgresql_server")
-
-postgresql_server(name = "postgresql_server")

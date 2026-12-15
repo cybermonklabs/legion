@@ -45,8 +45,8 @@ go_test(
         "staging_timeouts_test.go",
         "unreadable_artifact_test.go",
     ],
-    tags = ["daily-compare"],  # keep
     data = glob(["testdata/**"]),
+    tags = ["daily-compare"],  # keep
     deps = [
         ":mergebotgithub",
         "//packages/envoy/internal/dispatch/auth",

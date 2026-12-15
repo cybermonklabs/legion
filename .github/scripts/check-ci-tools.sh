@@ -1069,7 +1069,7 @@ for row in readable:
 # is taken out of that call's environment on purpose: this gate reads the tree alone, so the name
 # it compares against is the one the tree carries (repo-paths.sh's own default), not the one the
 # runner was handed. A fork's run carries its own GITHUB_REPOSITORY, and reading it here would
-# turn ci.yaml's deliberately pinned cybermonklabs/legion URL into a refusal on every fork.
+# turn a deliberately pinned cybermonklabs/legion URL into a refusal on every fork.
 environment = {key: value for key, value in os.environ.items() if key != "GITHUB_REPOSITORY"}
 try:
     own_url = subprocess.run(

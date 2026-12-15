@@ -46,6 +46,14 @@ go_test(
         "prove_test.go",
         "write_test.go",
     ],
+    # Its tests read the checkout (testcheckout), and run the declared go (go list) and git over
+    # fixture trees outside the runfiles, so outside the sandbox, where go writes its build cache.
+    # Every input of those reads is declared: the module's every file (packages/envoy:tree), the
+    # module notes, the workspace and module files with go.sum (the go tool's //:go_work) and the
+    # SDK; the modules go reads are the ones go.sum pins, which go checks, and the runner's git is
+    # in LEGION_RUNNER_TOOLS. So cacheable lifts the external no-sandbox adds, and daily-compare runs
+    # it uncached each day beside its cached result.
+    cacheable = True,  # keep
     data = glob(["testdata/**"]) + [
         # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
         # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
@@ -55,13 +63,9 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
-    # trees outside the runfiles, with the runner's module cache.
     tags = [
         "daily-compare",
         "no-sandbox",
-        "requires-network",
     ],  # keep
     tools = ["go"],  # keep
     deps = [

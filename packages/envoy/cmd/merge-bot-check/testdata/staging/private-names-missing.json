@@ -16,54 +16,6 @@
     { "id": 2, "name": "pr-title (staging)", "status": "completed", "conclusion": "success" },
     { "id": 4, "name": "ci-ok (staging)", "status": "completed", "conclusion": "success" },
     {
-      "id": 5,
-      "name": "envoy-go-legs / envoy-go (leg 1)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 6,
-      "name": "envoy-go-legs / envoy-go (leg 2)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 7,
-      "name": "envoy-go-legs / envoy-go (leg 3)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 8,
-      "name": "envoy-go-legs / envoy-go (leg 4)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 9,
-      "name": "envoy-go-legs / envoy-go (leg 5)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 10,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 11,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 12,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
       "id": 13,
       "name": "test-arm64 (1)",
       "status": "completed",

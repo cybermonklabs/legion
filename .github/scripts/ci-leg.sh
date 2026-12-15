@@ -151,7 +151,7 @@
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
 #             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
-#             Go ledger, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads, under
+#             Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
@@ -637,8 +637,8 @@ export_prepared() {
 }
 
 # start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
-# .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
-# unless it answers and holds the two settings asked for.
+# .github/ci-images.yaml with pg_stat_statements preloaded; fails unless it answers and holds the
+# two settings asked for.
 start_pg_stat() {
   docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
   local ready=false value

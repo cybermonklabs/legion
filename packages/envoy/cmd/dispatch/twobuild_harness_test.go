@@ -23,13 +23,15 @@
 // or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
 // bundled by build-dispatch-cli.sh, its corpus read from the working tree.
 //
-// The suite has its own build tag, twobuild, and its own CI job, dispatch-two-builds in
-// .github/workflows/ci.yaml, for the reason the multiprocess suite has its own: a row waits for
-// durable hand-overs and settings polls, tens of seconds each. That job builds the previous release
-// and the first-rollout release with build-dispatch-build.sh, caches each build by its commit, and
-// runs this suite against them. This file carries no tag: the task progress rollout rows
-// (twobuild_task_progress_test.go, under the tag taskprogressroll) start their two builds with the
-// same harness, so every build of the package's tests compiles it, the untagged one with no caller,
+// The suite has its own build tag, twobuild, and its own CI targets,
+// dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
+// the multiprocess suite has its own: a row waits for durable hand-overs and settings polls, tens
+// of seconds each. Each target prepares its earlier builds itself
+// (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache entry of the commit
+// where the leg restored one, and runs this suite against them. This file carries no tag: the
+// task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
+// start their two builds with the same harness, so every build of the package's tests compiles
+// it, the untagged one with no caller,
 // as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
 // keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
 // tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
@@ -76,8 +78,10 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // to register its schema numbers in (cybermonklabs/legion#2461): a process of it reads as version
 // 0 in the fleet, which is the first rollout of those numbers. The tag is lightweight, and a
 // lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
-// FIRST_ROLLOUT_COMMIT in ci.yaml's dispatch-two-builds job, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT,
-// which that job gives the browser run against the first-rollout build.
+// FIRST_ROLLOUT_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, which
+// packages/dispatch/e2e/cross-build-run.sh gives the browser run against the first-rollout build
+// as DISPATCH_E2E_FIRST_ROLLOUT_COMMIT, and the pin of
+// packages/dispatch/e2e/__tests__/first-rollout.test.ts.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
@@ -192,7 +196,7 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
 // test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch-two-builds-same: stamped, both
+// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
 // servers would register one commit, each would count the other as its own build (docs'
 // tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
 // reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers

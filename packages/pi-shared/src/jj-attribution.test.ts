@@ -573,8 +573,8 @@ describe("exportJjSessionAttribution", () => {
   }
 
   // The first of the two cases here that run the real jj, which is not on every host: each skips
-  // where PATH has none, except on GitHub Actions, where the pi-shared job installs one and a
-  // skip would hide the only run of the check (as `ompNatsGuard` does for Oh My Pi,
+  // where PATH has none, except on GitHub Actions, where ci.yaml's test-arm64 leg installs one
+  // and a skip would hide the only run of the check (as `ompNatsGuard` does for Oh My Pi,
   // `test/omp-harness.ts`). Real jj has no deadline of its own: only the test command's guard
   // ends the row if jj hangs, and the describe's first afterEach kills jj and names the command.
   it.skipIf(JJ === null && !ON_ACTIONS)(
