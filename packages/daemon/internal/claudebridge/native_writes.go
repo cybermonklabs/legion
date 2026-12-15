@@ -828,7 +828,7 @@ func (b *bridge) rowOf(a JournalAttempt) string {
 // restoredSkew is how long before the time a card's envelope gives its message a restored row of
 // its words may have been written and still take it: the envelope's time is the listener's clock
 // and the row's Claude Code's, which can differ.
-const restoredSkew = 2 * time.Second
+const restoredSkew = 0
 
 // restoredCard is the row of the restored transcript that takes d, and nil where none does. It is
 // the one exception to a line's identity by its UUID, for the one start where nothing else can
