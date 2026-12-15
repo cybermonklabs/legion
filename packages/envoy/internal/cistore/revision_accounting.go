@@ -514,7 +514,8 @@ func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 	}
 }
 
-// unheldReads is how many of a completed read's unread heads unheldLocked reads at once.
+// unheldReads bounds the leader reads of one completed read in flight at once: they run while the
+// index's lock is held, so they keep that hold short without a burst on the stream's leader.
 const unheldReads = 16
 
 // unheldLocked sorts keys, rows a completed read found nothing of, by whether the stream's leader

@@ -73,7 +73,6 @@ type drainHead struct {
 	final   drainFinal
 }
 
-// drainText is the hash of a text a write of the head stored for one sequence.
 type drainText struct {
 	seq  uint64
 	text [sha256.Size]byte
@@ -95,7 +94,6 @@ type drainAck struct {
 	settled, complete   bool
 }
 
-// drainFinal is the head's state as the stream's leader holds it once the drain ended.
 type drainFinal struct {
 	err        string
 	owed       int
@@ -130,6 +128,8 @@ type drainRun struct {
 	conflicts   atomic.Int64
 	slotWaits   atomic.Int64
 	updates     atomic.Int64
+
+	marks map[string][]uint64
 }
 
 // BenchmarkRevisionDrainAtTenTimes holds R4's one-hour publication-eligibility bound on the actual
@@ -212,6 +212,27 @@ func benchmarkRevisionDrain(b *testing.B, n int) {
 	}
 	defer reader.Stop()
 
+	evidenceState, err := js.Stream(ctx, evidenceStream)
+	if err != nil {
+		b.Fatal(err)
+	}
+	before, err := evidenceState.Info(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	r.marks = map[string][]uint64{}
+	markers, err := js.OrderedConsumer(ctx, evidenceStream, jetstream.OrderedConsumerConfig{
+		FilterSubjects: []string{"$KV." + cievidence.EvidenceBucketName + ".head.*.*.*." + sentKey},
+		DeliverPolicy:  jetstream.DeliverByStartSequencePolicy, OptStartSeq: before.State.LastSeq + 1,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	marking, err := markers.Consume(r.markAcks)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	enableAt := time.Now()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	loop, err := StartRevisionLoop(loopCtx, store, RevisionLoopConfig{Revisions: js, Send: true})
@@ -244,6 +265,8 @@ func benchmarkRevisionDrain(b *testing.B, n int) {
 	drainEnd := time.Now()
 
 	r.settleObservers(b, ctx, observer, writes, durable, reader)
+	marking.Stop()
+	testwait.Receive(b, "the consumer of acknowledgement marks to stop", marking.Closed())
 	final, err := store.readPublishing(ctx)
 	if err != nil {
 		b.Fatal(err)
@@ -283,7 +306,6 @@ func drainHeadOf(template contracts.CIObservation, i int) cievidence.Head {
 	return cievidence.Head{Owner: template.Owner, Repo: fmt.Sprintf("repo-%02d", i%drainRepos), SHA: fmt.Sprintf("%040x", i)}
 }
 
-// drainObservation is head i's run at status, in its own pull request.
 func drainObservation(template contracts.CIObservation, i int, status cievidence.RunStatus) contracts.CIObservation {
 	head := drainHeadOf(template, i)
 	o := template
@@ -328,7 +350,6 @@ func drainRevisionsStream(b *testing.B, ctx context.Context, cluster *testnats.C
 	return nil
 }
 
-// drainEach runs do for each head on drainWorkers goroutines, and fails b with the first error.
 func drainEach(b *testing.B, n int, do func(i int) error) {
 	var next atomic.Int64
 	var failed atomic.Bool
@@ -442,7 +463,6 @@ func (r *drainRun) seed(b *testing.B, ctx context.Context, store *Store) (publis
 	return on, firstEnded, off
 }
 
-// drainSource is the part of a source series' stored value the observer reads.
 type drainSource struct {
 	Kind      string        `json:"kind"`
 	Seq       uint64        `json:"seq"`
@@ -535,8 +555,6 @@ func (h *drainHead) storedTextOf(seq uint64) ([sha256.Size]byte, bool) {
 	return [sha256.Size]byte{}, false
 }
 
-// take is Dispatch's reader of the durable: it decodes each revision, keeps what it carries, and
-// acknowledges it.
 func (r *drainRun) take(msg jetstream.Msg) {
 	defer r.delivered.Add(1)
 	subject := msg.Subject()
@@ -815,7 +833,6 @@ func (r *drainRun) settleObservers(b *testing.B, ctx context.Context, observer *
 	r.checks.see("consumer-errors", r.consumeErrs.Load() == 0, func() string { return fmt.Sprintf("the reader met %d consume errors", r.consumeErrs.Load()) })
 }
 
-// readFinal reads every head from the stream's leader once the drain ended.
 func (r *drainRun) readFinal(b *testing.B, ctx context.Context, store *Store) {
 	drainEach(b, len(r.heads), func(i int) error {
 		snap, err := store.readHead(ctx, drainHeadOf(r.template, i))
@@ -855,7 +872,6 @@ type drainRevision struct {
 	text        *[sha256.Size]byte
 }
 
-// verify judges every head against what the system delivered, acknowledged and stored.
 func (r *drainRun) verify(b *testing.B, in verifyInput) {
 	ef := in.final.EligibleFrom
 	r.checks.see("boundary", in.final.on() && in.final.Epoch == in.enabled.Epoch && in.final.Epoch > in.first.Epoch && in.final.RefusingSince.IsZero() &&
@@ -967,26 +983,33 @@ func drainAcked(delivered []drainDelivery, acks []drainAck) bool {
 	return true
 }
 
-// verifyHours judges the loop's own hourly accounting: each line complete and within the bounds,
-// each repository owing nothing at its last line, and no line counting more publications than the
-// durable took. Publications acknowledged before the loop's first complete read are its baseline,
-// which no line counts.
+// verifyHours judges the loop's own hourly accounting on what the durable took, not on the flag a
+// line logs: each line it counts as proof balances, by its own figures, and stays within the
+// bounds; each repository has at least one such line and owes nothing at its last; and its lines'
+// publications together with those its baseline took are exactly the revisions the durable
+// delivered. The baseline's are the acknowledgements whose writes the stream stored at or before
+// the baseline's sequence (marks), which the loop's first complete read took in and no line counts.
 //
-// The one incomplete line it takes is the segment that starts at the baseline, for a skipped
-// transition: a head whose only message an update replaced while the index's first read ran is
-// one that read never delivered, so the index first meets it after the baseline, with counts it
-// cannot split at the baseline, and says so.
+// It takes one incomplete line, and never as proof: the segment that starts at the baseline, for a
+// skipped transition. A head whose only message an update replaced while the index's first read
+// ran is one that read never delivered, so the index first meets it after the baseline, with
+// counts it cannot split at the baseline, and says so. Its publications all came after the read's
+// snapshot, so they still count toward the exact total.
 func (r *drainRun) verifyHours(hours []drainHour, delivered map[string]uint64) {
-	published, last := map[string]uint64{}, map[string]drainHour{}
+	published, proven, last := map[string]uint64{}, map[string]int{}, map[string]drainHour{}
 	startup := 0
 	for _, hour := range hours {
+		balanced := hour.OwedStart+int64(hour.Changes)-int64(hour.Joined)-int64(hour.Expired) == int64(hour.published())+hour.OwedEnd
 		startedIncomplete := !hour.Complete && hour.FromSeq == hour.BaselineSeq && slices.Equal(hour.Incomplete, []string{"skipped transition"})
 		if startedIncomplete {
 			startup++
 		}
-		r.checks.see("accounting", (hour.Complete || startedIncomplete) && hour.MostJoining <= 2 && hour.MostSending <= 2 &&
+		if hour.Complete && balanced {
+			proven[hour.Repo]++
+		}
+		r.checks.see("accounting", (hour.Complete && balanced || startedIncomplete) && hour.MostJoining <= 2 && hour.MostSending <= 2 &&
 			hour.OldestEligible <= int64(drainBound/time.Second) && hour.Expired == 0, func() string {
-			return fmt.Sprintf("hourly line %+v", hour)
+			return fmt.Sprintf("hourly line %+v (balanced %t)", hour, balanced)
 		})
 		published[hour.Repo] += hour.published()
 		if prev, ok := last[hour.Repo]; !ok || hour.To >= prev.To {
@@ -996,10 +1019,35 @@ func (r *drainRun) verifyHours(hours []drainHour, delivered map[string]uint64) {
 	drainSay("hourly lines: %d, of which %d are the baseline's segment incomplete for a skipped transition", len(hours), startup)
 	for repo, took := range delivered {
 		line, ok := last[repo]
-		r.checks.see("accounting", ok && line.OwedEnd == 0 && published[repo] <= took, func() string {
-			return fmt.Sprintf("%s: last hourly line %+v (found %t), %d publications counted, %d delivered", repo, line, ok, published[repo], took)
+		baseline := uint64(0)
+		for _, seq := range r.marks[repo] {
+			if seq <= line.BaselineSeq {
+				baseline++
+			}
+		}
+		r.checks.see("accounting", ok && line.OwedEnd == 0 && proven[repo] > 0 && published[repo]+baseline == took, func() string {
+			return fmt.Sprintf("%s: last hourly line %+v (found %t), %d complete balanced lines, %d publications counted and %d in the baseline, %d delivered",
+				repo, line, ok, proven[repo], published[repo], baseline, took)
 		})
 	}
+}
+
+// markAcks keeps the stream sequence of each acknowledgement the stream stored after the loop's
+// start, by repository. A later write of the same head's sending state replaces one before it is
+// read only minutes later, and verifyHours needs the ones the loop's first read took in, from its
+// first seconds.
+func (r *drainRun) markAcks(msg jetstream.Msg) {
+	parts := strings.SplitN(strings.TrimPrefix(msg.Subject(), "$KV."+cievidence.EvidenceBucketName+".head."), ".", 4)
+	meta, err := msg.Metadata()
+	var sent sentValue
+	if err == nil {
+		err = json.Unmarshal(msg.Data(), &sent)
+	}
+	r.checks.see("ack-marks-decode", err == nil && len(parts) == 4, func() string { return fmt.Sprintf("the sending state at %s does not decode: %v", msg.Subject(), err) })
+	if err != nil || len(parts) != 4 || sent.Ledger.Delta.Kind != transitionAck {
+		return
+	}
+	r.marks[parts[0]+"/"+parts[1]] = append(r.marks[parts[0]+"/"+parts[1]], meta.Sequence.Stream)
 }
 
 // verifyStream reads the revisions stream: every publication stored once, and each acknowledged
