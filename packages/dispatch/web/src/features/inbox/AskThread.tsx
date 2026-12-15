@@ -2,7 +2,6 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useState } from "react";
-
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
@@ -31,6 +30,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
@@ -92,6 +92,7 @@ function AskReply({
     >
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={postDeletion(comment)}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
