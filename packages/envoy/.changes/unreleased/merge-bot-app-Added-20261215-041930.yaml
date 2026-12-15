@@ -17,8 +17,11 @@ body: |-
   answer, since GitHub refuses an App's push or queue entry of a workflow change
   without it. An App without Workflows write starts no staging and logs the
   permission it lacks, rather than stall those stagings.
-  Deleting a staging ref needs no Workflows write. Unset, the bot writes
-  as the `DISPATCH_APP_*` App, as before. The `dispatch: merge window on` line
+  Deleting a staging ref needs no Workflows write. Unset, the bot writes as the
+  `DISPATCH_APP_*` App, as before, but in stage and land mode the check before a
+  staging starts now reads that App's grant for Contents, Workflows and Actions
+  write, so a `DISPATCH_APP_*` App without Workflows write starts no staging
+  where it staged before. The `dispatch: merge window on` line
   names the App the bot writes as in `merge_bot_app_id` (0 where the bot writes
   as the `DISPATCH_APP_*` App and `DISPATCH_APP_ID` is unset). A setting given in
   part, an ID that is no positive number or a key that does not parse refuses

@@ -59,7 +59,10 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `dispatch: merge bot: staging needs Workflows: write`.
   The bot's reads stay on Dispatch's own App and take the bot's own check runs and queue events to
   be the bot App's. The staging worker fetches with the push token too. With none of the three set,
-  the bot writes as Dispatch's own App. A ruleset that requires `merge-bot` from one App passes only
+  the bot writes as Dispatch's own App, which then needs the same writes in stage and land mode,
+  Workflows write included: the check before a staging starts reads that App's grant for Contents,
+  Workflows and Actions write, and starts no staging without them. A ruleset that requires
+  `merge-bot` from one App passes only
   on that App's run, so the bot's App is the App such a ruleset names. The
   `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`: the bot
   App's ID, or `DISPATCH_APP_ID` where none of the three is set, which logs 0 when
