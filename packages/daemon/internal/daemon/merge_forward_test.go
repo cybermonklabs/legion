@@ -55,7 +55,7 @@ func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase,
 
 // mergeForwardRunnerAtStep is mergeForwardRunnerAt with the issue in step, at the step of role, of
 // the type typ, its pull request open. An issue stands at a step only on a plan that names that
-// step, so LEGION-208's plan at generation 1 is `implementer role`, its task waiting: the seed in
+// step, so the issue's plan at generation 1 is `implementer role`, its task waiting: the seed in
 // implementing places the task at the implementer's step 1, and the seed at step at role's step 2.
 func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.Role, typ planwords.Type, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
@@ -75,8 +75,8 @@ func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.
 	return mergeForwardRunnerOn(t, pool, records, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
 }
 
-// mergeForwardRunnerOn is mergeForwardRunnerAt over pool and records, which hold the plan of
-// LEGION-208 at generation 1 where its caller wrote one first.
+// mergeForwardRunnerOn is mergeForwardRunnerAt over pool and records, which hold the issue's plan
+// at generation 1 where its caller wrote one first.
 func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	ctx := context.Background()
