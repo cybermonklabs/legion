@@ -295,6 +295,9 @@ jobs:
       checks: write
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
       id-token: write
+      # ci-job-ci-images.yaml's rbe-executor-image calls ci-image-build.yaml, whose attest job
+      # attests each digest it pushed.
+      attestations: write
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:

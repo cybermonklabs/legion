@@ -251,8 +251,8 @@ harness_test(
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
 # image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes: every
 # file of that row's Dockerfile directory (.github/docker for the browser image,
-# .github/pgvector-textsearch for the pgvector-textsearch image) and
-# .github/workflows/ci-image-build.yaml, the build workflow.
+# .github/pgvector-textsearch for the pgvector-textsearch image, .github/rbe-executor for the
+# BuildBuddy executor image) and .github/workflows/ci-image-build.yaml, the build workflow.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -265,11 +265,12 @@ harness_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_rbe_executor",
     ],
 )
 
 # Job test: the CI image mirror. A case hashes this repository's recipes as the check above does:
-# both Dockerfile directories and the build workflow.
+# every Dockerfile directory and the build workflow.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -283,6 +284,7 @@ harness_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_rbe_executor",
     ],
 )
 
@@ -1142,7 +1144,8 @@ harness_test(
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
 # each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
 # directory (.github/docker for the browser image, .github/pgvector-textsearch for the
-# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
+# pgvector-textsearch image, .github/rbe-executor for the BuildBuddy executor image) and
+# .github/workflows/ci-image-build.yaml, the build workflow. The
 # job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
@@ -1155,6 +1158,7 @@ harness_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_rbe_executor",
     ],
     tags = ["requires-network"],
 )
