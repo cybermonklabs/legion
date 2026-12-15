@@ -367,7 +367,7 @@ jobs:
   envoy-darwin-vet:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
-    # The vet from an empty darwin build cache took 545.8 s in a test-x86_64 leg (run 49611523548).
+    # Cold, from an empty darwin build cache: the vet 519 s, the job 578 s (scratch run 49633076529).
     timeout-minutes: 30
     outputs:
       go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
