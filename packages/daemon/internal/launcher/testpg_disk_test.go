@@ -59,7 +59,7 @@ type pgDiskRig struct {
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
 // attempt does, and stops it when the test ends. Where the machine has no server for the script to
 // run, it skips the test in one line naming what is missing, and fails it in that line under
-// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server.
+// GITHUB_ACTIONS (skipOutsideCI): the target's postgresql_server tool gives it the pinned server.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	path := t.TempDir()

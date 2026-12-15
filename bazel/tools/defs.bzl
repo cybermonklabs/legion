@@ -24,6 +24,15 @@ TOOLS = {
     ),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+    # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
+    # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
+    # in PGBIN, the server directory packages/daemon/docker/legion-testpg takes. A target names it or
+    # "postgresql", never both: each gives PGBIN.
+    "postgresql_server": struct(
+        path = ["//bazel/postgres:bin_postgres"],
+        dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
+        data = ["//bazel/postgres:postgres"],
+    ),
 }
 
 def tool_attributes(tools):
