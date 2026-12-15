@@ -25,9 +25,3 @@ func TestLean_list_get_put(t *testing.T)      { codec.Check(t, "Codec.list_get_p
 func TestLean_open_get_put(t *testing.T)      { codec.Check(t, "Codec.open_get_put") }
 func TestLean_close_get_put(t *testing.T)     { codec.Check(t, "Codec.close_get_put") }
 func TestLean_moot_get_put(t *testing.T)      { codec.Check(t, "Codec.moot_get_put") }
-
-var subjects = leanlink.NewTheorems("../lean", "Cores.Core", "Core.workflowNoticeSubject_slash_collision")
-
-func TestLean_workflowNoticeSubject_slash_collision(t *testing.T) {
-	subjects.Check(t, "Core.workflowNoticeSubject_slash_collision")
-}

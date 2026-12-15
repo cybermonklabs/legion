@@ -12,6 +12,13 @@ var workflowDeliveryCodec = leanlink.NewTheorems("../../lean", "Cores.Daemon.Wor
 	"Daemon.workflowDeliveryState_get_put", "Daemon.workflowDeliveryEvent_get_put",
 	"Daemon.workflowDeliveryEffect_get_put", "Daemon.workflowDeliveryRun_get_put")
 
+var workflowNoticeIdentity = leanlink.NewTheorems("../../lean", "Cores.Core",
+	"Core.workflowNoticeSubject_slash_collision")
+
+func TestLean_workflowNoticeSubject_slash_collision(t *testing.T) {
+	workflowNoticeIdentity.Check(t, "Core.workflowNoticeSubject_slash_collision")
+}
+
 func TestLean_workflowDeliveryState_get_put(t *testing.T) {
 	workflowDeliveryCodec.Check(t, "Daemon.workflowDeliveryState_get_put")
 }

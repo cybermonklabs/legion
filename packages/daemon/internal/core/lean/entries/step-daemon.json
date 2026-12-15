@@ -63,6 +63,11 @@
   },
   "theorems": [
     {
+      "name": "Core.workflowNoticeSubject_slash_collision",
+      "module": "Cores.Core",
+      "test": "TestLean_workflowNoticeSubject_slash_collision"
+    },
+    {
       "name": "Daemon.workflowDeliveryState_get_put",
       "module": "Cores.Daemon.WorkflowDeliveryLink",
       "test": "TestLean_workflowDeliveryState_get_put"
