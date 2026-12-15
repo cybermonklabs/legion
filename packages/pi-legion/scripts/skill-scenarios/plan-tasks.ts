@@ -40,14 +40,15 @@ export type StoredText = z.infer<typeof StoredText>;
 
 /** A block of a text, at any depth, as Dispatch's parser lists it: its id and its type, its range of
  *  the text's UTF-8 bytes, the markdown in that range, and a typed block's attributes, each value
- *  decoded (dispatch-blocks.ts ParsedBlock; model.ArtifactBlock, as the text route lists it). */
+ *  decoded, a `minutes` value as the JSON number Dispatch serves (dispatch-blocks.ts ParsedBlock;
+ *  model.ArtifactBlock, as the text route lists it). */
 export type TextBlock = {
   readonly id: string;
   readonly type: string;
   readonly from: number;
   readonly to: number;
   readonly markdown: string;
-  readonly attributes?: readonly { readonly name: string; readonly value: string }[];
+  readonly attributes?: readonly { readonly name: string; readonly value: string | number }[];
 };
 
 /** Whether `outer`'s range holds `inner`'s. */
@@ -75,7 +76,7 @@ export function planTasks(blocks: readonly TextBlock[]): PlanTask[] {
       const next = held[index + 1];
       if (next === undefined || !holds(block, next)) body.push(block.markdown);
     }
-    const attributes = new Map(task.attributes?.map((each) => [each.name, each.value]));
+    const attributes = new Map(task.attributes?.map((each) => [each.name, String(each.value)]));
     return [
       {
         id: task.id,

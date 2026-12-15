@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -467,7 +468,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			if i > 0 {
 				row.Parent = &r.world.ancestors[i-1].Key
 			}
-			if err := r.records.PutIssue(ctx, tx, row); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, r.records, row); err != nil {
 				return err
 			}
 			if ancestor.PrimaryArtifactID != "" {
@@ -486,11 +487,11 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			// by the workflow before the walk; its later todo actually re-enters the tree.
 			parked := r.fixtureIssue(child.Key, child.Title, child.Rank, child.LastSeq, child.Status, phase.Done)
 			parked.Parent = &r.key
-			if err := r.records.PutIssue(ctx, tx, parked); err != nil {
+			if _, err := seedIssueAt(ctx, tx, r.records, parked, phase.Done); err != nil {
 				return err
 			}
 		}
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		// Rebuilt cases keep their recorded retro-before-merge line rather than starting a new
@@ -511,10 +512,11 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 				return err
 			}
 			if held == nil {
-				// pull_requests.issue references issues(key).
+				// pull_requests.issue references issues(key). The issue stands in done, its copy
+				// written with it (seedIssueAt), not at admitted, where a bare record stands.
 				row := r.fixtureIssue(base.Issue, "", "", 0, record.DoneStatus, phase.Done)
 				row.Tree = base.Issue
-				if err := r.records.PutIssue(ctx, tx, row); err != nil {
+				if _, err := seedIssueAt(ctx, tx, r.records, row, phase.Done); err != nil {
 					return err
 				}
 			}
@@ -565,9 +567,7 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "implementer":
 		r.stepOn(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: r.world.head}, next)
 	case "tester":
-		report := testCompletion
-		report.Commit = r.world.head
-		r.stepOn(claim.RoleTester, "test", report, next)
+		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
 	case "reviewer":
 		r.reviewOf(r.key, r.number, r.world.head, next)
 	case "acceptance:owner":

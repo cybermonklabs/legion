@@ -29,9 +29,9 @@
 -- null where no move raised it: the promotion's start of a mid-phase worker, and every row this
 -- migration finds. The admission pass leaves a parent standing on an entry raised from retro or
 -- merging where it stands, and a retry of its hold restarts the phase on it, since the start a
--- conflicting head writes out of an accepted phase is none R9 holds (workflow's acceptedEntry,
--- StopForChildren, retryPhase). An earlier release names the column in no
--- statement: its inserts leave it null, and its upserts leave it as it is, so an entry that
+-- conflicting head writes out of an accepted phase is none the child-wait guard holds
+-- (StopForChildren, retryPhase; the entry exemption is record.Run.AcceptedEntry). An earlier
+-- release names the column in no statement: its inserts leave it null, and its upserts leave it as it is, so an entry that
 -- release raises keeps the phase of the entry before it; the rollback section of
 -- docs/kubernetes.md named below clears the column for that reason.
 --

@@ -28,7 +28,7 @@ func seedTwoOnTheBranch(t *testing.T, pool *pgxpool.Pool, head string, with func
 	}
 }
 
-func assertBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]string) {
+func assertStoredBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]string) {
 	t.Helper()
 	for number, moved := range want {
 		pr := storedPullRequest(t, pool, "sjawhar/legion", number)
@@ -116,7 +116,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 				seedTestingRoot(t, pool)
 				seedTwoOnTheBranch(t, pool, headOne, nil)
 				mustSpend(t, "the push "+push.name, applyFacts(t, pool, stepEngine(nil))("push", push.fact))
-				assertBasesMovedByNumber(t, pool, push.moved)
+				assertStoredBasesMovedByNumber(t, pool, push.moved)
 			})
 		}
 	})
