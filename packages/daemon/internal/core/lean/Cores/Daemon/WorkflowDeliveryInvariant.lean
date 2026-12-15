@@ -1087,6 +1087,110 @@ theorem EffectFrame.applyDown (st : Delivery.St) (e : Delivery.Event)
   rw [h]
   exact EffectFrame.down _ _
 
+theorem removeFirst_sublist {α : Type} (p : α → Bool) :
+    ∀ xs : List α, (Delivery.removeFirst p xs).Sublist xs
+  | [] => by simp [Delivery.removeFirst]
+  | y :: ys => by
+    unfold Delivery.removeFirst
+    split
+    · exact List.Sublist.cons y (List.Sublist.refl ys)
+    · exact (removeFirst_sublist p ys).cons_cons y
+
+theorem removeFirst_drops_key {α : Type} (g : α → String) (N : String) :
+    ∀ xs : List α, (xs.map g).Nodup → ∀ x ∈ Delivery.removeFirst (fun y => g y == N) xs, g x ≠ N
+  | [], _, x, hx => by simp [Delivery.removeFirst] at hx
+  | y :: ys, hn, x, hx => by
+    rw [List.map_cons, List.nodup_cons] at hn
+    unfold Delivery.removeFirst at hx
+    by_cases hy : g y = N
+    · simp only [hy, beq_self_eq_true, ↓reduceIte] at hx
+      intro hgx
+      exact hn.1 (hy ▸ hgx ▸ List.mem_map_of_mem hx)
+    · have hb : (g y == N) = false := by simpa using hy
+      simp only [hb, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact hy
+      · exact removeFirst_drops_key g N ys hn.2 x hx
+
+theorem shown_cases (st : Delivery.St) (ev : Delivery.NoticeShown) :
+    st.noticeShown ev = st ∨
+      (st.noticeShown ev).s.notices = Delivery.removeFirst (·.id == ev.notice) st.s.notices := by
+  unfold Delivery.St.noticeShown
+  split
+  · exact Or.inl rfl
+  · rename_i n hn
+    split
+    · exact Or.inl rfl
+    · right
+      have hu : (st.unneed n).s.notices = st.s.notices := by
+        unfold Delivery.St.unneed
+        split
+        · rfl
+        · rfl
+      have hn' : n.id = ev.notice := by
+        have := List.find?_some hn
+        simpa using this
+      simp only [Delivery.St.removeNotice, Delivery.St.setNotices, Delivery.St.setState, Delivery.St.emit,
+        Delivery.St.emitId]
+      split <;> simp [Delivery.St.setOwed, Delivery.St.setState, hu, hn']
+
+theorem ids_of_keys (l : List Delivery.Notice) : (l.map noticeKey).map Prod.fst = l.map (·.id) := by
+  simp [noticeKey, List.map_map, Function.comp_def]
+
+theorem shown_apply (st : Delivery.St) (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeShown) :
+    st.apply e = st.noticeShown e.noticeShown := by
+  unfold Delivery.St.apply
+  simp +decide [hk, Delivery.EventNoticeShown]
+
+section
+attribute [local irreducible] Delivery.St.expire Delivery.St.apply Delivery.St.dispatch
+  Delivery.St.tellWork Delivery.St.updateAlarm Delivery.St.noticeShown
+
+/-- A `notice_shown` step either keeps every notice and carries nothing, or drops notices only and
+leaves no notice with the shown id. -/
+theorem shown_step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventNoticeShown) (hnd : (s.notices.map (·.id)).Nodup) :
+    ((Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey ∧
+        carriedEffects (Delivery.step dl s e).2 = []) ∨
+      (((Delivery.step dl s e).1.notices.map noticeKey).Sublist (s.notices.map noticeKey) ∧
+        e.noticeShown.notice ∉ (Delivery.step dl s e).1.notices.map (·.id)) := by
+  let initial : Delivery.St := ⟨dl, { s with now := max s.now e.«at» }, []⟩
+  let x := initial.expire
+  have hx : NoticeFrame initial x := NoticeFrame.expire initial
+  have hxe : EffectFrame initial x := EffectFrame.expire initial
+  have happ : x.apply e = x.noticeShown e.noticeShown := shown_apply x e hk
+  change NoticeFrame initial ((((x.apply e).dispatch).tellWork).updateAlarm) ∧
+      EffectFrame initial ((((x.apply e).dispatch).tellWork).updateAlarm) ∨
+    ((((((x.apply e).dispatch).tellWork).updateAlarm).s.notices.map noticeKey).Sublist
+        (initial.s.notices.map noticeKey) ∧
+      e.noticeShown.notice ∉ (((((x.apply e).dispatch).tellWork).updateAlarm).s.notices.map (·.id)))
+  rw [happ]
+  let y := x.noticeShown e.noticeShown
+  have hyz : NoticeFrame y ((y.dispatch.tellWork).updateAlarm) :=
+    (NoticeFrame.dispatch _).trans ((NoticeFrame.tellWork _).trans (NoticeFrame.updateAlarm _))
+  rcases shown_cases x e.noticeShown with h | h
+  · left
+    rw [h]
+    exact ⟨hx.trans ((NoticeFrame.dispatch _).trans ((NoticeFrame.tellWork _).trans (NoticeFrame.updateAlarm _))),
+      hxe.trans ((EffectFrame.dispatch _).trans ((EffectFrame.tellWork _).trans (EffectFrame.updateAlarm _)))⟩
+  · right
+    have hkeys : ((y.dispatch.tellWork).updateAlarm).s.notices.map noticeKey =
+        (Delivery.removeFirst (·.id == e.noticeShown.notice) x.s.notices).map noticeKey := by
+      rw [hyz]
+      change y.s.notices.map noticeKey = _
+      rw [h]
+    have hxids : (x.s.notices.map (·.id)).Nodup := by
+      rw [← ids_of_keys, hx, ids_of_keys]
+      exact hnd
+    refine ⟨?_, ?_⟩
+    · rw [hkeys, ← hx]
+      exact (removeFirst_sublist _ x.s.notices).map noticeKey
+    · rw [← ids_of_keys, hkeys, ids_of_keys]
+      intro hm
+      obtain ⟨z, hz, hzid⟩ := List.mem_map.1 hm
+      exact removeFirst_drops_key (·.id) e.noticeShown.notice x.s.notices hxids z hz hzid
+end
+
 section
 attribute [local irreducible] Delivery.step stepWorkflowDelivery
 
@@ -1401,6 +1505,14 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms EffectFrame.applyDown
 /-- info: 'Daemon.down_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms down_preserves
+/-- info: 'Daemon.removeFirst_sublist' depends on axioms: [propext] -/
+#guard_msgs in #print axioms removeFirst_sublist
+/-- info: 'Daemon.removeFirst_drops_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms removeFirst_drops_key
+/-- info: 'Daemon.shown_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shown_cases
+/-- info: 'Daemon.shown_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shown_step
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms external_notice_ready_refused
 /-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
