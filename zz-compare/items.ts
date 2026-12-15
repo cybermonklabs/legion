@@ -244,6 +244,169 @@ export function terminalItemRunsBackslashed(
   return written && backslash;
 }
 
+/** Items and blocks, as both readers and the editor's document read them. */
+type Reading = { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] };
+
+/** The document with each item's words, and each parent's and holder's words, written as `write`
+ *  writes them; undefined where `write` changes no item's words. */
+function wordsWritten(document: Reading, write: (words: string) => string): Reading | undefined {
+  const items = document.items.map(([words, parent, depth, checked]): GfmItem => [write(words), parent === null ? null : write(parent), depth, checked]);
+  if (items.every(([words], index) => words === document.items[index][0])) return undefined;
+  return { blocks: document.blocks.map(([kind, words, holder, ...rest]): Block => [kind, words, holder === null ? null : write(holder), ...rest]), items };
+}
+
+/** Whether one repair of `markdown` that `repair` makes at a line (the Markdown it gives, or
+ *  undefined) reads back, through `readStored`, exactly as `document`: every item and block. */
+function lineRepairReads(
+  markdown: string,
+  document: Reading,
+  readStored: (markdown: string) => Reading,
+  repair: (lines: readonly string[], index: number) => string | undefined
+): boolean {
+  const lines = markdown.split("\n");
+  return lines.some((_, index) => {
+    const repaired = repair(lines, index);
+    if (repaired === undefined || repaired === markdown) return false;
+    const back = readStored(repaired);
+    return sameItems(back.items, document.items) && sameBlocks(back.blocks, document.blocks);
+  });
+}
+
+/** A line's quotes and indent, then a list marker. */
+const MARKER_LEAD = "(?:[ \\t]*>[ \\t]?)*[ \\t]*(?:[-+*]|\\d{1,9}[.)])";
+const replaceLine = (lines: readonly string[], index: number, line: string) => [...lines.slice(0, index), line, ...lines.slice(index + 1)].join("\n");
+
+/** LINUX-3425 R5: a paragraph of an item after its sublist, which the writer writes with no blank
+ *  line before it, so it reads as a lazy line of the sublist's last item: the stored items are the
+ *  document's with that paragraph's words after the last item's words (and its sublist's parent
+ *  words so), its blocks the document's without that paragraph. */
+export function laterBlockReadAsLazyLine(document: Reading, stored: Reading): boolean {
+  return document.blocks.some(([kind, words, holder, depth, , before], at) => {
+    const last = document.items[before - 1];
+    if (kind !== "paragraph" || holder === null || last === undefined || last[2] <= depth) return false;
+    const joined = `${last[0]}\n${words}`;
+    const items = document.items.map((item, index): GfmItem => index === before - 1
+      ? [joined, item[1], item[2], item[3]]
+      : index > before - 1 && item[1] === last[0] && item[2] === last[2] + 1 ? [item[0], joined, item[2], item[3]] : item);
+    return sameItems(stored.items, items) && sameBlocks(stored.blocks, document.blocks.filter((_, index) => index !== at));
+  });
+}
+
+/** LINUX-3468 by its subject (plan v254): an item's words that begin with line feeds, which the
+ *  writer writes as they are, its marker alone, as many lines, the words, once. That one located
+ *  spelling written as the marker, one space and the words, the stored Markdown reads back exactly
+ *  as the document. */
+export function leadingLineFeedsWritten(document: Reading, markdown: string, readStored: (markdown: string) => Reading): boolean {
+  return document.items.some(([words]) => {
+    const opening = /^(\n+)([^\n]+)/.exec(words);
+    if (opening === null) return false;
+    const [, breaks, line] = opening;
+    const written = new RegExp(
+      `^((?:[ \\t]*>[ \\t]?)*[ \\t]*)([-+*]|\\d{1,9}[.)])[ \\t]*\\n(?:(?:[ \\t]*>)*[ \\t]*\\n){${breaks.length - 1}}\\1[ \\t]+${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+      "gm"
+    );
+    const found = [...markdown.matchAll(written)];
+    if (found.length !== 1) return false;
+    const [spelling, lead, marker] = found[0];
+    const at = found[0].index ?? 0;
+    const back = readStored(`${markdown.slice(0, at)}${lead}${marker} ${line}${markdown.slice(at + spelling.length)}`);
+    return sameItems(back.items, document.items) && sameBlocks(back.blocks, document.blocks);
+  });
+}
+
+/** LINUX-3425 R6: an item whose words hold only spaces or tabs, which the live writer writes as
+ *  its marker and those blanks, an empty item that cannot interrupt the words above. Written as
+ *  the headless engine writes such a text (`&#x20;`), the stored Markdown reads back exactly as the
+ *  document. */
+export function blankItemWrittenBare(document: Reading, markdown: string, readStored: (markdown: string) => Reading): boolean {
+  if (!document.items.some(([words]) => /^[ \t]+$/.test(words))) return false;
+  return lineRepairReads(markdown, document, readStored, (lines, index) => {
+    const bare = new RegExp(`^(${MARKER_LEAD})[ \\t]+$`).exec(lines[index]);
+    return bare === null ? undefined : replaceLine(lines, index, `${bare[1]} &#x20;`);
+  });
+}
+
+/** LINUX-3461 R4: an item's words that begin with a space, which the writer writes right after the
+ *  marker (or before a task's box), where it reads as the marker's padding and moves the item's
+ *  content column, so its sublist or a code span's next line no longer reaches it; or, where a
+ *  mark or a link holds that space, outside it, so the mark's range loses it. With the padding
+ *  one space again, or that space written inside the mark or link it opens (`&#x20;`), the stored
+ *  Markdown reads back exactly as the document; nothing put before the words' first character, so
+ *  a line that the writer's spelling turned into another block stays that block. */
+export function leadingSpaceAsPadding(document: Reading, markdown: string, readStored: (markdown: string) => Reading): boolean {
+  if (!document.items.some(([words]) => /^(?:\*\*|\*|~~|__|_|\[)?[ \t]/.test(words))) return false;
+  const padded = new RegExp(`^(${MARKER_LEAD}) ( +)(\\[[ xX]\\] )?(?=\\S)(.*)$`);
+  return [false, true].some((inside) => lineRepairReads(markdown, document, readStored, (lines, index) => {
+    const found = padded.exec(lines[index]);
+    if (found === null) return undefined;
+    const [, lead, extra, box = "", words] = found;
+    const opener = /^(?:\*\*|\*|~~|__|_|\[(?![ xX]\]))/.exec(words)?.[0];
+    if (!inside) return replaceLine(lines, index, `${lead} ${extra.slice(1)}${box}${words}`);
+    return opener === undefined ? undefined : replaceLine(lines, index, `${lead} ${extra.slice(1)}${box}${opener}&#x20;${words.slice(opener.length)}`);
+  }));
+}
+
+/** A strong, emphasis or strikethrough range's edge character that CommonMark reads as Unicode
+ *  whitespace, so a delimiter beside it is not flanking: U+0009, U+00A0, U+3000, U+FEFF. */
+const MARK_EDGE = /^[\t\u00a0\u3000\ufeff]|[\t\u00a0\u3000\ufeff]$/;
+
+/** LINUX-3461 R3: a strong, emphasis or strikethrough range that starts or ends with U+0009,
+ *  U+00A0, U+3000 or U+FEFF, which the writer writes with its delimiters beside that character, so
+ *  they read back as text: the stored reading is the document's with exactly those delimiters as
+ *  escaped text. */
+export function markEdgeDelimitersAsText(document: Reading, stored: Reading): boolean {
+  const lost = wordsWritten(document, (words) => words.replace(/(\*\*|~~|\*)([^*~\\]+?)\1/g, (mark, delimiter: string, inside: string) =>
+    MARK_EDGE.test(inside) ? `${delimiter.replace(/./g, "\\$&")}${inside}${delimiter.replace(/./g, "\\$&")}` : mark));
+  return lost !== undefined && sameItems(stored.items, lost.items) && sameBlocks(stored.blocks, lost.blocks);
+}
+
+/** LINUX-3568 R1: a paragraph whose first inline is an HTML node whose line opens an HTML block,
+ *  which the writer writes at the start of its marker's line, so it reads back as an HTML block
+ *  that may take in later lines. With an empty link before the tag, as the textarea writes it, the
+ *  stored Markdown reads back exactly as the document. */
+export function htmlStartAsBlock(document: Reading, markdown: string, readStored: (markdown: string) => Reading): boolean {
+  return lineRepairReads(markdown, document, readStored, (lines, index) => {
+    const start = new RegExp(`^(${MARKER_LEAD}[ \\t]+(?:\\[[ xX]\\][ \\t]+)?)(<.*)$`).exec(lines[index]);
+    return start === null ? undefined : replaceLine(lines, index, `${start[1]}[]()${start[2]}`);
+  });
+}
+
+/** LINUX-3461 by its subject (plan v254): a link whose text ends in U+0020 at the end of its
+ *  paragraph, which the writer writes outside the link, where CommonMark drops it: the stored
+ *  reading is the document's with that space gone from the link, and a link left with no text,
+ *  which emits no words, gone. */
+export function linkEndSpaceDropped(document: Reading, stored: Reading): boolean {
+  const lost = wordsWritten(document, (words) => words.replace(/\[([^\]]*?) +\]\(([^()\s]*)\)$/, (_, text: string, address: string) => (text === "" ? "" : `[${text}](${address})`)));
+  return lost !== undefined && sameItems(stored.items, lost.items) && sameBlocks(stored.blocks, lost.blocks);
+}
+
+/** LINUX-3461 by its subject (plan v254): a U+00A0 at a link's edge, which the writer writes,
+ *  with the blanks beside it, outside the link: the stored reading is the document's with those
+ *  edge characters moved out of the links of one item, the writer keeping them elsewhere. */
+export function linkEdgeNbspMoved(document: Reading, stored: Reading): boolean {
+  const moved = (words: string) => words.replace(/\[([ \u00a0]*)([^\]]*?)([ \u00a0]*)\]\(([^()\s]*)\)/g, (link, lead: string, inside: string, trail: string, address: string) =>
+    /\u00a0/.test(lead + trail) ? `${lead}[${inside}](${address})${trail}` : link);
+  return document.items.some(([own]) => {
+    const lost = wordsWritten(document, (words) => (words === own ? moved(words) : words));
+    return lost !== undefined && sameItems(stored.items, lost.items) && sameBlocks(stored.blocks, lost.blocks);
+  });
+}
+
+/** LINUX-3461 by its subject (plan v254): a code span that starts a paragraph and needs a fence of
+ *  three or more backticks, which the writer writes over its lines, so its first line opens fenced
+ *  code. With the span written on one line, as the textarea writes it, the stored Markdown reads
+ *  back exactly as the document. */
+export function codeSpanAsFence(document: Reading, markdown: string, readStored: (markdown: string) => Reading): boolean {
+  return lineRepairReads(markdown, document, readStored, (lines, index) => {
+    const opening = new RegExp(`^${MARKER_LEAD}[ \\t]+(\`{3,})[^\`]*$`).exec(lines[index]);
+    if (opening === null) return undefined;
+    const end = lines.findIndex((line, at) => at > index && line.endsWith(opening[1]));
+    if (end === -1) return undefined;
+    const joined = [lines[index], ...lines.slice(index + 1, end + 1).map((line) => line.replace(/^(?:[ \t]*>[ \t]?)*[ \t]*/, ""))].join(" ");
+    return [...lines.slice(0, index), joined, ...lines.slice(end + 1)].join("\n");
+  });
+}
+
 /** A block of a text that is no list item's first paragraph: a later block of an item (a paragraph
  *  after its first, a quote, a code block) or a block outside every list. Its kind (`paragraph`,
  *  `heading-<level>`, `blockquote`, `code`, `html`, `thematicBreak`), its words (a paragraph's or

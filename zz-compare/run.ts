@@ -35,21 +35,30 @@ import {
 import {
   asTasks,
   type Block,
+  blankItemWrittenBare,
   blocksAsTasks,
+  codeSpanAsFence,
   definitionsOf,
   type CheckedHtml,
   type GfmItem,
   checkedHtmlBlocks,
   emptyItemHoldsMore,
   type HtmlReading,
+  htmlStartAsBlock,
   type HtmlTail,
   joinLinksSplitAtBreaks,
+  laterBlockReadAsLazyLine,
+  leadingLineFeedsWritten,
+  leadingSpaceAsPadding,
+  linkEdgeNbspMoved,
+  linkEndSpaceDropped,
   linkSplitAlike,
   keyCaretAt,
   type Leaf,
   listBlocks,
   listItems,
   markdownLeaves,
+  markEdgeDelimitersAsText,
   paragraphOwnership,
   personCaret,
   quotedEmptyItemAsWords,
@@ -72,6 +81,7 @@ import {
   type PmView,
 } from "./editor.ts";
 import {
+  againstOwnDocument,
   CLASSES,
   type Compared,
   blankBeforeMarkerOnlyLines,
@@ -1121,16 +1131,19 @@ async function compare(args: Args) {
   // Each writer path an editor defect is carried by, and the recorded issue that carries it: the
   // empty-task ejection and the marker alone before a later paragraph LINUX-3425 (plan v101 item
   // 33, plan v126), words written onto an HTML block's first line LINUX-3729 and item words that
-  // begin with blank lines LINUX-3468 (the carrier placement of plan v129's two readings), and a
-  // hard break that ends a link's words, which the editor holds unmarked after the link, LINUX-3425
-  // R4's final break, which its writers write none of (plan v138), renderer 10's literal
-  // backslash at the end of such a run, which R4 also removes (plan v247), and the Go renderer's
-  // multiline HTML value written with no prefix on its later lines, LINUX-3831 R1 (plan v248).
+  // begin with line feeds LINUX-3468 (the carrier placement of plan v129's two readings, and by
+  // its subject for one line feed, plan v254), and a hard break that ends a link's words, which the
+  // editor holds unmarked after the link, LINUX-3425 R4's final break, which its writers write none
+  // of (plan v138), renderer 10's literal backslash at the end of such a run, which R4 also removes
+  // (plan v247), and the Go renderer's multiline HTML value written with no prefix on its later
+  // lines, LINUX-3831 R1 (plan v248). Plan v254 adds LINUX-3425 R5 and R6, LINUX-3461 R3 and R4,
+  // LINUX-3568 R1, and LINUX-3461 by its subject for the three shapes recorded on it
+  // (dispatch://LINUX-3461/comment/157f1f76-b014-462a-8887-1233abef9252).
   const WRITER_EJECTION_CARRIER = "LINUX-3425";
   const WRITER_PATHS = {
     blankParagraph: ["LINUX-3425", "an item's marker written alone before its later paragraph"],
     ejection: [WRITER_EJECTION_CARRIER, "an emptied task written as its marker alone, then its box alone on the next line"],
-    leadingBreaks: ["LINUX-3468", "an item's words that begin with blank lines, written as they are"],
+    leadingBreaks: ["LINUX-3468", "an item's words that begin with line feeds, written as they are"],
     oneLine: ["LINUX-3729", "words written onto an HTML block's first line"],
     terminalLinkBreak: ["LINUX-3425", "R4 final break: a hard break that ends a link's words, not written"],
     terminalBreakRun: ["LINUX-3425", "R4 final hard-break run not written"],
@@ -1138,6 +1151,14 @@ async function compare(args: Args) {
     htmlPrefix: ["LINUX-3831", "R1: a multiline HTML value's later lines written without its container's prefix"],
     emptyItemBlocks: ["LINUX-3425", "R1: an empty item's later blocks, or a deleted task's box, not written to read back inside it"],
     quotedEmptyItem: ["LINUX-3425", "an empty item first in a quote right after its parent's words, before its sibling, written as its marker alone (`> *`), which reads as the quote's words"],
+    laterBlockLazy: ["LINUX-3425", "R5: an item's paragraph after its sublist written with no blank line before it, read as a lazy line of the sublist's last item"],
+    blankItemBare: ["LINUX-3425", "R6: an item whose words hold only spaces or tabs written as its marker and those blanks, read as the words above"],
+    leadingSpace: ["LINUX-3461", "R4: an item's words that begin with a space written right after its marker, read as the marker's padding"],
+    markEdge: ["LINUX-3461", "R3: a strong, emphasis or strikethrough range that starts or ends with U+0009, U+00A0, U+3000 or U+FEFF written with its delimiters beside it, read as text"],
+    htmlStart: ["LINUX-3568", "R1: a paragraph whose first inline is an HTML node that opens an HTML block written at its line's start, read as an HTML block"],
+    linkEndSpace: ["LINUX-3461", "by its subject: a link whose text ends in a space at its paragraph's end, the space written outside the link"],
+    linkEdgeNbsp: ["LINUX-3461", "by its subject: a U+00A0 at a link's edge written outside the link"],
+    codeSpanFence: ["LINUX-3461", "by its subject: a code span that starts a paragraph written with a fence of three or more backticks over its lines, read as fenced code"],
   } as const;
   const terminalLinkBreakTexts = new Set<string>();
   // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
@@ -1273,7 +1294,7 @@ async function compare(args: Args) {
     const document = htmlReadingOfBox(textareaText, readers.parse, readOwnBlocks, (gfmBlocks) => checkedHtmlBlocks(
       state.docBlocks, gfmBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems, state.docHtmlFirst,
       (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
-    ));
+    ), { typedAt: stage.typedAt, typing: stage.typing });
     countHtml(document.reading, record);
     const typedBeforeHtml = wordsBeforeHtml({ blocks: document.blocks, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
     const docItems = normalize(typedBeforeHtml.items);
@@ -1337,11 +1358,12 @@ async function compare(args: Args) {
     // Plan v248 and v250: c-list-continue judges the textarea against the editor's own document.
     // Where the comparison fails and the stored Markdown reads otherwise than that document, it is
     // judged again with the document in the stored Markdown's place, the HTML round trip being the
-    // writer's: a pass there is the writer's defect, the same as editor-defect and a named
-    // difference as its class, counted apart (`JUDGED AGAINST THE DOCUMENT`).
+    // writer's (`againstOwnDocument`): a pass there is the writer's defect, the same as
+    // editor-defect and a named difference as its class, counted apart (`JUDGED AGAINST THE DOCUMENT`).
+    const again = againstOwnDocument(ownDocument, storedMarkdown, document.reading);
     const againstDocument = !FAILING.includes(classified) || storedReading === null || sameReading(storedReading, ownDocument)
       ? classified
-      : classifiedOf({ blocks: ownDocument.blocks, document: { blocks: docBlocks, items: docItems }, items: ownDocument.items, markdown: storedMarkdown }, { ...document.reading, roundTripDiffers: 0 });
+      : classifiedOf(again.editor, again.htmlReading);
     const judgedAgainstDocument = FAILING.includes(classified) && !FAILING.includes(againstDocument);
     // Plan v248: a textarea that reads as the document whose stored Markdown read so only with
     // LINUX-3831 R1's loss undone is an editor defect, counted apart with that carrier.
@@ -1397,7 +1419,7 @@ async function compare(args: Args) {
         : [
             ...(restored ? [WRITER_PATHS.htmlPrefix] : []),
             ...(document.reading.carried > 0 ? [WRITER_PATHS.ejection] : []),
-            ...(blankParagraphCarried({ ...compared, textareaItems, textareaBlocks }, { blocks: docBlocks, items: docItems }, markdown)
+            ...(blankParagraphCarried({ ...compared, textareaItems, textareaBlocks }, judgedAgainstDocument ? again.editor.document : { blocks: docBlocks, items: docItems }, markdown)
               ? [WRITER_PATHS.blankParagraph]
               : []),
             ...(document.reading.leadingBreaks > 0 ? [WRITER_PATHS.leadingBreaks] : []),
@@ -1419,6 +1441,24 @@ async function compare(args: Args) {
     if (current === EDITOR_DEFECT && carriedPaths.length === 0 && storedReading !== null && !sameReading(storedReading, ownDocument)) {
       if (quotedEmptyItemAsWords(ownDocument, storedReading)) carriedPaths.push(WRITER_PATHS.quotedEmptyItem);
       else if (emptyItemHoldsMore(ownDocument)) carriedPaths.push(WRITER_PATHS.emptyItemBlocks);
+    }
+    // Plan v254: the losses no path above names, each carried by the requirement whose words cover
+    // it, or by an issue's subject where its recorded shape names it; each found only where undoing
+    // exactly that loss reads the stored Markdown back as the document.
+    if (current === EDITOR_DEFECT && carriedPaths.length === 0 && markdown !== undefined && storedReading !== null && !sameReading(storedReading, ownDocument)) {
+      const readStored = (source: string) => ({ items: normalize(readItems(source)), blocks: readOwnBlocks(source) });
+      const found: [path: readonly [carrier: string, writerPath: string], carried: boolean][] = [
+        [WRITER_PATHS.laterBlockLazy, laterBlockReadAsLazyLine(ownDocument, storedReading)],
+        [WRITER_PATHS.leadingBreaks, leadingLineFeedsWritten(ownDocument, markdown, readStored)],
+        [WRITER_PATHS.blankItemBare, blankItemWrittenBare(ownDocument, markdown, readStored)],
+        [WRITER_PATHS.leadingSpace, leadingSpaceAsPadding(ownDocument, markdown, readStored)],
+        [WRITER_PATHS.markEdge, markEdgeDelimitersAsText(ownDocument, storedReading)],
+        [WRITER_PATHS.htmlStart, htmlStartAsBlock(ownDocument, markdown, readStored)],
+        [WRITER_PATHS.linkEndSpace, linkEndSpaceDropped(ownDocument, storedReading)],
+        [WRITER_PATHS.linkEdgeNbsp, linkEdgeNbspMoved(ownDocument, storedReading)],
+        [WRITER_PATHS.codeSpanFence, codeSpanAsFence(ownDocument, markdown, readStored)],
+      ];
+      for (const [path, carried] of found) if (carried) carriedPaths.push(path);
     }
     if (current === EDITOR_DEFECT && carriedPaths.length === 0) countUp(uncarried, `${record.key} ${record.scope}${stage.typing === undefined ? "" : " typed"} | ${record.textId.includes("/dimensions/") ? record.textId.split("/").slice(0, 3).join("/") : record.textId}`);
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);

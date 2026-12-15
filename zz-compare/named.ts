@@ -59,7 +59,9 @@ export interface Compared {
   readonly editorMarkdown: string;
   readonly editorItems: readonly GfmItem[];
   readonly editorBlocks: readonly Block[];
-  /** A failed checked HTML-reading condition is not excused by a named difference or a no-op. */
+  /** A failed checked HTML-reading condition is not excused by a named difference. A key that
+   *  changes nothing under R2 or R7 (`noOp`) is held to no editor result, so this reading is not
+   *  read there. */
   readonly htmlReading?: HtmlReading;
   /** Right after a Tab or Shift+Tab: the box changed neither text nor caret/selection, the model
    *  found no R2 no-op or read-back refusal, and the editor's document moved. */
@@ -117,10 +119,10 @@ export interface Compared {
   /** Moved source lines whose outer quote padding must be spaces (`movedQuoteLinesAt`). */
   readonly movedQuoteLines?: readonly { readonly line: number; readonly quotes: number }[];
   /** Lines of the plain move's text where the key moves an empty item's marker to a new place,
-   *  each with the item it opens in document order, the bytes the independent model writes there
-   *  (`movedEmptyMarkersAt`): its quotes and indent, the marker and one space; and how many lines
-   *  the plain move's text has. From the text the key met and the key, never the box's output. */
-  readonly movedEmptyMarkers?: readonly { readonly item: number; readonly line: number; readonly text: string; readonly lines: number }[];
+   *  each with the bytes the independent model writes there (`movedEmptyMarkersAt`): its quotes
+   *  and indent, the marker and one space; and how many lines the plain move's text has. From the
+   *  text the key met and the key, never the box's output. */
+  readonly movedEmptyMarkers?: readonly { readonly line: number; readonly text: string; readonly lines: number }[];
   /** Every line of the plain move's text the key moves to a new place but code and HTML content,
    *  with the independent model's bytes there, whether GFM reads it as part of a link reference
    *  definition, and how many lines that text has (`movedLinesAt`). */
@@ -433,14 +435,20 @@ export function ownMarkerUnderWords(text: string, tree: MdNode): OwnMarkerLine |
 }
 
 /** Plan v139 (architect 26d74bf8; the parent's scope): the editor's start text for a text whose
- *  difference (2) marker line ends in an empty item that, in the box's reading, holds a later
- *  block, as `- a` / `  -<TAB>` / `    - kid`. A GFM-seeded editor would start from another tree
- *  (a heading or words of the item above, the later block under that), so the editor starts from
- *  the box's: that line's last marker filled with one space and `PLACEHOLDER`, which the editor
- *  empties before any key (`emptyPlaceholders`). One space puts the filled item's content where
- *  the box's empty item has it, one column past the marker. `offsetIn` maps an offset of `text` to
- *  the seed; `filled` lists the filled lines' item starts in the seed. Undefined where no marker
- *  line's empty item holds a later block: those texts keep the text itself as the editor's seed. */
+ *  difference (2) marker line ends in an item that, in the box's reading, holds a later block, as
+ *  `- a` / `  -<TAB>` / `    - kid`. A GFM-seeded editor would start from another tree (a heading
+ *  or words of the item above, the later block under that), so the editor starts from the box's:
+ *  such a line whose item holds no words of its own has its last marker filled with one space and
+ *  `PLACEHOLDER`, which the editor empties before any key (`emptyPlaceholders`). One space puts the
+ *  filled item's content where the box's empty item has it, one column past the marker. Plan v254:
+ *  the seed ends the filled paragraph with a blank line where the next line would otherwise go on
+ *  with it (`Qqq \*`, `Qqq 2.`, `Qqq C`), and a marker line it does not fill, whose item holds its
+ *  words on the next line or holds nothing, takes the blank line before it that the box's reading
+ *  puts there wherever the seed would otherwise read it as words or an underline, so the seed
+ *  starts every such line's items as the box does. Whether the seeded editor then reads as the
+ *  box's reading is the baseline's check (`collect`). `offsetIn` maps an offset of `text` to the
+ *  seed; `filled` lists the filled lines' starts in the seed. Undefined where no marker line's item
+ *  holds a later block: those texts keep the text itself as the editor's seed. */
 export function boxReadingSeed(
   text: string,
   parse: (text: string) => MdNode
@@ -448,47 +456,70 @@ export function boxReadingSeed(
   // The box's reading: the text with a blank line before each marker-only line under words. Each
   // line of `text` is found again there, past the blank lines put in.
   const lines = text.split("\n");
+  const lineStart: number[] = [];
+  for (let at = 0, index = 0; index < lines.length; at += lines[index].length + 1, index++) lineStart.push(at);
   const spaced = blankBeforeMarkerOnlyLines(text, parse);
   const spacedLines = spaced.split("\n");
   const spacedStart: number[] = [];
   for (let at = 0, index = 0; index < spacedLines.length; at += spacedLines[index].length + 1, index++) spacedStart.push(at);
   const lineIn: number[] = [];
   for (let index = 0, at = 0; index < lines.length && at < spacedLines.length; at++) if (spacedLines[at] === lines[index]) lineIn[index++] = at;
-  const itemStarts: { readonly start: number; readonly children: number }[] = [];
+  const itemStarts: { readonly start: number; readonly children: number; readonly words: boolean }[] = [];
   const visit = (node: MdNode) => {
-    if (node.type === "listItem" && node.position?.start.offset !== undefined) itemStarts.push({ children: node.children?.length ?? 0, start: node.position.start.offset });
+    if (node.type === "listItem" && node.position?.start.offset !== undefined)
+      itemStarts.push({ children: node.children?.length ?? 0, start: node.position.start.offset, words: node.children?.[0]?.type === "paragraph" });
     for (const child of node.children ?? []) visit(child);
   };
   visit(parse(spaced));
-  const fills = markerLinesUnderWords(text, parse).flatMap(({ from, to }) => {
+  const chain = markerLinesUnderWords(text, parse).flatMap(({ from, to, markers }) => {
     const line = text.slice(from, to);
     const run = markerRun.exec(line.slice(quotePrefix(line).length));
-    const at = lineIn[text.slice(0, from).split("\n").length - 1];
+    const index = text.slice(0, from).split("\n").length - 1;
+    const at = lineIn[index];
     if (run === null || at === undefined) return [];
     // The chain's last item in the box's reading, the innermost that starts on that line, holds a
-    // later block where it has any child: an empty item has no paragraph of its own.
+    // later block where it has a child that is no paragraph of its own words.
     const last = itemStarts.filter(({ start }) => start >= spacedStart[at] && start <= spacedStart[at] + spacedLines[at].length).at(-1);
-    if (last === undefined || last.children === 0) return [];
-    const markerEnd = from + quotePrefix(line).length + line.slice(quotePrefix(line).length).indexOf(run[1]) + run[1].length;
-    return [{ filledLine: `${text.slice(from, markerEnd)} ${PLACEHOLDER}`, from, markerEnd, to }];
+    const markerEnd = quotePrefix(line).length + line.slice(quotePrefix(line).length).indexOf(run[1]) + run[1].length;
+    return [{ fill: last !== undefined && last.children > 0 && !last.words, holds: last !== undefined && last.children > 0, index, markerEnd, markers }];
   });
-  if (fills.length === 0) return undefined;
-  let seed = text;
-  for (const { from, to, filledLine } of [...fills].reverse()) seed = `${seed.slice(0, from)}${filledLine}${seed.slice(to)}`;
-  const filled: number[] = [];
-  let shift = 0;
-  for (const { from, to, filledLine } of fills) {
-    filled.push(from + shift);
-    shift += filledLine.length - (to - from);
-  }
-  const offsetIn = (offset: number) => {
-    let moved = 0;
-    for (const { markerEnd, to, filledLine, from } of fills) {
-      if (offset <= markerEnd) break;
-      if (offset <= to) return markerEnd + moved + 1;
-      moved += filledLine.length - (to - from);
+  if (!chain.some(({ holds }) => holds)) return undefined;
+  // Each line of the text in the seed: the blank lines put before it, and the line, filled.
+  const before = lines.map((): string[] => []);
+  const own = [...lines];
+  for (const { fill, index, markerEnd } of chain) if (fill) own[index] = `${lines[index].slice(0, markerEnd)} ${PLACEHOLDER}`;
+  const layout = () => {
+    const starts: number[] = [];
+    let at = 0;
+    for (const [index, line] of own.entries()) {
+      for (const blank of before[index]) at += blank.length + 1;
+      starts.push(at);
+      at += line.length + 1;
     }
-    return offset + moved;
+    return { seed: lines.flatMap((_, index) => [...before[index], own[index]]).join("\n"), starts };
+  };
+  for (const { fill, index, markers } of chain) {
+    const { seed, starts } = layout();
+    const end = starts[index] + own[index].length;
+    const items: MdNode[] = [];
+    const collect = (node: MdNode) => {
+      const start = node.position?.start.offset;
+      if (node.type === "listItem" && start !== undefined && start >= starts[index] && start <= end) items.push(node);
+      for (const child of node.children ?? []) collect(child);
+    };
+    collect(parse(seed));
+    const paragraph = items.at(-1)?.children?.[0];
+    if (fill && index + 1 < lines.length && paragraph?.type === "paragraph" && (paragraph.position?.end?.offset ?? 0) > end)
+      before[index + 1].push(quotePrefix(lines[index + 1]).trimEnd());
+    else if (!fill && items.length < markers) before[index].push(quotePrefix(lines[index]).trimEnd());
+  }
+  const { seed, starts } = layout();
+  const filled = chain.flatMap(({ fill, index }) => (fill ? [starts[index]] : []));
+  const offsetIn = (offset: number) => {
+    const index = lineStart.findLastIndex((start) => start <= offset);
+    const column = offset - lineStart[index];
+    const fill = chain.find((each) => each.fill && each.index === index);
+    return starts[index] + (fill !== undefined && column > fill.markerEnd ? fill.markerEnd + 1 : column);
   };
   return { filled, offsetIn, seed };
 }
@@ -651,11 +682,13 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
     let from = words.findIndex(inRun);
     if (from === -1) return undefined;
     const holderIndex = from;
-    // G3: the run is the holder and the items right around it that are run items or empty; an
-    // item past another item's words, such as the new item that the key made after `Charlie`
-    // and typing filled, stays outside it.
+    // G3: the run is the holder and the items right around it that are run items or empty, or,
+    // after it, hold list markers alone, which the editor holds as words of the chain (`- 2.` of
+    // `dash-chain`, plan v250; those markers are checked as words below); an item past another
+    // item's words, such as the new item that the key made after `Charlie` and typing filled,
+    // stays outside it.
     let to = from;
-    while (to + 1 < words.length && (words[to + 1] === "" || inRun(words[to + 1]))) to++;
+    while (to + 1 < words.length && (withoutMarkerWords(words[to + 1]) === "" || inRun(words[to + 1]))) to++;
     while (from > 0 && words[from - 1] === "") from--;
     if (!onlyWords(words.slice(from, to + 1).join(""), runWords)) return undefined;
     // G7: a run item's later paragraph that holds a typed word and no word but the run's is part
@@ -1031,14 +1064,14 @@ export const NAMED: readonly NamedDifference[] = [
       "Markdown syntax that the person types or pastes, such as a leading `- ` or `1. `, a mark's delimiters, a blank line typed in one text, or an indent that the words typed in an empty item make mean a later block of it: a textarea holds Markdown, so that syntax stays syntax there and a blank line stays a paragraph break; the editor writes typed syntax as literal words and a typed blank line as line breaks inside one paragraph, reads a paste as Markdown, which also drops the blanks at both ends of the pasted words, and keeps a block it read outside the list there",
     comparesBlocks: true,
     test: (compared) => {
-      const { typing, typedAt, textareaText, editorItems, editorBlocks, read, readBlocks } = compared;
+      const { typing, typedAt, editorItems, editorBlocks, read, readBlocks } = compared;
       if (!compared.afterTyping || typing === undefined) return false;
       if (typedBreaksAlike(compared)) return true;
       if (typedAt === undefined) return false;
       const readsAsEditor = (edited: string) =>
         sameItems(read(edited), editorItems) && sameBlocks(readBlocks(edited), editorBlocks);
       // The one edit, and nothing else: the typed words as the editor holds them.
-      const edited = syntaxEdit(compared, typing, typedAt) ?? blankLineEdit(textareaText, typing, typedAt);
+      const edited = typedSyntaxEdit(compared);
       if (edited !== undefined) return readsAsEditor(edited);
       // Or words typed in an empty item over a block at its content column that GFM read outside
       // the list before them: that block at the list's margin, every typed word in both boxes.
@@ -1491,12 +1524,21 @@ function runTurned(compared: Compared): boolean {
   );
 }
 
+/** Difference (9)'s one edit after typing: the typed words as the editor holds them
+ *  (`syntaxEdit`), or a blank line typed in one text in the editor's spelling (`blankLineEdit`).
+ *  Undefined before typing and for other words. */
+function typedSyntaxEdit(compared: Pick<Compared, "parse" | "textareaText" | "typedAt" | "typing">): string | undefined {
+  const { typing, typedAt, textareaText } = compared;
+  if (typing === undefined || typedAt === undefined) return undefined;
+  return syntaxEdit(compared, typing, typedAt) ?? blankLineEdit(textareaText, typing, typedAt);
+}
+
 /** For words that hold syntax (`leadingMarker`, `markDelimiter`), or pasted or dropped words with
  *  blanks at either end: the textarea's text with the typed words, found whole where it holds
  *  them, replaced by the words the editor holds, as literal words where typed (`literalWords`),
  *  read as Markdown where pasted (`pastedWords`). Undefined for other words, or where the textarea
  *  does not hold them whole. */
-function syntaxEdit(compared: Compared, typing: NonNullable<Compared["typing"]>, typedAt: number): string | undefined {
+function syntaxEdit(compared: Pick<Compared, "parse" | "textareaText">, typing: NonNullable<Compared["typing"]>, typedAt: number): string | undefined {
   const { words, path } = typing;
   const pastes = path === "paste" || path === "drop";
   const syntax = leadingMarker.test(words) || markDelimiter.test(words);
@@ -1564,7 +1606,7 @@ function literalWords(words: string): string {
 /** `words` as the editor's paste holds them: read as Markdown, its first paragraph's words with
  *  their marks (`serializeLeaves`). A list marker is gone, delimiters that make a mark are the
  *  mark, a lone delimiter is a literal one, and the blanks at both ends are dropped. */
-function pastedWords(compared: Compared, words: string): string {
+function pastedWords(compared: Pick<Compared, "parse">, words: string): string {
   const tree = compared.parse(words);
   const paragraph = (node: MdNode): MdNode | undefined =>
     node.type === "paragraph" ? node : (node.children ?? []).map(paragraph).find((found) => found !== undefined);
@@ -1613,27 +1655,35 @@ function htmlReadingFails(reading: HtmlReading): boolean {
 
 /** The checked HTML reading of the editor's document against the textarea's text, `against` its
  *  blocks. Where a line of list markers alone stands directly under an item's words, the box reads
- *  empty items there and GFM does not (difference (2)), so a later HTML block stands after another
- *  count of items in each reading. Where the reading of the text as GFM reads it fails, it is read
- *  again at the box's reading (`blankBeforeMarkerOnlyLines`), which is taken only where it passes:
- *  the HTML's value must still match, and difference (2)'s own test still decides the class. */
+ *  empty items there and GFM does not (difference (2)); where typed syntax makes the box's words
+ *  a sublist that the editor holds as literal words, the box holds an item more (difference (9)).
+ *  Either way a later HTML block stands after another count of items in each reading. Where the
+ *  reading of the text as GFM reads it fails, it is read again at the box's reading
+ *  (`blankBeforeMarkerOnlyLines`), and then, after typing, at difference (9)'s one edit
+ *  (`typedSyntaxEdit`); either is taken only where it passes: the HTML's value must still match,
+ *  and the difference's own test still decides the class. */
 export function htmlReadingOfBox(
   textareaText: string,
   parse: (text: string) => MdNode,
   readBlocks: (text: string) => readonly Block[],
-  against: (blocks: readonly Block[]) => CheckedHtml
+  against: (blocks: readonly Block[]) => CheckedHtml,
+  typed?: Pick<Compared, "typedAt" | "typing">
 ): CheckedHtml {
   const raw = against(readBlocks(textareaText));
   if (!htmlReadingFails(raw.reading)) return raw;
-  const spaced = blankBeforeMarkerOnlyLines(textareaText, parse);
-  if (spaced === textareaText) return raw;
-  const box = against(readBlocks(spaced));
-  return htmlReadingFails(box.reading) ? raw : box;
+  const readings = [blankBeforeMarkerOnlyLines(textareaText, parse), typed === undefined ? undefined : typedSyntaxEdit({ ...typed, parse, textareaText })];
+  for (const text of readings) {
+    if (text === undefined || text === textareaText) continue;
+    const box = against(readBlocks(text));
+    if (!htmlReadingFails(box.reading)) return box;
+  }
+  return raw;
 }
 
 /** A comparison's class. Right after a key where R2's or R7's condition for a key that changes
  *  nothing holds (`Compared.noOp`), `held-no-op` where the box took the key and kept its text and
- *  its caret or selection, else `no-op-changed`, the editor's result not compared. Else
+ *  its caret or selection, else `no-op-changed`, the editor's result not compared, its checked
+ *  HTML reading included. Else `differs` where that reading failed (`Compared.htmlReading`). Else
  *  `path-differs` where this path's textarea text differs from another path's where the editor
  *  results read alike (`Compared.typing`), whatever else holds. `render-error` where the writer
  *  refused the document. Where only one box took the key, `taken-differs` (items and blocks
@@ -1654,9 +1704,9 @@ export function classify(
   textareaTaken: boolean,
   editorTaken: boolean
 ): string {
+  if (compared.noOp !== undefined) return compared.noOp.kept ? HELD_NO_OP : NO_OP_CHANGED;
   const html = compared.htmlReading;
   if (html !== undefined && htmlReadingFails(html)) return "differs";
-  if (compared.noOp !== undefined) return compared.noOp.kept ? HELD_NO_OP : NO_OP_CHANGED;
   if (!compared.afterTyping && compared.refusedMove === true) return "differs";
   if (compared.typing?.pathDiffers === true) return "path-differs";
   const { items, blocks, markdown, document } = editor;
@@ -1690,43 +1740,24 @@ export function classify(
   }
   // Spec v86 R2: on a line the key moves to a new place, an empty item's marker gets one space
   // after it, a tab replaced too (`movedEmptyMarkersAt`); GFM reads `-<TAB>` and `- ` alike, so
-  // the readings alone cannot see the tab. The textarea's line is that item's own marker line, the
-  // same item in GFM's document order whatever its number; where GFM reads no item there (an empty
-  // marker line right under words, which only the box reads as an item) and the textarea has the
-  // plain move's lines, it is the line at the model's index, if that line ends in a marker. Where
-  // nothing follows the marker there, exactly one space must. On the model's line of a textarea
-  // with the plain move's lines, the quotes, indent and outer markers before it are also the
-  // model's bytes, and the marker is of the model's kind; a numbered marker's number is not compared.
+  // the readings alone cannot see the tab. The textarea's line is found by the line the model's
+  // marker stands on, never by an item index, which GFM's reading of a marker line right under
+  // words shifts: at the model's index where the textarea has the plain move's lines; where a
+  // newline form wrote a blank line the plain move does not hold (form 2's, form 3's), before the
+  // lines the key writes, as many lines before the text's end as the model's line stands before
+  // the plain move's end, since the key leaves the lines after it. Where that line ends in a
+  // marker with nothing after it, exactly one space must follow; where the textarea has the plain
+  // move's lines, the quotes, indent and outer markers before it are also the model's bytes, and
+  // the marker is of the model's kind; a numbered marker's number is not compared.
   if (!compared.afterTyping && compared.movedEmptyMarkers !== undefined && compared.movedEmptyMarkers.length > 0) {
-    const text = compared.textareaText;
-    const lines = text.split("\n");
-    const starts: number[] = [];
-    const visit = (node: MdNode) => {
-      if (node.type === "listItem") starts.push(node.position?.start.offset ?? 0);
-      for (const child of node.children ?? []) visit(child);
-    };
-    visit(compared.parse(text));
-    const marked = (item: number): { readonly line: number; readonly lead: string; readonly token: string; readonly rest: string } | undefined => {
-      if (item === -1) return undefined;
-      const at = starts[item];
-      const token = at === undefined ? undefined : /^(?:[-+*]|\d{1,9}[.)])/.exec(text.slice(at))?.[0];
-      if (at === undefined || token === undefined) return undefined;
-      const line = text.slice(0, at).split("\n").length - 1;
-      const column = at - (text.lastIndexOf("\n", at - 1) + 1);
-      return { lead: lines[line].slice(0, column), line, rest: lines[line].slice(column + token.length), token };
-    };
-    const atLine = (line: number) => {
-      const found = MARKER_LINE_END.exec(lines[line] ?? "");
-      return found === null ? undefined : { lead: found[1], line, rest: found[3], token: found[2] };
-    };
+    const lines = compared.textareaText.split("\n");
     const kind = (marker: string) => marker.replace(/^\d+/, "1");
-    const wrong = compared.movedEmptyMarkers.some(({ item, line, lines: count, text: model }) => {
-      const sameLines = lines.length === count;
-      const got = item !== -1 ? marked(item) : sameLines ? atLine(line) : undefined;
-      if (got === undefined || got.rest.trim() !== "") return false;
-      if (got.rest !== " ") return true;
+    const wrong = compared.movedEmptyMarkers.some(({ line, lines: count, text: model }) => {
+      const got = MARKER_LINE_END.exec(lines[lines.length - count + line] ?? "");
+      if (got === null || got[3].trim() !== "") return false;
+      if (got[3] !== " ") return true;
       const want = MARKER_LINE_END.exec(model);
-      return sameLines && got.line === line && want !== null && (got.lead !== want[1] || kind(got.token) !== kind(want[2]));
+      return lines.length === count && want !== null && (got[1] !== want[1] || kind(got[2]) !== kind(want[2]));
     });
     if (wrong) return "differs";
   }
@@ -1752,12 +1783,32 @@ export function classify(
     });
     if (wrong) return "differs";
   }
+  // Every named test but (1), which names the writer's dropped box itself, reads the stored
+  // Markdown with the editor document's empty-task boxes put back (`withDocumentBoxes`), so no
+  // named difference excuses a box the textarea lost, or counts one it kept as a difference.
+  const restored = withDocumentBoxes(items, document.items);
+  const stored: Compared = { ...compared, editorBlocks: blocks, editorItems: items, editorMarkdown: markdown };
+  const full: Compared = { ...stored, editorItems: restored, read: (text) => (text === markdown ? restored : compared.read(text)) };
   // The writer cannot write an empty task's box, so the stored Markdown hides a box the textarea
   // lost or changed: at the key and after typing, whether or not the two read alike, each empty
-  // task of the editor's document must hold the same box in the textarea.
-  if (document.items.length === compared.textareaItems.length &&
-    document.items.some(([words, , , checked], index) => words.trim() === "" && checked !== null && compared.textareaItems[index][3] !== checked))
-    return "differs";
+  // task of the editor's document must hold the same box in the textarea. Plan v254: on a
+  // difference-(2) line, a marker line under words that holds no box, the box's item is the line's
+  // plain item, which never had a box, where the editor holds the marker as a word and its Enter
+  // after a task's words makes an empty task (`lazy-marker-*`): the task state is part of the item
+  // each reading holds. So where the textarea's item is plain, every such line holds no box, and
+  // the textarea holds as many boxes as the box read in the text the key met (it dropped none),
+  // only difference (2)'s own test may class the comparison.
+  const lostBoxes = document.items.length !== compared.textareaItems.length ? [] : document.items.flatMap(([words, , , checked], index) =>
+    words.trim() === "" && checked !== null && compared.textareaItems[index][3] !== checked ? [index] : []);
+  if (lostBoxes.length > 0) {
+    const twoLines = markerLinesUnderWords(compared.beforeKey, compared.parse);
+    const boxes = (each: readonly GfmItem[]) => each.filter(([, , , checked]) => checked !== null).length;
+    const two = NAMED.find((difference) => difference.number === 2);
+    const boxless = twoLines.length > 0 && twoLines.every(({ from, to }) => !/\[[ xX]\]/.test(compared.beforeKey.slice(from, to))) &&
+      lostBoxes.every((index) => compared.textareaItems[index][3] === null) &&
+      boxes(compared.textareaItems) === boxes(compared.read(blankBeforeMarkerOnlyLines(compared.beforeKey, compared.parse)));
+    return boxless && two !== undefined && two.test(full) ? two.id : "differs";
+  }
   // Plan v137 and v138: the stored Markdown drops a hard break that ends a link's words, which the
   // editor's document holds unmarked after the link. Where the textarea reads as that stored
   // Markdown, it is the editor's defect only where the textarea is the document exactly, every
@@ -1771,12 +1822,6 @@ export function classify(
   if (alike && (terminalItemRunsDropped(document, { blocks, items }) || terminalItemRunsBackslashed(document, { blocks, items })))
     return "differs";
   if (alike) return "same";
-  // Every named test but (1), which names the writer's dropped box itself, reads the stored
-  // Markdown with the editor document's empty-task boxes put back (`withDocumentBoxes`), so no
-  // named difference excuses a box the textarea lost, or counts one it kept as a difference.
-  const restored = withDocumentBoxes(items, document.items);
-  const stored: Compared = { ...compared, editorBlocks: blocks, editorItems: items, editorMarkdown: markdown };
-  const full: Compared = { ...stored, editorItems: restored, read: (text) => (text === markdown ? restored : compared.read(text)) };
   // A carried HTML writer loss (the empty-task ejection, or an item's words written with their
   // opening blank lines, plan v129) is an editor defect, never difference (3).
   const named = NAMED.find((difference) =>
@@ -1817,20 +1862,43 @@ export function classify(
   return documentKept || markLost || wordsLost ? EDITOR_DEFECT : "differs";
 }
 
+/** Plan v248 and v250: the editor's side of a comparison judged again against the editor's own
+ *  document as GFM reads it (`own`: an HTML-only paragraph as the block it faces,
+ *  `CheckedHtml.asGfm`), with the HTML reading's round trip, the writer's, not counted. That
+ *  document stands in the stored Markdown's place and is the document every check reads, so a
+ *  check that folds the document (`blankParagraphCarried`) meets the HTML block that the round
+ *  trip lost, not a paragraph; the stored Markdown is kept for the writer's own spelling. */
+export function againstOwnDocument(
+  own: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  markdown: string | undefined,
+  reading: HtmlReading
+): { readonly editor: Parameters<typeof classify>[1]; readonly htmlReading: HtmlReading } {
+  return { editor: { blocks: own.blocks, document: own, items: own.items, markdown }, htmlReading: { ...reading, roundTripDiffers: 0 } };
+}
+
 /** Difference (3)'s key-stage state: the newline key made an item whose first paragraph is empty
- *  before a later paragraph; Markdown can hold that paragraph only as the item's first words.
- *  Fold exactly that paragraph into the new item, with its words byte for byte and at the item's
- *  own quote depth, and require every other item, owner, depth, task state, word, mark and block
- *  to read as the editor's document. The stored Markdown's marker-alone-before-a-block spelling is
- *  the writer path that loses the paragraph's owner and may swallow later items; that loss is an
- *  editor defect, not difference (3)'s permission to change any other part of the document. */
+ *  before a later paragraph, or Shift-Tab lifted an empty item with the later paragraph of its
+ *  holder that it takes (spec v37); Markdown can hold that paragraph only as the item's first
+ *  words. For Enter the item is the one the split made (`keyItem`); for Shift-Tab, the item that
+ *  the editor's document holds empty where the textarea's holds words, the only item the fold
+ *  below can make alike. Fold exactly that paragraph into the item, with its words as the
+ *  comparison reads words (`proseWords`, so a lazy line's break that the editor holds as a space
+ *  reads alike) and at the item's own quote depth, and require every other item, owner, depth,
+ *  task state, word, mark and block to read as the editor's document. The stored Markdown's
+ *  marker-alone-before-a-block spelling, the blank line after the marker written as the item's
+ *  quotes alone inside a quote, is the writer path that loses the paragraph's owner and may
+ *  swallow later items; that loss is an editor defect, not difference (3)'s permission to change
+ *  any other part of the document. */
 export function blankParagraphCarried(
   compared: Pick<Compared, "afterTyping" | "key" | "keyItem" | "parse" | "textareaItems" | "textareaBlocks" | "textareaText">,
   document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
   markdown: string
 ): boolean {
-  const index = compared.keyItem;
-  if (compared.afterTyping || compared.key !== "Enter" || index === undefined) return false;
+  if (compared.afterTyping || compared.key === "Tab") return false;
+  const index = compared.key === "Enter"
+    ? compared.keyItem
+    : document.items.findIndex(([words], at) => words === "" && (compared.textareaItems[at]?.[0] ?? "") !== "");
+  if (index === undefined || index === -1) return false;
   const box = compared.textareaItems[index];
   const own = document.items[index];
   if (box === undefined || own === undefined || box[0] === "" || own[0] !== "" || box[3] !== null) return false;
@@ -1849,7 +1917,7 @@ export function blankParagraphCarried(
   quoteDepth(compared.parse(compared.textareaText), 0);
   const block = document.blocks.findIndex(([, , holder, blockDepth, , before]) => holder === "" && blockDepth === depth && before === index + 1);
   const paragraph = document.blocks[block];
-  if (paragraph?.[0] !== "paragraph" || paragraph[1] !== box[0] || paragraph[4] !== quotes) return false;
+  if (paragraph?.[0] !== "paragraph" || proseWords(paragraph[1]) !== proseWords(box[0]) || paragraph[4] !== quotes) return false;
   const next = document.items.findIndex(([, , later], at) => at > index && later <= depth);
   const end = next === -1 ? document.items.length : next;
   const items = document.items.map((item, at): GfmItem => {
@@ -1872,7 +1940,7 @@ export function blankParagraphCarried(
   if (at === undefined) return false;
   const line = markdown.indexOf("\n", at);
   return line !== -1 && /^(?:[-+*]|\d{1,9}[.)])[ \t]*$/.test(markdown.slice(at, line)) &&
-    /^[ \t]*\n/.test(markdown.slice(line + 1));
+    new RegExp(`^(?:[ \\t]*>){${quotes ?? 0}}[ \\t]*\\n`).test(markdown.slice(line + 1));
 }
 
 /** Whether the editor lost only the typed words. The textarea must have gained just them, put in

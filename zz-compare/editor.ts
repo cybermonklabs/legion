@@ -290,7 +290,8 @@ export function editorItems(doc: PmNode): EditorItem[] {
  *  end; its start and a caret stand at its start. Where the editor started from the box's
  *  difference (2) reading (`boxReadingSeed`), its items are the seed's (`seed.places`): the offset
  *  is mapped into the seed (`seed.offsetIn`) and stands in the seed item whose line holds it, the
- *  inner item of a line of two markers only from its own marker on. */
+ *  inner item of a line of two markers only past its marker's first character: table v44 puts a
+ *  caret between the two markers, right before the inner marker included, in the outer item. */
 export function editorPlaceOf(
   text: string,
   items: readonly ItemPlaces[],
@@ -308,7 +309,7 @@ export function editorPlaceOf(
   if (seed !== undefined) {
     const lineStart = Math.max(...seed.places.filter((each) => each.lineStart <= offset).map((each) => each.lineStart));
     const onLine = seed.places.flatMap((each, at) => (each.lineStart === lineStart ? [at] : []));
-    index = onLine.findLast((at) => seed.places[at].markerAt <= offset) ?? onLine[0];
+    index = onLine.findLast((at) => seed.places[at].markerAt < offset) ?? onLine[0];
   }
   const item = (seed?.places ?? items)[index];
   const own = editor[index];

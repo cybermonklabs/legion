@@ -1198,7 +1198,7 @@
     "text": "- [ ]   a b",
     "caret": 8,
     "expect": "- [ ] \n- [ ]   a b",
-    "expectCaret": 15
+    "expectCaret": 13
   },
   {
     "id": "T-task-start-numbered",

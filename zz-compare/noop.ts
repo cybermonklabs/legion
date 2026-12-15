@@ -1183,40 +1183,28 @@ export function movedQuoteLinesAt(
 /** Spec v86 R2's byte rule for an empty item's marker on a line the key moves to a new place,
  *  from the same independent move as the read-back (`plainMoveFor`): that marker gets one space
  *  after it, a tab replaced too, while a line the key leaves where it was keeps every byte. For
- *  each such marker, on a line of one marker or of more: the item GFM starts at that very marker
- *  (`item`, its index among the plain move's list items in document order; -1 where GFM starts
- *  none there, as where it reads the marker as words of the item before it on the line, or as a
- *  heading underline), its line in the plain move's text, the model's bytes there, and how many
- *  lines that text has. Where the move splits a line of two markers (`shift`), the empty item's
- *  marker is on the last line the split gives, after the outer marker left alone. */
+ *  each such marker, on a line of one marker or of more: its line in the plain move's text, the
+ *  model's bytes there, and how many lines that text has. Where the move splits a line of two
+ *  markers (`shift`), the empty item's marker is on the last line the split gives, after the outer
+ *  marker left alone. */
 export function movedEmptyMarkersAt(
   text: string,
   parse: (text: string) => MdNode,
   places: readonly ItemPlaces[],
   spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">
-): { readonly item: number; readonly line: number; readonly text: string; readonly lines: number }[] {
+): { readonly line: number; readonly text: string; readonly lines: number }[] {
   const model = keyModel(text, parse, places, spec);
   const move = plainMoveFor(places, spec, model, parse);
   const result = plainLinesOf(model.reading, move);
   const original = model.reading.text.split("\n");
   const empty = new Set(model.reading.items.flatMap((item) =>
     original[item.startLine].slice(item.markerIndex + item.token.length).trim() === "" ? [item.startLine] : []));
-  const found = [...move.moved].flatMap((at) => {
+  return [...move.moved].flatMap((at) => {
     const source = model.reading.sourceLines[at];
     if (!empty.has(at) || move.removed.has(at) || source === undefined) return [];
     const line = result.findLastIndex((each) => each.source === source);
     const written = line === -1 ? undefined : result[line].text;
-    return written === undefined || written === original[at] || !/(?:[-+*]|\d{1,9}[.)]) $/.test(written) ? [] : [{ line, text: written }];
-  });
-  if (found.length === 0) return [];
-  const plain = result.map((each) => each.text).join("\n");
-  const starts = lineStarts(plain);
-  const items = listItemsOf(plain, parse(plain));
-  return found.map(({ line, text: written }) => {
-    // The empty marker ends the line, one space after it.
-    const token = /((?:[-+*]|\d{1,9}[.)])) $/.exec(written)?.[1] ?? "";
-    const markerAt = starts[line] + written.length - 1 - token.length;
-    return { item: items.findIndex((each) => each.markerAt === markerAt), line, lines: result.length, text: written };
+    return written === undefined || written === original[at] || !/(?:[-+*]|\d{1,9}[.)]) $/.test(written) ? [] : [{ line, lines: result.length, text: written }];
   });
 }
 
@@ -2005,8 +1993,13 @@ function splitCandidate(
       written = readAsWords(written, leftMarker, item.markerIndex, { column: leftCol, line: leftWords }, parse, escapeRepair, isTask);
     }
   }
+  // Table v45 (plan v254): where a task's words open on its box's line, GFM and the editor start
+  // them right after the one blank that ends the box, so blanks after that one stay in the words
+  // and the caret stands before them (T-task-start-spaces).
+  const boxEnd = /^(?:[-+*]|\d{1,9}[.)])[ \t]+\[[ xX]\][ \t]/.exec(reading.text.slice(item.markerAt))?.[0].length;
+  const wordsStart = boxEnd === undefined || lineOf(starts, first) !== item.startLine ? first : Math.min(first, item.markerAt + boxEnd);
   const keptBox = emptied && isTask
-    ? first - (item.markerAt + item.token.length + (/^[ \t]*/.exec(reading.text.slice(item.markerAt + item.token.length))?.[0].length ?? 0))
+    ? wordsStart - (item.markerAt + item.token.length + (/^[ \t]*/.exec(reading.text.slice(item.markerAt + item.token.length))?.[0].length ?? 0))
     : 0;
   const text = written.join("\n");
   return {
