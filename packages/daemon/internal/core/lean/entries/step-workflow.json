@@ -411,6 +411,36 @@
       "test": "TestLean_Faults_SettleLeavesComplete_refutes"
     },
     {
+      "name": "Workflow.settle_moves_frame",
+      "module": "Cores.Workflow.ProofsSettle",
+      "test": "TestLean_settle_moves_frame"
+    },
+    {
+      "name": "Workflow.Faults.SettleGateFaults.holdsOpen_refuted",
+      "module": "Cores.Workflow.Faults.SettleGateFaults",
+      "test": "TestLean_Faults_SettleGateFaults_holdsOpen_refuted"
+    },
+    {
+      "name": "Workflow.Faults.SettleGateFaults.ignoresGate_refuted",
+      "module": "Cores.Workflow.Faults.SettleGateFaults",
+      "test": "TestLean_Faults_SettleGateFaults_ignoresGate_refuted"
+    },
+    {
+      "name": "Workflow.Faults.SettleGateFaults.endsInPlace_refuted",
+      "module": "Cores.Workflow.Faults.SettleGateFaults",
+      "test": "TestLean_Faults_SettleGateFaults_endsInPlace_refuted"
+    },
+    {
+      "name": "ReviewStationaryMove.stationary_is_not_a_settle",
+      "module": "Cores.Workflow.Witnesses.StationaryMove",
+      "test": "TestLean_ReviewStationaryMove_stationary_is_not_a_settle"
+    },
+    {
+      "name": "ReviewStationaryMove.actual_move_changes_task_but_admitted_output_does_not",
+      "module": "Cores.Workflow.Witnesses.StationaryMove",
+      "test": "TestLean_ReviewStationaryMove_actual_move_changes_task"
+    },
+    {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
       "module": "Cores.Workflow.Witnesses.ReturnSettle",
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
@@ -1326,6 +1356,30 @@
       "refutes": "Workflow.settle_moves",
       "witness": "Workflow.Faults.SettleLeavesComplete.refutes",
       "test": "TestLean_Faults_SettleLeavesComplete_refutes"
+    },
+    {
+      "id": "settle-gate-holds-open",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SettleGateFaults",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.SettleGateFaults.holdsOpen_refuted",
+      "test": "TestLean_Faults_SettleGateFaults_holdsOpen_refuted"
+    },
+    {
+      "id": "settle-gate-ignored",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SettleGateFaults",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.SettleGateFaults.ignoresGate_refuted",
+      "test": "TestLean_Faults_SettleGateFaults_ignoresGate_refuted"
+    },
+    {
+      "id": "settle-ends-in-place",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SettleGateFaults",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.SettleGateFaults.endsInPlace_refuted",
+      "test": "TestLean_Faults_SettleGateFaults_endsInPlace_refuted"
     },
     {
       "id": "c5-moot-unentered-take",

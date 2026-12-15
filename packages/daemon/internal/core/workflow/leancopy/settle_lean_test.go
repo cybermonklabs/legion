@@ -194,3 +194,35 @@ var settleLeavesComplete = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fa
 func TestLean_Faults_SettleLeavesComplete_refutes(t *testing.T) {
 	settleLeavesComplete.Check(t, "Workflow.Faults.SettleLeavesComplete.refutes")
 }
+
+var settleGateFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleGateFaults",
+	"Workflow.Faults.SettleGateFaults.holdsOpen_refuted", "Workflow.Faults.SettleGateFaults.ignoresGate_refuted",
+	"Workflow.Faults.SettleGateFaults.endsInPlace_refuted")
+
+func TestLean_Faults_SettleGateFaults_holdsOpen_refuted(t *testing.T) {
+	settleGateFaults.Check(t, "Workflow.Faults.SettleGateFaults.holdsOpen_refuted")
+}
+func TestLean_Faults_SettleGateFaults_ignoresGate_refuted(t *testing.T) {
+	settleGateFaults.Check(t, "Workflow.Faults.SettleGateFaults.ignoresGate_refuted")
+}
+func TestLean_Faults_SettleGateFaults_endsInPlace_refuted(t *testing.T) {
+	settleGateFaults.Check(t, "Workflow.Faults.SettleGateFaults.endsInPlace_refuted")
+}
+
+var stationaryMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.StationaryMove",
+	"ReviewStationaryMove.stationary_is_not_a_settle",
+	"ReviewStationaryMove.actual_move_changes_task_but_admitted_output_does_not")
+
+func TestLean_ReviewStationaryMove_stationary_is_not_a_settle(t *testing.T) {
+	stationaryMove.Check(t, "ReviewStationaryMove.stationary_is_not_a_settle")
+}
+func TestLean_ReviewStationaryMove_actual_move_changes_task(t *testing.T) {
+	stationaryMove.Check(t, "ReviewStationaryMove.actual_move_changes_task_but_admitted_output_does_not")
+}
+
+var proofsSettleFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsSettle",
+	"Workflow.settle_moves_frame")
+
+func TestLean_settle_moves_frame(t *testing.T) {
+	proofsSettleFrame.Check(t, "Workflow.settle_moves_frame")
+}
