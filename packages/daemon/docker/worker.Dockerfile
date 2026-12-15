@@ -532,6 +532,8 @@ COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 # pi_legion_build does, and reads no history, which this context has not got (.dockerignore
 # leaves out .git).
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
+# Build the ignored OpenAPI artifacts from the committed schema entries in this image.
+RUN bun packages/contracts/scripts/gen-api.ts
 
 # Each plugin ships from this checkout with the steps release.yaml's pi_envoy_build and
 # pi_legion_build jobs run before `bun pm pack`: the release version set (PI_ENVOY_VERSION and

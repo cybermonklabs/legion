@@ -31,11 +31,11 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "todo", phase.Admitted, "c"), P0)
 	high := withPriority(linePartIssue("ACME-4", "ACME-4", "todo", phase.Admitted, "d"), P1)
 	none := linePartIssue("ACME-5", "ACME-5", "todo", phase.Admitted, "e")
-	line, ok := OrderLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
+	line, ranked, ok := RankLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
 		Setting: PriorityFirst, Bands: []RankBand{{Band: "P0", Starting: []string{child.Key}}},
 	})
-	if !ok || line[0].Priority != P0 {
-		t.Fatalf("the decision must place the child in the P0 band: %v", line)
+	if !ok || ranked != 1 || line[0].Priority != P0 {
+		t.Fatalf("the decision must place the child in the P0 band: %v, %d ranked", line, ranked)
 	}
 	for _, tc := range []struct {
 		rule SlotRule

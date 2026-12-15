@@ -1,8 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job test-fixtures (unit test-fixtures/test-fixtures): the package's test script
-# (`bun run test`).
-# Its modules import only one another, node: and bun:.
+# Job test-arm64: the package's test script (`bun run test`). Its modules import only one another,
+# node: and bun:.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
@@ -12,8 +11,7 @@ bun_test(
     ),
 )
 
-# Job test-fixtures (unit test-fixtures/test-fixtures): the package's typecheck
-# (`bun run typecheck`).
+# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]),

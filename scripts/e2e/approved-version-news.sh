@@ -408,13 +408,13 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the three seams this checkout's part-one driver calls
+# builds, the base's version of each of the five seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all three beside the basis tests (basis_stays_scratch_dispatch_test.go), a file the
-# control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends .go.txt,
-# which no Go tool reads there, and the control copies it where TREE's package daemon defines no
-# function of that name. seedTransact, the seed's transaction
+# head defines all five beside the tests that use them (basis_stays_scratch_dispatch_test.go and
+# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
+# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
+# package daemon defines no function of that name. seedTransact, the seed's transaction
 # (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
@@ -423,6 +423,13 @@ news_base() {
 # so a record the seed writes in a phase needs no move there. versionNewsPluginContract, the
 # contract the driver's claims register with (approved-version-news-control-contract.go.txt),
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
+# seedIssueAt, which writes a member's record standing in a phase
+# (approved-version-news-control-seed.go.txt), writes the record in that phase, since the base's
+# record holds the phase it is given where the head computes it from the plan rows and runs.
+# seedLineRole, the role a member's promotion starts in the phase the member stands in
+# (approved-version-news-control-line-role.go.txt), asks the base's phase.RoleFor, since the base
+# reads a phase's role from the phase where the head reads it from the line of the task default
+# (recordtest.LineRole), a package the base lacks.
 # The transcript names each file written and each seam TREE already defines.
 #
 # The other seams the copied files call belong to another package (phase, workflow, api) or to a
@@ -450,7 +457,9 @@ control_compat() {
   for seam in \
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
-    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through"; do
+    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
+    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
+    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"

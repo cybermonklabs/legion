@@ -231,17 +231,20 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 	return inputs, nil, nil
 }
 
-// readPriorityRevisions keeps every ancestor the priority walk read, including intermediate
-// ancestors that do not supply a priority. A later parent or priority change on any can move it.
-func (data *Loaded) readPriorityRevisions(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) error {
-	query := `with recursive subjects as (select distinct unnest($1::text[]) as key), ` +
-		refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
+// priorityRevisions is readPriorityRevisions' query: each issue of the priority walk, with its
+// project.
+var priorityRevisions = `with recursive subjects as (select distinct unnest($1::text[]) as key), ` +
+	refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
 		select distinct i.key, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, p.key, p.visibility = 'private',
 		       p.last_seq, ` + store.ProjectRankRevisionOf("p.key") + `
 		from priority_resolved_chain chain
 		join issues i on i.key = chain.key
-		join projects p on p.key = i.project_key` + SettingJoin
-	rows, err := tx.Query(ctx, query, keys)
+		join projects p on p.key = i.project_key`
+
+// readPriorityRevisions keeps every ancestor the priority walk read, including intermediate
+// ancestors that do not supply a priority. A later parent or priority change on any can move it.
+func (data *Loaded) readPriorityRevisions(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) error {
+	rows, err := tx.Query(ctx, priorityRevisions, keys)
 	if err != nil {
 		return readFailure(ctx, "read priority revision inputs", err)
 	}

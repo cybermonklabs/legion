@@ -155,8 +155,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
-bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
+.github/scripts/check-biome-tree.sh                          # what CI's test target //.github/scripts:check_biome_tree runs: `bunx biome check .`, failing on a file too large for Biome to read
+bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is no workspace
@@ -169,7 +169,6 @@ gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
-python3 bazel/bazel_patterns.py inventory                     # configured populations, literal flags and executor/cache shapes from the one CI catalog
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
@@ -191,11 +190,13 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
 heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
 commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+pod, and CI runs each of them, on a pull request whose change reaches it or, for a test tagged
+`slow` or `merge-group-placement`, in the merge group. CI runs the lanes of `packages/dispatch`'s
+`test` script as Bazel targets that do not inherit `LEGION_TEST_PG_DSN`, so its cases that need a
+server skip there, as the comment above `//packages/dispatch:bun_test_harness` in its `BUILD.bazel` says. A
+role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
+as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
+`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
@@ -229,11 +230,12 @@ in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 (probe run 46049571159). A file the timings do not name still
 runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
 duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<copy> --update-timings`
-writes each file's duration into the copy. The normal pi-legion CI lane's
-`//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
+writes each file's duration into the copy.
+The `//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
 it still uses four workers and the committed map as input, with no second suite invocation.
-The lane's `bazel-bep-pi-legion-pi-legion-1` artifact retains the generated map at
-`testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+Find that label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
+The matching artifact retains the generated map under `ordinary/testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the label between legs.
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
