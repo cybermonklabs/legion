@@ -370,11 +370,12 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 // relayedRunPass is the event log's cheap pass (eventLogPassClause, eventLogPassJudged) over the
 // events $1 of one relayed run, for the viewer bound at $3, which is where the pass's clauses read
 // it: each event the pass lets through, with whether it decided it. $2 is the run's highest id,
-// which bounds the scan as a page's through does. What the pass leaves undecided eventLogJudgment
-// judges, as readSeenEventLog does for a page of the log.
+// which bounds the scan as a page's through does. It lets through no event of a child the viewer
+// does not see (hiddenChildEvent), as the log's page reads none. What the pass leaves undecided
+// eventLogJudgment judges, as readSeenEventLog does for a page of the log.
 var relayedRunPass = `select e.id, ` + eventLogPassJudged + `
 	from events e` + heldEventJoins + `
-	where e.id = any($1) and e.id <= $2 and ` + eventLogPassClause
+	where e.id = any($1) and e.id <= $2 and ` + eventLogPassClause + ` and not ` + hiddenChildEvent("e", "$3")
 
 // seenRelayedEvents is the events of run viewer sees, in run's order, judged by the log's own rule
 // in two statements at most (relayedRunPass, then eventLogJudgment for what it left undecided),

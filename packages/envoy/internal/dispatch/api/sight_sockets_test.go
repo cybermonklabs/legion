@@ -316,3 +316,100 @@ func TestARelayedEventKeepsWhatItsCallerDoesNotSee(t *testing.T) {
 		t.Fatalf("the relay's own event's act is %+v after %s's pass, want HIDDEN's session still named", *relayed.Event.Actor.Act, sightOutsider)
 	}
 }
+
+// childEventsIn is the type and the child of each child.* event frames carry, in order: the child
+// "" where a read left its child_key out.
+func childEventsIn(t *testing.T, frames []LiveEventFrame) []string {
+	t.Helper()
+	var children []string
+	for _, frame := range frames {
+		var event sightChildEvent
+		if err := json.Unmarshal(frame.Event, &event); err != nil {
+			t.Fatalf("decode the event of frame %+v: %v", frame, err)
+		}
+		if strings.HasPrefix(event.Type, "child.") {
+			children = append(children, event.Type+" "+event.child(t))
+		}
+	}
+	return children
+}
+
+// TestALiveSocketSendsNoEventOfAHiddenChildOfASeenParent: while HIDDEN is private, with every
+// socket subscribed to the event feed, a SEEN child is added under SEEN's issue and moves to
+// backlog, HIDDEN's child of SEEN's issue moves to backlog, and another HIDDEN issue is added under
+// SEEN's issue and removed again, so SEEN's issue hears child.added, child.status and
+// child.removed of HIDDEN's children between those of its SEEN child; then alice comments on SEEN's
+// issue. sightOutsider's and sightRestricted's live sockets are sent the SEEN child's two events
+// and no child.* event of a HIDDEN child, its child_key left out or not; sightControl's is sent
+// every one. A socket of each opened afterwards and resuming from before the writes is replayed
+// the same.
+//
+// Control: drop the `and not` hiddenChildEvent of relayedRunPass, and the live sockets of
+// sightOutsider and sightRestricted are sent HIDDEN's children's events with child_key "" (as
+// leaveOutNames leaves it out): "<login>'s live socket was sent the child events ["child.added
+// <SEEN child>" "child.added " "child.status <SEEN child>" "child.status " "child.removed "], want
+// only the SEEN child's ...". The replay half passes under that control: the replay reads the
+// log's page (readSeenEventLog), whose own pass leaves those events out (eventLogPage.pass, which
+// TestAHiddenChildIsNoEventOfItsSeenParent's control covers).
+func TestALiveSocketSendsNoEventOfAHiddenChildOfASeenParent(t *testing.T) {
+	t.Parallel()
+	var seenChild, leaving string
+	f, sockets := newSightSocketFixture(t, func(f *sightFixture) {
+		file := func(project, title string) string {
+			t.Helper()
+			return createdIssue(t, "file "+title, f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": project, "title": title, "force": true})).Key
+		}
+		seenChild = file(sightSeen, "A SEEN child of SEEN's issue")
+		leaving = file(sightHidden, "A HIDDEN issue that leaves SEEN's issue")
+	})
+	patch := func(key string, body map[string]any) {
+		t.Helper()
+		if patched := f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, body); patched.Code != http.StatusOK {
+			t.Fatalf("PATCH %s %v: %d %s", key, body, patched.Code, patched.Body.String())
+		}
+	}
+	logins := []string{sightOutsider, sightRestricted, sightControl}
+	live := map[string]*socketClient{}
+	for _, login := range logins {
+		live[login] = sockets.dialBuild(t, "dev", asUser(login))
+		subscribeEvents(t, live[login], "feed", nil)
+	}
+	before := eventHead(t, f.rig.database)
+	patch(seenChild, map[string]any{"parent": f.seen.issue})
+	patch(leaving, map[string]any{"parent": f.seen.issue})
+	patch(seenChild, map[string]any{"status": "backlog"})
+	patch(f.hiddenChild, map[string]any{"status": "backlog"})
+	patch(leaving, map[string]any{"parent": nil})
+	marker := sightComment(t, f, f.seen.issue, "A remark after the children moved.")
+
+	seenOnly := []string{"child.added " + seenChild, "child.status " + seenChild}
+	every := append(slices.Clone(seenOnly), "child.added "+leaving, "child.status "+f.hiddenChild, "child.removed "+leaving)
+	check := func(how, login string, client *socketClient) {
+		t.Helper()
+		children := childEventsIn(t, feedThrough(t, client, "feed", marker))
+		want := seenOnly
+		if login == sightControl {
+			want = every
+		}
+		for _, child := range want {
+			if !slices.Contains(children, child) {
+				t.Errorf("%s's %s socket was sent the child events %q, want each of %q", login, how, children, want)
+				return
+			}
+		}
+		if login != sightControl && slices.ContainsFunc(children, func(child string) bool { return !strings.HasSuffix(child, " "+seenChild) }) {
+			t.Errorf("%s's %s socket was sent the child events %q, want only the SEEN child's %q", login, how, children, seenOnly)
+		}
+	}
+	for _, login := range logins {
+		check("live", login, live[login])
+	}
+	for _, login := range logins {
+		resumed := sockets.dialBuild(t, "dev", asUser(login))
+		if start := subscribeEventsStart(t, resumed, "feed", &before); start != liveEventsStart("feed", before, true) {
+			t.Fatalf("%s's events_start = %+v, want a complete replay after %d", login, start, before)
+		}
+		check("replayed", login, resumed)
+	}
+}
