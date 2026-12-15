@@ -738,3 +738,54 @@ type inOrder struct {
 func (q inOrder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return q.db.Query(ctx, "select * from ("+sql+") as unordered order by "+q.order, args...)
 }
+
+// TestAFailedReadRecordsNoObservationsWhereItsReplayPlacesNothing: recordWhole's rule for a failed
+// read's observations. INFRA's cursor follows its address at 10 in the rig's store, and a read of
+// that address fails with INFRA's own state (ErrNoDispatchURL), whose phase it observed. The read
+// records its legion_reads row and owes the read again in every case, and records the phase but
+// where the intake replays the stream before a record and the cursor names no stream position:
+// such a read places nothing against the messages the stream retains past the baseline.
+func TestAFailedReadRecordsNoObservationsWhereItsReplayPlacesNothing(t *testing.T) {
+	t.Parallel()
+	const address = "http://daemon.internal.example"
+	position := int64(40)
+	for _, tc := range []struct {
+		name     string
+		replays  bool
+		stream   *int64
+		observed bool
+	}{
+		{name: "the intake replays, and the cursor names no stream position", replays: true},
+		{name: "the intake replays, and the cursor names a stream position", replays: true, stream: &position, observed: true},
+		{name: "a reader that replays nothing", observed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedLegionProject(t, database, "INFRA", address)
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into legion_event_cursors (project, state_url, run, last_seq, state_id, stream_seq, stream_subject)
+				values ('INFRA', $1, $2, 10, $3, $4, case when $4::bigint is null then null else $5 end)
+			`, address, rigRun, rigStateID, tc.stream, infraLane); err != nil {
+				t.Fatalf("write INFRA's cursor: %v", err)
+			}
+			at := time.Now().UTC()
+			read := &wholeRead{source: address, started: at, at: at, observed: true, failure: ErrNoDispatchURL,
+				observations: []Observation{{IssueKey: "INFRA-1", Field: FieldPhase, Value: []byte(`"planning"`)}}}
+			owed := readOf(ReadSource{Project: "INFRA", StateURL: address}, ReadReasonGap)
+			recorded, _, _, came, err := recordWhole(t.Context(), database.Pool, owed, read, replayResult{}, tc.replays)
+			if err != nil || !recorded || came != readFailed {
+				t.Fatalf("the record of the failed read: recorded %v, came %d, %v; want it recorded as failed", recorded, came, err)
+			}
+			if reads := wholeReadsOf(t, database, "INFRA"); len(reads) != 1 {
+				t.Errorf("INFRA's whole reads are %v, want the failed read's row", reads)
+			}
+			if got := observations(t, database, "INFRA"); slices.Contains(got, `INFRA-1/phase="planning"`) != tc.observed {
+				t.Errorf("INFRA's observations are %v, want the failed read's phase observed: %v", got, tc.observed)
+			}
+			if c := cursorOf(t, database, "INFRA"); !c.readOwed {
+				t.Errorf("INFRA's cursor after the failed read is %s, want the read owed", c)
+			}
+		})
+	}
+}

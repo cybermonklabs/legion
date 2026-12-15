@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -38,15 +39,22 @@ type snapshotRequestSeen struct {
 // project's request subject (contracts.LegionStateRequestedSubject), which takes each request the
 // rig's intakes publish, records it, and publishes on the project's state lane, through the
 // listener's publish route as the daemon does (publishSnapshot), the messages answer gives for it,
-// in order; answer gives none to answer nothing. It answers a reading of the requests taken, in the
-// order taken. Start it before the intake whose reads it answers. It runs until the test ends, and
-// its cleanup waits for an answer it is publishing. A request or an answer it cannot handle fails
-// the test, unless the test has ended.
+// in order. answer gives nil for a daemon that answers no request, as one of an earlier release
+// does, which the rig declines (decline), so its read reads the address once the rig has moved its
+// clock past the accept bound (passDeclined); and an empty answer for a daemon that answers
+// nothing yet, whose answer the test publishes (mustPublishSnapshot) or whose bound it passes
+// itself. It answers a reading of the requests taken, in the order taken. Start it before the
+// intake whose reads it answers: with no responder, the rig declines every request as it is
+// published. It runs until the test ends, and its cleanup waits for an answer it is publishing. A
+// request or an answer it cannot handle fails the test, unless the test has ended.
 func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[string]any) func() []snapshotRequestSeen {
 	r.t.Helper()
 	var mu sync.Mutex
 	var taken []snapshotRequestSeen
 	var answering sync.WaitGroup
+	r.mu.Lock()
+	r.responding = true
+	r.mu.Unlock()
 	sub, err := r.publisher.Connection().Subscribe(contracts.LegionStateRequestedSubject("*"), func(msg *natsgo.Msg) {
 		answering.Add(1)
 		defer answering.Done()
@@ -65,7 +73,11 @@ func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[strin
 		taken = append(taken, seen)
 		mu.Unlock()
 		r.changes.signal()
-		if err := r.publishSnapshot(seen.project, answer(seen)...); err != nil && r.t.Context().Err() == nil {
+		messages := answer(seen)
+		if messages == nil {
+			r.decline(seen.id)
+		}
+		if err := r.publishSnapshot(seen.project, messages...); err != nil && r.t.Context().Err() == nil {
 			r.t.Errorf("the responder could not answer %s's snapshot request %s: %v", seen.project, seen.id, err)
 		}
 	})
@@ -84,6 +96,152 @@ func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[strin
 		defer mu.Unlock()
 		return slices.Clone(taken)
 	}
+}
+
+// silentAnswer is a daemon's answer that says nothing yet: the test publishes the answer
+// (mustPublishSnapshot), or moves the rig's clock past the read's accept bound itself, which the rig
+// does not do for it (answerSnapshots).
+func silentAnswer(snapshotRequestSeen) []map[string]any {
+	return []map[string]any{}
+}
+
+// rigRequest is one snapshot request an intake of the rig published (rigRequests): the intake whose
+// read waits for its answer; the moment the rig's clock read as the publish began, at or after the
+// moment the read's accept bound runs from (fetchSnapshot); that bound; whether no daemon answers
+// it (declined); and whether the rig has moved its clock past that bound since (passed).
+type rigRequest struct {
+	intake           *Intake
+	at               time.Time
+	bound            time.Duration
+	declined, passed bool
+}
+
+// rigRequests is the requestPublisher of each intake the rig starts (begin): the intake's own, with
+// each request recorded on the rig as its publish begins (intakeRig.requests), and declined once
+// published where no responder runs, since no daemon then answers it (decline).
+type rigRequests struct {
+	requestPublisher
+	rig    *intakeRig
+	intake *Intake
+}
+
+func (p rigRequests) publish(ctx context.Context, topic string, envelope contracts.Envelope, id string) error {
+	r := p.rig
+	r.mu.Lock()
+	r.requests[id] = &rigRequest{intake: p.intake, at: r.clock.peek(), bound: p.intake.acceptBound}
+	r.mu.Unlock()
+	err := p.requestPublisher.publish(ctx, topic, envelope, id)
+	r.mu.Lock()
+	responding := r.responding
+	r.mu.Unlock()
+	if !responding {
+		r.decline(id)
+	}
+	return err
+}
+
+// decline records that no daemon answers the snapshot request id, so the rig moves its clock past
+// that request's accept bound (passDeclined), and signals the rig's changes.
+func (r *intakeRig) decline(id string) {
+	r.mu.Lock()
+	if request := r.requests[id]; request != nil {
+		request.declined = true
+	}
+	r.mu.Unlock()
+	r.changes.signal()
+}
+
+// passDeclined moves the rig's clock, from a goroutine of the rig's own until the test ends, past
+// the accept bound of each snapshot request no daemon answers (declined): a production read waits
+// that bound out on the wall clock, and a read of the rig's waits it out at a move of the rig's
+// clock, so no read of the rig's waits for an answer that cannot come. It moves the clock only once
+// every other request a read waits for has its answer begun (snapshotWait.started), since the move
+// fires every bound due by then, and an answer on its way would lose its read to the address. It
+// moves the clock to the latest of those requests' bounds, each counted from the moment the rig
+// recorded its request, at or after the moment its read armed it from. It asks again at each change
+// the rig signals, and every 5 ms while a declined request waits for another's answer to begin,
+// since the intake signals nothing as an answer begins.
+func (r *intakeRig) passDeclined() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	r.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		for {
+			changed := r.changes.next()
+			target, pass, waiting := r.declinedBound()
+			if pass {
+				r.clock.Fake.Advance(max(target.Sub(r.clock.peek()), 0))
+				continue
+			}
+			var poll <-chan time.Time
+			if waiting {
+				poll = time.After(5 * time.Millisecond)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			case <-poll:
+			}
+		}
+	}()
+}
+
+// declinedBound is the moment past the accept bound of every declined request the rig has not
+// moved its clock past yet, each marked passed, and pass true where the rig may move the clock
+// there now (passDeclined); waiting is whether such a request waits for another request's answer
+// to begin. It forgets each request no read waits for any more (snapshotWaitFor).
+func (r *intakeRig) declinedBound() (target time.Time, pass, waiting bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var due []*rigRequest
+	answering := false
+	for id, request := range r.requests {
+		switch wait := request.intake.snapshotWaitFor(id); {
+		case wait == nil:
+			delete(r.requests, id)
+		case request.declined:
+			if !request.passed {
+				due = append(due, request)
+			}
+		case !wait.begun():
+			answering = true
+		}
+	}
+	if len(due) == 0 || answering {
+		return time.Time{}, false, len(due) > 0
+	}
+	for _, request := range due {
+		request.passed = true
+		if end := request.at.Add(request.bound); end.After(target) {
+			target = end
+		}
+	}
+	return target, true, false
+}
+
+// begun reports whether a message of w's answer has come, which ends the wait for its first
+// message (answered).
+func (w *snapshotWait) begun() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.started
+}
+
+// passSpan waits for the rig's intakes to have armed more than before deadlines of span d on the
+// rig's clock (intakeClock.spans), and then moves the clock d on, past the newest of them: a bound
+// of a snapshot's answer that nothing ends, the transfer bound of an answer whose last part never
+// comes among them. what names the bound, for a failure.
+func (r *intakeRig) passSpan(d time.Duration, before int, what string) {
+	r.t.Helper()
+	r.waitFor(20*time.Second, func() bool { return r.clock.spans(d) > before }, func() string {
+		return fmt.Sprintf("%s was not armed on the rig's clock within 20 s", what)
+	})
+	r.clock.advance(d)
 }
 
 // awaitRequests waits for the responder to have taken want requests at the least (taken, which
@@ -368,7 +526,16 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		}
 		daemons.answer(row.project, row.answer)
 		rig.intake.acceptBound, rig.intake.transferBound = cmp.Or(row.accept, long), cmp.Or(row.transfer, long)
-		read := rig.intake.fetchWhole(t.Context(), source, time.Now().UTC())
+		// A row of no part 0 waits its accept bound out at the rig's move of its clock
+		// (passDeclined); a row of no last part has its transfer bound passed here, once its read
+		// has armed it.
+		armed := rig.clock.spans(row.transfer)
+		fetched := make(chan *wholeRead, 1)
+		go func() { fetched <- rig.intake.fetchWhole(t.Context(), source, time.Now().UTC()) }()
+		if row.transfer != 0 {
+			rig.passSpan(row.transfer, armed, row.name+": the transfer bound")
+		}
+		read := testwait.Receive(t, row.name+": the read", fetched)
 		for _, want := range row.fails {
 			if !errors.Is(read.failure, want) {
 				t.Errorf("%s: the read failed with %v, want it to wrap %v", row.name, read.failure, want)

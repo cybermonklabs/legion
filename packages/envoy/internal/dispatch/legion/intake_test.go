@@ -49,7 +49,7 @@ import (
 type intakeRig struct {
 	t         *testing.T
 	database  *store.Store
-	publisher *bus.Client
+	publisher rigPublisher
 	leases    delivery.DurableLeases
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
@@ -93,14 +93,18 @@ type intakeRig struct {
 	// wakesHandled, the wakes the rig's intakes have handled (Intake.wakeHandled); the hand-backs
 	// the rig holds parked (backs) and how many it has parked, every intake's counted from 1
 	// (handBacks); each test's request to withhold a hand-back the rig has not parked yet, in the
-	// order made (withholds); each intakeRun's stopping; and stored, the highest stream sequence
-	// the stream acknowledged a message of the rig's at (publishEnvelope).
+	// order made (withholds); each intakeRun's stopping; stored, the highest stream sequence
+	// the stream acknowledged a message of the rig's at (publishEnvelope); and the snapshot
+	// requests the rig's intakes published that a read may still wait for, by id (requests,
+	// rigRequests), and whether the rig's responder takes them (responding, answerSnapshots).
 	mu                      sync.Mutex
 	wakesSent, wakesHandled int
 	backs                   map[*parkedHandBack]struct{}
 	handBacks               int
 	withholds               []*withheldHandBack
 	stored                  uint64
+	requests                map[string]*rigRequest
+	responding              bool
 
 	// intake is the intake running now, stop stops it, subject is the deliver subject its
 	// take-over bound the durable to, client is its NATS client, whose connection a test closes
@@ -134,21 +138,24 @@ type intakeRun struct {
 // sets a jump, one at each reading the intake makes (jumps). A timer armed on it fires only at a
 // move, never by itself, and a deadline can come due by wall time: the next move of any size then
 // fires it. It counts the calls the intakes defer on it (deferrals), and signals each call deferred
-// and each call made on the rig's changes.
+// and each call made on the rig's changes; and it counts the deadlines the intakes arm on it by
+// their span (spans), the bounds of a snapshot's answer among them.
 type intakeClock struct {
 	*clocktest.Fake
 	mu      sync.Mutex
 	jump    time.Duration
 	changes *rigChanges
 	// deferred counts the calls the intakes deferred (AfterFunc), every intake of the test's
-	// included, and made those of them whose call has returned.
+	// included, and made those of them whose call has returned. armed counts the deadlines the
+	// intakes armed (WithTimeout), by their span.
 	deferred, made int
+	armed          map[time.Duration]int
 }
 
 // newIntakeClock is a fake clock at the wall clock's moment, with nothing armed on it, that
 // signals its deferrals on changes.
 func newIntakeClock(changes *rigChanges) *intakeClock {
-	return &intakeClock{Fake: clocktest.Held(), changes: changes}
+	return &intakeClock{Fake: clocktest.Held(), changes: changes, armed: map[time.Duration]int{}}
 }
 
 // Now is the intake's reading of the clock (Intake.clock): the fake's moment, after the clock has
@@ -163,13 +170,12 @@ func (c *intakeClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
-// AfterFunc is the intake's deferred call (Intake.clock, Intake.startLater) and each bound of the
-// wait for a cut read's late answer (Intake.awaitLate): f armed on the fake d from its moment,
-// counted as deferred, and as made once f has returned (deferrals). The move that fires it waits
-// for f to return, so the call is counted made when that move returns, and the starting point f
-// queues is on its project's runner by then. It signals the deferral once the call is armed, and
-// the call made once it is counted, so a wait that reads either count, or what is armed on the
-// clock, asks again then.
+// AfterFunc is the intake's deferred call (Intake.clock, Intake.startLater): f armed on the fake d
+// from its moment, counted as deferred, and as made once f has returned (deferrals). The move that
+// fires it waits for f to return, so the call is counted made when that move returns, and the
+// starting point f queues is on its project's runner by then. It signals the deferral once the
+// call is armed, and the call made once it is counted, so a wait that reads either count, or what
+// is armed on the clock, asks again then.
 func (c *intakeClock) AfterFunc(d time.Duration, f func()) clock.Timer {
 	c.mu.Lock()
 	c.deferred++
@@ -183,6 +189,26 @@ func (c *intakeClock) AfterFunc(d time.Duration, f func()) clock.Timer {
 	})
 	c.changes.signal()
 	return timer
+}
+
+// WithTimeout is the fake's deadline context d from its moment, which an intake arms for each bound
+// of a snapshot's answer (Intake.awaitAnswer), counted by its span once it is armed (spans), and
+// signalled on the rig's changes, so a test moves the clock past a bound only once the read has
+// armed it (passSpan).
+func (c *intakeClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bound, stop := c.Fake.WithTimeout(ctx, d)
+	c.mu.Lock()
+	c.armed[d]++
+	c.mu.Unlock()
+	c.changes.signal()
+	return bound, stop
+}
+
+// spans is how many deadlines of span d the intakes have armed on the clock (WithTimeout).
+func (c *intakeClock) spans(d time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.armed[d]
 }
 
 // advance moves the clock by, firing every call deferred and every hand-back parked that is due by
@@ -448,18 +474,36 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	if err != nil {
 		t.Fatalf("reserve the intake's callers of the lease pool: %v", err)
 	}
-	return &intakeRig{
-		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
+	r := &intakeRig{
+		t: t, database: database, publisher: rigPublisher{publisher}, leases: leases, wake: make(chan struct{}, 1),
 		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
-		acceptBound: rigAcceptBound, backs: map[*parkedHandBack]struct{}{},
+		acceptBound: rigAcceptBound, backs: map[*parkedHandBack]struct{}{}, requests: map[string]*rigRequest{},
 	}
+	r.passDeclined()
+	return r
+}
+
+// rigPublisher is the rig's NATS client, which publishes as the daemon's listener does, and reads
+// the stream's stored messages as the intake's own reader does (busStoredMessages), answering the
+// package's storedMessage: a test hands it to an intake it builds as that intake's reader
+// (Intake.stored), or reads the stream through it.
+type rigPublisher struct {
+	*bus.Client
+}
+
+func (p rigPublisher) NextStoredMessage(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
+	return busStoredMessages{client: p.Client}.NextStoredMessage(ctx, subject, seq)
 }
 
 // rigAcceptBound is the accept bound of the rig's intakes (intakeRig.acceptBound) unless a test
 // sets another: a whole read asks for a snapshot first, and where no daemon answers, as none does
-// unless the test starts the rig's responder, it reads the address once this has passed, a few
-// milliseconds rather than production's ten seconds.
-const rigAcceptBound = 20 * time.Millisecond
+// unless the test starts the rig's responder, it reads the address once this has passed on the
+// rig's clock. That clock fires a deadline only at a move, which the rig makes once no answer can
+// come (passDeclined), so an answer on its way still begins within the bound. A millisecond takes
+// the clock no further than a millisecond past wall time, so a whole read's time stays before the
+// moment of a message the test publishes once the read is recorded; a bound the clock had reached
+// as the read armed it would end the request's publish before it went out.
+const rigAcceptBound = time.Millisecond
 
 // start runs an intake on a NATS client of its own until the test ends or stop is called, and
 // returns once its take-over has bound the durable on a deliver subject of its own, the body of
@@ -546,6 +590,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Cleanup(client.Close)
 	intake := NewIntake(client, r.database.Pool, r.leases, r.wake)
 	intake.clock = source
+	intake.requests = rigRequests{requestPublisher: intake.requests, rig: r, intake: intake}
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil
 	intake.wakeHandled = r.handledWake
@@ -2685,8 +2730,8 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 		}
 		rig.settled()
 		readsDaemon.serves(stateOfProject(t, step.state, reads))
-		var pending *wholeRead
-		if _, err := rig.intake.readWhole(t.Context(), readOf(readsSource, ReadReasonStart), &pending); err != nil {
+		var pending fetchedRead
+		if _, _, err := rig.intake.readWhole(t.Context(), readOf(readsSource, ReadReasonStart), nil, &pending); err != nil {
 			t.Fatalf("%s: read its state whole for %s: %v", name, reads, err)
 		}
 		if last := readRecords(t, rig.database, reads); len(last) == 0 || !last[len(last)-1].ok || !last[len(last)-1].readAt.Equal(step.at) {

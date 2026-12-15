@@ -457,7 +457,7 @@ func TestWhatAReadLeavesOfTheCursorsStreamPosition(t *testing.T) {
 			if tc.reset {
 				left = current.reset(otherAddress)
 			} else {
-				left = current.afterRead(tc.owed, tc.read)
+				left = current.afterRead(tc.owed, tc.read, current.outcomeOf(tc.owed, tc.read, replayResult{}, false, false), replayResult{})
 			}
 			if orNone(left.streamSeq) != orNone(tc.seq) || orNone(left.streamSubject) != orNone(tc.lane) {
 				t.Errorf("the cursor's stream position is %s on %s, want %s on %s",
@@ -1096,11 +1096,11 @@ func TestAMessageOfADroppedStorePastTheStreamPositionEndsWhileAStoreReadIsOwed(t
 
 type interceptedStoredMessages struct {
 	storedMessages
-	next func(context.Context, string, uint64) (bus.StoredMessage, error)
+	next func(context.Context, string, uint64) (storedMessage, error)
 	last func(context.Context, string) (uint64, error)
 }
 
-func (s interceptedStoredMessages) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (s interceptedStoredMessages) NextStoredMessage(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
 	return s.next(ctx, subject, seq)
 }
 
@@ -1122,9 +1122,9 @@ func TestATemporaryStoredMessageFailureRetriesWithoutReadingOverRetainedMoves(t 
 	reader := rig.intake.stored
 	var calls atomic.Int32
 	rig.intake.stored = interceptedStoredMessages{storedMessages: reader,
-		next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+		next: func(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
 			if calls.Add(1) <= 2 {
-				return bus.StoredMessage{}, errors.New("temporary stream-get failure")
+				return storedMessage{}, errors.New("temporary stream-get failure")
 			}
 			return reader.NextStoredMessage(ctx, subject, seq)
 		}}
@@ -1226,7 +1226,7 @@ func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
 	source := ReadSource{Project: "INFRA"}
 	owed := readOf(source, ReadReasonStore)
 	failed := &wholeRead{source: BusIdentity, started: time.Now(), failure: errors.New("temporary daemon failure")}
-	after := current.afterRead(owed, failed)
+	after := current.afterRead(owed, failed, current.outcomeOf(owed, failed, replayResult{}, false, false), replayResult{})
 	if !slices.Equal(after.readReasons, []string{ReadReasonStore}) {
 		t.Fatalf("failed store read owes %v, want store rather than retry", after.readReasons)
 	}
@@ -1234,7 +1234,7 @@ func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
 	good := &wholeRead{source: BusIdentity, started: failed.started.Add(ReadRetryAfter),
 		stateID: &stateID, stateSeq: &answerSeq}
 	retry := readOf(source, after.readReasons[0])
-	if !after.keeps(retry, good) {
+	if after.outcomeOf(retry, good, replayResult{}, false, false) != readKept {
 		t.Fatal("the store read's successful retry would move over retained transitions")
 	}
 }
@@ -1302,8 +1302,8 @@ func TestAThirdRunOfTheCursorsStoreIsRecordedBeforeARestoredSnapshotsPrefix(t *t
 	daemon.serves(daemonStateIn("INFRA", 50, inPhase("restored baseline"), rigStateID, otherRun))
 	first := newIntake(rig.database.Pool, nil)
 	first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
-	var pending *wholeRead
-	read, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), &pending)
+	var pending fetchedRead
+	read, _, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), nil, &pending)
 	if err != nil || read == nil || read.failure != nil {
 		t.Fatalf("the restored run's read = %+v, %v", read, err)
 	}
@@ -1354,8 +1354,8 @@ func TestAThirdRunAfterARestoredRunsLiveMoveIsLeftToItsDeliveryAndThenRecorded(t
 	first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
 	recorded := make(chan error, 1)
 	go func() {
-		var pending *wholeRead
-		read, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), &pending)
+		var pending fetchedRead
+		read, _, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), nil, &pending)
 		if err == nil && (read == nil || read.failure != nil) {
 			err = fmt.Errorf("the restored run's read = %+v", read)
 		}
@@ -1461,8 +1461,8 @@ func TestAnotherRunOfTheSnapshotsChangedStoreIsRecordedWhereTheStreamHoldsIt(t *
 			daemon.serves(daemonStateIn("INFRA", 8, inPhase("new store baseline"), otherStateID, otherRun))
 			first := newIntake(rig.database.Pool, nil)
 			first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
-			var pending *wholeRead
-			read, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), &pending)
+			var pending fetchedRead
+			read, _, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), nil, &pending)
 			if err != nil || read == nil || read.failure != nil {
 				t.Fatalf("the new store's read = %+v, %v", read, err)
 			}
@@ -1555,7 +1555,7 @@ func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
 	rig.awaitStartingRead("INFRA")
 	rig.stop()
 	want := append(storedRows(t, rig.database, "INFRA"), rig.publishMoves(12, 18)...)
-	var retained []bus.StoredMessage
+	var retained []storedMessage
 	for next := uint64(1); ; {
 		message, err := rig.publisher.NextStoredMessage(t.Context(), infraLane, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -1608,7 +1608,7 @@ func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
 			last: func(context.Context, string) (uint64, error) {
 				return retained[len(retained)-1].Sequence, nil
 			},
-			next: func(_ context.Context, _ string, seq uint64) (bus.StoredMessage, error) {
+			next: func(_ context.Context, _ string, seq uint64) (storedMessage, error) {
 				// Virtual time runs the real server's ack timer without wall-clock scheduling.
 				synctest.Sleep(applyLastRetry + time.Second)
 				for _, message := range retained {
@@ -1616,13 +1616,13 @@ func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
 						return message, nil
 					}
 				}
-				return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+				return storedMessage{}, natsgo.ErrMsgNotFound
 			}}
 		sequence, stateID, run := int64(18), rigStateID, rigRun
-		attempt := &messageAttempt{msg: held, pending: &wholeRead{
+		attempt := &messageAttempt{msg: held, pending: fetchedRead{read: &wholeRead{
 			source: daemon.URL, stateSeq: &sequence, stateID: &stateID, stateRun: &run,
 			started: time.Now(), at: time.Now(),
-		}}
+		}}}
 		started := time.Now()
 		if _, err := intake.makeRead(ctx, attempt, readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap)); err != nil {
 			t.Fatal(err)
@@ -1672,9 +1672,9 @@ func TestASchemaReadThatFindsARestoredRunPreservesBothRetainedPrefixes(t *testin
 	awaitWaiting(t, rig, "INFRA", 5)
 	daemon.serves(strings.Replace(daemonState("INFRA", 50, inPhase("restored baseline")), rigRun, otherRun, 1))
 	rig.clock.advance(ReadRetryAfter + time.Second)
-	var pending *wholeRead
-	read, err := rig.intake.readWhole(t.Context(),
-		readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonSchema), &pending)
+	var pending fetchedRead
+	read, _, err := rig.intake.readWhole(t.Context(),
+		readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonSchema), nil, &pending)
 	if err != nil || read == nil || read.failure != nil {
 		t.Fatalf("schema read of the restored run = %+v, %v", read, err)
 	}
@@ -1726,8 +1726,8 @@ func TestAReplayStoppedBeforeTheSnapshotRecordKeepsEveryDeferredLiveMove(t *test
 			first.replayed = stop
 			stopped := make(chan error, 1)
 			go func() {
-				var pending *wholeRead
-				_, err := first.readWhole(ctx, owed, &pending)
+				var pending fetchedRead
+				_, _, err := first.readWhole(ctx, owed, nil, &pending)
 				stopped <- err
 			}()
 			daemon.awaitServed(t, "the snapshot captured before the deferred live suffix", 2)
@@ -1761,8 +1761,8 @@ func TestAReplayStoppedBeforeTheSnapshotRecordKeepsEveryDeferredLiveMove(t *test
 			daemon.serves(daemonStateIn("INFRA", last, inPhase(fmt.Sprintf("new run %d", last)), tc.store, otherRun))
 			second := newIntake(rig.database.Pool, nil)
 			second.clock, second.log, second.stored = rig.clock, rig.logger, rig.publisher
-			var pending *wholeRead
-			recorded, err := second.readWhole(t.Context(), owed, &pending)
+			var pending fetchedRead
+			recorded, _, err := second.readWhole(t.Context(), owed, nil, &pending)
 			if err != nil || recorded == nil || recorded.failure != nil {
 				t.Fatalf("the new intake's recovery read = %+v, %v", recorded, err)
 			}
@@ -1807,9 +1807,6 @@ func TestADeferredCrossBaselineSnapshotRetriesInOrderAndRetiresTheAddress(t *tes
 			rig := newIntakeRig(t)
 			daemon := newFakeDaemon(t, daemonState("INFRA", tc.cursor, planning("INFRA")))
 			seedTypedProject(t, rig.database, "INFRA", daemon.URL)
-			// The starting read waits this out before it reads the address; each later bus answer has it
-			// to begin, so no answer falls back to the address the test says the read never takes.
-			rig.acceptBound = 3 * time.Second
 			daemons := rig.snapshotDaemons()
 			rig.start()
 			rig.awaitStartingRead("INFRA")

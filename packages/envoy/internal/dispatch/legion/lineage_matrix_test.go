@@ -411,6 +411,41 @@ func lineageRows() []lineageRow {
 			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("c", 51), lineageMoves("c", 52, 60)),
 			snap:   lineagePoint{letter: "b", seq: 40}, want: slices.Concat(lineagePhases("c", 52, 60), []string{"b 40"}),
 			at: lineagePoint{letter: "b", seq: 40}, by: []string{"cursor-run", "store-sequence"}},
+		{num: 53, name: "a restore after the cursor's retained message, the new run's boot and moves below the floor",
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("b", 46), lineageMoves("b", 47, 48)),
+			snap:   lineagePoint{letter: "b", seq: 48}, want: []string{"b 47", "b 48"}, at: lineagePoint{letter: "b", seq: 48},
+			by: []string{"cursor-run"}},
+		{num: 54, name: "row 53 with the new run's last move stored above the floor", when: liveDuringHeldRead,
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("b", 46), lineageMoves("b", 47, 47)), live: lineageMoves("b", 48, 48),
+			snap: lineagePoint{letter: "b", seq: 48}, want: []string{"b 47", "b 48"}, at: lineagePoint{letter: "b", seq: 48},
+			by: []string{"cursor-run"}},
+		{num: 55, name: "row 53 with the new run's boot and moves above the floor", when: liveDuringHeldRead,
+			stream: lineageMoves("a", 50, 50), live: slices.Concat(lineageBoot("b", 46), lineageMoves("b", 47, 48)),
+			snap: lineagePoint{letter: "b", seq: 48}, want: []string{"b 47", "b 48"}, at: lineagePoint{letter: "b", seq: 48},
+			by: []string{"cursor-run"}},
+		{num: 56, name: "row 53 with the first delivery's fill before the take-over's read", fillFirst: true,
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("b", 46), lineageMoves("b", 47, 48)),
+			snap:   lineagePoint{letter: "b", seq: 48}, want: []string{"b 47", "b 48"}, at: lineagePoint{letter: "b", seq: 48},
+			by: []string{"cursor-run"}},
+		{num: 57, name: "row 52 with a failed floor read", failedFloor: true,
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("c", 51), lineageMoves("c", 52, 60)),
+			snap:   lineagePoint{letter: "b", seq: 40}, want: slices.Concat(lineagePhases("c", 52, 60), []string{"b 40"}),
+			at: lineagePoint{letter: "b", seq: 40}, by: []string{"cursor-run", "store-sequence"},
+			noReplayCommit: "the first read cannot order the later run's rows against the snapshot, so it records nothing and stays owed"},
+		{num: 58, name: "row 53 with the cursor's last move by delivery", delivered: true,
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("b", 46), lineageMoves("b", 47, 48)),
+			snap:   lineagePoint{letter: "b", seq: 48}, want: []string{"b 47", "b 48"}, at: lineagePoint{letter: "b", seq: 48},
+			by: []string{"cursor-run"}},
+		// The fill comes first on path T, as on path R, so both scans meet the boot at the next
+		// sequence stored before the cursor's own message.
+		{num: 59, name: "a boot of another run at the cursor's next sequence between two messages of the cursor's run at or below its sequence",
+			stream: slices.Concat(lineageMoves("a", 48, 48), lineageBoot("b", 51), lineageMoves("a", 50, 50), lineageMoves("b", 52, 52)),
+			snap:   lineagePoint{letter: "b", seq: 52}, want: []string{"b 52"}, at: lineagePoint{letter: "b", seq: 52},
+			onR: true, by: []string{"cursor-run"}, fillFirst: true},
+		{num: 60, name: "the store's sequence goes back after the cursor's own message, all below the floor",
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageMoves("b", 48, 49)),
+			snap:   lineagePoint{letter: "b", seq: 49}, want: []string{"b 48", "b 49"}, at: lineagePoint{letter: "b", seq: 49},
+			onR: true, by: []string{"cursor-run"}},
 	}
 }
 
@@ -677,8 +712,8 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 	}
 	first := makeIntake()
 	if row.when == liveAfterFailedRead {
-		var pending *wholeRead
-		read, err := first.readWhole(ctx, owed, &pending)
+		var pending fetchedRead
+		read, _, err := first.readWhole(ctx, owed, nil, &pending)
 		if err != nil || read == nil || read.failure == nil {
 			t.Fatalf("the first read should fail: read=%+v error=%v", read, err)
 		}
@@ -709,8 +744,8 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 	}
 	done := make(chan answer, 1)
 	go func() {
-		var pending *wholeRead
-		read, err := first.readWhole(readCtx, owed, &pending)
+		var pending fetchedRead
+		read, _, err := first.readWhole(readCtx, owed, nil, &pending)
 		done <- answer{read, err}
 	}()
 	if row.when == liveDuringHeldRead {
@@ -814,9 +849,11 @@ func (h *busHold) release() {
 	h.rig.mustPublishSnapshot("INFRA", h.whole(h.request)[1:]...)
 }
 
-// failLineageFloor makes the intake's first read of the stream's last sequence fail, which is the
-// floor its first whole read reads before it asks the daemon (streamFloor): the read then has no
-// observation of where the stream stood when it began.
+// failLineageFloor makes the intake's first read of the stream's last sequence on the state lanes
+// fail, which is the floor its first whole read reads before it asks the daemon (streamFloor): the
+// read then has no observation of where the stream stood when it began. A delivery's fill that
+// comes first reads the last sequence of its message's lane alone, so the fault still lands on the
+// floor.
 func failLineageFloor(in *Intake, rig *intakeRig, fail bool) {
 	if !fail {
 		return
@@ -826,7 +863,7 @@ func failLineageFloor(in *Intake, rig *intakeRig, fail bool) {
 		storedMessages: rig.publisher,
 		next:           rig.publisher.NextStoredMessage,
 		last: func(ctx context.Context, subject string) (uint64, error) {
-			if failed.CompareAndSwap(false, true) {
+			if subject == stateSubject && failed.CompareAndSwap(false, true) {
 				return 0, errors.New("stream floor unavailable")
 			}
 			return rig.publisher.LastStoredSequence(ctx, subject)

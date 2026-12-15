@@ -29,6 +29,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
@@ -472,27 +473,29 @@ func answeredWith(word string) error {
 //
 // It registers the request's id, so its parts reach it (awaitSnapshot), and publishes the request
 // within the accept bound, which runs from the publish (publishRequest). It then waits, up to that
-// bound, for the answer's first message. Where none came, the wait takes no message from then on
-// (snapshotWait.expire), and the read reads the address in its place (unaccepted), as it does
-// where the bus refused the publish; the request is forgotten before the address is read, so an
-// answer that comes meanwhile is one no read waits for, acknowledged and logged as it comes
-// (deliverPart), none of its gzip held. A publish whose acknowledgement did not come may have
-// reached the stream (errRequestUnacknowledged), so the read waits for an answer to it all the
-// same. Once an answer has come it waits up to the transfer bound for its end, and never reads the
-// address: a daemon that accepted is not one of an earlier release, so its error, a missing part or
-// a slow transfer is a failed read (snapshotWait.giveUp). An answer that is the error budget is
-// logged with the project and the reason (budgetLine). So a read waits the accept bound and then
-// the transfer bound, or RequestTimeout of the address read, at the most: 70 s. A ctx that ends
+// bound, for the answer's first message, and once one has come, up to the transfer bound for the
+// answer's end (awaitAnswer). Both bounds are armed on the intake's clock (Intake.clock). Where no
+// message came, the wait takes none from then on (snapshotWait.expire), and the read reads the
+// address in its place (unaccepted), as it does where the bus refused the publish; the request is
+// forgotten before the address is read, so an answer that comes meanwhile is one no read waits
+// for, acknowledged and logged as it comes (deliverPart), none of its gzip held. A publish whose
+// acknowledgement did not come may have reached the stream (errRequestUnacknowledged), so the read
+// waits for an answer to it all the same. Once an answer has come it never reads the address: a
+// daemon that accepted is not one of an earlier release, so its error, a missing part or a slow
+// transfer is a failed read (snapshotWait.giveUp). An answer that is the error budget is logged
+// with the project and the reason (takeAnswer). So a read waits the accept bound and then the
+// transfer bound, or RequestTimeout of the address read, at the most: 70 s. A ctx that ends
 // answers its error.
 //
 // A ctx the intake cut short (readCut, Intake.cutCrowded) after the request may have reached the
 // stream, published or published with no acknowledgement, and before the answer's state was taken
-// hands its wait to read (wholeRead.late), for the late wait beside the runner (Intake.awaitLate):
-// the daemon serves the answer whatever Dispatch does. A read cut before its wait expired leaves
-// the request registered, and the late wait takes the answer; one cut while the address is read
-// hands a wait that has expired and takes no answer, so the late wait ends as for a request no
-// daemon answered within the accept bound (Intake.unanswered). Every other return forgets the
-// request.
+// hands its wait to read (wholeRead.late), for the late wait beside the runner, which forgets the
+// request (Intake.awaitLate): the daemon serves the answer whatever Dispatch does. A read cut while
+// it waits for the answer leaves the request registered, and the late wait takes the answer; one
+// cut while the address is read, and before the address answered, hands a wait that has expired
+// and takes no answer, so the late wait ends as for a request no daemon answered within the accept
+// bound (Intake.unanswered). fetchSnapshot forgets the request in every other case, at the one
+// place where the read is done with it.
 func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started time.Time, read *wholeRead) (State, error) {
 	read.transport = transportSnapshot
 	if !in.takeRead() {
@@ -502,63 +505,60 @@ func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started 
 	request := uuid.NewString()
 	read.request = request
 	wait := in.awaitSnapshot(source.Project, request)
-	// asked is whether the request may have reached the stream, and taken whether the answer's
-	// state was taken.
-	asked, taken := false, false
-	defer func() {
-		if asked && !taken && wasCut(ctx) {
-			read.late = wait
-			return
-		}
-		in.forgetSnapshot(request)
-	}()
-	accept, stop := context.WithTimeout(ctx, in.acceptBound)
+	// accept ends at the accept bound, which runs from the publish and bounds it too.
+	accept, stop := clock.WithShownTimeout(in.clock, ctx, in.acceptBound)
 	defer stop()
+	// why is why no daemon accepted the request, where none did: a request the bus refused is one
+	// no daemon can accept, which reads the address as one no message answered does (acceptPassed).
+	var why error
+	end, asked := answerStopped, false
 	if err := in.publishRequest(accept, source.Project, request, started); err != nil && !errors.Is(err, errRequestUnacknowledged) {
-		if ctx.Err() != nil {
-			return State{}, ctx.Err()
+		if ctx.Err() == nil {
+			in.logger().Warn(unpublishedLine, "project", source.Project, "request", request, "error", err)
+			end, why = acceptPassed, fmt.Errorf("publish the request: %w", err)
 		}
-		in.logger().Warn(unpublishedLine, "project", source.Project, "request", request, "error", err)
-		return in.unaccepted(ctx, source, read, fmt.Errorf("publish the request: %w", err))
-	}
-	asked = true
-	select {
-	case <-wait.answered:
-	case <-accept.Done():
-	}
-	select {
-	case <-wait.answered:
-	default:
-		if err := ctx.Err(); err != nil {
-			return State{}, err
-		}
-		if wait.expire() {
-			return in.unaccepted(ctx, source, read, fmt.Errorf("no daemon accepted the request within %s", in.acceptBound))
+	} else {
+		asked = true
+		if end = in.awaitAnswer(ctx, wait, accept); end == acceptPassed {
+			why = fmt.Errorf("no daemon accepted the request within %s", in.acceptBound)
 		}
 	}
-	transfer := time.NewTimer(in.transferBound)
-	defer transfer.Stop()
-	select {
-	case <-wait.ended:
-	case <-transfer.C:
-		wait.giveUp(in.transferBound)
-	case <-ctx.Done():
+	if end == answerStopped && asked && wasCut(ctx) {
+		read.late = wait
 		return State{}, ctx.Err()
 	}
-	taken = true
+	in.forgetSnapshot(request)
+	switch end {
+	case answerStopped:
+		return State{}, ctx.Err()
+	case acceptPassed:
+		state, err := in.unaccepted(ctx, source, read, why)
+		if err != nil && asked && wasCut(ctx) {
+			read.late = wait
+		}
+		return state, err
+	case transferPassed:
+		wait.giveUp(in.transferBound)
+	}
+	return in.takeAnswer(wait, source.Project, read)
+}
+
+// takeAnswer is the state wait's answer carries, once it has ended, for read (snapshotWait.state),
+// and logs budgetLine with project and read's request where the daemon answered the error budget:
+// a fetch's answer (fetchSnapshot) and a late one (Intake.finishLate) alike.
+func (in *Intake) takeAnswer(wait *snapshotWait, project string, read *wholeRead) (State, error) {
 	state, err := wait.state(read)
 	if errors.Is(err, ErrSnapshotBudget) {
-		in.logger().Warn(budgetLine, "project", source.Project, "request", request, "error", err.Error())
+		in.logger().Warn(budgetLine, "project", project, "request", read.request, "error", err.Error())
 	}
 	return state, err
 }
 
 // unaccepted is the state of a read whose request no daemon accepted, for why: the project's
 // address, typed or retired, read over HTTP (readAddress) where source names one, and otherwise
-// ErrSnapshotNotAccepted naming why. It forgets the request first: no read waits for an answer to
-// it once the address is read in its place (fetchSnapshot).
+// ErrSnapshotNotAccepted naming why. fetchSnapshot has forgotten the request by then: no read waits
+// for an answer to it once the address is read in its place.
 func (in *Intake) unaccepted(ctx context.Context, source ReadSource, read *wholeRead, why error) (State, error) {
-	in.forgetSnapshot(read.request)
 	if source.StateURL == "" {
 		return State{}, fmt.Errorf("%w: %w: %v", ErrUnavailable, ErrSnapshotNotAccepted, why)
 	}

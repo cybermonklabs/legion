@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed: a legacy cursor at
@@ -18,12 +16,14 @@ import (
 // holds), D 30 (a step down of the store's sequence: a late row after a restore that nothing places
 // against the baseline), the boot of B 51 at the cursor's next sequence, and B 52. The first
 // delivery's fill passes C 45 and D 30, takes B 51, which gives the cursor its first stream
-// position, and goes on. Spec v8 has the scan that gives the cursor its first stream position pass
-// D 30 unrecorded and log a WARN naming the project, a reason and D 30's stream range. The control
-// path reads the stream without a fault and must log that WARN. One fault path fails the stream
-// read of B 52 once, wherever the fill reads it, which is before any take; another has the database
-// fail the take of B 52, the commit after the one that gave the cursor its stream position, once.
-// A retry that starts past B 51 must not lose the WARN.
+// position, and goes on. Once that position is past D 30 no later scan meets D 30 again, so the
+// fill names D 30 on a WARN, with the project, a reason and D 30's stream range, right after that
+// first take. The control path reads the stream without a fault and must log that WARN. One fault
+// path fails, once, the fill's first stream read past the end its survey read to, which comes after
+// its takes of B 51 and B 52; another has the database fail the take of B 52, the commit after the
+// one that gave the cursor its stream position, once. Each fault fires only once the cursor holds a
+// stream position, which its control checks, and the fill tried again starts past B 51: the WARN
+// must not wait for the fill's end, and is logged once.
 func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -64,7 +64,7 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 			daemon.serves(daemonStateIn("INFRA", 52, inPhase("b 52"), rigStateID, bRun))
 			rig.clock.advance(ReadRetryAfter + time.Second)
 
-			failAt := seqs[3] // B 52
+			failAt := seqs[3] + 1 // the first sequence past B 52, the end the fill's survey read to
 			var failed atomic.Bool
 			fired := func() bool { return false }
 			if tc.dbFault {
@@ -76,9 +76,9 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 				}
 				reader := in.stored
 				in.stored = interceptedStoredMessages{storedMessages: reader,
-					next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-						if seq == failAt && failed.CompareAndSwap(false, true) {
-							return bus.StoredMessage{}, errors.New("temporary stream-get failure")
+					next: func(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
+						if seq == failAt && infraPositioned(ctx, rig) && failed.CompareAndSwap(false, true) {
+							return storedMessage{}, errors.New("temporary stream-get failure")
 						}
 						return reader.NextStoredMessage(ctx, subject, seq)
 					}}
@@ -93,7 +93,7 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 			}
 			rig.drained("INFRA")
 			if tc.fault && !failed.Load() {
-				t.Fatalf("control: the stream read of B 52 at stream sequence %d was never failed", failAt)
+				t.Fatalf("control: no stream read at sequence %d, past the surveyed end, failed once the cursor held a stream position", failAt)
 			}
 			if tc.dbFault && !fired() {
 				t.Fatal("control: the database never failed the take of B 52")
@@ -102,17 +102,11 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 				t.Fatalf("INFRA-1's phase history %v records D 30, which nothing places: this row expects it passed under a WARN", got)
 			}
 			d30 := seqs[1]
-			for _, record := range rig.logRecords(lineageUnplacedLine) {
-				from, _ := record["from"].(float64)
-				through, _ := record["through"].(float64)
-				if record["level"] == "WARN" && record["project"] == "INFRA" && record["reason"] != "" &&
-					uint64(from) <= d30 && d30 <= uint64(through) {
-					return
-				}
+			if named := namingWarns(rig, d30, d30); len(named) != 1 {
+				t.Logf("the intakes' log:\n%s", rig.logs.String())
+				t.Errorf("%d %q WARNs name D 30 alone at stream sequence %d, want 1: the fill passed it unrecorded with no WARN, or named it twice (unplaced lines %v)",
+					len(named), lineageUnplacedLine, d30, rig.logRecords(lineageUnplacedLine))
 			}
-			t.Logf("the intakes' log:\n%s", rig.logs.String())
-			t.Errorf("no %q WARN names D 30 at stream sequence %d: the fill passed it unrecorded with no WARN (unplaced lines %v)",
-				lineageUnplacedLine, d30, rig.logRecords(lineageUnplacedLine))
 		})
 	}
 }
@@ -120,13 +114,17 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 // TestAReplayThatFailsAfterItsFirstCommitStillNamesTheMessagesItPassed: a legacy cursor at A 50
 // meets in stream order B 30 and B 31 (late rows the baseline holds), A 49 (its own run below its
 // sequence), C 45 (a step down after A 49: a late row after a restore that nothing places), the boot
-// of D 51 and D 52 and D 53, and a gap read records the snapshot at D 53. The replay records D 51 to
-// D 53, the first of which gives the cursor its first stream position, passes C 45 unrecorded and
-// names it on a WARN, and logs the scan's position line. The control reads with no fault. One fault
-// fails the first stream read of D 53; another has the database fail the replay's commit after the
-// one that gave the cursor its stream position. Each failed read is followed by another, which
-// starts past whatever position the first left and scans C 45 no more where there is one: the WARN
-// and the position line must not depend on the first read reaching its end.
+// of D 51 and D 52 and D 53, and the read the fill owes records the snapshot at D 53. The first
+// delivery's fill stops at C 45, a lower counter of another run, and owes the read: the read's
+// replay records D 51 to D 53, the first of which gives the cursor its first stream position, passes
+// C 45 unrecorded and names it on a WARN, and logs the scan's position line. The control reads with
+// no fault. One fault fails, once, the replay's own read of D 53 again: the intake's payload budget
+// is lowered so the scan lets every payload go and reads each message again where it records it
+// (Intake.full), and the fault fires only once the cursor holds a stream position, which its control
+// checks. Another has the database fail the replay's commit after the one that gave the cursor its
+// stream position. The read is then made again in place, past the position the first try left,
+// where it meets C 45 no more: the WARN and the position line must not wait for the replay to reach
+// its end, and each is logged once.
 func TestAReplayThatFailsAfterItsFirstCommitStillNamesTheMessagesItPassed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -166,75 +164,77 @@ func TestAReplayThatFailsAfterItsFirstCommitStillNamesTheMessagesItPassed(t *tes
 			daemon.serves(daemonStateIn("INFRA", 53, inPhase("d 53"), rigStateID, dRun))
 			rig.clock.advance(ReadRetryAfter + time.Second)
 
-			source, err := ReadSourceOf(ctx, rig.database.Pool, "INFRA")
-			if err != nil {
-				t.Fatal(err)
-			}
-			owed := readOf(source, ReadReasonGap)
 			failAt := seqs[6] // D 53
 			var failed atomic.Bool
-			first := newIntake(rig.database.Pool, nil)
-			first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
-			if tc.streamFault {
-				first.stored = interceptedStoredMessages{storedMessages: rig.publisher,
-					next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-						if seq == failAt && failed.CompareAndSwap(false, true) {
-							return bus.StoredMessage{}, errors.New("temporary stream-get failure")
-						}
-						return rig.publisher.NextStoredMessage(ctx, subject, seq)
-					}}
-			}
 			fired := func() bool { return false }
 			if tc.dbFault {
 				fired = failTheCommitAfterTheFirstPosition(t, rig)
 			}
-			var pending *wholeRead
-			read, err := first.readWhole(ctx, owed, &pending)
-			if tc.streamFault || tc.dbFault {
-				if !failed.Load() && !fired() {
-					t.Fatalf("control: no fault was injected into the first read: read=%+v error=%v", read, err)
+			rig.startWith(func(in *Intake) {
+				if !tc.streamFault {
+					return
 				}
-				if err == nil {
-					t.Fatalf("the read with a fault answered read=%+v with no error", read)
-				}
-				rig.clock.advance(ReadRetryAfter + time.Second)
-				second := newIntake(rig.database.Pool, nil)
-				second.clock, second.log, second.stored = rig.clock, rig.logger, rig.publisher
-				pending = nil
-				read, err = second.readWhole(ctx, owed, &pending)
+				in.scanBudget = 1
+				reader := in.stored
+				in.stored = interceptedStoredMessages{storedMessages: reader,
+					next: func(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
+						if seq == failAt && infraPositioned(ctx, rig) && failed.CompareAndSwap(false, true) {
+							return storedMessage{}, errors.New("temporary stream-get failure")
+						}
+						return reader.NextStoredMessage(ctx, subject, seq)
+					}}
+			})
+			if !rig.runUntil(func() bool {
+				c := cursorOf(t, rig.database, "INFRA")
+				return rig.acknowledgedAll() && c.lastSeq != nil && *c.lastSeq == 53 && !c.readOwed
+			}, 2*ReadRetryAfter, 30*time.Second) {
+				t.Logf("the intakes' log:\n%s", rig.logs.String())
+				t.Fatalf("INFRA's cursor never settled at 53 owing nothing: it is %s, INFRA-1's phase history is %v",
+					cursorOf(t, rig.database, "INFRA"), history(t, rig.database, "INFRA", "INFRA-1", FieldPhase))
 			}
-			if err != nil || read == nil || read.failure != nil {
-				t.Fatalf("the gap read failed: read=%+v error=%v", read, err)
+			rig.drained("INFRA")
+			if tc.streamFault && !failed.Load() {
+				t.Fatalf("control: no stream read of D 53 at sequence %d failed once the cursor held a stream position", failAt)
+			}
+			if tc.dbFault && !fired() {
+				t.Fatal("control: the database never failed the replay's commit after the first")
 			}
 			want := []string{`"planning"`, `"d 52"`, `"d 53"`}
 			if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, want) {
 				t.Errorf("INFRA-1's phase history is %v, want %v", got, want)
 			}
 			c45 := seqs[3]
-			named := false
-			for _, record := range rig.logRecords(lineageUnplacedLine) {
-				if record["level"] == "WARN" && record["project"] == "INFRA" && record["reason"] != "" &&
-					record["from"] == float64(c45) && record["through"] == float64(c45) && record["messages"] == float64(1) {
-					named = true
-				}
-			}
-			if !named {
+			if named := namingWarns(rig, c45, c45); len(named) != 1 {
 				t.Logf("the intakes' log:\n%s", rig.logs.String())
-				t.Errorf("no %q WARN names C 45 alone, at stream sequence %d (unplaced lines %v)", lineageUnplacedLine, c45,
+				t.Errorf("%d %q WARNs name C 45 alone at stream sequence %d, want 1 (unplaced lines %v)", len(named), lineageUnplacedLine, c45,
 					rig.logRecords(lineageUnplacedLine))
 			}
-			positioned := false
-			for _, record := range rig.logRecords(lineagePositionLine) {
-				if record["project"] == "INFRA" && record["scan"] == "read" && record["by"] == "cursor-run" {
-					positioned = true
-				}
-			}
-			if !positioned {
-				t.Errorf("no %q line names the read's scan placed by cursor-run (position lines %v)", lineagePositionLine,
-					rig.logRecords(lineagePositionLine))
+			positioned := slices.DeleteFunc(rig.logRecords(lineagePositionLine), func(record map[string]any) bool {
+				return record["project"] != "INFRA" || record["scan"] != "read" || record["by"] != "cursor-run"
+			})
+			if len(positioned) != 1 {
+				t.Errorf("%d %q lines name the read's scan placed by cursor-run, want 1 (position lines %v)", len(positioned),
+					lineagePositionLine, rig.logRecords(lineagePositionLine))
 			}
 		})
 	}
+}
+
+// namingWarns is the lineageUnplacedLine WARNs of INFRA, with a reason, whose stream range is from
+// through through.
+func namingWarns(rig *intakeRig, from, through uint64) []map[string]any {
+	return slices.DeleteFunc(rig.logRecords(lineageUnplacedLine), func(record map[string]any) bool {
+		return record["level"] != "WARN" || record["project"] != "INFRA" || record["reason"] == "" ||
+			record["from"] != float64(from) || record["through"] != float64(through)
+	})
+}
+
+// infraPositioned reports whether INFRA's cursor holds a stream position: a scan of the cursor has
+// committed a message that gave it one. A stream fault that waits for it lands after that commit.
+func infraPositioned(ctx context.Context, rig *intakeRig) bool {
+	var positioned bool
+	err := rig.database.Pool.QueryRow(ctx, `select stream_seq is not null from legion_event_cursors where project = 'INFRA'`).Scan(&positioned)
+	return err == nil && positioned
 }
 
 // failTheCommitAfterTheFirstPosition has the test's database fail, once, the first write of INFRA's
