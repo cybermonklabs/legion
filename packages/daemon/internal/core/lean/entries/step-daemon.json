@@ -48,16 +48,17 @@
       "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
       "Cores.Daemon.Faults.WorkflowSkipsOutage",
       "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "Cores.Daemon.WorkflowDeliveryLink",
       "Cores.Daemon.WorkflowDeliveryProofs",
       "Cores.Daemon.Faults.WorkflowDeliveryNotice"
     ],
-    "archive": "Cores.Daemon.WorkflowLink"
+    "archive": "Cores.Daemon.WorkflowDeliveryLink"
   },
   "go": {
     "packages": ["./internal/core/daemon/..."],
     "fuzz": {
       "package": "./internal/core/daemon",
-      "target": "FuzzWorkflowStepAgreesWithLean"
+      "target": "FuzzWorkflowDeliveryStepAgreesWithLean"
     }
   },
   "theorems": [
@@ -193,6 +194,12 @@
     }
   ],
   "faults": [
+    {
+      "id": "go-dropped-external-carry-refusal",
+      "kind": "go",
+      "test": "TestWorkflowDeliveryComparisonRejectsDroppedRefusal",
+      "refutes": "TestWorkflowDeliveryStepAgreesWithLean"
+    },
     {
       "id": "workflow-delivery-publish",
       "kind": "lean",

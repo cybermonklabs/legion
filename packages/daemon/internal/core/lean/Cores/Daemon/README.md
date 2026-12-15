@@ -1,9 +1,10 @@
-# The composed step's obligation table
+# The composed workflow step
 
-The composed step (`internal/core/daemon`) holds the one table of obligations that every pure core opens, closes and withdraws through the effects `Open`, `Close` and `Moot` of `internal/core`.
-Its generic part is the table: `StepTable` in `internal/core/daemon/table.go`.
-This directory holds its exact Lean copy, the copy's theorems, their witnesses and their planted faults.
-The routing of each core's events into the composed step is in that core's own files, not here.
+The composed step (`internal/core/daemon`) holds the obligation table and routes workflow stops through delivery.
+`StepTable` handles each obligation's identity, points and permitted end.
+`StepWorkflow` routes a workflow core's effects to the table; `StepWorkflowDelivery` binds a stop's notice to its obligation.
+The wrapper refuses external table carries and delivery events outside the stop-notice route.
+Sessions and general delivery routing are not part of this composition.
 
 ## Files
 
@@ -13,6 +14,9 @@ The routing of each core's events into the composed step is in that core's own f
 - `TableSpec.lean`: the statements, each over a step function of the table's shape, so the copy's proof and a planted fault's refutation state the same thing.
 - `TableProofs.lean`: the proofs for `stepTable`, for every `Limits`, each checked to rest only on `propext`, `Classical.choice` and `Quot.sound`.
 - `TableWitnesses.lean`: reachable sequences under the default limits, evaluated by `decide`.
+- `Workflow.lean` and `WorkflowDelivery.lean`: the workflow and stop-notice routes.
+- `WorkflowDeliveryLink.lean`: the byte codec and exports for the stop-notice route comparison.
+- `WorkflowDeliveryProofs.lean` and `Faults/WorkflowDeliveryNotice.lean`: the carry contract, witnesses and route faults.
 - `Faults/`: one module per planted fault, each with a theorem `¬ <statement>` proved by a concrete sequence.
 
 The Go side:
@@ -23,6 +27,7 @@ The Go side:
   `FuzzStepAgreesWithLean` is the same comparison over seeds a fuzzer draws, for the deep run.
   `TestTableCodecRoundTrip` sends each type's values to the copy and back.
 - `internal/core/daemon/generate_test.go`: the generator, and `TestFixedSeedsReachEveryInput`, which fails when the fixed sequences stop reaching an input of the table, the zero skip of the outage item count, or one of its effects.
+- `internal/core/daemon/workflow_delivery_lean_test.go`: compares the complete routed state and effects after each generated event; its fault drops an external-carry refusal.
 - `internal/core/daemon/leancopy/lean_test.go`: `TestLean_<theorem>` for each theorem, witness and fault refutation.
 
 ## The episode rule
