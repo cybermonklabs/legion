@@ -4837,6 +4837,12 @@ Migration `20261215080500_comment_block_refs_to_block_range` builds `comment_blo
 Migration `20261215080501_message_block_refs_to_block_range` builds `message_block_refs_to_block_range` on `message_block_refs (to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`, the sibling of `refs_to_block_range` for the links a message's block holds, `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
 `message_block_refs_to` (`message_block_refs (to_kind, to_id, (message_id::text))`, `0142`) is in the database's collation and stays, as `refs_to` does.
 
+The five builds run at boot, before the process listens: `openDatabase` (`cmd/dispatch/startup_database.go`) runs every migration before the server starts, and the runner sets no statement timeout for a concurrent build (`internal/dispatch/store/README.md`).
+They run inside the app's startup allowance of 30 minutes, 180 startup probes 10 s apart (`infra/gcp/dispatch_kube.go`, `dispatchAppStartupFailures`).
+On the table census of 2026-11-28, `refs` held 991,424 rows and `block_refs` 1,303,188; that census gives no count for `ask_block_refs`, `comment_block_refs` or `message_block_refs`, and no build of the five indexes was timed on production's tables.
+Each build reads its table twice and sorts only the rows whose `to_kind` is a block kind.
+To keep that work off the boot, an operator builds the five indexes before the deploy, running each migration's `create index concurrently if not exists` statement by hand outside a transaction against the production database; each migration's `if not exists` then finds a valid index of its name on its table, builds nothing, and records its version.
+
 Migration `20261117100015_events_session_titles` creates `events_session_title`, the function and the constraint trigger `after insert on events`, `deferrable initially deferred`, that writes each titled event of a session actor into `20261117100008`'s table under `on conflict (session_id) do update … where excluded.titled_at > session_titles.titled_at`.
 So the newest titled event keeps the title, and an event that carries no title takes none away.
 Every event of one transaction has the transaction's start as its `created_at`, and of two titled events of one session in one transaction the one inserted first keeps the title, which is the order the read it replaces took.
