@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,7 +66,9 @@ const (
 //     the same database holds both of its sides too. The two related statements are gated on the
 //     document arm they share and reported whole beside it, for the reason given where that pair
 //     is measured. The newest event and the backlog move are gated on their top plan node's shared
-//     buffers too, for the reason given where each is measured.
+//     buffers too, for the reason given where each is measured. The held reads (measureHeldReads)
+//     are pairs too: both texts of each are this release's, and its before text is the one a
+//     caller who sees every row sends.
 //
 //   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
 //     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
@@ -124,6 +129,8 @@ func TestStatementTimings(t *testing.T) {
 	runner.Pair(t, "the issue's children",
 		benchtime.Statement{SQL: mainIssueChildrenQuery, Args: []any{subjects.Issue}},
 		benchtime.Statement{SQL: issueChildrenStatement, Args: []any{subjects.Issue}})
+
+	measureHeldReads(t, runner, subjects)
 
 	// Which side these three readings are is the schema's answer, not the statement's: their
 	// text is the same on both databases, and what differs is whether the indexes a migration
@@ -332,6 +339,179 @@ func TestStatementTimings(t *testing.T) {
 	measurePriorityNewestEvent(t, runner, database, ids, keys, priorities)
 	measureBacklogMoveAndMemberWalk(t, runner, ids, keys, priorities)
 }
+
+// heldReadTiming prefixes the name of every pair measureHeldReads measures, so one -run pattern
+// (^TestStatementTimings$/^held_read) selects them all.
+const heldReadTiming = "held read"
+
+// heldReadPerson is the person the held reads are measured as: the seed's own person
+// (cmd/dispatch-seed's seedActor), whose unread replies the conversation window reads.
+const heldReadPerson = "seed@dispatch.invalid"
+
+// measureHeldReads measures the reads whose statements bind the viewer of a caller that does not
+// see every row (access.VisibilityArgument), each against the statement a caller who sees every
+// row sends for the same request:
+//
+//   - the issue list: the first page of 20 of the largest project and no other filter, as GET
+//     /api/v2/issues sends it (listingTextsV2.walk.paged, listingTextsV2Held.walk.paged);
+//   - the event log: the statement listEventLogV2 writes without and with eventLogSeenClause, at
+//     GET /api/v2/events's default limit (maxEventReplay) up to the newest event, on the first
+//     page and on the page from the first event that reaches each arm of eventSeenClause that
+//     looks its row up by id (a message's event, a published reference, of no owner);
+//   - the message thread: the replies of the root with the most replies, as readableThreadAs
+//     reads them (messageReplyChains, after threadRootSeen's statement for the held caller), and
+//     as a caller's conversations and a broadcast read them (messageReplyChainsHeld); and one
+//     session's conversations as GET /api/v1/agents/{session_id}/messages ranks them
+//     (agentConversationWindow, agentConversationWindowHeld).
+//
+// The viewer sees every seeded project but one (heldReadViewer), and the first statement of each
+// side makes that project private in the measuring transaction, which every run rolls back, so
+// both sides read what a deployment with one private project holds. Each pair is PairWithin's: a
+// held text keys its reads to the viewer rather than reading less, so a slower one is a
+// regression and a faster one is not required. The reads a held answer sends after these, of
+// which rows its own answer names the caller does not see (hiddenIssueKeys,
+// hiddenNodesStatement), bind the names that answer holds, and are not measured here.
+func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime.Subjects) {
+	t.Helper()
+	ctx := context.Background()
+	viewer, private := heldReadViewer(t, runner, subjects.Project)
+	seen := access.VisibilityArgument(viewer)
+	privately := func(series ...benchtime.Statement) []benchtime.Statement {
+		series[0].Setup = slices.Concat([]string{`update projects set visibility = 'private' where key = '` +
+			strings.ReplaceAll(private, "'", "''") + `'`}, series[0].Setup)
+		return series
+	}
+
+	labels, err := normalizeLabels(nil, labelFilterLimit)
+	if err != nil {
+		t.Fatalf("normalize no labels: %v", err)
+	}
+	labelsFrom, labelsTo := labelFoldMap(labels)
+	priorities, unsetPriority, err := parsePriorityFilter(nil)
+	if err != nil {
+		t.Fatalf("parse no priority: %v", err)
+	}
+	advances, noAdvances, anyAdvances, err := parseAdvancesFilter(nil)
+	if err != nil {
+		t.Fatalf("parse no advances: %v", err)
+	}
+	listing := []any{[]string{subjects.Project}, parseStatusFilter(nil), "", store.MicrosecondCeiling(nil), labels, false,
+		priorities, unsetPriority, store.MicrosecondCeiling(nil), store.MicrosecondCeiling(nil), advances, noAdvances, anyAdvances,
+		false, false, labelsFrom, labelsTo, store.MicrosecondCeiling(nil), []string(nil)}
+	page := []any{issueListTimingLimit, issueListTimingOffset}
+	runner.PairWithin(t, heldReadTiming+", the issue list, the first page of 20",
+		privately(benchtime.Statement{SQL: listingTextsV2.walk.paged, Args: slices.Concat(listing, page)}),
+		privately(benchtime.Statement{SQL: listingTextsV2Held.walk.paged, Args: slices.Concat(listing, []any{seen}, page)}))
+
+	var newest int64
+	if err := runner.Conn().QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	events := eventSelect + ` where e.id > $1 and e.id <= $2`
+	// eventSeenClause looks a message or a document up by id only for an event of no issue, project
+	// or document, which a page can lack: the seeded log's first page holds none.
+	owner := ` and issue_key is null and project_key is null and artifact_id is null`
+	for _, from := range []struct{ name, start string }{
+		{"the first page", `select 0::bigint`},
+		{"the page from the first message event of no owner",
+			`select coalesce(min(id) - 1, -1) from events where type like 'message.%'` + owner},
+		{"the page from the first published reference of no owner",
+			`select coalesce(min(id) - 1, -1) from events where type = 'references.published'` + owner},
+	} {
+		var after int64
+		if err := runner.Conn().QueryRow(ctx, from.start).Scan(&after); err != nil {
+			t.Fatalf("read where %s of the event log starts: %v", from.name, err)
+		}
+		if after < 0 {
+			t.Logf("%s: the event log's %s is NOT MEASURED: the database holds no such event", heldReadTiming, from.name)
+			continue
+		}
+		var types string
+		if err := runner.Conn().QueryRow(ctx, `select string_agg(kind || ' ' || n, ', ' order by n desc, kind)
+			from (select kind, count(*) n from (select type || case when true`+owner+` then ' of no owner' else '' end kind
+				from events where id > $1 and id <= $2 order by id limit $3) page group by kind) kinds`,
+			after, newest, maxEventReplay).Scan(&types); err != nil {
+			t.Fatalf("read the types of %s of the event log: %v", from.name, err)
+		}
+		t.Logf("%s: the event log's %s holds %s", heldReadTiming, from.name, types)
+		runner.PairWithin(t, heldReadTiming+", the event log, "+from.name,
+			privately(benchtime.Statement{SQL: events + ` order by e.id asc limit $3 offset $4`,
+				Args: []any{after, newest, maxEventReplay, 0}}),
+			privately(benchtime.Statement{SQL: events + ` and ` + eventLogSeenClause + ` order by e.id asc limit $4 offset $5`,
+				Args: []any{after, newest, seen, maxEventReplay, 0}}))
+	}
+
+	var root string
+	if err := runner.Conn().QueryRow(ctx, `select reply.in_reply_to::text from messages reply
+		join messages root on root.id = reply.in_reply_to and root.in_reply_to is null
+		group by reply.in_reply_to order by count(*) desc, reply.in_reply_to limit 1`).Scan(&root); err != nil {
+		t.Fatalf("read the root message with the most replies: %v", err)
+	}
+	rootSeen := &statementKeeper{}
+	if _, err := threadRootSeen(ctx, rootSeen, viewer, root); err != nil {
+		t.Fatalf("keep threadRootSeen's statement: %v", err)
+	}
+	replies := benchtime.Statement{SQL: messageReplyChains, Args: []any{[]string{root}}}
+	runner.PairWithin(t, heldReadTiming+", the message thread",
+		privately(replies), privately(rootSeen.Statement, replies))
+	runner.PairWithin(t, heldReadTiming+", the message thread's replies, held",
+		privately(replies), privately(benchtime.Statement{SQL: messageReplyChainsHeld, Args: []any{[]string{root}, seen}}))
+
+	session := subjects.Sessions[0]
+	window := unreadDirectRepliesArgs(heldReadPerson, &session)
+	runner.PairWithin(t, heldReadTiming+", one session's conversations",
+		privately(benchtime.Statement{SQL: agentConversationWindow, Args: window}),
+		privately(benchtime.Statement{SQL: agentConversationWindowHeld, Args: slices.Concat(window, []any{seen})}))
+}
+
+// heldReadViewer is the viewer the held reads are measured for, and the project it does not see:
+// a full member (Open) who sees every seeded project but the one of the fewest issues, ties by
+// key, while that project is private (AnyPrivate). Sees is in access.VisibleProjectsSQL's order.
+func heldReadViewer(t *testing.T, runner *benchtime.Runner, project string) (model.Viewer, string) {
+	t.Helper()
+	ctx := context.Background()
+	var private string
+	if err := runner.Conn().QueryRow(ctx, `select p.key from projects p where p.key <> $1
+		order by (select count(*) from issues i where i.project_key = p.key), p.key collate "C" limit 1`, project).Scan(&private); err != nil {
+		t.Fatalf("read the project the held reads' viewer does not see: %v", err)
+	}
+	rows, err := runner.Conn().Query(ctx, `select key from projects where key <> $1 order by key collate "C"`, private)
+	if err != nil {
+		t.Fatalf("read the projects the held reads' viewer sees: %v", err)
+	}
+	sees, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the projects the held reads' viewer sees: %v", err)
+	}
+	t.Logf("%s: the viewer sees %d projects, %s among them, and not %s, which each run makes private", heldReadTiming, len(sees), project, private)
+	return model.Viewer{Person: heldReadPerson, Open: true, Sees: sees, AnyPrivate: true}, private
+}
+
+// statementKeeper is a queryer that runs nothing: it keeps the one statement a read sends it, with
+// its arguments, so a measurement times a statement its function writes inline (threadRootSeen)
+// rather than a copy of it. Its row scans nothing, so the read answers its zero value.
+type statementKeeper struct {
+	benchtime.Statement
+}
+
+func (k *statementKeeper) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	k.SQL, k.Args = sql, args
+	return keeperRow{}
+}
+
+func (k *statementKeeper) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	k.SQL, k.Args = sql, args
+	return nil, fmt.Errorf("statementKeeper keeps a statement and reads no rows of it")
+}
+
+func (*statementKeeper) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	panic("statementKeeper keeps one statement, not a batch")
+}
+
+// keeperRow is statementKeeper's row: it scans nothing.
+type keeperRow struct{}
+
+func (keeperRow) Scan(...any) error { return nil }
 
 // priorityNewestEventTiming names the pair of the priorities read's whole walking statement
 // (priorityReadWalkQuery) against main's newest-event statement (mainPriorityNewestEventQuery),
