@@ -745,13 +745,18 @@ class BrowserProducerAdmission(unittest.TestCase):
     def context(self, lane, unit=None, *, direct=False, event=None):
         caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
         units = {caller: {unit: [1]}} if unit else {}
-        return {
+        context = {
             "github": {"event_name": event or ("pull_request" if lane == "pull-request" else "merge_group")},
             "inputs": {"job": caller, "lane": lane,
                        "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
-            "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
+            "needs": {name: {"result": "skipped", "outputs": {}} for name in self.document["jobs"]},
             "steps": Succeeded(),
         }
+        for name in self.document["jobs"]["merge"]["needs"]:
+            job = self.document["jobs"][name]
+            if runs(job, Evaluator(context), f"browser producer {name}"):
+                context["needs"][name]["result"] = "success"
+        return context
 
     def admitted(self, document, context):
         return {name for name, job in document["jobs"].items()
@@ -804,20 +809,26 @@ class BrowserProducerAdmission(unittest.TestCase):
                 broken["jobs"][unit]["if"] = broken["jobs"][unit]["if"].replace(guard, "", 1)
                 self.assertIn(unit, self.admitted(broken, pr))
 
-    def test_pull_request_shard_runs_its_steps_and_uploads(self):
+    def test_admitted_shard_runs_its_steps_and_uploads(self):
         steps = self.document["jobs"]["shard"]["steps"]
         normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
+        direct_step = next(step for step in steps if "the leg's target by name" in step.get("name", ""))
         uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
         record = next(step for step in steps if step.get("name") == "Restore the shard's test outputs")
         self.assertEqual(len(normal), 2)
         self.assertEqual(len(uploads), 3)
-        unselected = self.context("pull-request", "alone")
-        self.assertFalse(any(runs(step, Evaluator(unselected), "normal shard step") for step in normal))
-        self.assertFalse(any(runs(step, Evaluator(unselected), "normal upload") for step in uploads))
-        self.assertFalse(runs(record, Evaluator(unselected), "normal record"))
-        shards = self.context("pull-request", "shard")
-        self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
-        self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
+        for lane in ("pull-request", "full"):
+            for direct in (False, True):
+                with self.subTest(lane=lane, direct=direct):
+                    context = self.context(lane, "shard", direct=direct)
+                    self.assertIn("shard", self.admitted(self.document, context))
+                    self.assertEqual(sum(runs(step, Evaluator(context), "normal shard step") for step in normal),
+                                     0 if direct else 1)
+                    self.assertEqual(runs(direct_step, Evaluator(context), "direct shard step"), direct)
+                    self.assertTrue(runs(record, Evaluator(context, failure=True), "shard record"))
+                    self.assertTrue(all(runs(step, Evaluator(context, failure=True), "shard upload")
+                                        for step in uploads))
+            self.assertNotIn("shard", self.admitted(self.document, self.context(lane, "visual")))
 
     def test_shard_runtime_projection_builds_its_own_program(self):
         # A job with no remote cache, a fork's or the nightly's, gets no runtime-inputs from
@@ -875,16 +886,22 @@ class BrowserProducerAdmission(unittest.TestCase):
                 if step.get("uses") == "./.github/actions/bazel-test":
                     self.assertLessEqual(set(step.get("with", {})), set(action["inputs"]))
 
-    def test_widened_merge_control(self):
-        units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
-        no_selection = yaml.safe_load(self.path.read_text())
-        gate = no_selection["jobs"]["merge"]["if"]
-        old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
-        self.assertEqual(gate.count(old), 1)
-        no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
-        unselected = self.context("pull-request", "alone")
-        self.assertNotIn("merge", self.admitted(self.document, unselected))
-        self.assertIn("merge", self.admitted(no_selection, unselected))
+    def test_merge_uses_producer_results_and_obeys_cancellation(self):
+        merge = self.document["jobs"]["merge"]
+        unselected = self.context("pull-request", "embedder")
+        self.assertEqual(unselected["needs"]["shard"]["result"], "skipped")
+        self.assertEqual(unselected["needs"]["alone"]["result"], "skipped")
+        self.assertFalse(runs(merge, Evaluator(unselected), "merge with skipped producers"))
+        for status in ("success", "failure", "cancelled"):
+            with self.subTest(status=status):
+                selected = self.context("pull-request", "shard")
+                selected["needs"]["shard"]["result"] = status
+                self.assertTrue(runs(merge, Evaluator(selected), "merge with admitted shard"))
+                self.assertFalse(runs(merge, Evaluator(selected, cancelled=True), "cancelled merge"))
+        alone = self.context("full", "alone")
+        self.assertTrue(runs(merge, Evaluator(alone), "merge with admitted alone"))
+        alone["needs"]["alone"]["result"] = "skipped"
+        self.assertFalse(runs(merge, Evaluator(alone), "merge with skipped alone"))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

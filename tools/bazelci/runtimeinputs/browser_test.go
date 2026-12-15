@@ -74,7 +74,7 @@ func browserIdentity(t *testing.T, b Browser) string {
 func TestBrowserServiceIsTheSameOnEveryLane(t *testing.T) {
 	b := browserFixture(t)
 	want := browserIdentity(t, b)
-	for _, lane := range []string{"full", "pull-request"} {
+	for _, lane := range BrowserLanes {
 		b.Lane = lane
 		if got := browserIdentity(t, b); got != want {
 			t.Errorf("lane %s reads other inputs than full:\n%s\nfull:\n%s", lane, got, want)
