@@ -8,6 +8,16 @@ echo "rbe-probe: mode $mode at $(git rev-parse HEAD), $(date -u +%FT%TZ), $(npro
 echo "rbe-probe: runner tools: node $(node --version 2>&1), go $(go version 2>&1), jq $(jq --version 2>&1), psql $(psql --version 2>&1 | head -1)"
 grep -v -i -e key ~/.bazelrc | sed 's/^/rbe-probe: ~\/.bazelrc: /'
 
+# BuildBuddy's own usage counts for the organization, read with the job's key from the file the
+# credential helper reads; prints the answer's numbers, never the key.
+usage() { # <label>
+  local key="$RUNNER_TEMP/buildbuddy/key"
+  [ -r "$key" ] || { echo "rbe-probe: usage $1: no key file"; return; }
+  curl -sS -o "$out/usage-$1.json" -w '%{http_code}' -H @<(printf 'x-buildbuddy-api-key: %s' "$(cat "$key")") \
+    -H 'Content-Type: application/json' -d '{}' https://app.buildbuddy.io/rpc/BuildBuddyService/GetUsage > "$out/usage-$1.status"
+  echo "rbe-probe: usage $1: HTTP $(cat "$out/usage-$1.status") $(head -c 2000 "$out/usage-$1.json")"
+}
+
 tags_of_tests() {
   bazel query --output=streamed_jsonproto 'tests(//...)' 2> "$out/query.stderr" |
     jq -c '{label: .rule.name, class: .rule.ruleClass,
@@ -34,9 +44,16 @@ summarize() { # <bep>
   echo "rbe-probe: failing: $(jq -r 'select(.status != "PASSED") | .label' "$out/results.jsonl" | sort -u | tr '\n' ' ')"
 }
 
+# The planted controls (bazel/rbe/control): the failing one must fail, and the executor one pass,
+# each run remotely.
+controls() { # <results.jsonl>
+  jq -r 'select(.label | test("bazel/rbe/control")) | "rbe-probe: control \(.label) \(.status) strategy=\(.strategy) remote_cache=\(.remote_cache)"' "$1"
+}
+
 case "$mode" in
   rbe | rbe-warm)
     tags_of_tests
+    usage before
     filter=-no-remote-exec,-local,-exclusive,-no-remote,-manual,-external
     started=$(date +%s)
     bazel test --config=ci --keep_going --build_tests_only --test_tag_filters="$filter" \
@@ -45,6 +62,8 @@ case "$mode" in
     echo "rbe-probe: bazel test exited $status in $(( $(date +%s) - started )) s"
     tail -40 "$out/bazel.log"
     summarize "$out/bep.json"
+    controls "$out/results.jsonl"
+    usage after-cold
     if [ "$mode" = rbe-warm ]; then
       # The same tree again from an empty output base: every passing result must come from the cache.
       bazel clean
@@ -55,6 +74,8 @@ case "$mode" in
       tail -20 "$out/bazel-warm.log"
       mv "$out/results.jsonl" "$out/results-cold.jsonl"
       summarize "$out/bep-warm.json"
+      controls "$out/results.jsonl"
+      usage after-warm
     fi
     ;;
   *)

@@ -1,0 +1,14 @@
+# Scratch only (INFRA-6469): the planted controls of the RBE probe. Each must fail, remotely.
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "planted_failure_test",
+    srcs = ["planted-failure.sh"],
+    tags = ["rbe-control"],
+)
+
+sh_test(
+    name = "planted_executor_test",
+    srcs = ["planted-executor.sh"],
+    tags = ["rbe-control"],
+)
