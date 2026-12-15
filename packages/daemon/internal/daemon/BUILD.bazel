@@ -207,6 +207,14 @@ go_library(
     ],
 )
 
+_ENVOY_BINARIES = [
+    "//packages/envoy/cmd/dev-oidc-issuer",
+    "//packages/envoy/cmd/dispatch",
+    "//packages/envoy/cmd/listener",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets",
+    "//packages/envoy/internal/testnats/cmd/natsd",
+]
+
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
@@ -227,7 +235,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy:envoy_stack_go_srcs",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
     "//packages/pi-shared:src/workspace-recreated.ts",  # keep
-]
+] + _ENVOY_BINARIES
 
 go_test(
     name = "daemon_test",
@@ -1057,6 +1065,14 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
+        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer)",
+    },  # keep
     embed = [":daemon"],
     embedsrcs = [
         "testdata/claude-plugin-layout/control/A-resumed-older-before-pod.log.command.json",
@@ -1366,7 +1382,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
-]
+] + _ENVOY_BINARIES
 
 # The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
 # packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
@@ -1440,14 +1456,7 @@ go_srcs(
     deps = [":daemon_test"],
 )
 
-# Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
-# cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
-# The other three, the Envoy module's cmd/listener, internal/testnats/cmd/natsd and
-# internal/testnats/cmd/fixturebuckets, which daemon_test's tests build through
-# testbuild.EnvoyBinary and testbuild.ProvisionFixtureBuckets, are
-# //packages/envoy:envoy_stack_go_srcs in its data, since natsd's target is visible inside that
-# module alone. No test runs a binary Bazel built, so a run of daemon_test or of a part of it
-# compiles none of them.
+# cmd/legion is built by tests that exercise the host Go workflow.
 # keep
 go_srcs(
     name = "commands_go_srcs",
