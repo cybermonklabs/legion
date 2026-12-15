@@ -151,11 +151,11 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 // window fails before its request where it still owes anything, and it fails at its end where it
 // lasted past bound; a window opened inside another window open on the database only settles,
 // under that window's drain and bound. Where the window reads a stack's fronts, its settle also
-// waits, as the core's settle does, for a listener_ready report due within
-// identifierCaptureReadyLead (r4AwaitListenerReady), and the window then waits until no Dispatch
-// process holds a broker answer (identifierBrokerCacheWait), introspection included, since the
-// window cannot see whether its request presents a broker token: each side's request then asks the
-// broker itself.
+// waits, as the core's settle does, for a listener_ready report due within the window's bound plus
+// identifierReadyLeadMargin (identifierSettleReadyLead, r4AwaitListenerReady), none where the
+// window opens inside another, and the window then waits until no Dispatch process holds a broker
+// answer (identifierBrokerCacheWait), introspection included, since the window cannot see whether
+// its request presents a broker token: each side's request then asks the broker itself.
 func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound time.Duration) *identifierR4Window {
 	t.Helper()
 	return openR4Window(t, pool, label, true, bound)
@@ -181,13 +181,14 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool), serving: identifierStackOfPool(pool), bound: bound}
 	if s := w.serving; s != nil {
+		nested := s.windowOpenOnDatabase()
 		readiness := s.windowReadiness(t, bound, func(t *testing.T, label string) {
 			r4AwaitDuePasses(t, s, label)
 			if w.stack != nil {
-				r4AwaitListenerReady(t, w.stack, label, identifierCaptureReadyLead)
+				r4AwaitListenerReady(t, w.stack, label, identifierSettleReadyLead(nested, bound))
 			}
 		})
-		readiness.nested = s.windowOpenOnDatabase()
+		readiness.nested = nested
 		readyAt, err := readiness.ready(label)
 		if err != nil {
 			t.Fatalf("%s R4 window %s: %v", s.Role, label, err)
@@ -229,9 +230,10 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // draining its queue (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live
 // document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
 // of an artifact not deleted, and no statement on that table running, its hasSettlements check),
-// and the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check).
-// The suggestion outcome sweep is drained apart (openR4Window). A pass that does not come within
-// r4WindowSettleBound fails the case, named.
+// the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check) and
+// the check states settler settling each mark due (identifierCheckStatesOwedBusy, its
+// hasCheckStatesOwed check). The suggestion outcome sweep is drained apart (openR4Window). A pass
+// that does not come within r4WindowSettleBound fails the case, named.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())
@@ -285,6 +287,14 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 			if reason, owed := identifierBM25FillBusy(count(`select count(*) from search_items_bm25_fill where not done`) == 0); owed {
 				busy = append(busy, reason)
 			}
+		}
+		var dueMarks int
+		hasCheckStatesOwed := exists("check_states_owed")
+		if hasCheckStatesOwed {
+			dueMarks = count(`select count(*) from check_states_owed where due_at <= now()`)
+		}
+		if reason, owed := identifierCheckStatesOwedBusy(hasCheckStatesOwed, dueMarks); owed {
+			busy = append(busy, reason)
 		}
 		return strings.Join(busy, "; "), len(busy) == 0
 	})
@@ -606,9 +616,8 @@ func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEff
 	if err := r4WindowFronts(delta, w.fronts, w.readFronts(t, ctx), w.stack.effectEndpoints(), effects); err != nil {
 		t.Fatalf("%s R4 window calls: %v", w.label, err)
 	}
-	if ready := w.stack.listenerReadyReports(); ready != w.readyReports {
-		delta.Failure = identifierFailedEffects("listener-ready-in-window",
-			fmt.Errorf("%s listener logged %d listener_ready reports inside the window", w.stack.Role, ready-w.readyReports)).Failure
+	if err := identifierListenerReadyInWindow(w.stack.Role, w.readyReports, w.stack.listenerReadyReports()); err != nil {
+		delta.Failure = identifierFailedEffects("listener-ready-in-window", err).Failure
 	}
 	if r4WindowReachesRateReading(w.appStarted, w.stack.githubWindowStart, time.Now()) {
 		t.Errorf("%s R4 window: a process of its stack ran %s with a GitHub App by its end, past the App's next rate reading", w.label, githubrate.Interval)
@@ -764,22 +773,23 @@ func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[s
 }
 
 // r4AwaitListenerReady waits, before a window opens on s, for the listener_ready report s's
-// listener owes within lead (idRefListenerReadyInterval after the last it logged), so the report,
-// which the listener publishes on its own schedule, lands before the window rather than inside it.
-// The report's line is what it waits for, and one not logged 15 s past its due time fails the case,
-// named. A listener that has logged no report, or none whose time reads, gives no due time; a
-// report inside the window then leaves the window's effects unexamined (endFronts).
+// listener owes within lead (identifierListenerReadyOwed, idRefListenerReadyInterval after the last
+// it logged), so the report, which the listener publishes on its own schedule, lands before the
+// window rather than inside it. The report's line is what it waits for, and one not logged 15 s
+// past its due time fails the case, named. A lead of 0, a settle's inside an open window, waits for
+// none. A listener that has logged no report, or none whose time reads, gives no due time; a report
+// inside the window then leaves the window's effects unexamined (endFronts).
 func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	if s.Listener == nil || s.natsDisabled {
 		return
 	}
 	count, at := latestListenerReadyLog(s.Listener.Output.String())
-	if count == 0 || at.IsZero() {
+	if count == 0 {
 		return
 	}
-	due := time.Until(at.Add(idRefListenerReadyInterval))
-	if due > lead {
+	due, owed := identifierListenerReadyOwed(at, time.Now(), lead)
+	if !owed {
 		return
 	}
 	r4PreparedPoll(t, label+" listener_ready report due before the R4 window", max(due, 0)+15*time.Second, func() (string, bool) {
@@ -882,8 +892,8 @@ type r4SettleRule struct {
 // table of the row that starts it: the outbox's publication of an event (a pending event, or one
 // backing off to a later attempt, is not in flight, as for the core's settle), each cursor worker
 // passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
-// coverage counts' fold and a document's settlement while its timer may be armed
-// (r4SettlementArmed).
+// coverage counts' fold, a document's settlement while its timer may be armed
+// (r4SettlementArmed) and the check states settler's settle of a mark due (r4CheckStateMarkDue).
 var r4SettleRules = map[string][]r4SettleRule{
 	"events": {
 		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
@@ -901,6 +911,7 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"search_coverage_deltas": {{worker: "coverage counts", gone: true}},
 	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
 		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
+	"check_states_owed": {{worker: "check states settler", unsettled: r4CheckStateMarkDue, settled: "due_at > now()"}},
 }
 
 func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
@@ -921,6 +932,17 @@ func r4SettlementArmed(row map[string]any, after identifierEffectSnapshot) bool 
 	text, _ := identifierLeafText(row["marked_at"])
 	marked, err := time.Parse(time.RFC3339Nano, text)
 	return err != nil || after.At.Sub(marked) < r4SettlementArmedFor
+}
+
+// r4CheckStateMarkDue is whether a check state mark as the window left it was due at after's time:
+// the check states settler deletes a mark due in the transaction that publishes its issue's states
+// (identifierCheckStatesOwedBusy), so the window waits until it is gone. A mark due later, which a
+// settle leaves to read a CI record again, is no worker's yet; a due_at that is no time is waited
+// for.
+func r4CheckStateMarkDue(row map[string]any, after identifierEffectSnapshot) bool {
+	text, _ := identifierLeafText(row["due_at"])
+	due, err := time.Parse(time.RFC3339Nano, text)
+	return err != nil || !due.After(after.At)
 }
 
 // r4CursorWorker is a worker woken by each event's commit whose cursor, the row of table whose
@@ -2872,6 +2894,48 @@ func TestR4SettleWaitsForAnArmedDocumentSettlement(t *testing.T) {
 	} {
 		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
 			t.Errorf("%s owes no settlement: %+v", name, got)
+		}
+	}
+}
+
+// TestR4SettleWaitsForEachCheckStateMarkDue holds a window's end to the check states settler's
+// rule: a check_states_owed mark the window wrote that is due as the window ends, or whose due_at
+// is no time, is waited for until the settler has deleted it, read by its id, and a mark a settle
+// left due later, a mark the settler already deleted and no mark owe nothing.
+func TestR4SettleWaitsForEachCheckStateMarkDue(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	after := identifierEffectSnapshot{At: at, Rows: map[string]identifierSnapshotTable{"check_states_owed": {PrimaryKey: []string{"id"}}}}
+	row := func(operation string, image map[string]any) *identifierRequestEffectDelta {
+		columns := map[string]any{"operation": operation}
+		if image != nil {
+			columns["after"] = image
+		}
+		return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"check_states_owed": {{Key: "id=7", Columns: columns}}}}
+	}
+	mark := func(dueAt any) map[string]any {
+		return map[string]any{"id": json.Number("7"), "issue_key": "IDRF-9", "due_at": dueAt, "failures": json.Number("0")}
+	}
+	for name, dueAt := range map[string]any{
+		"a mark due before the window ended": at.Add(-time.Second).Format(time.RFC3339Nano),
+		"a mark due as the window ended":     at.Format(time.RFC3339Nano),
+		"a mark whose due_at is no time":     "soon",
+	} {
+		waits := r4UnsettledRows(row("added", mark(dueAt)), after, 0)
+		if len(waits) != 1 || !strings.HasSuffix(waits[0].name, "(check states settler)") {
+			t.Fatalf("%s must be waited for: %+v", name, waits)
+		}
+		if want := "coalesce((select due_at > now() from"; !strings.Contains(waits[0].query, want) || len(waits[0].values) != 1 || waits[0].values[0] != "7" {
+			t.Fatalf("%s: the wait must end once the mark is gone, read by its id: %s %v", name, waits[0].query, waits[0].values)
+		}
+	}
+	for name, delta := range map[string]*identifierRequestEffectDelta{
+		"a mark a settle left due later": row("added", mark(at.Add(30*time.Second).Format(time.RFC3339Nano))),
+		"a mark the settler deleted":     row("deleted", nil),
+		"no mark":                        {Tables: map[string][]r4TableRow{}},
+	} {
+		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
+			t.Errorf("%s owes no settle: %+v", name, got)
 		}
 	}
 }

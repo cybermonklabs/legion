@@ -4392,8 +4392,9 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 }
 
 // recoveryWindowSpan bounds how long a window lasts, from its before capture to its after capture:
-// two settles, which wait out nothing due beyond identifierCaseReadyLead once recoveryAwaitNothingOwed
-// has run, and a request.
+// two settles, which wait out nothing due beyond the lead a settle readies a window of
+// identifierWindowSpanBound with (identifierSettleReadyLead) once recoveryAwaitNothingOwed has run,
+// and a request.
 const recoveryWindowSpan = time.Minute
 
 // recoveryPruneInterval is how often the registry's prune runs (processes.go:75, PruneInterval, at
@@ -4426,7 +4427,11 @@ const recoveryPruneInterval = time.Minute
 //   - delivery.DrainPending moves the pending changes at the target's boot (startup_database.go:99-104);
 //   - the BM25 counts fill (startup_store_loops.go:105-108) counts each long search text once its
 //     process serves, until it records its pass done (search_items_bm25_fill.done, migration
-//     20261213152844), which H's process does now that H's schema holds that migration.
+//     20261213152844), which H's process does now that H's schema holds that migration;
+//   - at H alone, as at b8d58194, the check states settler (startup_late_background.go:28), which
+//     R has no code for, deletes each check_states_owed mark due, in a pass at most a second
+//     after the one before it (api/check_states.go:79-82, :153-191 and :948,
+//     identifierCheckStatesOwedBusy).
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
@@ -4449,6 +4454,7 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
 	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
 	{"search_items_bm25_fill not done", `SELECT count(*) FROM search_items_bm25_fill WHERE NOT done`},
+	{"check_states_owed due", `SELECT count(*) FROM check_states_owed WHERE due_at <= now()`},
 }
 
 // recoveryDrainBound is how long the loops may take to drain recoveryOwedWork: an edit notice goes
