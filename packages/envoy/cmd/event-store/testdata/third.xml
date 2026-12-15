@@ -4,4 +4,7 @@
   <macros><shard>01</shard><replica>third</replica></macros>
   <default_replica_path>/event-store/{database}/{table}</default_replica_path>
   <default_replica_name>{replica}</default_replica_name>
+  <access_control_improvements>
+    <settings_constraints_replace_previous>true</settings_constraints_replace_previous>
+  </access_control_improvements>
 </clickhouse>

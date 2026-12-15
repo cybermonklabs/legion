@@ -1,6 +1,4 @@
--- transcript-store-infra/events_0001_bus.sql of theorem-labs/agent-infra#12381 (branch
--- INFRA-979-coverage-schema at 07aac0476f3c, blob 6490e5c5bd59, last changed in b0e9a0626df1),
--- copied as it stands: the store's own schema, which the live stack loads before schema.sql.
+-- The store's own schema file from the deployment repository, copied as it stands.
 CREATE TABLE IF NOT EXISTS events.bus (
     stream LowCardinality(String),
     stream_seq UInt64,
@@ -21,17 +19,21 @@ CREATE TABLE IF NOT EXISTS events.gaps (
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (stream, first_seq, last_seq, reason);
 
-CREATE TABLE IF NOT EXISTS events.writer_coverage (
+CREATE TABLE IF NOT EXISTS events.writer_marks (
     stream LowCardinality(String),
-    replica LowCardinality(String),
-    covered_through UInt64,
-    last_seen UInt64,
-    last_seen_published_at DateTime64(9, 'UTC'),
-    at DateTime64(3, 'UTC'),
-    bus_block UInt64,
-    gaps_block UInt64
-) ENGINE = ReplicatedReplacingMergeTree(at)
-ORDER BY (stream, replica);
+    filters String,
+    through UInt64,
+    through_key String,
+    created DateTime64(9, 'UTC'),
+    seen UInt64,
+    seen_key String,
+    canaries Array(String),
+    prev_canaries Array(String),
+    writer String,
+    at DateTime64(3, 'UTC')
+) ENGINE = ReplicatedReplacingMergeTree
+ORDER BY (stream, through, through_key, writer, at)
+TTL toDateTime(at) + INTERVAL 30 DAY;
 
 -- A store that applied an older form of this file holds writer_checkpoint, which nothing reads;
 -- ts_schema may drop that table alone (clickhouse.go's comment at ts_schema).

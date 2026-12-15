@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -34,12 +33,6 @@ func srTiming() timing {
 	return tm
 }
 
-// srMsg is one published message: its payload, unique within its test, and its sequence.
-type srMsg struct {
-	raw string
-	seq uint64
-}
-
 // srRig is one test's notification stream, in a NATS account no other test uses, and one fake
 // replica.
 type srRig struct {
@@ -51,7 +44,7 @@ type srRig struct {
 	cluster *fakeCluster
 	replica *fakeReplica
 	// msgs is every message the test published, in order.
-	msgs []srMsg
+	msgs []rigMsg
 }
 
 func newSRRig(t *testing.T, id string) *srRig {
@@ -69,16 +62,16 @@ func newSRRig(t *testing.T, id string) *srRig {
 }
 
 // publish publishes prefix-from to prefix-to in order and returns them with their sequences.
-func (r *srRig) publish(prefix string, from, to int) []srMsg {
+func (r *srRig) publish(prefix string, from, to int) []rigMsg {
 	r.t.Helper()
-	var msgs []srMsg
+	var msgs []rigMsg
 	for i := from; i <= to; i++ {
 		raw := fmt.Sprintf("%s-%d", prefix, i)
 		ack, err := r.js.Publish(srSubject, []byte(raw))
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		msgs = append(msgs, srMsg{raw: raw, seq: ack.Sequence})
+		msgs = append(msgs, rigMsg{raw: raw, seq: ack.Sequence})
 	}
 	r.msgs = append(r.msgs, msgs...)
 	return msgs
@@ -127,12 +120,6 @@ func (r *srRig) restoreStream(snapshot testnats.StreamSnapshot) {
 	}
 }
 
-// inStream reports whether the stream still holds m at its sequence.
-func (r *srRig) inStream(m srMsg) bool {
-	raw, err := r.js.GetMsg(streamName, m.seq)
-	return err == nil && string(raw.Data) == m.raw
-}
-
 // gaps is the replica's events.gaps FINAL rows of the key.
 func (r *srRig) gaps() []fakeGap {
 	return slices.DeleteFunc(r.replica.gapsFinal(), func(g fakeGap) bool { return g.Stream != r.key })
@@ -143,38 +130,18 @@ func (r *srRig) gapOver(first, last uint64) bool {
 	return slices.ContainsFunc(r.gaps(), func(g fakeGap) bool { return g.First <= first && last <= g.Last })
 }
 
-// lacking is the payload of each of msgs that the replica does not hold in events.bus FINAL and,
-// unless the stream no longer holds it, inside a gap row of the key: a gap excuses no message the
-// stream still holds.
-func (r *srRig) lacking(msgs []srMsg) []string {
-	held, gaps := r.replica.raws(), r.gaps()
-	var lacking []string
-	for _, m := range msgs {
-		if held[m.raw] > 0 {
-			continue
-		}
-		if !r.inStream(m) && slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.First <= m.seq && m.seq <= g.Last }) {
-			continue
-		}
-		lacking = append(lacking, m.raw)
-	}
-	return lacking
+// lacking is the payload of each of msgs that the replica holds neither in events.bus FINAL nor,
+// once the stream no longer holds it, inside a gap row of the key.
+func (r *srRig) lacking(msgs []rigMsg) []string {
+	return lackingOn(r.js, r.replica, r.key, msgs)
 }
 
 // lacksNone fails the test when any message the test published is lacking.
 func (r *srRig) lacksNone() {
 	r.t.Helper()
 	if lacking := r.lacking(r.msgs); len(lacking) > 0 {
-		r.t.Errorf("the replica holds neither the row nor a gap over %d messages: %s", len(lacking), srSample(lacking))
+		r.t.Errorf("the replica holds neither the row nor a gap over %d messages: %s", len(lacking), rigSample(lacking))
 	}
-}
-
-// srSample is the first few of names, and how many more there are.
-func srSample(names []string) string {
-	if len(names) <= 8 {
-		return strings.Join(names, " ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:8], " "), len(names)-8)
 }
 
 // storedSince is the row count of each insert into table after the first since that left a
@@ -210,15 +177,13 @@ func (r *srRig) writer() *srWriter {
 	return &srWriter{t: r.t, r: r, w: stepWriter(r.t, r.js, r.url, srTiming(), r.replica)}
 }
 
-// srWriter drives a writer's loop of p one step at a time, as roundLoop does: setup when none ran
-// yet or the last step failed, then one step. The tail's loop does not run, so what the test reads
-// after a step is what p's loop did.
+// srWriter drives a writer's loop of p one call of roundLoop's next at a time. The tail's loop does
+// not run, so what the test reads after a step is what p's loop did.
 type srWriter struct {
-	t     *testing.T
-	r     *srRig
-	w     *writer
-	ready bool
-	// errs is each step's error, which sent the next step to setup.
+	t *testing.T
+	r *srRig
+	w *writer
+	// errs is each step's error, which made setup due.
 	errs []error
 }
 
@@ -226,29 +191,24 @@ func (d *srWriter) setup() error {
 	if err := d.w.setup(context.Background()); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
-	d.ready = true
+	d.w.setupDue = false
 	return nil
 }
 
 func (d *srWriter) fail(err error) error {
-	d.ready = false
+	d.w.setupDue = true
 	d.errs = append(d.errs, err)
 	return err
 }
 
 func (d *srWriter) step() error {
-	if !d.ready {
-		if err := d.setup(); err != nil {
-			return d.fail(err)
-		}
-	}
-	if _, err := d.w.step(context.Background()); err != nil {
+	if _, err := d.w.next(context.Background()); err != nil {
 		return d.fail(err)
 	}
 	return nil
 }
 
-// round runs one round of p after a setup.
+// round runs one round of p after a setup; an error makes setup due, as next's would.
 func (d *srWriter) round() (roundOutcome, error) {
 	out, err := d.w.round(context.Background())
 	if err != nil {
@@ -275,7 +235,7 @@ func (d *srWriter) until(what string, done func() bool) {
 func (d *srWriter) markedAt(through uint64) func() bool {
 	return func() bool {
 		v := d.w.view()
-		return d.ready && v.p == through && v.newest != nil && v.newest.through == through
+		return !d.w.setupDue && v.p == through && v.newest != nil && v.newest.through == through
 	}
 }
 
@@ -287,7 +247,7 @@ func (d *srWriter) catchUp() bool {
 			d.t.Logf("catching up: %v", err)
 		}
 		v := d.w.view()
-		if i > 0 && d.ready && v.ready && v.p >= d.r.last() && len(v.gaps) == 0 {
+		if i > 0 && !d.w.setupDue && v.ready && v.p >= d.r.last() && len(v.gaps) == 0 {
 			return true
 		}
 	}

@@ -272,20 +272,35 @@ func decodeReplicas(answer []byte) (replicaRead, bool, error) {
 	return read, expired, err
 }
 
-// quorum is rule 1's insert_quorum for read: every address, whether it answers or not, plus each
-// active replica that is not the known macro of an address, so an unlisted replica cannot complete
-// a quorum in place of a listed one.
+// quorum is rule 1's insert_quorum for read: every distinct replica, counted once by its macro. The
+// replicas are those reached by address and those Keeper shows active. A listed address that has
+// not answered counts one more only when it cannot be one of the active replicas no address
+// reaches: while Keeper shows an inactive replica no address reaches, which it may be, and for each
+// such address left over once the active ones are matched. So a down listed replica still blocks a
+// quorum, an unlisted replica never completes one in place of a listed one, and a listed replica
+// that is up but does not answer the writer is not counted twice. A stale inactive entry in Keeper
+// beside such a replica still counts one too many, which costs marks, never rows.
 func (c *clickhouse) quorum(read replicaRead) int {
 	known := c.macros()
-	unlisted := map[string]bool{}
+	active, inactive := map[string]bool{}, map[string]bool{}
 	for _, replicas := range read {
-		for name, active := range replicas {
-			if _, ok := known[name]; active && !ok {
-				unlisted[name] = true
+		for name, up := range replicas {
+			if _, ok := known[name]; ok {
+				continue
+			}
+			if up {
+				active[name] = true
+			} else {
+				inactive[name] = true
 			}
 		}
 	}
-	return len(c.urls) + len(unlisted)
+	for name := range active {
+		delete(inactive, name)
+	}
+	unanswered := len(c.urls) - len(known)
+	down := min(unanswered, len(inactive))
+	return len(known) + len(active) + down + max(0, unanswered-down-len(active))
 }
 
 // checkMembership stops the writer when an address's macro is not a replica Keeper registers for

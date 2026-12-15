@@ -69,10 +69,13 @@ func (w *writer) serve(ctx context.Context) error {
 	return nil
 }
 
-// roundLoop runs setup, then p's steps until any error, which sends it back to setup. While rule
-// 1 has stopped the writer it stores nothing and runs rule 1's checks again every stopRecheck.
+// setupRunsNextLog is the line the loop logs for each error that makes setup due again. The live
+// acceptance counts it in a writer process's output, so a change of its words reaches those counts.
+const setupRunsNextLog = "event store; setup runs next"
+
+// roundLoop runs p's loop until ctx ends. While rule 1 has stopped the writer it stores nothing
+// and runs rule 1's checks again every stopRecheck.
 func (w *writer) roundLoop(ctx context.Context) {
-	ready := false
 	for ctx.Err() == nil {
 		if stop := w.ch.stopped(); stop != nil {
 			if !pause(ctx, w.timing.stopRecheck) {
@@ -83,48 +86,56 @@ func (w *writer) roundLoop(ctx context.Context) {
 				continue
 			}
 			slog.Info("rule 1's checks pass again; the writer resumes")
-			ready = false
+			w.setupDue = true
 			continue
 		}
-		if !ready {
-			if err := w.setup(ctx); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				slog.Error("event store setup", "error", err)
-				if !errors.As(err, new(stopError)) {
-					pause(ctx, w.timing.setupRetry)
-				}
-				continue
-			}
-			ready = true
-		}
-		wait, err := w.step(ctx)
+		wait, err := w.next(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Error("event store round; back to setup", "error", err)
-			ready = false
-			continue
+			slog.Error(setupRunsNextLog, "error", err)
 		}
 		pause(ctx, wait)
 	}
 }
 
+// next runs setup when it is due, then one step of p's loop; an error of either makes setup due
+// again. It returns how long the loop waits before the next call.
+func (w *writer) next(ctx context.Context) (time.Duration, error) {
+	if w.setupDue {
+		if err := w.setup(ctx); err != nil {
+			if errors.As(err, new(stopError)) {
+				return 0, err
+			}
+			return w.timing.setupRetry, err
+		}
+		w.setupDue = false
+	}
+	wait, err := w.step(ctx)
+	if err != nil {
+		w.setupDue = true
+		return 0, err
+	}
+	return wait, nil
+}
+
 // step runs what p's loop runs next: one window of a newest-first re-read while one waits,
 // otherwise one round of p and, when it is due, the refresh of the keys the stream no longer
-// carries. It returns how long the loop waits before the next step.
+// carries. A window that no address stored runs the round too, so the round's checks of the
+// stream and the store go on while the re-read waits for an insert to land. It returns how long
+// the loop waits before the next step.
 func (w *writer) step(ctx context.Context) (time.Duration, error) {
+	stalled := false
 	if w.rereading() {
 		out, err := w.rereadWindow(ctx)
 		if err != nil {
 			return 0, err
 		}
-		if out.stalled {
-			return w.timing.catchUpRetry, nil
+		if !out.stalled {
+			return 0, nil
 		}
-		return 0, nil
+		stalled = true
 	}
 	out, err := w.round(ctx)
 	if err != nil {
@@ -136,7 +147,7 @@ func (w *writer) step(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	switch {
-	case out.missed:
+	case stalled || out.missed:
 		return w.timing.catchUpRetry, nil
 	case out.more:
 		return 0, nil

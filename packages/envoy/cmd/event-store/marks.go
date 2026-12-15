@@ -195,8 +195,7 @@ type throughMarks struct {
 
 // walk is rule 5's walk of key's marks: it calls visit with each page of the distinct through
 // values, from the highest down, each with every mark at it, until visit stops it or the marks
-// run out. A page that cuts a through's distinct anchors short loses none of its marks, since the
-// read of the page's marks names each through whole.
+// run out.
 func (w *writer) walk(ctx context.Context, key string, visit func([]throughMarks) (bool, error)) error {
 	statement, params := throughsStatement, url.Values{"param_key": {paramText(key)}}
 	for {
@@ -204,7 +203,7 @@ func (w *writer) walk(ctx context.Context, key string, visit func([]throughMarks
 		if err != nil {
 			return fmt.Errorf("walk the marks of %s: %w", key, err)
 		}
-		throughs, lines, err := decodeThroughs(answer)
+		throughs, err := decodeThroughs(answer)
 		if err != nil || len(throughs) == 0 {
 			return err
 		}
@@ -212,10 +211,11 @@ func (w *writer) walk(ctx context.Context, key string, visit func([]throughMarks
 		if err != nil {
 			return err
 		}
+		w.hooks.onWalkPage(ctx, page)
 		if stop, err := visit(page); stop || err != nil {
 			return err
 		}
-		if lines < walkPage {
+		if len(throughs) < walkPage {
 			return nil
 		}
 		statement = throughsBelowStatement
@@ -223,29 +223,20 @@ func (w *writer) walk(ctx context.Context, key string, visit func([]throughMarks
 	}
 }
 
-// decodeThroughs reads a page of the walk, TabSeparated lines of through, through_key and
-// created from the highest through down: each through once, and how many lines the page held.
-func decodeThroughs(answer []byte) ([]uint64, int, error) {
+// decodeThroughs reads a page of the walk: one through a TabSeparated line, from the highest down.
+func decodeThroughs(answer []byte) ([]uint64, error) {
 	var throughs []uint64
-	lines := 0
 	for line := range bytes.SplitSeq(answer, []byte("\n")) {
 		if len(line) == 0 {
 			continue
 		}
-		lines++
-		fields := bytes.Split(line, []byte("\t"))
-		if len(fields) != 3 {
-			return nil, 0, fmt.Errorf("decode a page of the walk: line %q holds %d fields, want 3", line, len(fields))
-		}
-		through, err := strconv.ParseUint(string(fields[0]), 10, 64)
+		through, err := strconv.ParseUint(string(line), 10, 64)
 		if err != nil {
-			return nil, 0, fmt.Errorf("decode a page of the walk: %w", err)
+			return nil, fmt.Errorf("decode a page of the walk: %w", err)
 		}
-		if n := len(throughs); n == 0 || throughs[n-1] != through {
-			throughs = append(throughs, through)
-		}
+		throughs = append(throughs, through)
 	}
-	return throughs, lines, nil
+	return throughs, nil
 }
 
 // marksAt reads every mark of key at throughs, grouped in throughs' order.
@@ -335,17 +326,13 @@ func (c *canaryLookups) all(ctx context.Context, lists ...[]string) (bool, error
 
 // read looks up each canary not read yet.
 func (c *canaryLookups) read(ctx context.Context, canaries []string) error {
-	var busKeys, gapKeys []string
+	var unread []string
 	for _, canary := range canaries {
-		if _, known := c.present[canary]; known {
-			continue
-		}
-		if _, ok := parseGapCanary(canary); ok {
-			gapKeys = append(gapKeys, canary)
-		} else {
-			busKeys = append(busKeys, canary)
+		if _, known := c.present[canary]; !known {
+			unread = append(unread, canary)
 		}
 	}
+	busKeys, gapKeys := splitCanaries(unread)
 	for chunk := range slices.Chunk(busKeys, lookupLimit) {
 		if err := c.readBus(ctx, chunk); err != nil {
 			return err
@@ -487,26 +474,44 @@ func markAnchorHolds(ctx context.Context, m mark, now string, info streamInfo, d
 	return d.deletedNotReplaced(ctx, m.through, m.created)
 }
 
+// markFold is what setup reads from every mark of the key NATS carries now when none is valid,
+// folded page by page: a key can hold millions of marks, and the walk holds one page at a time.
+type markFold struct {
+	// any: the key has a mark; ownFilters: one runs the writer's filters.
+	any, ownFilters bool
+	// present: a mark's canaries are all present, t being the highest through of such a mark.
+	present bool
+	t       uint64
+	// seen is the highest seen of the marks, with its anchor and its mark's created.
+	seen seenState
+}
+
 // chooseMark is rule 5's start position: the highest valid mark (rule 4) of the key NATS carries
 // now, of any writer, the newest by at on a tie. It walks the distinct through values from the
 // highest down, one get each for the anchor where a mark runs the writer's filters, and stops at
 // the first through holding a mark that passes every condition, so its answer does not depend on
-// the order validity is tested in. With no valid mark it returns every mark of the key, from the
-// highest through down, for setup's rules that read them all.
-func (w *writer) chooseMark(ctx context.Context, info streamInfo, lookups *canaryLookups, d *deletes) (*mark, []mark, error) {
+// the order validity is tested in. With no valid mark it returns the fold of every mark of the
+// key, which setup's other rules read. Each page has its own canary lookups, so nothing of an
+// earlier page is held.
+func (w *writer) chooseMark(ctx context.Context, info streamInfo, d *deletes) (*mark, markFold, error) {
 	var chosen *mark
-	var all []mark
+	var fold markFold
 	err := w.walk(ctx, info.key, func(page []throughMarks) (bool, error) {
+		lookups := w.newCanaryLookups()
 		for _, at := range page {
-			all = append(all, at.marks...)
 			var candidates []mark
 			var canaries [][]string
 			var now string
 			read := false
 			for _, m := range at.marks {
+				fold.any = true
+				if m.seen > fold.seen.seq {
+					fold.seen = seenState{seq: m.seen, key: m.seenKey, created: m.created}
+				}
 				if m.filters != w.filterList {
 					continue
 				}
+				fold.ownFilters = true
 				if !read && at.through > 0 && at.through >= info.first {
 					var err error
 					if now, err = w.stream.keyAt(ctx, at.through); err != nil {
@@ -539,12 +544,19 @@ func (w *writer) chooseMark(ctx context.Context, info streamInfo, lookups *canar
 				return true, nil
 			}
 		}
+		if !fold.present {
+			t, present, err := highestPresent(ctx, flatten(page), lookups)
+			if err != nil {
+				return false, err
+			}
+			fold.t, fold.present = t, present
+		}
 		return false, nil
 	})
 	if err != nil || chosen != nil {
-		return chosen, nil, err
+		return chosen, markFold{}, err
 	}
-	return nil, all, nil
+	return nil, fold, nil
 }
 
 // highestPresent is the through of the first of marks, which run from the highest through down,
@@ -560,11 +572,11 @@ func highestPresent(ctx context.Context, marks []mark, lookups *canaryLookups) (
 }
 
 // presentThrough is "Another key"'s t for key: the highest through of its marks whose canaries
-// are all present, 0 when it has none.
-func (w *writer) presentThrough(ctx context.Context, key string, lookups *canaryLookups) (uint64, error) {
+// are all present, 0 when it has none. Each page has its own canary lookups.
+func (w *writer) presentThrough(ctx context.Context, key string) (uint64, error) {
 	var t uint64
 	err := w.walk(ctx, key, func(page []throughMarks) (bool, error) {
-		through, found, err := highestPresent(ctx, flatten(page), lookups)
+		through, found, err := highestPresent(ctx, flatten(page), w.newCanaryLookups())
 		if found {
 			t = through
 		}

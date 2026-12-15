@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,20 +49,14 @@ func gapTiming() timing {
 // gapFilters are the capture filters with one family added.
 func gapFilters() []string { return append(slices.Clone(captureFilters), gapAddedFilter) }
 
-// gapMsg is a message a test published: its payload and its sequence in the stream.
-type gapMsg struct {
-	raw string
-	seq uint64
-}
-
 // gapWithout is msgs less those at seqs.
-func gapWithout(msgs []gapMsg, seqs ...uint64) []gapMsg {
-	return slices.DeleteFunc(slices.Clone(msgs), func(m gapMsg) bool { return slices.Contains(seqs, m.seq) })
+func gapWithout(msgs []rigMsg, seqs ...uint64) []rigMsg {
+	return slices.DeleteFunc(slices.Clone(msgs), func(m rigMsg) bool { return slices.Contains(seqs, m.seq) })
 }
 
 // gapFrom is the messages of msgs at seq or above.
-func gapFrom(msgs []gapMsg, seq uint64) []gapMsg {
-	return slices.DeleteFunc(slices.Clone(msgs), func(m gapMsg) bool { return m.seq < seq })
+func gapFrom(msgs []rigMsg, seq uint64) []rigMsg {
+	return slices.DeleteFunc(slices.Clone(msgs), func(m rigMsg) bool { return m.seq < seq })
 }
 
 // gapInfoCounter is the JetStream context the writers read the stream's info through; it counts
@@ -150,9 +143,9 @@ func (r *gapRig) writer(filters []string, replicas ...*fakeReplica) *writer {
 }
 
 // publish publishes prefix-first to prefix-last on subject, prefix-i at sequence i.
-func (r *gapRig) publish(subject, prefix string, first, last int) []gapMsg {
+func (r *gapRig) publish(subject, prefix string, first, last int) []rigMsg {
 	r.t.Helper()
-	var msgs []gapMsg
+	var msgs []rigMsg
 	for i := first; i <= last; i++ {
 		raw := fmt.Sprintf("%s-%d", prefix, i)
 		ack, err := r.js.Publish(subject, []byte(raw))
@@ -162,7 +155,7 @@ func (r *gapRig) publish(subject, prefix string, first, last int) []gapMsg {
 		if ack.Sequence != uint64(i) {
 			r.t.Fatalf("%s was published at sequence %d; want %d", raw, ack.Sequence, i)
 		}
-		msgs = append(msgs, gapMsg{raw: raw, seq: ack.Sequence})
+		msgs = append(msgs, rigMsg{raw: raw, seq: ack.Sequence})
 	}
 	return msgs
 }
@@ -289,55 +282,27 @@ func (r *gapRig) requireGaps(what string, want ...string) {
 	r.requireGapsOn(what, r.b, want...)
 }
 
-// gapUnheld is the payload of each of msgs that rep's events.bus FINAL lacks.
-func gapUnheld(rep *fakeReplica, msgs []gapMsg) []string {
-	held := rep.raws()
-	var unheld []string
-	for _, m := range msgs {
-		if held[m.raw] == 0 {
-			unheld = append(unheld, m.raw)
-		}
-	}
-	return unheld
-}
-
-// gapSample is the first few of names, and how many more there are.
-func gapSample(names []string) string {
-	if len(names) <= 6 {
-		return strings.Join(names, " ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:6], " "), len(names)-6)
-}
-
 // requireStoredOn fails the test unless rep holds each of msgs in events.bus FINAL.
-func (r *gapRig) requireStoredOn(what string, rep *fakeReplica, msgs []gapMsg) {
+func (r *gapRig) requireStoredOn(what string, rep *fakeReplica, msgs []rigMsg) {
 	r.t.Helper()
-	if unheld := gapUnheld(rep, msgs); len(unheld) > 0 {
-		r.t.Fatalf("%s: %s lacks %d messages in events.bus: %s", what, rep.name, len(unheld), gapSample(unheld))
+	if unheld := unheldOn(rep, msgs); len(unheld) > 0 {
+		r.t.Fatalf("%s: %s lacks %d messages in events.bus: %s", what, rep.name, len(unheld), rigSample(unheld))
 	}
 }
 
 // requireStored is requireStoredOn on each replica.
-func (r *gapRig) requireStored(what string, msgs []gapMsg) {
+func (r *gapRig) requireStored(what string, msgs []rigMsg) {
 	r.t.Helper()
 	r.requireStoredOn(what, r.a, msgs)
 	r.requireStoredOn(what, r.b, msgs)
 }
 
-// requireNoneLackingOn fails the test unless rep holds each of msgs in events.bus FINAL or inside
-// a gap row of key.
-func (r *gapRig) requireNoneLackingOn(what string, rep *fakeReplica, key string, msgs []gapMsg) {
+// requireNoneLackingOn fails the test unless no message of msgs, published under key, lacks on rep
+// (lackingOn).
+func (r *gapRig) requireNoneLackingOn(what string, rep *fakeReplica, key string, msgs []rigMsg) {
 	r.t.Helper()
-	held, gaps := rep.raws(), rep.gapsFinal()
-	var lacking []string
-	for _, m := range msgs {
-		inGap := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.Stream == key && g.First <= m.seq && m.seq <= g.Last })
-		if held[m.raw] == 0 && !inGap {
-			lacking = append(lacking, m.raw)
-		}
-	}
-	if len(lacking) > 0 {
-		r.t.Fatalf("%s: %s holds neither the row nor a gap of %s over %d messages: %s", what, rep.name, key, len(lacking), gapSample(lacking))
+	if lacking := lackingOn(r.js, rep, key, msgs); len(lacking) > 0 {
+		r.t.Fatalf("%s: %s lacks %d messages of %s: %s", what, rep.name, len(lacking), key, rigSample(lacking))
 	}
 }
 
@@ -469,7 +434,7 @@ func TestAFailedGetEndsTheBatchBelowThatFiltersNextMessage(t *testing.T) {
 	r := newGapRig(t)
 	w := r.writer(captureFilters, r.a, r.b)
 	const legion, dispatch, github = "notifications.legion.g.state", "notifications.dispatch.g.task", "notifications.github.g.pull"
-	var msgs []gapMsg
+	var msgs []rigMsg
 	for i, subject := range []string{legion, dispatch, legion, dispatch, github, legion, dispatch} {
 		msgs = append(msgs, r.publish(subject, "m", i+1, i+1)...)
 	}
@@ -513,7 +478,7 @@ func TestAnAddedFilterStoresItsRetainedMessagesAndRecordsTheChange(t *testing.T)
 	if out := r.round(old); out.through != 8 || out.read != 5 {
 		t.Fatalf("the writer of three filters read %d through %d; want 5 through 8", out.read, out.through)
 	}
-	if unheld := gapUnheld(r.a, added); len(unheld) != len(added) {
+	if unheld := unheldOn(r.a, added); len(unheld) != len(added) {
 		t.Fatalf("the writer of three filters stored %d of the added family's messages: the case judges nothing", len(added)-len(unheld))
 	}
 	r.purgeBelow(3)
@@ -580,7 +545,7 @@ func TestAFailoverOntoAReplicaThatMissedPartsWritesNoGap(t *testing.T) {
 	if got := insertSummary(r.cluster.inserts(fakeBus)[before:]); !slices.Equal(got, want) {
 		t.Fatalf("the round the second could not take sent the events.bus inserts %q; want %q", got, want)
 	}
-	if unheld := gapUnheld(r.b, late); len(unheld) != len(late) {
+	if unheld := unheldOn(r.b, late); len(unheld) != len(late) {
 		t.Fatalf("the second holds %d of g-6..g-10 before the failover: the case judges nothing", len(late)-len(unheld))
 	}
 	r.a.down()
@@ -871,182 +836,6 @@ func TestEveryInsertIsSynchronousAndNotDeduplicated(t *testing.T) {
 	if n := kinds["writer_marks without quorum"]; n != 0 {
 		t.Errorf("the writer inserted %d marks without quorum; want none", n)
 	}
-}
-
-// An address that answers as another server than the one it first reached: that request fails,
-// so the round's replica read gives no quorum and no mark lands, and the address's macro is read
-// again before the next request through it.
-func TestAnAddressThatAnswersAsAnotherServerIsIdentifiedAgain(t *testing.T) {
-	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a)
-	r.setup(w)
-	if n := r.a.requests(fakeIdentify); n != 1 {
-		t.Fatalf("setup read the first's macro %d times; want once", n)
-	}
-	r.a.answerAs("elsewhere.fake")
-	msgs := r.publish(gapSubject, "g", 1, 1)
-	reads := r.a.requests(fakeReplicaRead)
-	before := len(r.cluster.inserts(fakeBus))
-	out := r.round(w)
-	if n := r.a.requests(fakeReplicaRead); n != reads+1 {
-		t.Fatalf("the round sent %d replica reads; want 1: the case judges nothing", n-reads)
-	}
-	if !out.missed || out.mark != noMark {
-		t.Fatalf("the round whose replica read was answered as another server missed %v and appended %q; want the read failed, so no quorum and no mark", out.missed, out.mark)
-	}
-	if n := r.a.requests(fakeIdentify); n != 2 {
-		t.Fatalf("the first's macro was read %d times; want 2: read again after the answer under another name", n)
-	}
-	if want := []string{"first quorum 0 rows 1 code 0"}; !slices.Equal(insertSummary(r.cluster.inserts(fakeBus)[before:]), want) {
-		t.Fatalf("the round sent the events.bus inserts %q; want %q, under rule 7", insertSummary(r.cluster.inserts(fakeBus)[before:]), want)
-	}
-	requireMarked(t, w, r.round(w), 1)
-	r.requireStoredOn("an address identified again", r.a, msgs)
-	r.a.answerAs("third.fake")
-	prefix := url.Values{"param_prefix": {paramText(streamName + "@")}}
-	_, err := w.ch.query(r.ctx, keysStatement, prefix)
-	var as errAnsweredAs
-	if !errors.As(err, &as) || as.display != "third.fake" || as.want != "elsewhere.fake" || !strings.Contains(err.Error(), r.a.URL()) {
-		t.Fatalf("a read answered as third.fake returned %v; want it failed, naming the address and both names", err)
-	}
-	if id := w.ch.identity(0); id != (replicaIdentity{}) {
-		t.Fatalf("after the answer under another name the writer holds the identity %+v; want none", id)
-	}
-	if _, err := w.ch.query(r.ctx, keysStatement, prefix); err != nil {
-		t.Fatalf("the read after the address was identified again: %v", err)
-	}
-	if n := r.a.requests(fakeIdentify); n != 3 {
-		t.Fatalf("the first's macro was read %d times; want 3", n)
-	}
-}
-
-// A setup catch-up after a filter change: no mark of the old filters is valid, so p starts below
-// a backlog of three batches, and the tail started while setup searched the marks stores each new
-// message while p's loop is held at its first batch's insert.
-func TestTheTailStoresNewMessagesWhileACatchUpAfterAFilterChangeIsHeld(t *testing.T) {
-	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	backlog := r.publish(gapSubject, "b", 1, 800)
-	r.setup(old)
-	requireMarked(t, old, r.round(old), 256)
-	w := r.writer(gapFilters(), r.a, r.b)
-	held, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	w.hooks.beforeInsert = func(ctx context.Context, at insertPoint) {
-		if at.loop == loopRound && at.table == "bus" {
-			once.Do(func() { close(held) })
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}
-	}
-	stop := r.serve(w)
-	select {
-	case <-held:
-	case <-time.After(gapWait):
-		t.Fatal("p's loop sent no batch insert: the case judges nothing")
-	}
-	if p := w.view().p; p != 0 {
-		t.Fatalf("setup with a filter added started at %d; want 0", p)
-	}
-	fresh := r.publish(gapSubject, "n", 801, 805)
-	waitUntil(t, "the new messages stored while p's catch-up is held", gapWait, func() bool {
-		return len(gapUnheld(r.a, fresh)) == 0 && len(gapUnheld(r.b, fresh)) == 0
-	})
-	if p := w.view().p; p != 0 {
-		t.Fatalf("p moved to %d while its loop was held: the case judges nothing", p)
-	}
-	close(release)
-	waitUntil(t, "p's catch-up through the backlog", gapWait, func() bool { return w.view().p == 805 })
-	stop()
-	r.requireStored("the backlog and the new messages", append(slices.Clone(backlog), fresh...))
-}
-
-// A day-old same-id restore: a mark at every sequence above the restore point, so setup searches
-// the marks across more than one page of its walk. The tail started at setup stores each new
-// message while setup's search is held before the mark at the restore point.
-func TestTheTailStoresNewMessagesWhileSetupSearchesTheMarksAboveARestore(t *testing.T) {
-	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "old", 1, 100)
-	r.setup(old)
-	requireMarked(t, old, r.round(old), 100)
-	snapshot := snapshotStream(t, r.nc)
-	r.publish(gapSubject, "old", 101, 700)
-	for range 4 {
-		if old.view().p == 700 {
-			break
-		}
-		r.round(old)
-	}
-	if p := old.view().p; p != 700 {
-		t.Fatalf("the writer before the restore is at %d; want 700", p)
-	}
-	var restorePoint, top *fakeMark
-	for _, m := range r.a.marksFinal() {
-		switch {
-		case m.Writer == old.id && m.Through == 100 && (restorePoint == nil || m.At.After(restorePoint.At)):
-			restorePoint = &m
-		case m.Writer == old.id && m.Through == 700 && (top == nil || m.At.After(top.At)):
-			top = &m
-		}
-	}
-	if restorePoint == nil || top == nil {
-		t.Fatal("the writer left no mark at 100 or at 700")
-	}
-	var day []fakeRow
-	for seq := uint64(101); seq <= 700; seq++ {
-		msg, err := r.js.GetMsg(streamName, seq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		day = append(day, fakeMark{Stream: r.key(), Filters: top.Filters, Through: seq, ThroughKey: contractKey(msg.Subject, msg.Time, string(msg.Data)), Created: top.Created, Seen: 700, SeenKey: top.SeenKey, Canaries: top.Canaries, PrevCanaries: top.PrevCanaries, Writer: "an-earlier-writer", At: restorePoint.At.Add(time.Duration(seq) * time.Millisecond)}.row())
-	}
-	r.a.seed(fakeMarks, day...)
-	r.restore(snapshot)
-	restored := r.publish(gapSubject, "new", 101, 110)
-	w := r.writer(captureFilters, r.a, r.b)
-	get := w.stream.get
-	searching, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	w.stream.get = func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-		if subject == ">" && seq == 100 {
-			first := false
-			once.Do(func() { first = true; close(searching) })
-			if first {
-				select {
-				case <-release:
-				case <-ctx.Done():
-					return bus.StoredMessage{}, ctx.Err()
-				}
-			}
-		}
-		return get(ctx, subject, seq)
-	}
-	stop := r.serve(w)
-	select {
-	case <-searching:
-	case <-time.After(gapWait):
-		t.Fatal("setup did not reach the mark at the restore point: the case judges nothing")
-	}
-	fresh := r.publish(gapSubject, "fresh", 111, 115)
-	waitUntil(t, "the new messages stored while setup searches the marks", gapWait, func() bool {
-		return len(gapUnheld(r.a, fresh)) == 0 && len(gapUnheld(r.b, fresh)) == 0
-	})
-	if w.view().ready {
-		t.Fatal("setup finished while its search was held: the case judges nothing")
-	}
-	close(release)
-	gap := gapOf(r.key(), 101, 700, reasonRestored+endingCountUnknown)
-	waitUntil(t, "p's reading of the restored messages", gapWait, func() bool {
-		return w.view().p == 115 && slices.Contains(gapRowsOn(r.a), gap)
-	})
-	stop()
-	r.requireStored("the messages the restored stream holds", append(slices.Clone(restored), fresh...))
 }
 
 // A gap row's reason ends with what its range says about the count: "count exact" on a stream

@@ -93,38 +93,24 @@ func (s *lagStream) purgeBelow(seq uint64) {
 	}
 }
 
-// lacking is R2's assertion on r: each of named that r holds neither in events.bus FINAL nor
-// inside a gap row of the stream's key over its sequence, then each of inStream that r does not
-// hold in events.bus FINAL, since a gap does not excuse a message the stream still holds.
-func (s *lagStream) lacking(r *fakeReplica, named, inStream []string) []string {
-	held, gaps := r.raws(), r.gapsFinal()
-	var lacks []string
-	for _, raw := range named {
-		seq := s.seqs[raw]
-		covered := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.Stream == s.key && g.First <= seq && seq <= g.Last })
-		if held[raw] == 0 && !covered {
-			lacks = append(lacks, raw)
-		}
+// msgsOf is the message published with each of raws.
+func (s *lagStream) msgsOf(raws ...string) []rigMsg {
+	msgs := make([]rigMsg, len(raws))
+	for i, raw := range raws {
+		msgs[i] = rigMsg{raw: raw, seq: s.seqs[raw]}
 	}
-	for _, raw := range inStream {
-		if held[raw] == 0 {
-			lacks = append(lacks, raw+" (still in the stream)")
-		}
-	}
-	return lacks
+	return msgs
 }
 
-// notHeld is rule 7's assertion on r: each of raws that r does not hold itself in events.bus
-// FINAL, whatever gap covers it.
-func notHeld(r *fakeReplica, raws []string) []string {
-	held := r.raws()
-	var missing []string
-	for _, raw := range raws {
-		if held[raw] == 0 {
-			missing = append(missing, raw)
+// lacking is the no-loss assertion (lackingOn) on r over each message the lists name.
+func (s *lagStream) lacking(r *fakeReplica, lists ...[]string) []string {
+	var raws []string
+	for _, raw := range slices.Concat(lists...) {
+		if !slices.Contains(raws, raw) {
+			raws = append(raws, raw)
 		}
 	}
-	return missing
+	return lackingOn(s.js, r, s.key, s.msgsOf(raws...))
 }
 
 // busInsertsSince is every events.bus insert the replicas answered after the first n.
@@ -159,13 +145,12 @@ func blockNextBusPart(c *fakeCluster, r *fakeReplica) {
 	r.blockFetch(fakeBus, next)
 }
 
-// lagDriver runs p's loop one step at a time, as roundLoop does: setup when no step ran or the
-// last one failed, then one step. The tail runs only when the test calls the writer's tailRound.
+// lagDriver runs p's loop one call of roundLoop's next at a time. The tail runs only when the test
+// calls the writer's tailRound.
 type lagDriver struct {
-	t     *testing.T
-	ctx   context.Context
-	w     *writer
-	ready bool
+	t   *testing.T
+	ctx context.Context
+	w   *writer
 }
 
 func (s *lagStream) driver(tm timing, replicas ...*fakeReplica) *lagDriver {
@@ -174,18 +159,10 @@ func (s *lagStream) driver(tm timing, replicas ...*fakeReplica) *lagDriver {
 	return &lagDriver{t: s.t, ctx: ctx, w: stepWriter(s.t, s.js, s.url, tm, replicas...)}
 }
 
-// step runs one step and returns its error, which sends the next step to setup.
+// step runs one call of next and returns its error, which makes setup due.
 func (d *lagDriver) step() error {
-	if !d.ready {
-		if err := d.w.setup(d.ctx); err != nil {
-			d.t.Logf("setup: %v", err)
-			return err
-		}
-		d.ready = true
-	}
-	if _, err := d.w.step(d.ctx); err != nil {
-		d.t.Logf("step, back to setup: %v", err)
-		d.ready = false
+	if _, err := d.w.next(d.ctx); err != nil {
+		d.t.Logf("p's loop, setup runs next: %v", err)
 		return err
 	}
 	return nil
@@ -347,7 +324,7 @@ func TestALaggingReplicaHoldsTheRowsAStreamRestoreReplaced(t *testing.T) {
 	if lacks := s.lacking(second, named, inStream); len(lacks) > 0 {
 		t.Errorf("the second lacks %v after the move", lacks)
 	}
-	if missing := notHeld(second, old); len(missing) > 0 {
+	if missing := unheldOn(second, s.msgsOf(old...)); len(missing) > 0 {
 		t.Errorf("rule 7: the second answered while the quorum failed, yet does not hold %v itself", missing)
 	}
 }
@@ -405,10 +382,10 @@ func TestTheFirstHoldsTheBatchesOnlyTheLostSecondTook(t *testing.T) {
 	s.publish("c-4", "c-5")
 	d.steps(1)
 	taken := []string{"b-3", "c-4", "c-5"}
-	if missing := notHeld(first, taken); len(missing) != len(taken) {
+	if missing := unheldOn(first, s.msgsOf(taken...)); len(missing) != len(taken) {
 		t.Fatalf("the first holds some of %v before the second is lost (it lacks only %v); the case needs it without them", taken, missing)
 	}
-	if missing := notHeld(second, taken); len(missing) > 0 {
+	if missing := unheldOn(second, s.msgsOf(taken...)); len(missing) > 0 {
 		t.Fatalf("the second did not take %v while the first refused", missing)
 	}
 
@@ -418,7 +395,7 @@ func TestTheFirstHoldsTheBatchesOnlyTheLostSecondTook(t *testing.T) {
 	s.publish("d-6")
 	d.until(12, holds(first, "d-6"))
 
-	if missing := notHeld(first, taken); len(missing) > 0 {
+	if missing := unheldOn(first, s.msgsOf(taken...)); len(missing) > 0 {
 		t.Errorf("the first does not hold %v once the second is lost", missing)
 	}
 	if lacks := s.lacking(first, nil, []string{"a-1", "a-2", "b-3", "c-4", "c-5", "d-6"}); len(lacks) > 0 {
@@ -460,7 +437,7 @@ func TestANewWriterOnTheFirstHoldsAnotherWritersBatch(t *testing.T) {
 			s.publish("c-6")
 			fresh.until(12, holds(first, "c-6"))
 
-			if missing := notHeld(first, batch); len(missing) > 0 {
+			if missing := unheldOn(first, s.msgsOf(batch...)); len(missing) > 0 {
 				t.Errorf("the first does not hold %v after a new writer started on it", missing)
 			}
 		})
@@ -479,7 +456,7 @@ func TestTheSecondHoldsLaggedRowsAcrossAStreamRestoreAndAMove(t *testing.T) {
 				if lacks := s.lacking(second, named, inStream); len(lacks) > 0 {
 					t.Errorf("the second lacks %v after the move", lacks)
 				}
-				if missing := notHeld(second, lagged); len(missing) > 0 {
+				if missing := unheldOn(second, s.msgsOf(lagged...)); len(missing) > 0 {
 					t.Errorf("rule 7: the second does not hold %v itself", missing)
 				}
 			})
@@ -496,7 +473,7 @@ func TestAFrozenSecondHoldsLaggedRowsAcrossAStreamRestoreAndAMove(t *testing.T) 
 			if lacks := s.lacking(second, named, inStream); len(lacks) > 0 {
 				t.Errorf("the second lacks %v after the move", lacks)
 			}
-			if missing := notHeld(second, lagged); len(missing) > 0 {
+			if missing := unheldOn(second, s.msgsOf(lagged...)); len(missing) > 0 {
 				t.Errorf("rule 7: the frozen second answered while the quorum failed, yet does not hold %v itself", missing)
 			}
 		})
@@ -515,7 +492,7 @@ func TestTheSecondKeepsRowsItLaggedOnBeforeAStreamRestore(t *testing.T) {
 					t.Errorf("the second lacks %v after the move", lacks)
 				}
 				if fetch == lagFetchNoBus {
-					if missing := notHeld(second, lagged); len(missing) > 0 {
+					if missing := unheldOn(second, s.msgsOf(lagged...)); len(missing) > 0 {
 						t.Errorf("rule 7: the second does not hold %v itself", missing)
 					}
 				}
@@ -549,7 +526,7 @@ func TestTheSecondHoldsABatchItLaggedOnAfterAMove(t *testing.T) {
 				s.publish("b-6")
 				d.until(12, holds(second, "b-6"))
 
-				if missing := notHeld(second, batch); len(missing) > 0 {
+				if missing := unheldOn(second, s.msgsOf(batch...)); len(missing) > 0 {
 					t.Errorf("the second does not hold %v after the move", missing)
 				}
 				if lacks := s.lacking(second, nil, lagNames("b", 1, 6)); len(lacks) > 0 {
@@ -748,7 +725,7 @@ func TestAFrozenReplicaThatAnswersTakesEveryRowByDirectInsert(t *testing.T) {
 	d.steps(1)
 	requireRows(t, "the first round", c.inserts(fakeBus), len(batch))
 
-	if missing := notHeld(second, batch); len(missing) > 0 {
+	if missing := unheldOn(second, s.msgsOf(batch...)); len(missing) > 0 {
 		t.Errorf("the frozen second does not hold %v", missing)
 	}
 	direct := slices.ContainsFunc(c.inserts(fakeBus), func(insert fakeInsert) bool {
@@ -920,14 +897,14 @@ func TestAListedReplicaDownAtStartHoldsBackEveryMark(t *testing.T) {
 	if marks := heldMarks(first); len(marks) > 0 {
 		t.Errorf("marks %v landed while a listed replica was down", marks)
 	}
-	if missing := notHeld(first, batch); len(missing) > 0 {
+	if missing := unheldOn(first, s.msgsOf(batch...)); len(missing) > 0 {
 		t.Errorf("rule 7: the first does not hold %v", missing)
 	}
 
 	second.up()
 	d.mustUntil("a mark over s-3 once the second answers", 6, d.markedAt(3))
 	for _, r := range []*fakeReplica{first, second} {
-		if missing := notHeld(r, batch); len(missing) > 0 {
+		if missing := unheldOn(r, s.msgsOf(batch...)); len(missing) > 0 {
 			t.Errorf("%s does not hold %v", r.name, missing)
 		}
 	}
@@ -975,7 +952,7 @@ func TestAReplicaDownSendsNoRoundBackToSetup(t *testing.T) {
 			if _, err := d.w.round(d.ctx); err != nil {
 				t.Fatalf("the last round went back to setup: %v", err)
 			}
-			if missing := notHeld(first, published); len(missing) > 0 {
+			if missing := unheldOn(first, s.msgsOf(published...)); len(missing) > 0 {
 				t.Errorf("the first does not hold %v", missing)
 			}
 			if !down {
@@ -1020,7 +997,7 @@ func TestARefusedReplicaReadStoresEverythingAndMarksNothing(t *testing.T) {
 			}
 			landed := len(c.inserts(fakeMarks)) - marks
 			for _, r := range []*fakeReplica{first, second} {
-				if missing := notHeld(r, during); len(missing) > 0 {
+				if missing := unheldOn(r, s.msgsOf(during...)); len(missing) > 0 {
 					t.Errorf("%s does not hold %v", r.name, missing)
 				}
 			}
@@ -1250,80 +1227,8 @@ func TestEveryMessageIsStoredInTimeThroughAReplicaRoll(t *testing.T) {
 		t.Errorf("once the second answered, quorum inserts carried %d rows, want the 30 the spell stored under rule 7 at least", again)
 	}
 	for _, r := range []*fakeReplica{first, second} {
-		if missing := notHeld(r, slices.Collect(maps.Keys(published))); len(missing) > 0 {
+		if missing := unheldOn(r, s.msgsOf(slices.Collect(maps.Keys(published))...)); len(missing) > 0 {
 			t.Errorf("%s does not hold %v", r.name, missing)
 		}
 	}
-}
-
-// A long replica outage leaves p a large backlog to read again with quorum once the replica is
-// back. While p catches up, the tail must go on storing each new message within R1's bound: it
-// never waits on p's catch-up. Each outage's backlog is published as a burst and stored under
-// rule 7 before the replica returns, and the bound is asserted for each message published while p
-// catches up, the messages a tail that waited on p would hold back. A catch-up shorter than twice
-// the bound could not tell the two apart, so the outage is repeated with twice the backlog until
-// p's catch-up takes that long.
-func TestTheTailStoresNewMessagesWhileTheCatchUpDrainsALongOutage(t *testing.T) {
-	const (
-		bound    = time.Second
-		pace     = 25 * time.Millisecond
-		attempts = 4
-	)
-	s := newLagStream(t)
-	c := newFakeCluster(t)
-	first, second := c.replica("first"), c.replica("second")
-	clock := newLagClock()
-	tm := lagTiming()
-	tm.tailPace = 100 * time.Millisecond
-	tm.catchUpRetry = 100 * time.Millisecond
-	s.publish("outage-start")
-	w := s.servedWriter(tm, lagProxy(t, first, clock), lagProxy(t, second, clock))
-	waitUntil(t, "a mark over outage-start", 5*time.Second, func() bool {
-		v := w.view()
-		return v.newest != nil && v.newest.through == s.seqs["outage-start"]
-	})
-
-	backlog := 2000
-	for attempt := range attempts {
-		began := time.Now()
-		second.down()
-		outage := s.publishPaced("down"+strconv.Itoa(attempt), backlog, 0)
-		waitUntil(t, "the outage's messages stored under rule 7", 2*time.Minute, func() bool {
-			_, unstored := clock.delays(outage)
-			return len(unstored) == 0
-		})
-		firstSeq, lastSeq := s.seqs["down"+strconv.Itoa(attempt)+"-0"], s.seqs["down"+strconv.Itoa(attempt)+"-"+strconv.Itoa(backlog-1)]
-		if v := w.view(); v.p >= firstSeq {
-			t.Fatalf("p is at %d, past the outage's first message %d: the outage left p no backlog", v.p, firstSeq)
-		}
-		stored := time.Since(began)
-
-		second.up()
-		start := time.Now()
-		caughtUp := map[string]time.Time{}
-		var last time.Time
-		for i := 0; w.view().p < lastSeq && time.Since(start) < 2*time.Minute; i++ {
-			raw := "up" + strconv.Itoa(attempt) + "-" + strconv.Itoa(i)
-			s.publish(raw)
-			last = time.Now()
-			caughtUp[raw] = last
-			time.Sleep(pace)
-		}
-		catchUp := time.Since(start)
-		waitUntil(t, "every message published while p caught up stored or past its bound", 2*bound, func() bool {
-			_, unstored := clock.delays(caughtUp)
-			return len(unstored) == 0 || time.Since(last) > bound
-		})
-		t.Logf("outage %d: %d messages stored under rule 7 within %v; p read them again in %v while %d new ones were published", attempt, backlog, stored.Round(time.Millisecond), catchUp.Round(time.Millisecond), len(caughtUp))
-
-		delays, unstored := clock.delays(caughtUp)
-		if late := lateBeyond(delays, unstored, bound); len(late) > 0 {
-			t.Fatalf("published while p caught up and stored later than %v: %v", bound, late)
-		}
-		if catchUp >= 2*bound {
-			return
-		}
-		backlog *= 2
-	}
-	t.Fatalf("p's catch-up never took twice the bound in %d outages: a tail that waited on p would have stored in time, so this run shows nothing", attempts)
 }

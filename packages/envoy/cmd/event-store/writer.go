@@ -106,10 +106,11 @@ type getPoint struct {
 }
 
 // hooks let a test hold the writer at a point: each runs, and may block, before the insert or the
-// get it names.
+// get it names, or before setup's walk visits a page of marks.
 type hooks struct {
-	beforeInsert func(context.Context, insertPoint)
-	beforeGet    func(context.Context, getPoint)
+	beforeInsert   func(context.Context, insertPoint)
+	beforeGet      func(context.Context, getPoint)
+	beforeWalkPage func(context.Context, []throughMarks)
 }
 
 func (h hooks) onInsert(ctx context.Context, at insertPoint) {
@@ -121,6 +122,12 @@ func (h hooks) onInsert(ctx context.Context, at insertPoint) {
 func (h hooks) onGet(ctx context.Context, at getPoint) {
 	if h.beforeGet != nil {
 		h.beforeGet(ctx, at)
+	}
+}
+
+func (h hooks) onWalkPage(ctx context.Context, page []throughMarks) {
+	if h.beforeWalkPage != nil {
+		h.beforeWalkPage(ctx, page)
 	}
 }
 
@@ -153,9 +160,17 @@ type tailState struct {
 	// fromSetup is a tail the running setup started, which it stops again when it leaves p within
 	// a batch of the stream's last sequence.
 	fromSetup bool
+	// restarting is a tail restarted on an anchor change whose stream may still be loading a
+	// restore; lastL is the last sequence its previous info read showed.
+	restarting bool
+	lastL      uint64
+	// covers is the sequence above which the tail and p's newest-first re-read read everything:
+	// the q the tail started at, lowered when a batch of p below it misses its quorum.
+	covers uint64
 }
 
-// rereadRange is the newest-first read again of (lo, hi] in key's stream after a tail restart.
+// rereadRange is the newest-first read again of (lo, hi] in key's stream after a tail restart, or
+// below a running tail after a batch of p missed its quorum (rereadBelowTail).
 // Windows of fetchBatch sequences are read from the top down: a started window is
 // (windowLo, hi], whose read goes on after from.
 type rereadRange struct {
@@ -179,6 +194,9 @@ type writer struct {
 	ch         *clickhouse
 	timing     timing
 	hooks      hooks
+	// setupDue says setup runs before p's next step: at start, after an error, and once rule 1's
+	// checks pass again.
+	setupDue bool
 
 	mu sync.Mutex
 	// current is the key NATS carries now, as the last setup read it; "" before one.
@@ -201,11 +219,12 @@ type writer struct {
 	claimed []string
 	// gaps are the gap rows found and not yet inserted with quorum.
 	gaps []heldGap
-	// storedAbove is the highest sequence of current that the tail, a re-read or rule 7's
-	// fallback stored, rows no mark claims.
-	storedAbove uint64
-	tail        tailState
-	reread      *rereadRange
+	// fallbackFrom and fallbackThrough span the sequences of current that rule 7's fallback stored
+	// above p while their quorum failed, rows no mark claims; nothing is stored there when
+	// fallbackThrough is at or below p.
+	fallbackFrom, fallbackThrough uint64
+	tail                          tailState
+	reread                        *rereadRange
 	// refreshAt is when the marks of keys the stream no longer carries are due again.
 	refreshAt time.Time
 	// lastAt is the at of the last mark this process appended.
@@ -222,7 +241,7 @@ type writer struct {
 // newWriter is the writer of stream with filters, over ch.
 func newWriter(stream natsStream, filters []string, ch *clickhouse, t timing) *writer {
 	sorted := slices.Sorted(slices.Values(filters))
-	return &writer{id: newWriterID(), stream: stream, filters: filters, filterList: strings.Join(sorted, ","), ch: ch, timing: t, seen: map[string]seenState{}, tailWake: make(chan struct{}, 1)}
+	return &writer{id: newWriterID(), stream: stream, filters: filters, filterList: strings.Join(sorted, ","), ch: ch, timing: t, seen: map[string]seenState{}, tailWake: make(chan struct{}, 1), setupDue: true}
 }
 
 // newWriterID draws the writer's random 128-bit id, in hex.
@@ -237,45 +256,6 @@ func (w *writer) locked(f func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	f()
-}
-
-// writerView is what the writer holds, as a test reads it.
-type writerView struct {
-	key         string
-	ready       bool
-	p           uint64
-	pKey        string
-	seen        map[string]seenState
-	created     time.Time
-	newest      *mark
-	claimed     []string
-	gaps        []gapRow
-	storedAbove uint64
-	tail        tailState
-	reread      *rereadRange
-	stopped     error
-}
-
-// view is a copy of what the writer holds now.
-func (w *writer) view() writerView {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	v := writerView{key: w.current, ready: w.ready, p: w.p, pKey: w.pKey, seen: map[string]seenState{}, created: w.created, claimed: slices.Clone(w.claimed), storedAbove: w.storedAbove, tail: w.tail, stopped: w.ch.stopped()}
-	for key, seen := range w.seen {
-		v.seen[key] = seen
-	}
-	if w.newest != nil {
-		newest := w.newest.clone()
-		v.newest = &newest
-	}
-	for _, g := range w.gaps {
-		v.gaps = append(v.gaps, g.row())
-	}
-	if w.reread != nil {
-		reread := *w.reread
-		v.reread = &reread
-	}
-	return v
 }
 
 // busBody is rows as events.bus' JSONEachRow body, appended to dst.

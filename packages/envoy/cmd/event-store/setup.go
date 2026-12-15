@@ -27,8 +27,7 @@ func (w *writer) setup(ctx context.Context) error {
 	if err := w.setupTail(ctx, info, d); err != nil {
 		return err
 	}
-	lookups := w.newCanaryLookups()
-	chosen, mine, err := w.chooseMark(ctx, info, lookups, d)
+	chosen, fold, err := w.chooseMark(ctx, info, d)
 	if err != nil {
 		return err
 	}
@@ -54,14 +53,14 @@ func (w *writer) setup(ctx context.Context) error {
 		if seen, err = w.restoredOverSeen(ctx, key, start.seq, start, top, info, d, captured); err != nil {
 			return err
 		}
-	case len(mine) == 0:
+	case !fold.any:
 		if start.key, err = w.stream.keyAt(ctx, start.seq); err != nil {
 			return err
 		}
 		if info.first > 1 {
 			w.holdGap(heldGap{stream: key, first: 1, last: info.first - 1, base: reasonBeforeStore, ending: endingFor(reasonBeforeStore, captured)})
 		}
-		if seen, err = w.restoredOverSeen(ctx, key, start.seq, start, w.seenFrom(key, nil), info, d, captured); err != nil {
+		if seen, err = w.restoredOverSeen(ctx, key, start.seq, start, w.seenFrom(key, seenState{}), info, d, captured); err != nil {
 			return err
 		}
 	default:
@@ -69,30 +68,27 @@ func (w *writer) setup(ctx context.Context) error {
 			return err
 		}
 		reason := reasonFiltersChanged
-		if slices.ContainsFunc(mine, func(m mark) bool { return m.filters == w.filterList }) {
+		if fold.ownFilters {
 			reason = reasonExpired
 		}
 		if info.first > 1 {
 			w.holdGap(heldGap{stream: key, first: 1, last: info.first - 1, base: reason, ending: endingFor(reason, captured)})
 		}
-		t, present, err := highestPresent(ctx, mine, lookups)
-		if err != nil {
-			return err
-		}
-		if !present {
+		t := fold.t
+		if !fold.present {
 			t = info.floor()
 		}
-		if seen, err = w.restoredOverSeen(ctx, key, t, start, w.seenFrom(key, mine), info, d, captured); err != nil {
+		if seen, err = w.restoredOverSeen(ctx, key, t, start, w.seenFrom(key, fold.seen), info, d, captured); err != nil {
 			return err
 		}
 	}
-	if err := w.otherKeys(ctx, key, lookups); err != nil {
+	if err := w.otherKeys(ctx, key); err != nil {
 		return err
 	}
 
 	w.locked(func() {
 		if w.current != key {
-			w.storedAbove, w.ownMarkAt = 0, time.Time{}
+			w.fallbackFrom, w.fallbackThrough, w.ownMarkAt = 0, 0, time.Time{}
 		}
 		w.current, w.p, w.pKey, w.created = key, start.seq, start.key, start.created
 		w.seen[key] = seen
@@ -102,6 +98,7 @@ func (w *writer) setup(ctx context.Context) error {
 			w.newest = &newest
 		}
 	})
+	w.narrow(key, captured)
 	w.flushGaps(ctx, loopSetup, quorum)
 	if quorum > 0 && !w.holdsGapsOf(key) {
 		m := mark{stream: key, filters: w.filterList, through: start.seq, throughKey: start.key, created: start.created, seen: seen.seq, seenKey: seen.key, prevCanaries: w.prevCanaries()}
@@ -116,9 +113,10 @@ func (w *writer) setup(ctx context.Context) error {
 			w.locked(func() { w.newest, w.claimed, w.ownMarkAt = &m, nil, m.at })
 		}
 	}
+	stopped := false
 	w.locked(func() {
 		if w.tail.fromSetup && info.last-min(info.last, w.p) <= fetchBatch {
-			w.tail.running = false
+			w.tail.running, stopped = false, true
 		}
 		w.tail.fromSetup = false
 		if w.reread != nil && w.reread.key != key {
@@ -132,19 +130,19 @@ func (w *writer) setup(ctx context.Context) error {
 		}
 		w.ready = true
 	})
+	if stopped {
+		slog.Info("setup stops the tail it started: p is within a batch of the stream's last sequence", "key", key, "p", start.seq, "last", info.last)
+	}
 	return nil
 }
 
-// seenFrom is "the seen setup works from" for key: the highest of its marks' seen and the seen
-// the writer holds in memory for it, with that row's anchor and created time.
-func (w *writer) seenFrom(key string, marks []mark) seenState {
-	s := w.seen[key]
-	for _, m := range marks {
-		if m.seen > s.seq {
-			s = seenState{seq: m.seen, key: m.seenKey, created: m.created}
-		}
+// seenFrom is "the seen setup works from" for key: the higher of marks, the highest seen of its
+// marks with that row's anchor and created time, and the seen the writer holds in memory for it.
+func (w *writer) seenFrom(key string, marks seenState) seenState {
+	if held := w.seen[key]; held.seq >= marks.seq {
+		return held
 	}
-	return s
+	return marks
 }
 
 // restoredOverSeen writes the gap (from, s] "stream restored" when s is above from, is at or
@@ -174,16 +172,17 @@ func (w *writer) restoredOverSeen(ctx context.Context, key string, from uint64, 
 // otherKeys is setup's "Another key": for every other key of the stream name that a mark names or
 // that the writer holds a seen for, the gap (t, s] "stream recreated" under that key, t being the
 // highest through of its marks whose canaries are present and s the highest seen of its marks
-// and the one held, unless the row is already there.
-func (w *writer) otherKeys(ctx context.Context, key string, lookups *canaryLookups) error {
+// and the one held, unless the row is already there. When s is held in memory alone, a mark of
+// that key records it, so the gap survives a restart before it lands.
+func (w *writer) otherKeys(ctx context.Context, key string) error {
 	keys, err := w.readKeys(ctx)
 	if err != nil {
 		return err
 	}
-	others := map[string]uint64{}
+	others, marked := map[string]uint64{}, map[string]uint64{}
 	for _, k := range keys {
 		if k.key != key {
-			others[k.key] = k.seen
+			others[k.key], marked[k.key] = k.seen, k.seen
 		}
 	}
 	for other, held := range w.seen {
@@ -196,7 +195,7 @@ func (w *writer) otherKeys(ctx context.Context, key string, lookups *canaryLooku
 		if s == 0 {
 			continue
 		}
-		t, err := w.presentThrough(ctx, other, lookups)
+		t, err := w.presentThrough(ctx, other)
 		if err != nil {
 			return err
 		}
@@ -204,12 +203,18 @@ func (w *writer) otherKeys(ctx context.Context, key string, lookups *canaryLooku
 			continue
 		}
 		g := heldGap{stream: other, first: t + 1, last: s, base: reasonRecreated, ending: countUnknown}
-		there, err := lookups.all(ctx, []string{gapCanary(g.row())})
+		there, err := w.newCanaryLookups().all(ctx, []string{gapCanary(g.row())})
 		if err != nil {
 			return err
 		}
-		if !there {
-			w.holdGap(g)
+		if there {
+			continue
+		}
+		w.holdGap(g)
+		if s > marked[other] {
+			if err := w.markHeldSeen(ctx, other, w.seen[other]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

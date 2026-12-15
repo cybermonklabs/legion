@@ -37,7 +37,12 @@ trap 'rm -rf -- "$source_dir"' EXIT
   git init
   git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$textsearch_commit"
   git checkout --detach FETCH_HEAD
-  make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no includedir_server="$source_dir/headers/usr/include/postgresql/18/server"
-  sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no includedir_server="$source_dir/headers/usr/include/postgresql/18/server" install
+  # The build directory is random, and Debian's CFLAGS hold -g, so the debug info would record it
+  # and pg_textsearch.so's bytes would differ on every run; LEGION_RUNNER_TOOLS hashes them
+  # (.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence). The prefix map
+  # keeps the debug info and drops the directory's name.
+  prefix_map="-ffile-prefix-map=$source_dir=."
+  make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no includedir_server="$source_dir/headers/usr/include/postgresql/18/server" COPT="$prefix_map"
+  sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no includedir_server="$source_dir/headers/usr/include/postgresql/18/server" COPT="$prefix_map" install
 )
 bash packages/daemon/docker/legion-testpg check

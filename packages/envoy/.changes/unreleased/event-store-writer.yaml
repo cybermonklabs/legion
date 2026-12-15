@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The event-store service copies Legion, Dispatch and GitHub notifications from the durable NATS
-  stream into ClickHouse, keyed by each message's subject, stream timestamp and bytes. It reads the
-  stream with the stored-message get and creates no consumer. Every insert asks for a quorum of
-  every ClickHouse replica; when a quorum fails, it stores the rows on every replica that answers
-  and keeps storing new messages. Its marks, written only with quorum, record what the store holds,
-  and at start it trusts a mark only while the mark's rows are still stored and the stream still
-  holds the mark's message. It records potentially lost ranges as gaps.

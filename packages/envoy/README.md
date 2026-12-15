@@ -154,14 +154,23 @@ request. When two addresses reach one replica, or an address reaches a replica t
 replica of the events tables, the writer stores nothing and checks again each minute.
 The writer reads the stream itself with the stored-message get, creates no consumer and
 acknowledges nothing. Every insert into `events.bus`, `events.gaps` and `events.writer_marks`
-asks for an insert quorum: every listed address, plus every active replica that no address
-reaches, as one read of `system.replicas` shows it. When a quorum insert of rows fails, the writer
+asks for an insert quorum of every replica, each counted once: the replicas the addresses reached
+and every replica active in one read of `system.replicas`. A listed address that has not answered
+counts one more unless it can be one of the active replicas no address reaches; while that read
+shows an inactive replica no address reaches, it counts, so a down listed replica still blocks
+marks and an unlisted replica never stands in for it. When a quorum insert of rows fails, the writer
 sends the same rows with no quorum to every address that answers, and a tail keeps storing new
-messages while the writer catches up.
+messages while the writer catches up. A catch-up batch that misses its quorum below a running
+tail hands the range up to where that tail started to a newest-first re-read, so the backlog is
+stored as well while quorum fails.
 The writer's only state in the store is `events.writer_marks`, an append-only table. A mark
 claims that every captured message of a stream key up to a sequence is in `events.bus` or inside
 a gap row; it names the newest rows that claim rests on and the message the stream held at that
-sequence, and the writer appends it only with quorum. At start, and after any error, the writer
+sequence, and the writer appends it only with quorum. A mark insert that ClickHouse answers with
+Code 319 (`UNKNOWN_STATUS_OF_INSERT`: the part is on the local replica, its quorum unverified)
+keeps its row, and the writer treats that mark as not landed. The row loses nothing, because a
+mark claims only rows that already reached quorum; a change that lets a mark claim a row stored
+without quorum must also delete or ignore such a row. At start, and after any error, the writer
 takes the highest mark whose rows are still in the store and whose message the stream still
 holds, and records a gap for each range it cannot vouch for.
 The ClickHouse user needs `SELECT` and `INSERT` on `events.*` and `SELECT` on `system.replicas`;
@@ -181,8 +190,42 @@ The writer sends every insert with `deduplicate_insert=disable`, which on ClickH
 supersedes `insert_deduplicate`: each table's key collapses a repeat, and a block Keeper keeps
 through a restore would drop an insert the writer must make again.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
-Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
-Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
+
+What the writer cannot hold, named (the former residual (d) is gone with the anchor on message
+keys):
+
+- (a) A stream restore under its id, or a recreation, of messages no writer read: published and
+  replaced while no writer ran, or within one round (about a second).
+- (b) Rows that only replicas now all lost held, stored without quorum and then replaced by a
+  restore of the stream, or expired, before an insert with quorum carried them. This takes two
+  replica failures in one outage.
+- (c) A part ClickHouse loses on every replica (`system.replicas.lost_part_count`).
+- (e) A ClickHouse restore to a backup older than a stream restore or a recreation that the
+  restore then hides: the marks and gap rows that recorded the stream's restore go with everything
+  after the backup, and the restore procedure stops the writer, so its held `seen` is gone too.
+- (f) A ClickHouse restore while a writer still runs, against the restore procedure, which stops
+  it: with two or more writer processes, or with one whose tail or newest-first re-read is running.
+- (g) Messages seen while no ClickHouse insert succeeded anywhere, replaced by a same-id restore
+  before one did, with the writer process restarted in between.
+- (h) A writer stopped, or its rounds stuck, longer than the marks' 30-day TTL, with the stream
+  recreated meanwhile.
+- (i) A subject added to a fully covered stream's configuration and removed again while no writer
+  read its info: a gap over that range ends "count exact" while its count is too high.
+- (j) While setup's "stream restored" gap is held and bus inserts are refused, a `seen` above the
+  gap's top is held only in memory, so a restart followed by a second restore of those sequences
+  loses them with no gap row. It needs two faults and a restart inside one outage. Every mark at the
+  chosen `through` recording a `seen` at or above the gap's top, with that message's anchor, would
+  close it.
+
+Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario; `-run`
+picks its cases. Each run prints a new directory, where it keeps one log file per case and the
+whole `go test` output. CI executes `TestLiveStatements`, `TestLiveNoLoss` and
+`TestLiveStackCases` as Bazel targets of `cmd/event-store` on the x86_64 runners.
+`TestLiveRates` is a manual run, `run-live.sh -run '^TestLiveRates$'`, because its floor would
+fail at random on a shared runner: it measures `R`, the tail's storing rate, and `P`, the
+catch-up rate, and fails when `P` is below 280 messages a second. On 2026-12-15, at
+`d7a161b7a0ad`, on a host with a load average near 1,000 on 288 CPUs, it read `R` = 305 and
+`P` = 286 a second.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

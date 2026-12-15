@@ -156,9 +156,10 @@ const (
 // project scope can hold and it reads no project's messages; a jsread entry with -, since its
 // stream reads list every project's subjects and cannot be held to projects; a stepdown entry with
 // -, since its grant holds the leader step-down of the notification stream, which serves every
-// project, and cannot be held to projects; an ossv-find, ossv-find-consumers or event-store entry
-// with -, since its grant names a consumer of the notification stream, which serves every project,
-// and cannot be held to projects; a topology entry with -, since its grant creates and updates streams, which no
+// project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
+// its grant names a consumer of the notification stream, which serves every project, and cannot be
+// held to projects; an event-store entry with -, since it reads every message of the notification
+// stream, which serves every project, and cannot be held to projects; a topology entry with -, since its grant creates and updates streams, which no
 // project scope can hold; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a
 // proof-frontier entry with *, -, an empty scope, or a non-Kubernetes account; a second operator,

@@ -1,4 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "event-store_lib",
@@ -31,12 +33,19 @@ go_binary(
 go_test(
     name = "event-store_test",
     srcs = [
+        "acceptance_messages_test.go",  # keep: selected only with the eventstorelive Go build tag
         "acceptance_proxy_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "acceptance_rig_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "acceptance_stack_test.go",  # keep: selected only with the eventstorelive Go build tag
         "acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
         "addresses_test.go",
         "anchors_test.go",
         "capture_test.go",
+        "expiry_reason_test.go",
         "failover_test.go",
+        "fake_cluster_test.go",
+        "fake_schema_test.go",
+        "fake_server_test.go",
         "fakes_test.go",
         "forced_order_test.go",  # keep: selected only with the odatrace Go build tag
         "gaps_test.go",
@@ -44,11 +53,23 @@ go_test(
         "harness_test.go",
         "keys_test.go",
         "lag_test.go",
+        "live_targets_test.go",
+        "quorum_count_test.go",
+        "recreated_memory_test.go",
+        "restart_gap_test.go",
         "restore_test.go",
+        "setup_test.go",
+        "start_without_quorum_test.go",
         "storerestore_test.go",
+        "tail_test.go",
+        "view_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]),  # keep
+    # live_targets_test.go reads this file's live targets and TestLiveStackCases' case list.
+    data = glob(["testdata/**"]) + [
+        "BUILD.bazel",
+        "acceptance_stack_test.go",
+    ],  # keep
     embed = [":event-store_lib"],
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -121,4 +142,179 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The live acceptance (acceptance_test.go, Go build tag eventstorelive): testdata/run-live.sh starts
+# compose.yaml's ClickHouse stack with docker compose, runs the host go's
+# `go test -tags eventstorelive -run <pattern>` of this package in the checkout (no-sandbox;
+# requires-network for the images and modules it pulls), fails when that go test fails, and removes
+# its compose project when it exits. One target a test function, and TestLiveStackCases in four:
+# each case runs alone under -run, and as one target it held a leg for 45 minutes, over
+# developing-ci's 45-minute bar; each part holds one for 7 to 12 minutes of cases. Each target is
+# exclusive: one stack's containers are limited to 6 CPUs and 11 GB between them (compose.yaml), so
+# two stacks on one runner would take each other's CPUs and memory and stretch the cases' time
+# bounds. TestLiveRates has no target: its floor of 280 messages a second (floorP) fails at random
+# on a shared runner, so it stays a manual run of run-live.sh. The tag slow waits for a row above
+# 600 s in .github/ci/test-times.json, which only a CI run measures (targets.py slow refuses the tag
+# without one). Each deadline is three times the slowest whole run seen on a loaded build host,
+# rounded up to a minute: TestLiveStatements 252.6 s under Bazel, TestLiveNoLoss 448 s through
+# run-live.sh, and for each part of TestLiveStackCases its cases' time in that test's one Bazel run
+# (2,709 s) plus the 258 s of that run outside its cases. run-live.sh gives go test what the
+# deadline leaves less five minutes, so Go's alarm names a hung case first.
+# keep
+harness_test(
+    name = "live_statements_test",
+    src = "testdata/run-live.sh",
+    args = [
+        "-run",
+        "^TestLiveStatements$$",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testclickhouse:all_files",
+    ],
+    deadline = 780,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# keep
+harness_test(
+    name = "live_no_loss_test",
+    src = "testdata/run-live.sh",
+    args = [
+        "-run",
+        "^TestLiveNoLoss$$",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testclickhouse:all_files",
+    ],
+    deadline = 1380,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Cases 446 s: source-replica-killed, clone-missing-an-earlier-part, within-table-order,
+# synchronous-inserts, unlisted-replica-counted, view-error-the-profile-ignores.
+# keep
+harness_test(
+    name = "live_stack_cases_1_test",
+    src = "testdata/run-live.sh",
+    args = [
+        "-run",
+        "^TestLiveStackCases$$/^(source-replica-killed|clone-missing-an-earlier-part|within-table-order|synchronous-inserts|unlisted-replica-counted|view-error-the-profile-ignores)$$",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testclickhouse:all_files",
+    ],
+    deadline = 2160,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Cases 621 s: mark-without-quorum/one-part-blocked, mark-without-quorum/every-part-fetched,
+# replica-down/both-up.
+# keep
+harness_test(
+    name = "live_stack_cases_2_test",
+    src = "testdata/run-live.sh",
+    args = [
+        "-run",
+        "^TestLiveStackCases$$/^(mark-without-quorum|replica-down)$$/^(one-part-blocked|every-part-fetched|both-up)$$",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+    ],
+    deadline = 2640,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Cases 713 s: replica-down/ten-minutes.
+# keep
+harness_test(
+    name = "live_stack_cases_3_test",
+    src = "testdata/run-live.sh",
+    args = [
+        "-run",
+        "^TestLiveStackCases$$/^replica-down$$/^ten-minutes$$",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+    ],
+    deadline = 2940,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Cases 667 s: replica-read-refused/grant-in-place, replica-read-refused/five-minutes,
+# created-of-an-anchor/running, /stopped and /delete-without-restore,
+# two-writers-across-a-stream-restore.
+# keep
+harness_test(
+    name = "live_stack_cases_4_test",
+    src = "testdata/run-live.sh",
+    args = [
+        "-run",
+        "^TestLiveStackCases$$/^(replica-read-refused|created-of-an-anchor|two-writers-across-a-stream-restore)$$",
+    ],
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+    ],
+    deadline = 2820,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The repository's Go sources the live targets' host go test compiles: this package's and those of
+# every package of this repository its tests import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "live_go_srcs",
+    testonly = True,
+    deps = [":event-store_test"],
 )

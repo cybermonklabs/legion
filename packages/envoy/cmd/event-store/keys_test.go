@@ -75,23 +75,17 @@ func (b *keysBus) recreate(id string) {
 	notificationStream(b.t, b.js, id)
 }
 
-// keysMessage is a message a test published: its payload and its sequence in the stream.
-type keysMessage struct {
-	raw string
-	seq uint64
-}
-
 // publish publishes prefix-first to prefix-last on a captured subject.
-func (b *keysBus) publish(prefix string, first, last int) []keysMessage {
+func (b *keysBus) publish(prefix string, first, last int) []rigMsg {
 	b.t.Helper()
-	var msgs []keysMessage
+	var msgs []rigMsg
 	for i := first; i <= last; i++ {
 		raw := prefix + "-" + strconv.Itoa(i)
 		ack, err := b.js.Publish(keysSubject, []byte(raw))
 		if err != nil {
 			b.t.Fatal(err)
 		}
-		msgs = append(msgs, keysMessage{raw: raw, seq: ack.Sequence})
+		msgs = append(msgs, rigMsg{raw: raw, seq: ack.Sequence})
 	}
 	return msgs
 }
@@ -102,28 +96,16 @@ func (b *keysBus) writer(tm timing, replicas ...*fakeReplica) *writer {
 	return stepWriter(b.t, b.js, b.url, tm, replicas...)
 }
 
-// keysLoop drives a writer's loop of p one step at a time, as roundLoop does: setup when none ran
-// yet or the last step failed, then one step. The tail's loop does not run, so what the test
-// reads after a step is what p's loop did.
+// keysLoop drives a writer's loop of p one call of roundLoop's next at a time. The tail's loop does
+// not run, so what the test reads after a step is what p's loop did.
 type keysLoop struct {
-	t     *testing.T
-	w     *writer
-	ready bool
+	t *testing.T
+	w *writer
 }
 
 func (l *keysLoop) step() error {
-	ctx := context.Background()
-	if !l.ready {
-		if err := l.w.setup(ctx); err != nil {
-			return fmt.Errorf("setup: %w", err)
-		}
-		l.ready = true
-	}
-	if _, err := l.w.step(ctx); err != nil {
-		l.ready = false
-		return err
-	}
-	return nil
+	_, err := l.w.next(context.Background())
+	return err
 }
 
 // until steps until done holds, and fails the test when keysStepLimit steps do not get there.
@@ -178,32 +160,6 @@ func keysServe(t *testing.T, w *writer) (stop func()) {
 	}
 	t.Cleanup(stop)
 	return stop
-}
-
-// keysUnheld is the payload of each of msgs that r's events.bus FINAL does not hold.
-func keysUnheld(r *fakeReplica, msgs []keysMessage) []string {
-	held := r.raws()
-	var unheld []string
-	for _, m := range msgs {
-		if held[m.raw] == 0 {
-			unheld = append(unheld, m.raw)
-		}
-	}
-	return unheld
-}
-
-// keysLacking is the payload of each of msgs, published under key, that r holds neither in
-// events.bus FINAL nor inside a gap row of key.
-func keysLacking(r *fakeReplica, key string, msgs []keysMessage) []string {
-	held, gaps := r.raws(), keysGapsOf(r, key)
-	var lacking []string
-	for _, m := range msgs {
-		inGap := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.First <= m.seq && m.seq <= g.Last })
-		if held[m.raw] == 0 && !inGap {
-			lacking = append(lacking, m.raw)
-		}
-	}
-	return lacking
 }
 
 // keysGapsOf is r's events.gaps FINAL rows of key.
@@ -309,7 +265,7 @@ func TestARecreationWhileTheSecondLagsLeavesTheOldKeysMessagesOnIt(t *testing.T)
 			fresh = append(fresh, b.publish("new", 4, 6)...)
 			loop.until("new-4..6 read after the move", func() bool { return loop.w.view().seen[newKey].seq == 6 })
 
-			if lacking := keysLacking(second, oldKey, old); len(lacking) > 0 {
+			if lacking := lackingOn(b.js, second, oldKey, old); len(lacking) > 0 {
 				t.Errorf("the second holds neither these old messages nor a gap of %s over them: %v; its gaps: %+v", oldKey, lacking, second.gapsFinal())
 			}
 			switch {
@@ -318,10 +274,10 @@ func TestARecreationWhileTheSecondLagsLeavesTheOldKeysMessagesOnIt(t *testing.T)
 			case !mode.lags && len(plain) != 0:
 				t.Errorf("the batch that landed went in plain inserts %+v too, want none", plain)
 			}
-			if unheld := keysUnheld(second, old[5:5+fetchBatch]); len(unheld) > 0 {
+			if unheld := unheldOn(second, old[5:5+fetchBatch]); len(unheld) > 0 {
 				t.Errorf("the second does not hold these rows the writer read while it answered: %v", unheld)
 			}
-			if unheld := keysUnheld(second, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(second, fresh); len(unheld) > 0 {
 				t.Errorf("the second does not hold the new key's messages: %v", unheld)
 			}
 		})
@@ -373,9 +329,9 @@ func TestTwoRecreationsWhileTheSecondIsFrozenLeaveEachKeysMessagesOnIt(t *testin
 
 	for _, key := range []struct {
 		key  string
-		msgs []keysMessage
+		msgs []rigMsg
 	}{{keyOne, one}, {keyTwo, two}} {
-		if lacking := keysLacking(second, key.key, key.msgs); len(lacking) > 0 {
+		if lacking := lackingOn(b.js, second, key.key, key.msgs); len(lacking) > 0 {
 			t.Errorf("the second holds neither these messages of %s nor a gap of that key over them: %v; its gaps: %+v", key.key, lacking, second.gapsFinal())
 		}
 	}
@@ -384,10 +340,10 @@ func TestTwoRecreationsWhileTheSecondIsFrozenLeaveEachKeysMessagesOnIt(t *testin
 	if quorum[0].Code != 0 && !keysPlainOnEach(plain, "first", "second") {
 		t.Errorf("the batch's quorum insert answered %d and its plain inserts were %+v; want one stored on each replica", quorum[0].Code, plain)
 	}
-	if unheld := keysUnheld(second, two[:fetchBatch]); len(unheld) > 0 {
+	if unheld := unheldOn(second, two[:fetchBatch]); len(unheld) > 0 {
 		t.Errorf("the second does not hold these rows the writer read while it answered: %v", unheld)
 	}
-	if unheld := keysUnheld(second, three); len(unheld) > 0 {
+	if unheld := unheldOn(second, three); len(unheld) > 0 {
 		t.Errorf("the second does not hold the third key's messages: %v", unheld)
 	}
 }
@@ -410,10 +366,10 @@ func TestARecreatedStreamIsStoredFromItsFirstSequence(t *testing.T) {
 		return v.key == keysKey("two") && v.p == 15
 	})
 
-	if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+	if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 		t.Errorf("the recreated stream's messages are not stored: %v", unheld)
 	}
-	if unheld := keysUnheld(replica, old); len(unheld) > 0 {
+	if unheld := unheldOn(replica, old); len(unheld) > 0 {
 		t.Errorf("the old stream's messages are not stored: %v", unheld)
 	}
 	if quorum, plain := keysBatchInserts(cluster, len(fresh)); len(quorum) != 1 || quorum[0].Code != 0 || len(plain) != 0 {
@@ -483,10 +439,10 @@ func TestTheSeenHeldWhileKeeperIsDownIsInTheOldKeysGapAfterARecreation(t *testin
 			if !slices.EqualFunc(gaps, want, func(a, b fakeGap) bool { return a.key() == b.key() }) {
 				t.Errorf("the old key's gaps are %+v, want %+v", gaps, want)
 			}
-			if lacking := keysLacking(replica, oldKey, old); len(lacking) > 0 {
+			if lacking := lackingOn(b.js, replica, oldKey, old); len(lacking) > 0 {
 				t.Errorf("neither stored nor in a gap of the old key: %v", lacking)
 			}
-			if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 				t.Errorf("the new key's messages are not stored: %v", unheld)
 			}
 		})
@@ -549,10 +505,10 @@ func TestAKeyThatNeverReachedAMarkGetsItsGapAfterARecreation(t *testing.T) {
 			if !slices.EqualFunc(gaps, want, func(a, b fakeGap) bool { return a.key() == b.key() }) {
 				t.Errorf("the first key's gaps are %+v, want %+v", gaps, want)
 			}
-			if lacking := keysLacking(replica, firstKey, old); len(lacking) > 0 {
+			if lacking := lackingOn(b.js, replica, firstKey, old); len(lacking) > 0 {
 				t.Errorf("neither stored nor in a gap of the first key: %v", lacking)
 			}
-			if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 				t.Errorf("the second key's messages are not stored: %v", unheld)
 			}
 		})
@@ -629,10 +585,10 @@ func TestAColdStartAfterARecreationLeavesSetupWithTheOldKeysGap(t *testing.T) {
 			} else if gaps := replica.gapsFinal(); len(gaps) != 0 {
 				t.Errorf("with seen at through setup wrote gaps %+v, want none", gaps)
 			}
-			if lacking := keysLacking(replica, oldKey, old); len(lacking) > 0 {
+			if lacking := lackingOn(b.js, replica, oldKey, old); len(lacking) > 0 {
 				t.Errorf("neither stored nor in a gap of the old key: %v", lacking)
 			}
-			if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 				t.Errorf("the new key's messages are not stored: %v", unheld)
 			}
 		})
@@ -658,11 +614,11 @@ func TestABusRestoreUnderIdleMarksIsFoundAndItsBatchReadAgain(t *testing.T) {
 	loop.until("b-1..4 marked", func() bool { return loop.w.view().p == 7 })
 	loop.idle(replica, 2)
 	cluster.restore(saved, fakeBus)
-	if unheld := keysUnheld(replica, batch); len(unheld) != len(batch) {
+	if unheld := unheldOn(replica, batch); len(unheld) != len(batch) {
 		t.Fatalf("the restore left b rows %v unremoved", batch)
 	}
 
-	loop.until("the batch read again", func() bool { return len(keysUnheld(replica, batch)) == 0 })
+	loop.until("the batch read again", func() bool { return len(unheldOn(replica, batch)) == 0 })
 	if quorum, _ := keysBatchInserts(cluster, len(batch)); len(quorum) != 2 || quorum[0].Code != 0 || quorum[1].Code != 0 {
 		t.Errorf("the batch went in quorum inserts %+v, want two that landed: its first and its read again", quorum)
 	}
@@ -689,11 +645,11 @@ func TestAQuietKeysMarksAfterARestartStillFindABusRestore(t *testing.T) {
 	restarted.until("the restarted writer at 7", func() bool { v := restarted.w.view(); return v.ready && v.p == 7 })
 	restarted.idle(replica, 1)
 	cluster.restore(saved, fakeBus)
-	if unheld := keysUnheld(replica, batch); len(unheld) != len(batch) {
+	if unheld := unheldOn(replica, batch); len(unheld) != len(batch) {
 		t.Fatalf("the restore left b rows %v unremoved", batch)
 	}
 
-	restarted.until("the batch read again", func() bool { return len(keysUnheld(replica, batch)) == 0 })
+	restarted.until("the batch read again", func() bool { return len(unheldOn(replica, batch)) == 0 })
 	if quorum, _ := keysBatchInserts(cluster, len(batch)); len(quorum) != 2 || quorum[0].Code != 0 || quorum[1].Code != 0 {
 		t.Errorf("the batch went in quorum inserts %+v, want two that landed: its first and its read again", quorum)
 	}

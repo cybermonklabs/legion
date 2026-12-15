@@ -420,6 +420,28 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			},
 		},
 		{
+			name: "a held suspension a stale address's relaunch ends",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.workingOnATask("implement the plan")
+				held(t, h, SuspendedByOperator)
+				h.observe(runtime.StaleAddress)
+				h.wantState(StateSuspended)
+			},
+			want: []string{session},
+		},
+		{
+			// The Sandbox runtime refuses the stop of a role whose launcher dials a stream this
+			// daemon has moved from, since its process may still run.
+			name: "a held suspension a stale address's relaunch ends, whose stop the runtime refuses",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.workingOnATask("implement the plan")
+				held(t, h, SuspendedByOperator)
+				h.rt.FailSuspend(refused)
+				h.observe(runtime.StaleAddress)
+				h.wantState(StateSuspended)
+			},
+		},
+		{
 			name: "the tree root's own exit",
 			root: true,
 			end: func(t *testing.T, h *harness, _ *[]string) {

@@ -33,12 +33,6 @@ func anchorTiming() timing {
 	return tm
 }
 
-// anchorMsg is one published message: its payload, unique within its test, and its sequence.
-type anchorMsg struct {
-	raw string
-	seq uint64
-}
-
 // anchorRig is one test's notification stream and two fake replicas, the first listed first.
 type anchorRig struct {
 	t       *testing.T
@@ -49,7 +43,7 @@ type anchorRig struct {
 	id      string
 	cluster *fakeCluster
 	a, b    *fakeReplica
-	msgs    []anchorMsg
+	msgs    []rigMsg
 }
 
 func newAnchorRig(t *testing.T, id string) *anchorRig {
@@ -72,7 +66,7 @@ func (r *anchorRig) key() string { return streamKey(streamName, r.id) }
 
 // writer is a new writer process over both replicas, the first listed first.
 func (r *anchorRig) writer() *anchorWriter {
-	return &anchorWriter{writer: stepWriter(r.t, r.js, r.url, anchorTiming(), r.a, r.b), r: r, needSetup: true}
+	return &anchorWriter{writer: stepWriter(r.t, r.js, r.url, anchorTiming(), r.a, r.b), r: r}
 }
 
 // writerOver is a new writer process that reads the stream's info through js and its messages
@@ -80,11 +74,11 @@ func (r *anchorRig) writer() *anchorWriter {
 func (r *anchorRig) writerOver(js func() nats.JetStreamContext, get func(context.Context, string, uint64) (bus.StoredMessage, error)) *anchorWriter {
 	tm := anchorTiming()
 	stream := natsStream{name: streamName, js: js, get: get}
-	return &anchorWriter{writer: newWriter(stream, captureFilters, newClickhouse([]string{r.a.URL(), r.b.URL()}, "", "", tm), tm), r: r, needSetup: true}
+	return &anchorWriter{writer: newWriter(stream, captureFilters, newClickhouse([]string{r.a.URL(), r.b.URL()}, "", "", tm), tm), r: r}
 }
 
 // publish publishes prefix-from to prefix-to in order and returns them with their sequences.
-func (r *anchorRig) publish(prefix string, from, to int) []anchorMsg {
+func (r *anchorRig) publish(prefix string, from, to int) []rigMsg {
 	r.t.Helper()
 	futures := make([]nats.PubAckFuture, 0, to-from+1)
 	for i := from; i <= to; i++ {
@@ -94,11 +88,11 @@ func (r *anchorRig) publish(prefix string, from, to int) []anchorMsg {
 		}
 		futures = append(futures, future)
 	}
-	msgs := make([]anchorMsg, 0, len(futures))
+	msgs := make([]rigMsg, 0, len(futures))
 	for i, future := range futures {
 		select {
 		case ack := <-future.Ok():
-			msgs = append(msgs, anchorMsg{raw: fmt.Sprintf("%s-%d", prefix, from+i), seq: ack.Sequence})
+			msgs = append(msgs, rigMsg{raw: fmt.Sprintf("%s-%d", prefix, from+i), seq: ack.Sequence})
 		case err := <-future.Err():
 			r.t.Fatalf("publish %s-%d: %v", prefix, from+i, err)
 		case <-r.ctx.Done():
@@ -145,62 +139,12 @@ func (r *anchorRig) purgeBelow(seq uint64) {
 	}
 }
 
-// inStream is the messages of msgs the stream still holds at their sequence.
-func (r *anchorRig) inStream(msgs []anchorMsg) []anchorMsg {
-	var held []anchorMsg
-	for _, m := range msgs {
-		if raw, err := r.js.GetMsg(streamName, m.seq); err == nil && string(raw.Data) == m.raw {
-			held = append(held, m)
-		}
-	}
-	return held
-}
-
-// unstored names the messages of msgs that replica's events.bus FINAL lacks.
-func (r *anchorRig) unstored(replica *fakeReplica, msgs []anchorMsg) []string {
-	stored := replica.raws()
-	var lacking []string
-	for _, m := range msgs {
-		if stored[m.raw] == 0 {
-			lacking = append(lacking, fmt.Sprintf("%s@%d", m.raw, m.seq))
-		}
-	}
-	return lacking
-}
-
-// lacking names the messages of msgs that are neither in replica's events.bus FINAL nor inside a
-// gap row of the stream's key there.
-func (r *anchorRig) lacking(replica *fakeReplica, msgs []anchorMsg) []string {
-	stored := replica.raws()
-	gaps := replica.gapsFinal()
-	var lacking []string
-	for _, m := range msgs {
-		inGap := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.Stream == r.key() && g.First <= m.seq && m.seq <= g.Last })
-		if stored[m.raw] == 0 && !inGap {
-			lacking = append(lacking, fmt.Sprintf("%s@%d", m.raw, m.seq))
-		}
-	}
-	return lacking
-}
-
-// lacksNone is the matrix's standard: every message published is in events.bus FINAL on replica
-// or inside a gap row there, and every one the stream still holds is in events.bus itself.
+// lacksNone is the no-loss assertion on every message the test published.
 func (r *anchorRig) lacksNone(replica *fakeReplica) {
 	r.t.Helper()
-	if lacking := r.lacking(replica, r.msgs); len(lacking) > 0 {
-		r.t.Fatalf("%s holds neither the row nor a gap over %d messages: %s", replica.name, len(lacking), anchorSample(lacking))
+	if lacking := lackingOn(r.js, replica, r.key(), r.msgs); len(lacking) > 0 {
+		r.t.Fatalf("%s lacks %d messages: %s", replica.name, len(lacking), rigSample(lacking))
 	}
-	if unstored := r.unstored(replica, r.inStream(r.msgs)); len(unstored) > 0 {
-		r.t.Fatalf("%s lacks %d messages the stream still holds: %s", replica.name, len(unstored), anchorSample(unstored))
-	}
-}
-
-// anchorSample is the first few of names, and how many more there are.
-func anchorSample(names []string) string {
-	if len(names) <= 6 {
-		return strings.Join(names, " ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:6], " "), len(names)-6)
 }
 
 // restoredGaps is every gap row of the stream's key on replica whose reason is "stream restored".
@@ -238,24 +182,13 @@ func (r *anchorRig) wantRows(table string, rows ...int) {
 // when the test calls them, as roundLoop and tailLoop would run them.
 type anchorWriter struct {
 	*writer
-	r         *anchorRig
-	needSetup bool
+	r *anchorRig
 }
 
-// next runs what roundLoop runs next: setup when one is due, then one step of p's loop. An error
-// makes setup due again, as it sends roundLoop back to setup.
+// next runs roundLoop's next call: setup when one is due, then one step of p's loop.
 func (d *anchorWriter) next() error {
-	if d.needSetup {
-		if err := d.setup(d.r.ctx); err != nil {
-			return err
-		}
-		d.needSetup = false
-	}
-	if _, err := d.step(d.r.ctx); err != nil {
-		d.needSetup = true
-		return err
-	}
-	return nil
+	_, err := d.writer.next(d.r.ctx)
+	return err
 }
 
 func (d *anchorWriter) mustSetup() {
@@ -263,14 +196,14 @@ func (d *anchorWriter) mustSetup() {
 	if err := d.setup(d.r.ctx); err != nil {
 		d.r.t.Fatalf("setup: %v", err)
 	}
-	d.needSetup = false
+	d.setupDue = false
 }
 
-// roundErr runs one round of p; an error makes setup due.
+// roundErr runs one round of p; an error makes setup due, as next's would.
 func (d *anchorWriter) roundErr() error {
 	_, err := d.round(d.r.ctx)
 	if err != nil {
-		d.needSetup = true
+		d.setupDue = true
 	}
 	return err
 }
@@ -297,7 +230,7 @@ func (d *anchorWriter) tailNext() tailOutcome {
 // held.
 func (d *anchorWriter) caughtUp() bool {
 	v := d.view()
-	return !d.needSetup && v.ready && v.p >= d.r.info().State.LastSeq && v.reread == nil && len(v.gaps) == 0
+	return !d.setupDue && v.ready && v.p >= d.r.info().State.LastSeq && v.reread == nil && len(v.gaps) == 0
 }
 
 // catchUp runs p's loop until it has caught up, in at most limit steps.
@@ -395,11 +328,11 @@ func TestAFrozenReplicaAfterAnEarlierStreamRestoreHoldsWhatTheWriterRead(t *test
 			t.Logf("p's loop: %v", err)
 		}
 	}
-	if lacking := r.lacking(r.b, more); len(lacking) > 0 {
-		t.Fatalf("the second holds neither the rows nor a gap over %s", anchorSample(lacking))
+	if lacking := lackingOn(r.js, r.b, r.key(), more); len(lacking) > 0 {
+		t.Fatalf("the second holds neither the rows nor a gap over %s", rigSample(lacking))
 	}
-	if lacking := r.lacking(r.b, r.msgs); len(lacking) > 0 {
-		t.Fatalf("the second holds neither the rows nor a gap over %s", anchorSample(lacking))
+	if lacking := lackingOn(r.js, r.b, r.key(), r.msgs); len(lacking) > 0 {
+		t.Fatalf("the second holds neither the rows nor a gap over %s", rigSample(lacking))
 	}
 }
 
@@ -426,14 +359,14 @@ func TestAFrozenReplicaAcrossTwoStreamRestores(t *testing.T) {
 			t.Logf("p's loop: %v", err)
 		}
 	}
-	if lacking := r.lacking(r.b, news[:3]); len(lacking) > 0 {
-		t.Fatalf("the second holds neither new-3..5 nor a gap over %s", anchorSample(lacking))
+	if lacking := lackingOn(r.js, r.b, r.key(), news[:3]); len(lacking) > 0 {
+		t.Fatalf("the second holds neither new-3..5 nor a gap over %s", rigSample(lacking))
 	}
-	if unstored := r.unstored(r.b, again); len(unstored) > 0 {
-		t.Fatalf("the second lacks %s", anchorSample(unstored))
+	if unstored := unheldOn(r.b, again); len(unstored) > 0 {
+		t.Fatalf("the second lacks %s", rigSample(unstored))
 	}
-	if lacking := r.lacking(r.b, r.msgs); len(lacking) > 0 {
-		t.Fatalf("the second holds neither the rows nor a gap over %s", anchorSample(lacking))
+	if lacking := lackingOn(r.js, r.b, r.key(), r.msgs); len(lacking) > 0 {
+		t.Fatalf("the second holds neither the rows nor a gap over %s", rigSample(lacking))
 	}
 }
 
@@ -459,11 +392,11 @@ func TestAFrozenReplicaAcrossARestoreAndAPurge(t *testing.T) {
 			t.Logf("p's loop: %v", err)
 		}
 	}
-	if lacking := r.lacking(r.b, news[:1]); len(lacking) > 0 {
-		t.Fatalf("the second holds neither new-3 nor a gap over it: %s", anchorSample(lacking))
+	if lacking := lackingOn(r.js, r.b, r.key(), news[:1]); len(lacking) > 0 {
+		t.Fatalf("the second holds neither new-3 nor a gap over it: %s", rigSample(lacking))
 	}
-	if lacking := r.lacking(r.b, r.msgs); len(lacking) > 0 {
-		t.Fatalf("the second holds neither the rows nor a gap over %s", anchorSample(lacking))
+	if lacking := lackingOn(r.js, r.b, r.key(), r.msgs); len(lacking) > 0 {
+		t.Fatalf("the second holds neither the rows nor a gap over %s", rigSample(lacking))
 	}
 }
 
@@ -484,11 +417,11 @@ func TestAFrozenReplicaAfterTheAnchorLeftTheRestoredStream(t *testing.T) {
 					t.Logf("p's loop: %v", err)
 				}
 			}
-			if lacking := r.lacking(r.b, news); len(lacking) > 0 {
-				t.Fatalf("the second holds neither the rows nor a gap over %s", anchorSample(lacking))
+			if lacking := lackingOn(r.js, r.b, r.key(), news); len(lacking) > 0 {
+				t.Fatalf("the second holds neither the rows nor a gap over %s", rigSample(lacking))
 			}
-			if lacking := r.lacking(r.b, r.msgs); len(lacking) > 0 {
-				t.Fatalf("the second holds neither the rows nor a gap over %s", anchorSample(lacking))
+			if lacking := lackingOn(r.js, r.b, r.key(), r.msgs); len(lacking) > 0 {
+				t.Fatalf("the second holds neither the rows nor a gap over %s", rigSample(lacking))
 			}
 		})
 	}
@@ -679,7 +612,7 @@ func TestARestoreDuringTheGetsOfARoundToTheLastSequence(t *testing.T) {
 	at5 := r.snapshot()
 	r.publish("old", 6, 10)
 	marks := len(r.storedRows(fakeMarks))
-	var news []anchorMsg
+	var news []rigMsg
 	err := anchorHeldGet(t, w, 8, func() {
 		r.restore(at5)
 		news = r.publish("new", 6, 10)
@@ -692,8 +625,8 @@ func TestARestoreDuringTheGetsOfARoundToTheLastSequence(t *testing.T) {
 		t.Fatalf("the round over the mixed read appended %d marks", got-marks)
 	}
 	w.catchUp(10)
-	if unstored := r.unstored(r.a, news); len(unstored) > 0 {
-		t.Fatalf("the new messages at the reused sequences are not stored: %s", anchorSample(unstored))
+	if unstored := unheldOn(r.a, news); len(unstored) > 0 {
+		t.Fatalf("the new messages at the reused sequences are not stored: %s", rigSample(unstored))
 	}
 	r.lacksNone(r.a)
 }
@@ -746,8 +679,8 @@ func TestAnEmptyAnchorAfterTheNewestMessageWasDeleted(t *testing.T) {
 				w = r.writer()
 			}
 			w.catchUp(10)
-			if unstored := r.unstored(r.a, news[:2]); len(unstored) > 0 {
-				t.Fatalf("the new messages at or below the mark's through are not stored: %s", anchorSample(unstored))
+			if unstored := unheldOn(r.a, news[:2]); len(unstored) > 0 {
+				t.Fatalf("the new messages at or below the mark's through are not stored: %s", rigSample(unstored))
 			}
 			r.lacksNone(r.a)
 		})
@@ -777,8 +710,8 @@ func TestAnEmptyAnchorAfterTheStreamExpired(t *testing.T) {
 	news := r.publish("new", 4, 7)
 	cold := r.writer()
 	cold.catchUp(10)
-	if unstored := r.unstored(r.a, news); len(unstored) > 0 {
-		t.Fatalf("the new messages are not stored: %s", anchorSample(unstored))
+	if unstored := unheldOn(r.a, news); len(unstored) > 0 {
+		t.Fatalf("the new messages are not stored: %s", rigSample(unstored))
 	}
 	r.lacksNone(r.a)
 }
@@ -881,8 +814,8 @@ func TestADeletedNewestMessageIsNoRestore(t *testing.T) {
 			if err := w.next(); err != nil {
 				t.Fatalf("the step after the delete: %v", err)
 			}
-			if unstored := r.unstored(r.a, after); len(unstored) > 0 {
-				t.Fatalf("capture stopped: %s", anchorSample(unstored))
+			if unstored := unheldOn(r.a, after); len(unstored) > 0 {
+				t.Fatalf("capture stopped: %s", rigSample(unstored))
 			}
 			if gaps := r.restoredGaps(r.a); len(gaps) > 0 {
 				t.Fatalf("the delete was recorded as a restore: %v", gaps)
@@ -907,7 +840,7 @@ func TestADeleteAfterARestoreIsStillARestore(t *testing.T) {
 			r.publish("old", 3, 5)
 			w.catchUp(5)
 			r.wantRows(fakeBus, 2, 3)
-			var news []anchorMsg
+			var news []rigMsg
 			if form == "control" {
 				r.deleteMsg(5)
 				news = r.publish("after", 6, 7)
@@ -915,14 +848,14 @@ func TestADeleteAfterARestoreIsStillARestore(t *testing.T) {
 				r.restore(at2)
 				news = r.publish("new", 3, 7)
 				r.deleteMsg(5)
-				news = slices.DeleteFunc(news, func(m anchorMsg) bool { return m.seq == 5 })
+				news = slices.DeleteFunc(news, func(m rigMsg) bool { return m.seq == 5 })
 			}
 			if form == "stopped" {
 				w = r.writer()
 			}
 			w.catchUp(10)
-			if unstored := r.unstored(r.a, news); len(unstored) > 0 {
-				t.Fatalf("not stored: %s", anchorSample(unstored))
+			if unstored := unheldOn(r.a, news); len(unstored) > 0 {
+				t.Fatalf("not stored: %s", rigSample(unstored))
 			}
 			restored := r.restoredGaps(r.a)
 			if form == "control" && len(restored) > 0 {
@@ -1013,20 +946,20 @@ func TestTheHeldSeenWithNoMarkGapsARestore(t *testing.T) {
 // anchorStoredWithin fails the test unless every message of msgs is in replica's events.bus
 // within bound iterations, each a tail round and then a step of p's loop, as the two loops
 // interleave.
-func anchorStoredWithin(t *testing.T, r *anchorRig, w *anchorWriter, replica *fakeReplica, msgs []anchorMsg, bound int) {
+func anchorStoredWithin(t *testing.T, r *anchorRig, w *anchorWriter, replica *fakeReplica, msgs []rigMsg, bound int) {
 	t.Helper()
 	for i := range bound {
 		w.tailNext()
 		if err := w.next(); err != nil {
 			t.Logf("p's loop: %v", err)
 		}
-		if len(r.unstored(replica, msgs)) == 0 {
+		if len(unheldOn(replica, msgs)) == 0 {
 			t.Logf("stored after %d of %d iterations", i+1, bound)
 			return
 		}
 	}
-	unstored := r.unstored(replica, msgs)
-	t.Fatalf("%d of %d messages not stored within %d iterations: %s", len(unstored), len(msgs), bound, anchorSample(unstored))
+	unstored := unheldOn(replica, msgs)
+	t.Fatalf("%d of %d messages not stored within %d iterations: %s", len(unstored), len(msgs), bound, rigSample(unstored))
 }
 
 // anchorBacklog leaves the writer catching up a backlog: old-1..at published, the snapshot at at,
@@ -1059,7 +992,7 @@ func TestARestoreDuringACatchUpStoresTheNewMessagesFirst(t *testing.T) {
 	for _, form := range []string{"restored", "control"} {
 		t.Run(form, func(t *testing.T) {
 			r, w, at2500 := anchorBacklog(t, "catch-up-"+form, 2500, 2600)
-			var news []anchorMsg
+			var news []rigMsg
 			if form == "restored" {
 				r.restore(at2500)
 				news = r.publish("new", 2501, 2550)
@@ -1070,127 +1003,6 @@ func TestARestoreDuringACatchUpStoresTheNewMessagesFirst(t *testing.T) {
 			w.catchUp(60)
 			r.lacksNone(r.a)
 			r.lacksNone(r.b)
-		})
-	}
-}
-
-// A tail runs over a backlog of more than eight batches while 128 messages, half a batch, are
-// published before each tail round; setup runs twice, as the round loop runs it after a ClickHouse
-// error, with the stream unchanged. Each message published must be stored within the bound.
-// Control: the same run with no setup.
-func TestSetupLeavesARunningTailWhereItIs(t *testing.T) {
-	for _, form := range []string{"setups", "control"} {
-		t.Run(form, func(t *testing.T) {
-			r, w, _ := anchorBacklog(t, "setup-tail-"+form, 2600, 2600)
-			const iterations = 8
-			published := make([][]anchorMsg, iterations)
-			for i := range iterations {
-				published[i] = r.publish(fmt.Sprintf("during%d", i), 1, fetchBatch/2)
-				if form == "setups" && (i == 1 || i == 3) {
-					w.mustSetup()
-				}
-				w.tailNext()
-				if err := w.next(); err != nil {
-					t.Logf("p's loop: %v", err)
-				}
-				if j := i - anchorBound + 1; j >= 0 {
-					if unstored := r.unstored(r.a, published[j]); len(unstored) > 0 {
-						t.Fatalf("published in iteration %d, not stored by the end of iteration %d: %s", j+1, i+1, anchorSample(unstored))
-					}
-				}
-			}
-			w.catchUp(60)
-			r.lacksNone(r.a)
-		})
-	}
-}
-
-// The tail's restart with quorum working: a backlog p = 256 to q = 3000; a same-id restore to
-// 2400, well below q, so the tail's anchor changes; new-2401..2500 at the reused sequences. They
-// are stored within the bound, and the range the restart jumped over is stored too. Control: the
-// same backlog with no anchor change.
-func TestTheTailRestartStoresTheNewMessagesFirst(t *testing.T) {
-	for _, form := range []string{"restored", "control"} {
-		t.Run(form, func(t *testing.T) {
-			r, w, at2400 := anchorBacklog(t, "tail-restart-"+form, 2400, 3000)
-			var news []anchorMsg
-			if form == "restored" {
-				r.restore(at2400)
-				news = r.publish("new", 2401, 2500)
-			} else {
-				news = r.publish("new", 3001, 3100)
-			}
-			anchorStoredWithin(t, r, w, r.a, news, anchorBound)
-			w.catchUp(60)
-			r.lacksNone(r.a)
-			r.lacksNone(r.b)
-		})
-	}
-}
-
-// anchorQuorumless is the outage without quorum: the second down for the whole case, so rule 7
-// stores every row on the first and no mark lands. p stays at 10; the tail, started at the failed
-// batch's b = 20, stores 21..600. With restore, the stream is then restored under its id to 300,
-// between p and the tail's q, and new-301..400 follow at the reused sequences, inside the range
-// the tail's restart jumps over; without it, new-601..700 follow.
-func anchorQuorumless(t *testing.T, id string, restore bool) (*anchorRig, *anchorWriter, []anchorMsg) {
-	r := newAnchorRig(t, id)
-	w := r.writer()
-	r.publish("m", 1, 10)
-	w.catchUp(5)
-	r.wantRows(fakeBus, 10)
-	marks := len(r.storedRows(fakeMarks))
-	r.b.down()
-	r.publish("old", 11, 20)
-	if out := w.mustRound(); !out.missed || out.read != 10 {
-		t.Fatalf("the round with the second down = %+v, want 10 rows read and the quorum missed", out)
-	}
-	r.publish("old", 21, 300)
-	at300 := r.snapshot()
-	r.publish("old", 301, 600)
-	for range 4 {
-		w.tailNext()
-	}
-	if v := w.view(); v.p != 10 || v.tail.q != 600 {
-		t.Fatalf("without quorum: p = %d, tail's q = %d, want 10 and 600", v.p, v.tail.q)
-	}
-	r.wantRows(fakeBus, 10, 10, fetchBatch, fetchBatch, 600-20-2*fetchBatch)
-	var news []anchorMsg
-	if restore {
-		r.restore(at300)
-		news = r.publish("new", 301, 400)
-	} else {
-		news = r.publish("new", 601, 700)
-	}
-	t.Cleanup(func() {
-		if got := len(r.storedRows(fakeMarks)); got != marks {
-			t.Errorf("%d marks landed while the second was down", got-marks)
-		}
-	})
-	return r, w, news
-}
-
-// The bound of the cases without quorum: one tail round, at most 10 s apart, then one window of
-// the re-read, both well within R1's 60 s.
-const anchorQuorumlessBound = 2
-
-// A same-id restore while quorum fails, p < restore point < q, the second never back: the new
-// messages at the reused sequences are stored on the first within the bound.
-func TestARestoreWhileQuorumFailsStoresTheReusedSequences(t *testing.T) {
-	r, w, news := anchorQuorumless(t, "restore-no-quorum", true)
-	anchorStoredWithin(t, r, w, r.a, news, anchorQuorumlessBound)
-	r.lacksNone(r.a)
-}
-
-// The tail's restart with quorum failing across the change, the restore point below the old q:
-// the new messages at the reused sequences are stored within the bound. Control: the same outage
-// with no anchor change.
-func TestTheTailRestartWithoutQuorumStoresTheReusedSequences(t *testing.T) {
-	for _, form := range []string{"restored", "control"} {
-		t.Run(form, func(t *testing.T) {
-			r, w, news := anchorQuorumless(t, "tail-restart-no-quorum-"+form, form == "restored")
-			anchorStoredWithin(t, r, w, r.a, news, anchorQuorumlessBound)
-			r.lacksNone(r.a)
 		})
 	}
 }
