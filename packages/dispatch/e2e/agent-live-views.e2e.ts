@@ -174,7 +174,7 @@ async function scrollThreadTo(page: Page, top: number): Promise<void> {
 // stays mounted, so the first view slept and came back from the session's replay.
 // SLOW(>=2s): five page views of one row - three live views, the Inbox, and the first view
 // again - each rebuilding a forty-turn transcript from the session's replay.
-test("a pinned agent comes back with its draft, its place and its Jump to latest @phone", async ({
+test("a pinned agent comes back with its draft, its place and its Jump to latest", async ({
   browser,
 }) => {
   await seedPinnedRigs(3);

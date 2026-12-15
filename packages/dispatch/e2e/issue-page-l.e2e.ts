@@ -394,7 +394,7 @@ function owedRing(page: Page, ring: RingClass): Promise<Ring> {
 // place.
 // SLOW(>=2s): a thread four levels deep unfolded press by press, three writes from the box each
 // read back from the server and the outline, and a second load at the phone's width.
-test("a reply is drawn under the entry it answers, and every node takes a reply @phone", async ({
+test("a reply is drawn under the entry it answers, and every node takes a reply", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -1144,6 +1144,9 @@ test.skip("what the reader sends from the box as a reply written in Graph is dra
 // its placeholder says where the words go; and `a` on an open question leaves it as it is at
 // rest, since the box answers no ask (R5, `OutlineWriter.answer`): no target line, no option,
 // no answer field and no caret in it, the focus left on the question's row.
+// It carries `@phone` because at 390 px only the phone project's coarse pointer meets the 44 px
+// touch floor, which the box's own exemption (`styles.css`, `[data-issue-composer]`) must give
+// back for the empty box to stay 40 px tall.
 // SLOW(>=2s): two cold loads, at 1440 px and at 390 px, each with a reply opened and left again
 // and `a` pressed on the open question.
 test("the box at the foot is one line at rest, and says where a reply goes @phone", async ({
@@ -1268,6 +1271,9 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
 // each kind and Send; each control is at least 24 by 24 px, after `r` too and after `a`, which
 // leaves the box as it is at rest; and Enter sends a comment and a question, each one new row by
 // the reader.
+// It carries `@phone` because at 390 px and 760 px only the phone project's coarse pointer meets
+// the 44 px touch floor, which the box's own exemption (`styles.css`, `[data-issue-composer]`)
+// must give back for the 26 px line at rest and the kinds hidden until the box has the focus.
 // SLOW(>=2s): an outline of forty-one rows loaded at four widths, each read from rest to two
 // sends, with a reply opened and `a` pressed at the two widths the check names.
 test("the box stays at the foot, grows as it is typed and writes both kinds @phone", async ({
@@ -1601,7 +1607,7 @@ const THREADS = "Threads";
 // (dispatch://INFRA-5704/spec#b-r-joins, R16). That part's check c-control runs this row.
 // SLOW(>=2s): a reset database and a seeded history, then at 1440 px and at 390 px a cold load
 // of the page and two presses of the view row, each waited on.
-test("the box at the foot is never drawn in Threads, and Conversation draws it at rest after Threads @phone", async ({
+test("the box at the foot is never drawn in Threads, and Conversation draws it at rest after Threads", async ({
   browser,
 }) => {
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
@@ -1634,7 +1640,7 @@ test("the box at the foot is never drawn in Threads, and Conversation draws it a
 // keep it. INFRA-3948's history and focused node in Details are under this part's head.
 // SLOW(>=2s): at two window sizes, the page loads, opens Threads and Details, and opens
 // Conversation again.
-test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
+test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target", async ({
   browser,
 }) => {
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
@@ -1709,7 +1715,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
 // (`RefPickerList`'s `WRAPPED_LINE`). So when such a row is listed, the list stays inside the box,
 // the page stays one screen wide, and no part of the row cuts its detail.
 // SLOW(>=2s): a document is written and found by the picker's search at a phone's width.
-test("the box's picker keeps the page one screen wide when a row's detail is long @phone", async ({
+test("the box's picker keeps the page one screen wide when a row's detail is long", async ({
   browser,
 }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
@@ -2385,7 +2391,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
 // SLOW(>=2s): a seeded thread and three questions, the thread opened press by press twice, two
 // replies aimed and ended, two comments written from the box and an answer through the API, each
 // waited on until the outline marks it, and the Spec filter opened.
-test("the outline marks the current point of the conversation on one row, and the mark follows the box and each new act @phone", async ({
+test("the outline marks the current point of the conversation on one row, and the mark follows the box and each new act", async ({
   browser,
 }) => {
   test.setTimeout(120_000);

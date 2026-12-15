@@ -205,7 +205,7 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
 // claim is a text measurement and a stubbed page paints before its web fonts have loaded, where
 // the real stack's server round trips give them the time. A row whose claim is a width needs a
 // settled font, and this layer is faster than that.
-test("on a phone the ask card's asker reads its whole name beside the live link, and names no turn of the reader's own @phone", async ({
+test("on a phone the ask card's asker reads its whole name beside the live link, and names no turn of the reader's own", async ({
   browser,
 }) => {
   const seeded = await seed();

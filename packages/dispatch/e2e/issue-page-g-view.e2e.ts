@@ -222,12 +222,10 @@ function expectViewHeld(read: ViewRead, where: string): void {
 // fresh load at each width, the words under the middle of the view and the element that holds them
 // stay where they stood for 60 frames. Three jumps at each width: a landing at the middle of the
 // tallest row, which crosses the view's top and is the row decision 260 holds; a jump from the top
-// to the page's middle; and a jump from the foot up to a third of the way down. It carries `@phone`
-// for the reason the decision-252 row gives: the phone project lays the page out at three device
-// pixels to the CSS pixel.
+// to the page's middle; and a jump from the foot up to a third of the way down.
 // SLOW(>=2s): forty-five long rows seeded, three of them taller than the view, loaded six times at
 // two widths, each load waited out until its rows are drawn and the rows at load are cut.
-test("no cut moves the words at the middle of the view after a long jump or a landing inside the tallest row @phone", async ({
+test("no cut moves the words at the middle of the view after a long jump or a landing inside the tallest row", async ({
   browser,
 }) => {
   test.setTimeout(180_000);

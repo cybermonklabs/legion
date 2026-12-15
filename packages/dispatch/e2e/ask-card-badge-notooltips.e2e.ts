@@ -214,6 +214,9 @@ async function headerKept(page: Page, surface: Surface, bodyWidthRem?: number): 
 }
 
 for (const surface of ISSUE_PAGE_SURFACES) {
+  // It carries `@phone` because the phone's own screen draws the ask body narrower than 32rem,
+  // where the `NoTooltips` header takes its narrow rows (`AskHeader.tsx`'s `LED`), which no
+  // `chromium` row reads with a badge: this row's `chromium` run is at 1440 px, the next at 32rem.
   // SLOW(>=2s): a token, a seed, the issue page, and a rewrite the stand-in holds for 3 s.
   test(`inside NoTooltips the ${surface}'s long asker name and time are never cut, and the rewrite badge moves neither @phone`, async ({
     browser,

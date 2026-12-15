@@ -258,8 +258,9 @@ test("the menu offers the same list at the start of a message and inside a sente
 
 // R5. A row of this list is read to learn what the command does, so a description longer than
 // the row is wide is carried on as many lines as it takes and cut nowhere. The claim is read
-// off the page - how many lines the text is set on, and whether anything of it is clipped - so
-// it runs at both widths, since a narrow row is where a description runs out of room.
+// off the page - how many lines the text is set on, and whether anything of it is clipped.
+// It carries `@phone` because a narrow row is where a description runs out of room: the `iphone`
+// project reads the menu at its own 390 px, and the desktop run reads 1280 px alone.
 // SLOW(>=2s): a live view opened on the session's replay, then the menu's longest row measured
 // line by line.
 test("a description longer than its row is shown whole, on more than one line @phone", async ({

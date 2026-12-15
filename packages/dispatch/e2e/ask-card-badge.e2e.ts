@@ -32,7 +32,8 @@ import { asUser } from "./users";
 
 /**
  * The rewrite badge in the card's top row: on every surface that draws an ask's card, on the
- * desktop's 1440 px window and a phone's own screen, and on two desktop cards at exactly 32rem
+ * desktop's 1440 px window, and on a phone's own screen for the decision block and the issue
+ * page's two views, and on two desktop cards at exactly 32rem
  * of ask body - the reading pane's, and the Dashboard tab's inside `NoTooltips` asked by a
  * session that stamps a long title - the badge stands in the top row
  * (`[data-ask-card-end]`), after who asked and the relative time, with stable card content. Each row
@@ -878,10 +879,21 @@ async function badgeOn(
   expectEveryBoxKept(at("Rewritten again"), rewritten, again, "before Original");
 }
 
+/** The surfaces whose phone run reads a header no other run reads with the badge: below 32rem of
+ *  ask body a decision block's card draws its narrow rows with no kind (`AskHeader.tsx`'s
+ *  `UNLED`), and the issue page's two views draw theirs inside `NoTooltips`. Every other surface
+ *  draws the narrow header the Inbox drawer's card draws at 1440 px, which the inbox row reads. */
+const PHONE_SURFACES: readonly Surface[] = ["decision block", ...ISSUE_PAGE_SURFACES];
+
 for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES]) {
+  const phone = PHONE_SURFACES.includes(surface) ? " @phone" : "";
+  // On the decision block, the Dashboard tab and the thread record it carries `@phone` because
+  // the phone's own screen draws their ask bodies narrower than 32rem, where the badge stands in
+  // a narrow header no `chromium` row reads with a badge; the other surfaces' narrow header is
+  // the one the inbox row reads at 1440 px, in the Inbox drawer (`md:max-w-md`).
   // SLOW(>=2s): a seed, a page, and two rewrites the stand-in holds for 3 s each, the first
   // refused, the card read in each of the badge's states.
-  test(`on the ${surface} the rewrite badge stands in the card's top row after who asked and when, and moves nothing in any of its states @phone`, async ({
+  test(`on the ${surface} the rewrite badge stands in the card's top row after who asked and when, and moves nothing in any of its states${phone}`, async ({
     browser,
   }, testInfo) => {
     const alice = await asUser(browser, "alice");

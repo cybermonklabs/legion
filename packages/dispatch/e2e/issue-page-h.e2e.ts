@@ -372,7 +372,7 @@ function firstUnderTheHead(page: Page): Promise<string> {
   });
 }
 
-test("Details opens on the properties and holds no conversation @phone", async ({ browser }) => {
+test("Details opens on the properties and holds no conversation", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three } = seeded.keys;
@@ -538,6 +538,9 @@ test("Details opens on the properties and holds no conversation @phone", async (
   });
 });
 
+// It carries `@phone` because below 1280 px the `iphone` project's coarse pointer makes every
+// button a flex box (`styles.css`), which drops a space between two of a button's children, and
+// the row reads Show more's drawn words at 390 px; the desktop run reads them with a mouse.
 test("every property with a value is visible in Details at every width @phone", async ({
   browser,
 }) => {
@@ -1065,7 +1068,7 @@ const LONGEST_LABEL = "a-label-of-forty-characters-and-no-space";
 // Step (5) above, for the longest label: the Labels row lists every label, none cut. A
 // 40-character label with no space ran 39 px past Details' edge at 1440 px and was cut, at 390 px
 // as well.
-test("a label of the most characters Dispatch takes is whole in Details at every width @phone", async ({
+test("a label of the most characters Dispatch takes is whole in Details at every width", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -1101,6 +1104,9 @@ const LONG_REPOSITORY = "acme/a-repository-name-of-exactly-forty-chars";
 // Step (5) above, for a long repository: the repository is visible in its row, whole. A
 // repository of 44 characters ran 101 px past Details' Repository row at 1440 px and was cut at
 // Details' edge, at 390 px as well.
+// It carries `@phone` because below 1280 px the `iphone` project's coarse pointer makes the
+// repository's text control a flex box (`styles.css`), where the long name wraps only because the
+// control breaks it anywhere (`RepoControl.tsx`); the desktop run reads every width with a mouse.
 test("a repository of a long name is whole in Details at every width @phone", async ({
   browser,
 }) => {
@@ -1142,7 +1148,7 @@ function detailsHeadBottom(page: Page): Promise<number> {
 // scrolled up under Details' head by the time Add, at the end of Development, is in view; Add
 // brings the control into view before it presses it, since the control's popover is placed from
 // where the control is on the screen; without that the popover opened over the head at 390 px.
-test("Add brings a control it reaches into view, so its popover opens under Details' head @phone", async ({
+test("Add brings a control it reaches into view, so its popover opens under Details' head", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -1184,7 +1190,7 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
 // Details' history holds no control Add reaches; mutating inside history must not trigger
 // synchronous checkVisibility() layout passes, while mutating a property control outside history
 // still triggers Add's observer.
-test("Add skips checkVisibility when mutations stay inside Details' history @phone", async ({
+test("Add skips checkVisibility when mutations stay inside Details' history", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2236,6 +2242,8 @@ function roleLine(role: keyof typeof ROLE, state: keyof typeof ROLE_STATE_WORDS)
 // read, and holds no list of runs or handoffs, while the page's header holds no Legion words. A
 // stored change moves its words with no reload, and TWO, which the daemon records nothing of,
 // draws no block until the row stores one observation of it.
+// It carries `@phone` because the `iphone` project reads the block whole in Details at its own
+// 390 px, where Details is the phone's sheet over the page; the desktop run reads 1440 px alone.
 test("the Details panel holds the Legion block with the phase, every role and the place @phone", async ({
   browser,
 }) => {

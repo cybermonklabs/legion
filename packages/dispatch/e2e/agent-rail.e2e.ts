@@ -93,10 +93,9 @@ async function openLiveViewFromAgentsPage(page: Page, sessionId: string, title: 
 // The rows under the heading are the person's pins and nothing else - an unpinned live session
 // is in none of them - and each row carries what picking an agent needs: whether it is running,
 // its name, and how many of its replies the person has not read. The chevron beside the heading
-// folds them away, and the heading itself is still the link to the Agents page. At a phone width
-// the whole rail, these rows with it, is the sheet behind the Menu control.
+// folds them away, and the heading itself is still the link to the Agents page.
 // SLOW(>=2s): a reset, two seeded replies and the shell's first load before the rail is read.
-test("the Agents heading folds rows that are exactly the person's pinned agents @phone", async ({
+test("the Agents heading folds rows that are exactly the person's pinned agents", async ({
   browser,
 }) => {
   await setLiveSessions(railSessions());
@@ -153,7 +152,7 @@ test("the Agents heading folds rows that are exactly the person's pinned agents 
 // The pin is one thing wherever it is pressed: the Agents page's row and the live view's header
 // write the same pin, and the rail lists both at once without a reload of its own.
 // SLOW(>=2s): the Agents page, one live view and the rail, each read after a pin of its own.
-test("a pin from the Agents page and a pin from a live view are both under the heading @phone", async ({
+test("a pin from the Agents page and a pin from a live view are both under the heading", async ({
   browser,
 }) => {
   await setLiveSessions(railSessions());
@@ -185,7 +184,7 @@ test("a pin from the Agents page and a pin from a live view are both under the h
 // Three places unpin, and each leaves the rail with one row fewer: the rail row's own control,
 // the Agents page's row, and the live view's header.
 // SLOW(>=2s): three unpins, each from another surface, with a live view opened for the third.
-test("the rail row, the Agents row and the live view each unpin @phone", async ({ browser }) => {
+test("the rail row, the Agents row and the live view each unpin", async ({ browser }) => {
   await setLiveSessions(railSessions());
   await putAgentState(ALPHA, { pinned: true });
   await putAgentState(BETA, { pinned: true });

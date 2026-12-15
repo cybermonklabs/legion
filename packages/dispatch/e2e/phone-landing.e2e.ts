@@ -196,7 +196,7 @@ async function openWithReadLast(
 // first open (`history.length` 1 above), each holding the 300 ms margin the partial-data state
 // has no in-page signal for, plus the top-of-page control the fixture needs to stay honest.
 // @pr: The phone Conversation's first paint: it opens on the newest message whichever of its reads answers last.
-test("on a phone, the Conversation opens with its newest message in view whichever read answers last @phone @pr", async ({
+test("on a phone, the Conversation opens with its newest message in view whichever read answers last @pr", async ({
   browser,
 }) => {
   const { issue, newest } = await seedConversation("Landing on the newest message");
@@ -239,7 +239,7 @@ test("on a phone, the Conversation opens with its newest message in view whichev
 // (`replay_complete` on `events_start`), so the page refreshes nothing for that gap
 // (`api/event-feed.ts`). The row depends on the focus path: if a focus stops refetching a read in
 // error, this row stops seeing a refetch.
-test("on a phone, a Conversation whose read failed opens on its newest message once a refetch brings the list @phone", async ({
+test("on a phone, a Conversation whose read failed opens on its newest message once a refetch brings the list", async ({
   browser,
 }) => {
   const { issue, newest } = await seedConversation("Landing after a failed read");
@@ -290,7 +290,7 @@ test("on a phone, a Conversation whose read failed opens on its newest message o
 // the newest conversation. Returning to a tab they had scrolled still restores that scroll;
 // `doc.e2e.ts` 'tab round-trips keep one document connection, the typed text, and the
 // Conversation scroll position' holds that.
-test("on a phone, a reader who leaves the Conversation while it loads lands on its newest message when they come back @phone", async ({
+test("on a phone, a reader who leaves the Conversation while it loads lands on its newest message when they come back", async ({
   browser,
 }) => {
   const { issue, newest } = await seedConversation("Leaving while it loads");

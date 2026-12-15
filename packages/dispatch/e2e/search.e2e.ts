@@ -865,7 +865,9 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
 });
 
 // The hint names keys a touch reader does not have, and 33px of palette is 33px of hits, so it
-// shows only where a pointer that can hover exists.
+// shows only where the primary pointer is fine (`SearchPalette.tsx`'s `pointer-fine:flex`). It
+// carries `@phone` because only the phone project's pointer is coarse, so only its run reads the
+// hints hidden.
 test("the palette's keyboard hints show for a pointer and not for a touch reader @phone", async ({
   browser,
 }, testInfo) => {

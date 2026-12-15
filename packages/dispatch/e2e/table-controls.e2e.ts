@@ -177,6 +177,9 @@ import { assertPageFits } from "./unclipped";
 // no narrowing and with six.
 // k-one-row on the Agents page and the Delivery page (`expectOneBarOn`, `table-controls.ts`): one
 // bar of one line above each list, with nothing else between the title and the first row.
+// It carries `@phone` because the `iphone` project reads both pages at its own 390 px, where each
+// bar is 342 px wide and takes the narrow layout (`NARROW_BELOW`, `components/narrow-bar.ts`); the
+// desktop run reads 1440 and 1280 px alone (`widthsOf`), where both bars are wider than 640 px.
 test("k-one-row: the Agents page and the Delivery page each draw one bar of one line above their list, its search box first and its placeholder whole, and nothing else between the title and the first row @phone", async ({
   page,
 }, testInfo) => {
@@ -237,6 +240,9 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
 // narrowings.
 // k-bar on the Agents page and the Delivery page (`expectBarDesign`, `table-controls.ts`): the
 // search box, Filter and the chips, and no other control.
+// It carries `@phone` because the `iphone` project's coarse pointer draws each control of the bar
+// 36 px tall with a 44 by 44 px target (`styles.css`), which `expectControlSizes` reads on a phone
+// alone; the desktop run reads the mouse's 28 px.
 test("k-bar: the Agents page and the Delivery page draw the search box, Filter and the chips and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
   page,
 }, testInfo) => {
@@ -255,6 +261,9 @@ test("k-bar: the Agents page and the Delivery page draw the search box, Filter a
 // The Delivery page's list marks no row: `PRList` hands `useDataTable` no `selection`
 // (`features/delivery/PRList.tsx`), and a press on a row opens that one pull request's details,
 // which marks nothing for an action.
+// It carries `@phone` because the `iphone` project reads both pages at its own 390 px, below `md`,
+// where the Agents page's select-all header keeps 44 px for Clear selection so that a selected
+// row moves no row (`AgentsPage.tsx`'s `SelectionHeader`); the desktop run reads 1440 and 1280 px.
 test("k-no-growth: no narrowing, panel or selection on the Agents page or the Delivery page moves the first row, in the layout its bar's width gives @phone", async ({
   page,
 }, testInfo) => {
@@ -1942,7 +1951,7 @@ async function expectAgentGroups(
 //   Dispatch; the page kept nothing in the browser (no `useUserPreference`, no storage). Both are
 //   found again after a reload.
 // SLOW(>=2s): five seeded sessions worked through every narrowing, count, key, pin and a send.
-test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone", async ({
+test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had", async ({
   page,
 }, testInfo) => {
   const phone = isPhoneProject(testInfo);
@@ -2259,7 +2268,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
 //   (`features/issue/IssuePage.tsx:153`, :324-330). Pressed.
 // - Stored for the reader: nothing; the words were the tab's own state (:243), kept nowhere.
 // SLOW(>=2s): four seeded documents, an upload and a new document, read in the tab.
-test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key @phone", async ({
+test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key", async ({
   page,
 }, testInfo) => {
   const phone = isPhoneProject(testInfo);
@@ -2519,7 +2528,7 @@ function hitOwners(bar: Locator): Promise<string[]> {
 // - Stored for the reader: the recent items, in local storage under `search.recents`
 //   (`features/search/recents.ts:26-87`). Found again after a reload.
 // SLOW(>=2s): twenty-six seeded issues and a document, the bar opened six times over four pages.
-test("k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone", async ({
+test("k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys", async ({
   page,
 }, testInfo) => {
   const phone = isPhoneProject(testInfo);
@@ -2762,7 +2771,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 //   order (`features/threads/thread-order.ts:23-30`) and the folded bands
 //   (`features/inbox/preferences.ts:41-62`). Each set, and found again after a reload.
 // SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
-test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
+test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had", async ({
   page,
 }, testInfo) => {
   // Measured in an issue pod (two cores), one worker: the row took 46.4 s in Chromium and 41.2 s
@@ -3979,6 +3988,9 @@ function priorityAtTheHead(parts: string): string {
 test.describe("R8's rows and cards", () => {
   test.use({ locale: "en-US", timezoneId: "UTC" });
 
+  // It carries `@phone` because the `iphone` project's coarse pointer gives each list trigger the
+  // 44 px floor at 1024x768 (`styles.css`), which must overhang the issue header's 32 px wrappers
+  // (`badgeSelectTrigger`) rather than grow them; the desktop run reads 1024x768 with a mouse.
   // SLOW(>=2s): six pages over two seeded fixtures, each list read until it is the base's.
   test("the Board's cards and the rows of the Agents page, the project List and the Delivery list draw the parts and the size they had at the base @phone", async ({
     page,

@@ -119,29 +119,26 @@ phoneTest(
 
 // The search filter holds up to 1,000 characters, and its chip stays inside its row: that text
 // on one line makes the page 7,535 px wide at 1280, and a phone zooms out until it is 1,560 px.
-// It carries `@phone` because `stub` reads 1280 px alone: the phone's 390 px, where the search box
-// takes the bar's phone width, is read by `stub-phone` and by no desktop run of the row.
-filterTest(
-  "a 1,000-character table search stays inside the page @phone @pr",
-  async ({ page, scene }, testInfo) => {
-    // The desktop case this row ran in `chromium` on the real stack, at the width that makes
-    // the claim: that text on one line makes the page 7,535 px wide at 1280.
-    if (testInfo.project.name === "stub") {
-      await page.setViewportSize({ height: 800, width: 1280 });
-    }
-    await page.goto(`/projects/${scene.project}/issues?q=${scene.query}`);
-    const search = page.getByRole("searchbox", { name: "Search issues" });
-    await expect(search).toHaveValue(scene.query);
-    await expect(page.getByText("No issues match these filters.")).toBeVisible();
-    await assertPageFits(page);
-    await expect(search).toBeVisible();
-    // The wait above drew the search box, and a drawn element has a box, so the box is there.
-    const box = await search.boundingBox();
-    const viewport = page.viewportSize();
-    if (!box || !viewport) throw new Error("The search box or viewport could not be measured");
-    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
-  }
-);
+// It carries no `@phone`: the box's input stands absolutely inside its frame at every width
+// (`styles.css`, `.bar-control > input.bar-search-input`), so no length of text widens anything
+// at 390 px that it does not widen at 1280, and the project List's fit at 390 px is `k-one-row`'s
+// in `stub-phone` (`table-controls.stub.e2e.ts`).
+filterTest("a 1,000-character table search stays inside the page @pr", async ({ page, scene }) => {
+  // The desktop case this row ran in `chromium` on the real stack, at the width that makes
+  // the claim: that text on one line makes the page 7,535 px wide at 1280.
+  await page.setViewportSize({ height: 800, width: 1280 });
+  await page.goto(`/projects/${scene.project}/issues?q=${scene.query}`);
+  const search = page.getByRole("searchbox", { name: "Search issues" });
+  await expect(search).toHaveValue(scene.query);
+  await expect(page.getByText("No issues match these filters.")).toBeVisible();
+  await assertPageFits(page);
+  await expect(search).toBeVisible();
+  // The wait above drew the search box, and a drawn element has a box, so the box is there.
+  const box = await search.boundingBox();
+  const viewport = page.viewportSize();
+  if (!box || !viewport) throw new Error("The search box or viewport could not be measured");
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+});
 
 // Clearing the box leaves the reader in it: the input they were typing in stays on screen and
 // focused, so the next key lands there rather than in the page.
@@ -270,9 +267,9 @@ bandsTest(
 // A row's key and title are one reference. Below 1280 px every link is an inline-flex box,
 // which would make the key and the title two flex columns: the key would break mid-key (`CORE-`
 // over `1`) and a long title would wrap in whatever the cell's other content left.
-// It carries `@phone` because `stub` reads 1280 px alone, where no pointer turns the floor on: the
-// phone's 390 px under a coarse pointer, where both links are `inline-flex` and the table is a
-// phone's box that scrolls sideways (`PHONE_BOX_BELOW`, `table-layout.ts`), is `stub-phone`'s.
+// It carries `@phone` because `stub` reads 1280 px alone, a desktop's box: the phone's box below
+// 640 px (`PHONE_BOX_BELOW`, `table-layout.ts`), which pins the key at its phone width
+// (`phone.widths` in `issues-table-model.ts`) and scrolls sideways, is read by `stub-phone` alone.
 longTitleTest(
   "a table keeps its key whole and uses its title cell without overflowing the phone @phone @pr",
   async ({ page, scene }, testInfo) => {

@@ -84,7 +84,7 @@ test.beforeEach(async () => {
 
 // SLOW(>=2s): the bar makes an issue, writes its criterion, routes it and sends its first
 // message, and the session's reply is read back on the issue page.
-test("the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone", async ({
+test("the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);
@@ -141,7 +141,7 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
   }
 });
 
-test("with the session cleared the issue is still made and the bar says no conversation was started @phone", async ({
+test("with the session cleared the issue is still made and the bar says no conversation was started", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);

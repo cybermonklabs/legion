@@ -406,12 +406,11 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
 });
 
 // The view row is one control with a menu below 1280 px, and that menu is what a phone presses,
-// so the row reads both shapes: the toolbar at 1440 px and the menu at 390 px, which the `iphone`
-// project reads with its touch screen and its own viewport.
+// so the row reads both shapes: the toolbar at 1440 px and the menu at 390 px.
 // SLOW(>=2s): the whole Dashboard seed, then at each width four loads of Dashboard's and
 // Conversation's addresses, six presses of the view row and two chords, and at the first width
 // five loads of addresses that name a node, each waited on until the named row holds the focus.
-test("the bare address opens Dashboard, and a bare address naming a node opens Conversation at it @phone", async ({
+test("the bare address opens Dashboard, and a bare address naming a node opens Conversation at it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -753,11 +752,10 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
 // R2: part L's foot draws its writing box and the issue's read mark at rest in Conversation
 // alone, and `isFilter` reads Dashboard as no view, so the foot's test is the address naming
 // Conversation with no document open. The view row is one control with a menu below 1280 px, so
-// the row reads the toolbar at 1440 px and the menu at 390 px, which the `iphone` project reads
-// with its own viewport.
+// the row reads the toolbar at 1440 px and the menu at 390 px.
 // SLOW(>=2s): the whole Dashboard seed, then at each width one load of the bare address and one
 // press of Conversation, each read until the page draws the view the press or the load names.
-test("Dashboard at rest draws neither the writing box nor the read mark, and Conversation draws both @phone", async ({
+test("Dashboard at rest draws neither the writing box nor the read mark, and Conversation draws both", async ({
   browser,
 }) => {
   test.skip(
@@ -1192,16 +1190,15 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
   });
 });
 
-// A press on the track, on the new page with the setting on, at 1440 px and, in the `iphone`
-// project, at 390 px, where Details is a drawer over the page. Before any press, Dashboard sends
-// each read of the issue once and shows the handoffs only as the track's counts and links; then
-// Planning, Implementing and Testing are each a link to its phase's newest handoff, and Reviewing,
-// which has no round, and the four steps that take no handoff are neither a link nor a button. A
-// press on Implementing opens that handoff's address with Details at the entry that holds it,
-// marked, open and in view, and no older handoff of the phase marked.
+// A press on the track, on the new page with the setting on, at 1440 px. Before any press,
+// Dashboard sends each read of the issue once and shows the handoffs only as the track's counts
+// and links; then Planning, Implementing and Testing are each a link to its phase's newest
+// handoff, and Reviewing, which has no round, and the four steps that take no handoff are neither
+// a link nor a button. A press on Implementing opens that handoff's address with Details at the
+// entry that holds it, marked, open and in view, and no older handoff of the phase marked.
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
 // for 1.5 s, and one press followed into Details.
-test("pressing a counted phase opens its newest handoff in Details @phone", async ({ browser }) => {
+test("pressing a counted phase opens its newest handoff in Details", async ({ browser }) => {
   await phase(browser, seededRounds, async (page, { key, rounds }) => {
     const width = test.info().project.name === "iphone" ? PHONE_WIDTH : DESKTOP_WIDTH;
     const at = `at ${width} px`;
@@ -1284,6 +1281,8 @@ test("with the setting off, a press from ?issue_page=new keeps the new page", as
 // 44 px, and its `min-height` and `min-width` are those of a bare link added beside it in
 // Planning's item. With a mouse, at 1024 by 800 px, no link takes a 44 px floor, and each is
 // under 44 px tall. At both, the link's words stand at the vertical centre of its box.
+// It carries `@phone` because only the `iphone` project's coarse pointer gives a link that floor,
+// which the row reads at 390 px; the desktop run reads 1024 px with a mouse.
 // SLOW(>=2s): six handoffs written, a sign-in, and one load of Dashboard.
 test("a phase link takes the application's control floor and no floor of its own @phone", async ({
   browser,

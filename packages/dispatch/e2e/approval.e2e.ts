@@ -716,6 +716,9 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
   }
 });
 
+// It carries `@phone` because the `iphone` project reads the drawer's card at its own 390 px,
+// where the drawer is as wide as the window, and nothing there may clip the question; the desktop
+// run reads 1280 px alone, where the drawer is at most 448 px wide.
 test("an approval ask's Inbox card shows a question carrying a long summary whole @phone", async ({
   browser,
 }, testInfo) => {

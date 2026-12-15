@@ -394,11 +394,11 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
 // page owes.
 // SLOW(>=2s): two issue pages load in turn, the control and the rotating page, and each window
 // opens only once that page's own first reads of its issue have gone out and been answered.
-// Both tags in the title are what select this row: `@phone` puts it in `iphone`, and `@firefox`
-// in `firefox`, which takes rows by title tag rather than by file name since
-// cybermonklabs/legion#2866. The two occurrences this change fixes were seen in exactly those
-// two projects, so the row must keep both.
-test("a rotation loses no event and makes no extra read of the issue @phone @firefox", async ({
+// `@firefox` puts it in `firefox`, which takes rows by title tag rather than by file name since
+// cybermonklabs/legion#2866: one of the two occurrences this change fixes was seen there. The
+// other was seen in `iphone`, and the row carries no `@phone`: what it counts is reads and
+// events, which neither the phone's width nor its pointer changes, and `chromium` counts them.
+test("a rotation loses no event and makes no extra read of the issue @firefox", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

@@ -506,6 +506,9 @@ test("a session retraction leaves its reason on the card and removes the human's
   await alice.close();
 });
 
+// It carries `@phone` because below 1280 px the `iphone` project's coarse pointer gives Accept and
+// Reject the 44 px floor and makes every button inline-flex (`styles.css`), which the row reads at
+// 390 px: the collapsed card's preview must still stack inside its toggle.
 test("two suggestions on one block are each accepted from their collapsed card @phone", async ({
   browser,
 }, testInfo) => {

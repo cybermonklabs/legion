@@ -377,6 +377,9 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
 // 761, 1240 and 1241 px and 1000 px, and the words filter, which keeps the whole plan's places.
 // The plan is `seedPlanOrder` (e2e/issue-layout-seed.ts), whose second write deletes the gone
 // task by its block id, which leaves the loose task's need pointing at no task the plan holds.
+// It carries `@phone` because at 1000, 1240 and 1241 px only the phone project's coarse pointer
+// gives a statement chip's link the 6 px of padding above and below (`styles.css`'s
+// `.dispatch-inline-link`), which the chip's height must not take.
 // SLOW(>=2s): a seeded plan read at seven widths, under both drawings and at a second address.
 test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -586,9 +589,10 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     await expectPlainView(page, "the chart");
 
     // The columns from 1240 px down, and the prototype's from 1241 px up. Each statement
-    // chip's border holds its 18 px lines alone at each width: below 1280 px a link takes 6 px
-    // of padding above and below (`styles.css`'s `.dispatch-inline-link`), which the chip's
-    // link takes inside the chip's line, so a linked chip is as tall as an unlinked one.
+    // chip's border holds its 18 px lines alone at each width: below 1280 px a coarse pointer
+    // gives a link 6 px of padding above and below (`styles.css`'s `.dispatch-inline-link`),
+    // which the chip's link takes inside the chip's line, so a linked chip is as tall as an
+    // unlinked one.
     for (const [width, first, third] of [
       [1000, 260, 220],
       [1240, 260, 220],
@@ -725,7 +729,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
 // the focused card stands on screen, clear of what stays at the top, whose height the page
 // publishes (`--issue-identity-height`).
 // SLOW(>=2s): a seeded plan walked by the keyboard at two widths and at five addresses.
-test("the Plan view's chart is reached in order with the keyboard @phone", async ({ browser }) => {
+test("the Plan view's chart is reached in order with the keyboard", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedPlanOrder, async (page, seeded) => {
     const { charted, step, stepped } = await planOrderPlaces(seeded);
@@ -1142,7 +1146,7 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
 // (`expectRetryAfterAFailedFirstRead`); and a read of the plan's blocks that fails once the chart
 // is drawn leaves the chart drawn on a return to Plan (`expectChartAfterAFailedRead`).
 // SLOW(>=2s): the whole seeded issue, loaded and read under both drawings at two widths.
-test("the Plan view's steps are drawn as every row of the outline @phone", async ({ browser }) => {
+test("the Plan view's steps are drawn as every row of the outline", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const addresses = new RegExp(`dispatch://|${seeded.key} \\S+( block)?$|-md\\b`, "u");
@@ -1293,7 +1297,7 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
 // its markdown. The outline's chip draws `chipWords(chip.name)` with no markdown pass
 // (`NodeRow.tsx`'s `Chip`), so the steps' needs chip draws the same words.
 // SLOW(>=2s): a seeded plan read under both drawings at two widths.
-test("the Plan view names a needed task by its words, with no mark of their source @phone", async ({
+test("the Plan view names a needed task by its words, with no mark of their source", async ({
   browser,
 }) => {
   test.setTimeout(120_000);

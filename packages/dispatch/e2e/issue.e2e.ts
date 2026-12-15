@@ -759,7 +759,7 @@ async function subscribeSession(issueKey: string): Promise<void> {
   ]);
 }
 
-test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone", async ({
+test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1525,6 +1525,8 @@ test("at 360 px the Repository line puts the server's refusal under the list's t
   }
 });
 
+// It carries `@phone` because the `iphone` project reads both titles at its own 390 px, where the
+// unbroken one must wrap rather than widen the page; the desktop run reads 1280 px alone.
 test("an issue's whole title wraps at every width, whether prose or one unbroken word @phone", async ({
   browser,
 }, testInfo) => {

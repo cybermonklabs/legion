@@ -111,6 +111,9 @@ function postAsPage(page: Page, path: string, data?: object) {
 // SLOW(>=2s): three real uploads with the versions they build, the artifact page's version list
 // and comparison, and the references and phone layout read after them.
 // @pr: Upload and download: three real uploads, the versions they build, the Download link on a version, and the references that cite them.
+// It carries `@phone` because the `iphone` project reads the tab at its own 390 px, where the
+// staged upload's Summary, Upload and Cancel and the New document form must stand inside the
+// window (`expectWithinWindow`); the desktop run reads 1280 px alone.
 test("artifacts upload, version, references, and phone layout @phone @pr", async ({
   page,
 }, testInfo) => {
@@ -988,6 +991,8 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await expect(more).toBeFocused();
 });
 
+// It carries `@phone` because the `iphone` project reads each row's detail line at its own 390 px,
+// where it must wrap rather than be cut; the desktop run reads 1280 px, where the line has room.
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({
   page,
 }) => {
