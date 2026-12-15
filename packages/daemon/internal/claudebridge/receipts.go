@@ -753,19 +753,46 @@ type rehandWait struct {
 	bound   <-chan time.Time
 }
 
-// announceRehand announces the frame at the queue's head where it is a frame given back
-// (delivery.rehand), which goes to Claude Code again only under a row id of the bridge's own. It
-// picks the row, a new id where the frame has none or Claude Code read a line under the one it has
-// (rowAttempts), and writes the rehand line on each receipts connection that reads rehand and has
-// not had it, until a client acknowledges it (rehandAcked). Until then the frame, and so the queue
-// behind it, waits (sendable). The wait is bounded (expireRehand), and a connection that opens
-// after the bound gets the line all the same (addReceipts): the frame goes on its ack, in its order.
+// seen is whether this Claude Code has read a line of d's uuid: the bridge wrote it one (wrote).
+// Claude Code skips such a line if it comes again, answering it with its echo alone, so d goes to it
+// again only under a row id of the bridge's own (announceRehand).
+func (b *bridge) seen(d delivery) bool {
+	_, read := b.wrote[d.uuid]
+	return d.uuid != "" && read
+}
+
+// announceRehand takes the seen deliveries at the queue's head (seen): a frame Claude Code dropped
+// unrun at the cancel of a stop that did not take (giveBack), Envoy's redelivery of a line answered
+// not taken (answerNotTaken, answerUnechoed, unstopped), a claude-envoy 7.3.0 line the bridge
+// hands over once more (offerAgain), or a line refused at its bound that it writes once more
+// (answerUnechoed). One whose line is not marked rehand_uuid has a client that knows no row id of
+// the bridge's own: it is held undecided (holdUndecided), never written to this Claude Code again,
+// and the queue behind it waits until the next start, whose Claude Code has read no uuid
+// (seenHeld, framesHold). For a marked one, the bridge picks the row, a new id where the frame has
+// none or Claude Code read a line under the one it has, and writes the rehand line on each receipts
+// connection that reads rehand and has not had it, until a client acknowledges it (rehandAcked).
+// Until then the frame, and so the queue behind it, waits (sendable). The wait is bounded
+// (expireRehand), and a connection that opens after the bound gets the line all the same
+// (addReceipts): the frame goes on its ack, in its order.
 func (b *bridge) announceRehand() {
-	if len(b.queue) == 0 || !b.queue[0].rehand {
+	held := false
+	for len(b.queue) > 0 && b.seen(b.queue[0]) && !b.queue[0].mark {
+		d := b.queue[0]
+		b.queue[0] = delivery{}
+		b.queue = b.queue[1:]
+		b.log.Printf("Envoy delivery %s is held undecided: Claude Code read a line of its uuid, which it skips, and its line is not marked rehand_uuid, so nothing more of it goes to this Claude Code, and the queue behind it waits for the next start", d.id)
+		b.seenHeld = append(b.seenHeld, d)
+		b.holdUndecided(d)
+		held = true
+	}
+	if held {
+		b.holdBehind()
+	}
+	if len(b.queue) == 0 || !b.seen(b.queue[0]) {
 		return
 	}
 	d := &b.queue[0]
-	if _, read := b.rowAttempts[d.row]; d.row == "" || read {
+	if _, read := b.wrote[d.row]; d.row == "" || read {
 		d.row = uuid.NewString()
 	}
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
@@ -773,7 +800,7 @@ func (b *bridge) announceRehand() {
 	if w == nil || w.attempt != a || w.row != d.row {
 		w = &rehandWait{attempt: a, row: d.row, sent: make(map[*receiptsWatch]bool), bound: b.cfg.clock().After(rehandAckBound)}
 		b.rehanding = w
-		b.log.Printf("Envoy delivery %s, which Claude Code dropped unrun at a stop's cancel, goes to Claude Code again under row %s once its client acknowledges that row", d.id, d.row)
+		b.log.Printf("Envoy delivery %s, a line of whose uuid Claude Code has read, goes to Claude Code again under row %s once its client acknowledges that row", d.id, d.row)
 	}
 	if w.acked {
 		return
@@ -786,10 +813,10 @@ func (b *bridge) announceRehand() {
 	}
 }
 
-// awaitsRehand is whether the frame at the queue's head is a frame given back whose row no client
-// has acknowledged yet (announceRehand).
+// awaitsRehand is whether the delivery at the queue's head is a seen one whose row no client has
+// acknowledged yet (announceRehand).
 func (b *bridge) awaitsRehand() bool {
-	if len(b.queue) == 0 || !b.queue[0].rehand {
+	if len(b.queue) == 0 || !b.seen(b.queue[0]) {
 		return false
 	}
 	w, d := b.rehanding, b.queue[0]
@@ -826,7 +853,7 @@ func (b *bridge) rehandBound() <-chan time.Time {
 func (b *bridge) expireRehand() {
 	w := b.rehanding
 	w.bound = nil
-	if len(b.queue) == 0 || !b.queue[0].rehand || (JournalAttempt{ID: b.queue[0].id, UUID: b.queue[0].uuid}) != w.attempt {
+	if len(b.queue) == 0 || !b.seen(b.queue[0]) || (JournalAttempt{ID: b.queue[0].id, UUID: b.queue[0].uuid}) != w.attempt {
 		return
 	}
 	d := b.queue[0]
@@ -840,7 +867,7 @@ func (b *bridge) expireRehand() {
 	undecided := func() {
 		if !answered {
 			answered = true
-			d.refuse(codeUndecided, "Claude Code dropped this delivery unrun at a stop's cancel, and the bridge hands it over again only once its client acknowledges the row id it goes under; it is not written yet, and this answer claims no take, no refusal and no write")
+			d.refuse(codeUndecided, "Claude Code read a line of this delivery's uuid, which it skips if it comes again, and the bridge hands it over again only once its client acknowledges the row id it goes under; it is not written yet, and this answer claims no take, no refusal and no write")
 		}
 	}
 	b.record(&journalOp{records: []JournalRecord{markRecord(JournalUndecided, d)}, durable: undecided,
