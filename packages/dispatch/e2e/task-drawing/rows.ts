@@ -18,6 +18,7 @@ import {
   createProject,
 } from "../api";
 import { webDistOf } from "../harness-processes";
+import { searchable } from "../search";
 import { settledValue } from "../settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page } from "../test";
 import { asUser } from "../users";
@@ -259,7 +260,8 @@ export interface SeededOrigin {
 }
 
 /** The documents of the search-origin cases `names`, each an issue document holding its source's
- *  exact bytes as its latest version, as the capture stored them. */
+ *  exact bytes as its latest version, as the capture stored them, and each one a hit of the
+ *  keyword search for the origin query before this returns (`searchable`). */
 export async function seedOriginDocuments(names: readonly string[]): Promise<SeededOrigin[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const owner = await createIssue({ force: true, project: PROJECT, title: "Search sources" });
@@ -269,13 +271,15 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
     await storeVersion(created.artifact.id, documentSource(originCase(name).source));
     documents.push({ id: created.artifact.id, name });
   }
+  for (const { id } of documents) await searchable(ORIGIN_QUERY, "document", id);
   return documents;
 }
 
 /** One ask for each fixture of `answers`, whose question holds the origin query and whose answer
  *  is the fixture's Markdown, so its hit's answer holds a task form whose task holds the fixture's
  *  block; then the asks of the search-origin cases `names`, written as the capture wrote them:
- *  asked and answered by alice. A row reads them in that order. */
+ *  asked and answered by alice. A row reads them in that order. Each one is a hit of the keyword
+ *  search for the origin query before this returns (`searchable`). */
 export async function seedOriginAsks(
   names: readonly string[],
   answers: readonly DrawingFixture[] = []
@@ -306,6 +310,7 @@ export async function seedOriginAsks(
     }
     asks.push({ id: ask.id, name });
   }
+  for (const { id } of asks) await searchable(ORIGIN_QUERY, "ask", id);
   return asks;
 }
 
