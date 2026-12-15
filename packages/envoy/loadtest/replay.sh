@@ -21,9 +21,8 @@ REPLAY_MIGRATION=114
 REPLAY_PATCH=$here/replay-seed-len16.patch
 REPLAY_DB=dispatch_replay_build
 # The replay's inputs (replay-get) and templates (replay-prepare, reset --replay): the manifest
-# that names the bundle's and the seed dump's parts, the restored seed's template database and how
-# many prepared templates are kept. The manifest names no Dispatch issue: the parts are file
-# artifacts of an issue the operator names in LOADTEST_REPLAY_ISSUE, which replay-get requires.
+# that names the bundle's and the seed dump's parts and the issue they are file artifacts of, the
+# restored seed's template database and how many prepared templates are kept.
 REPLAY_MANIFEST=$here/replay-2026-10-26.json
 REPLAY_DIR=$ROOT/replay
 REPLAY_SEED_DB=dispatch_replay_seed
@@ -292,13 +291,14 @@ cmd_replay_seed() {
 now_ns() { date -u +%FT%T.%NZ; }
 
 cmd_replay_manifest() {
-  local usage="usage: stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST"
-  local pack="" bundle="" seed_dir="" part_version=1
+  local usage="usage: stack.sh replay-manifest --issue KEY --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST"
+  local issue="" pack="" bundle="" seed_dir="" part_version=1
   while [ $# -gt 0 ]; do
     case $1 in
-      --bundle-pack | --bundle | --seed-dir | --part-version)
+      --issue | --bundle-pack | --bundle | --seed-dir | --part-version)
         if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value; $usage"; fi
         case $1 in
+          --issue) issue=$2 ;;
           --bundle-pack) pack=$2 ;;
           --bundle) bundle=$2 ;;
           --seed-dir) seed_dir=$2 ;;
@@ -310,6 +310,7 @@ cmd_replay_manifest() {
     esac
   done
   [[ $part_version =~ ^[1-9][0-9]*$ ]] || die "--part-version must be a positive integer, not '$part_version'; $usage"
+  [[ $issue =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "--issue must be the issue key the parts are file artifacts of, not '$issue'; $usage"
   { [ -n "$pack" ] && [ -n "$bundle" ]; } || die "--bundle-pack and --bundle are required; $usage"
   [ -f "$pack" ] || die "no replay-pack output at $pack"
   [ -f "$bundle/$BUNDLE_META" ] || die "no $BUNDLE_META in $bundle"
@@ -320,16 +321,14 @@ cmd_replay_manifest() {
   fi
   # A part's slug is its file name lower-cased with every character outside [a-z0-9] a '-'; its
   # version is --part-version (default 1: each part uploaded once; a part uploaded again under the
-  # same name is a later version of the same artifact). The manifest names no Dispatch issue, so a
-  # part is {file, slug, version, bytes, sha256} alone and replay-get takes the issue from
-  # LOADTEST_REPLAY_ISSUE. The seed check's *_list fields are dropped: a passing check has none,
-  # and they would name production issues.
+  # same name is a later version of the same artifact). replay-get downloads each part from the
+  # issue --issue names.
   # shellcheck disable=SC2016
-  jq -n --argjson version "$part_version" --slurpfile pack "$pack" --slurpfile meta "$bundle/$BUNDLE_META" "${seed_args[@]}" '
+  jq -n --arg issue "$issue" --argjson version "$part_version" --slurpfile pack "$pack" --slurpfile meta "$bundle/$BUNDLE_META" "${seed_args[@]}" '
     def part: (.file | ascii_downcase | gsub("[^a-z0-9]"; "-")) as $s |
       {file, slug: $s, version: $version, bytes, sha256};
     $meta[0] as $m | $pack[0] as $p | $seed[0] as $s |
-    {schema: 1, project: $m.project, window: {from: $m.at, to: $m.until},
+    {schema: 1, project: $m.project, issue: $issue, window: {from: $m.at, to: $m.until},
      bundle: {tar_zst_sha256: $p.tar_zst_sha256, bytes: $p.bytes, fetched_at: $m.fetched_at,
               counts: $m.counts, parts: [$p.parts[] | part]},
      seed: (if $s == null then null else
@@ -337,8 +336,7 @@ cmd_replay_manifest() {
         migration: $s.migration, dispatch_commit: $s.dispatch_commit, dispatch_tree: $s.dispatch_tree,
         patch: $s.patch, patch_sha256: $s.patch_sha256, go_version: $s.go_version,
         postgres_version: $s.postgres_version, seed_seconds: $s.seed_seconds, keys_file: $s.keys_file,
-        counts: $s.counts, check: ($s.check | with_entries(select(.key | endswith("_list") | not))),
-        parts: [$s.parts[] | part]} end)}'
+        counts: $s.counts, check: $s.check, parts: [$s.parts[] | part]} end)}'
 }
 
 # drop_prepared_templates: drop every prepared template (dispatch_replay_<16 hex>) and its record.
@@ -412,12 +410,10 @@ cmd_replay_get() {
       *) die "unknown argument '$1'; $usage" ;;
     esac
   done
-  # The manifest names no Dispatch issue: the operator names the issue its parts are file
-  # artifacts of, and replay-get refuses before it reads or downloads anything without it.
-  [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
-    die "LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   [ -f "$manifest" ] || die "no replay manifest at $manifest"
   [ "$(jq -r .schema "$manifest")" = 1 ] || die "$manifest is not a schema 1 replay manifest"
+  # Refused before it reads or downloads anything.
+  replay_issue "$manifest"
   [ -z "$from_dir" ] || [ -d "$from_dir" ] || die "--from-dir $from_dir is not a directory"
   need_stack
   [ -x "$BIN/loadgen" ] || die "no $BIN/loadgen; run stack.sh setup first"

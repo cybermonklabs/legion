@@ -79,35 +79,28 @@ func TestLiveIsTheLiveRowsInTableOrder(t *testing.T) {
 	}
 }
 
-// Every live row cites the Legion issue whose check proves it: the unchecked row's detail names it
-// (Deployment.Report), so a row with no citation would print an empty parenthesis.
+// Every live row cites the Dispatch issue whose check proves it: the unchecked row's detail names
+// it (Deployment.Report), so a row with no citation would print an empty parenthesis.
 func TestEveryLiveRowHasACitation(t *testing.T) {
 	for _, row := range Table {
 		if row.Site != SiteLive {
 			continue
 		}
-		if !strings.HasPrefix(row.Citation, "dispatch://LEGION-") {
-			t.Errorf("live row %s cites %q, want the dispatch://LEGION-<n> issue whose check proves it", row.Name, row.Citation)
+		if !strings.HasPrefix(row.Citation, "dispatch://") {
+			t.Errorf("live row %s cites %q, want the dispatch:// issue whose check proves it", row.Name, row.Citation)
 		}
 	}
 }
 
-// A withheld row cites the Legion issue that withholds it, and only Legion's own keys: the root
-// AGENTS.md keeps the deployment repository's project key out of the tree.
-func TestWithheldRowsCiteALegionIssue(t *testing.T) {
+// A withheld row cites the Dispatch issue that withholds it, which CheckImage prints before its
+// summary (withheldDetail).
+func TestWithheldRowsCiteADispatchIssue(t *testing.T) {
 	for _, row := range Table {
 		if row.Site != SiteWithheld {
 			continue
 		}
-		if !strings.HasPrefix(row.Citation, "dispatch://LEGION-") {
-			t.Errorf("withheld row %s cites %q, want a dispatch://LEGION-<n> issue", row.Name, row.Citation)
-		}
-	}
-	for _, row := range Table {
-		for _, cited := range strings.Split(row.Citation, ",") {
-			if cited = strings.TrimSpace(cited); cited != "" && !strings.HasPrefix(cited, "dispatch://LEGION-") {
-				t.Errorf("row %s cites %q, which is not a LEGION issue", row.Name, cited)
-			}
+		if !strings.HasPrefix(row.Citation, "dispatch://") {
+			t.Errorf("withheld row %s cites %q, want a dispatch:// issue", row.Name, row.Citation)
 		}
 	}
 }

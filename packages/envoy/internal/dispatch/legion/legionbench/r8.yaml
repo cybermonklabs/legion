@@ -16,8 +16,8 @@
 # over the drive's window to the record, as work/out/main.cpu.pprof and work/out/head.cpu.pprof
 # (r8.sh's R8_PROFILE); 0 takes none. Fill the ${…} variables (and only those, so the script's own
 # variables are left for the shell). LABEL_DOMAIN is the build farm's label domain and BUCKET its
-# input and output bucket, the deployment's own; this public file names neither, so the render
-# refuses when one is unset, as it refuses any variable unset:
+# input and output bucket, the deployment's own; the render refuses when one is unset, as it
+# refuses any variable unset:
 #   export RUN=<run> BENCH=<commit> MAIN=origin/main HEAD=<commit> SCALE=1 HEAD_FACTS=1 DURATION=10m PROFILE=0 \
 #     OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
 #   python3 -c 'import os, re, sys; names = ("RUN", "BENCH", "MAIN", "HEAD", "SCALE", "HEAD_FACTS", "DURATION", "PROFILE", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("r8.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \

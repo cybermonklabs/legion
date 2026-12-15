@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "project": "LINUX",
+  "issue": "INFRA-639",
   "window": {
     "from": "2026-10-26T22:55:00Z",
     "to": "2026-10-26T23:34:00Z"

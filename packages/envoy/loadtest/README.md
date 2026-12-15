@@ -92,7 +92,7 @@ same step before and after its change, and compares the two rows.
 | `replay_reconstruct.go` | What `replay-fetch`'s cached logs, listings and texts make of a bundle: the state at the instant, the window, each document's version sizes and blocks, the roster, the counts and the anchor rules |
 | `replay_pack.go` | `loadgen replay-pack` and `replay-unpack`: a bundle (not `raw/`) as deterministic zstd tar parts, and back |
 | `replay_get.go` | `loadgen replay-verify-bundle`: `readBundle` on an unpacked bundle (every file against `bundle.meta.json`'s sha256), then one line of counts; `stack.sh replay-get`'s last check |
-| `replay-2026-10-26.json` | The replay manifest (The replay, below): the bundle's and the seed dump's parts, each a file artifact of the replay's issue (`LOADTEST_REPLAY_ISSUE`; the manifest names no issue) with its slug, version, bytes and sha256 |
+| `replay-2026-10-26.json` | The replay manifest (The replay, below): the issue the bundle's and the seed dump's parts are file artifacts of, and each part with its slug, version, bytes and sha256 |
 | `replay_seed_plan.go` | What the replay seed sends, decided from the bundle alone: issue numbers and placeholders (`-keys-file`), which comments are recreated and in what order, the sentences an anchor may fall back to, approval and issue-field mappings |
 | `replay_anchor.go` | The rest of the seed's pure decisions: `chooseAnchor`, where an anchor lands (its logged quote, else a sentence of its logged block or of the nearest surviving one), which the replay source calls as `substituteAnchor`; and `planHistory`, the size of every synthetic version so each changes as many bytes as production's, built from a padding paragraph and a removed run of sections |
 | `replay_seed.go` | `loadgen replay-seed`: recreates a bundle's state through Dispatch's API, mapping every logged id to its local one in `public.loadtest_replay_ids` and each anchor's rule in `public.loadtest_replay_anchors` as it goes, so a killed seed resumes; `-ops-log` writes one CSV row per write with Dispatch's CPU ticks around it |
@@ -121,7 +121,7 @@ same step before and after its change, and compares the two rows.
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
-| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
+| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of the issue the manifest names (`replay_issue`, `replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
 | `*_test.go` | Unit tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | The captured, scrubbed fixtures of the open-documents commands' tests: Cloud Logging and Cloud Monitoring pages, Dispatch's own stderr text and an artifact answer. Its `README.md` gives the command that captured each file and what the scrub replaced. |
@@ -232,7 +232,6 @@ Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into th
 | `LOADTEST_DISPATCH_COMMIT` | unset | `stack.sh setup` builds `envoy-dispatch` alone from that commit of `LOADTEST_SRC`, ahead of `LOADTEST_DISPATCH_SRC` (`run-step.sh --replay --dispatch-commit`). |
 | `LOADTEST_DISPATCH_ENV` | unset | A file of `NAME=value` lines appended to Dispatch's environment when `stack.sh` starts it, which is how the spec loop's stack points Dispatch at `loadgen stub-embed` (The embedding gate and the stub embedder, below). A line that is not `NAME=value`, and a file that cannot be read, are refused naming the file. It is a file rather than a variable so a key never reaches another process's argv or environment listing. |
 | `LOADTEST_GOMAXPROCS` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | Dispatch's `GOMAXPROCS` (`run-step.sh --replay --gomaxprocs`), which `stack.sh` sets in Dispatch's environment. An explicit `GOMAXPROCS` overrides Go's own default, which since Go 1.25 follows the CPU affinity mask and the cgroup quota. The unpinned shell's nproc gave Dispatch `GOMAXPROCS` values of 32 and 48 when it was pinned to two CPUs. #2402's server change sizes admission lanes by `runtime.GOMAXPROCS`; this tree's Dispatch has no such lanes. With the server list set, `GOMAXPROCS` is the list's CPU count, each CPU counted once (`common.sh` `gomaxprocs`), and a value that differs from that count is refused, naming both numbers, before anything starts (`run-step.sh`, `run-series.sh`, and every `stack.sh` command that starts Dispatch). `meta.json` records the `GOMAXPROCS` Dispatch runs with, read back from its process, beside `server_cpus` and `server_cpu_count`, and a step where it is not that count is refused before its window opens (The step directory, below). |
-| `LOADTEST_REPLAY_ISSUE` | unset | The issue the replay's bundle and seed parts are file artifacts of. `stack.sh replay-get` and a `run-step.sh --replay` step require it and refuse before they start without it; the manifest names no issue. To find it, search Dispatch for the bundle parts' name before `.tar.zst` (the manifest's `bundle.parts[].file`; for this manifest, `dispatch search --query 'linux-replay-2026-10-26'`): among the hits is that issue's comment naming the parts. A search for the manifest's file name does not find it. |
 | `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | unset | Read by `stack.sh replay-get` alone, in its own shell, to download the replay's parts. |
 | `LOADTEST_NO_RESUME` | unset | `1`, under consumer delivery, leaves the resume point out of every registration's `delivery`, as a plugin sends that never wrote a frame. `stack.sh loadgen` passes it to `loadgen run`. |
 | `LOADTEST_SERVER_CPUS` | unset | A CPU list as `taskset -c` reads it (`0`, `0-3`, `0,2`): `stack.sh` starts Postgres, the latency proxy, NATS, the listener, `envoy_proxy` and Dispatch under `taskset -c` this list, on every start, restart and reset, and `restart-step.sh` restarts its listener on it, and Dispatch's `GOMAXPROCS` is its CPU count (`LOADTEST_GOMAXPROCS`, above). Unset pins nothing. `summary.json` records it as `config.server_cpus`, and `meta.json` as `server_cpus`, with its CPU count, `server_cpu_count`. |
@@ -973,7 +972,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
 | `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
 | `stack.sh restart-dispatch` | Stops Dispatch by the pid in its pidfile (SIGTERM, then SIGKILL after 60 s) and starts it again as the last `reset` started it: the binary and database, the Postgres path (`pg_direct`), the listener path (`envoy_rtt`) and the log (`dispatch_log`) that `stack.json` recorded, the log appended after a `stack.sh: restart-dispatch` line. It waits for `/healthz`, and writes the new pid into `stack.json` and the pidfile. The listener's latency proxy keeps running. `loadgen run -restart-at` calls it. |
-| `stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N]` | Prints a replay manifest from `replay-pack`'s JSON, the bundle's `bundle.meta.json` and `replay-seed`'s `seed.meta.json` (`"seed": null` without `--seed-dir`), every part at version N (default 1). |
+| `stack.sh replay-manifest --issue KEY --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N]` | Prints a replay manifest from `replay-pack`'s JSON, the bundle's `bundle.meta.json` and `replay-seed`'s `seed.meta.json` (`"seed": null` without `--seed-dir`), naming KEY as the issue its parts are file artifacts of, every part at version N (default 1). |
 | `stack.sh replay-get [--manifest FILE] [--from-dir DIR]` | Gets, verifies and unpacks the manifest's bundle, and restores its seed dump into the template `dispatch_replay_seed` (The replay, below). |
 | `stack.sh replay-prepare` | Makes this build's replay template `dispatch_replay_<key>` from `dispatch_replay_seed` (The replay, below). |
 | `stack.sh stop [NAME...]` | Stops `dispatch`, `envoy_proxy`, `listener`, `nats`, `proxy` and `postgres`, or only the named ones. |
@@ -2360,12 +2359,12 @@ holds the restored replay seed (`stack.sh replay-seed`'s dump), whose
 `loadgen run` reads that table once, over the stack's Postgres URL, before the window.
 
 ```bash
-# One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables).
-# LOADTEST_REPLAY_ISSUE names the issue the bundle's and the seed's parts are file artifacts of:
-LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05
+# One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables),
+# its parts downloaded from the issue the manifest names:
+packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05
 # The same on Dispatch at production's commit of 2026-10-26, Dispatch on one core:
-LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05-35ef --replay --rate 0.05 --dispatch-commit 35efd326 --gomaxprocs 1
-# What a run would send, without a stack (counts only; no issue, it downloads nothing):
+packages/envoy/loadtest/run-step.sh replay-f0.05-35ef --replay --rate 0.05 --dispatch-commit 35efd326 --gomaxprocs 1
+# What a run would send, without a stack (counts only; it downloads nothing):
 packages/envoy/loadtest/stack.sh loadgen replay-plan -replay-inputs "$LOADTEST_ROOT/replay/bundle" -replay-rate 0.05
 ```
 
@@ -2468,18 +2467,17 @@ packages/envoy/loadtest/stack.sh loadgen replay-logical-dump -db dispatch_replay
 cmp "$TMPDIR/stock.dump" "$TMPDIR/patched.dump"
 ```
 
-**Running a replay step.** `LOADTEST_REPLAY_ISSUE=<issue> run-step.sh <name> --replay [--rate F]
+**Running a replay step.** `run-step.sh <name> --replay [--rate F]
 [--reads RHO] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
 [--keys-file FILE] [--warmup D] [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE]
-[--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
-artifacts of; a `--replay` step without it is refused before anything starts):
+[--out DIR]` runs, in order:
 
 1. `stack.sh setup` (incremental). `--dispatch-commit REV` builds `envoy-dispatch` alone from REV
    (`LOADTEST_DISPATCH_COMMIT`); a REV that names no commit is refused before anything starts.
 2. `stack.sh start`. The synthetic seed (`dispatch_seed`) and its migration check are not used.
 3. `stack.sh replay-get --manifest FILE` (default `replay-2026-10-26.json`), which downloads the
-   parts from `LOADTEST_REPLAY_ISSUE`; once done, it only checks the sha256 of the parts and the
-   bundle's files.
+   parts from the issue the manifest names; once done, it only checks the sha256 of the parts and
+   the bundle's files.
 4. `stack.sh replay-prepare`: this build's template, made once per build.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
@@ -2505,16 +2503,14 @@ their count. The flags `run-step.sh` keeps for itself:
 Dispatch reaches Postgres directly (`LOADTEST_PG_DIRECT=1`) unless the environment sets
 `LOADTEST_PG_DIRECT`; `meta.json`'s `pg_direct` records it.
 
-**The manifest** (`replay-2026-10-26.json`, schema 1) names no URL, host or issue. It holds
-`project`, `window` {`from`, `to`}, `bundle` {`tar_zst_sha256`, `bytes`, `fetched_at`,
-`counts` (`bundle.meta.json`'s), `parts`} and `seed`, null or {`dump_sha256`, `bytes`,
-`compression`, `migration`, `dispatch_commit`, `dispatch_tree`, `patch`, `patch_sha256`,
-`go_version`, `postgres_version`, `seed_seconds`, `keys_file`, `counts`, `check` (the seed check
-without its `*_list` fields), `parts`}. Each part is {`file`, `slug`, `version`, `bytes`,
-`sha256`}; the slug is the file name lower-cased with every character outside `[a-z0-9]` a `-`,
-and the issue those parts are file artifacts of is the operator's `LOADTEST_REPLAY_ISSUE`, not the
-manifest's. A manifest whose `seed` is null gets the bundle alone: `replay-plan` runs on it;
-`replay-prepare` refuses, as no seed was restored.
+**The manifest** (`replay-2026-10-26.json`, schema 1) holds `project`, `issue` (the issue its
+parts are file artifacts of), `window` {`from`, `to`}, `bundle` {`tar_zst_sha256`, `bytes`,
+`fetched_at`, `counts` (`bundle.meta.json`'s), `parts`} and `seed`, null or {`dump_sha256`,
+`bytes`, `compression`, `migration`, `dispatch_commit`, `dispatch_tree`, `patch`, `patch_sha256`,
+`go_version`, `postgres_version`, `seed_seconds`, `keys_file`, `counts`, `check` (the seed check),
+`parts`}. Each part is {`file`, `slug`, `version`, `bytes`, `sha256`}; the slug is the file name
+lower-cased with every character outside `[a-z0-9]` a `-`. A manifest whose `seed` is null gets
+the bundle alone: `replay-plan` runs on it; `replay-prepare` refuses, as no seed was restored.
 
 **Rebuilding the bundle and the seed.** Both are fixed inputs: rebuild them for another window, or
 when the bundle's format changes, then commit the new manifest. `replay-fetch` reads
@@ -2535,7 +2531,7 @@ packages/envoy/loadtest/stack.sh replay-seed --bundle BUNDLE --out SEED_OUT
 #    without it is refused for:
 dispatch artifact --issue <issue> --name linux-replay-2026-10-26.tar.zst.part00 --path PARTS/linux-replay-2026-10-26.tar.zst.part00 --force
 # 5. The manifest (without --seed-dir its seed is null; rerun with it once the seed is uploaded):
-packages/envoy/loadtest/stack.sh replay-manifest --bundle-pack pack.json --bundle BUNDLE --seed-dir SEED_OUT \
+packages/envoy/loadtest/stack.sh replay-manifest --issue <issue> --bundle-pack pack.json --bundle BUNDLE --seed-dir SEED_OUT \
   >packages/envoy/loadtest/replay-2026-10-26.json
 ```
 
@@ -2544,15 +2540,15 @@ again under the same name is a new version of the same artifact: pass the versio
 (the 2026-10-26 bundle's parts are at version 2, so `--part-version 2`). The seed's wall time is
 `seed_seconds` in `seed.meta.json` and in the manifest's `seed`.
 
-**`stack.sh replay-get`** refuses before it reads or downloads anything unless
-`LOADTEST_REPLAY_ISSUE` names the issue the parts are file artifacts of, naming the variable. It
-keeps each part at `$LOADTEST_ROOT/replay/parts/<file>` when its sha256 matches; else it copies it
-from `--from-dir DIR` or downloads `GET
-$DISPATCH_URL/api/v1/issues/$LOADTEST_REPLAY_ISSUE/artifacts/<slug>/versions/<version>` with the
-bearer token in `DISPATCH_TOKEN_FILE`, from the caller's environment (curl reads the header on its
-standard input; the token is never printed). A part whose sha256 differs is deleted and refused,
-naming the part and both hashes. Then the joined bundle parts must match `tar_zst_sha256`; they
-are unpacked into `$LOADTEST_ROOT/replay/bundle` (not again while `replay/bundle.unpacked.json`
+**`stack.sh replay-get`** refuses, before it reads or downloads anything, a manifest whose `issue`
+is no issue key. It keeps each part at `$LOADTEST_ROOT/replay/parts/<file>` when its sha256
+matches; else it copies it from `--from-dir DIR` or downloads `GET
+$DISPATCH_URL/api/v1/issues/<issue>/artifacts/<slug>/versions/<version>`, `<issue>` the
+manifest's `issue`, with the bearer token in `DISPATCH_TOKEN_FILE`, from the caller's environment
+(curl reads the header on its standard input; the token is never printed). A part whose sha256
+differs is deleted and refused, naming the part and both hashes. Then the joined bundle parts
+must match `tar_zst_sha256`; they are unpacked into `$LOADTEST_ROOT/replay/bundle` (not again
+while `replay/bundle.unpacked.json`
 names the same parts and the bundle's `bundle.meta.json`), and `loadgen replay-verify-bundle`
 checks every file. The joined seed parts must match `dump_sha256`; the dump is restored once
 (`pg_restore --no-owner --no-privileges -j 2` into a fresh database) into the template
@@ -2804,7 +2800,6 @@ gave 9.60-9.98 cores at the full rate on 2026-10-28 23:50Z-01:53Z and 14.65-14.8
 interleaved on one box in one session; runs from two sessions, or two boxes, are not comparable.
 
 ```bash
-export LOADTEST_REPLAY_ISSUE=<issue>
 for i in 1 2 3; do
   packages/envoy/loadtest/run-step.sh base-$i --replay --rate 0.05 --rng-seed 1 --gomaxprocs 2 --dispatch-commit B
   packages/envoy/loadtest/run-step.sh head-$i --replay --rate 0.05 --rng-seed 1 --gomaxprocs 2 --dispatch-commit H
@@ -4039,9 +4034,8 @@ read, so those metric columns stay empty.
   `dispatch` (only for `--upload-issue`). `gh` must read the deployment repository that
   `--production-repo` names: `up` reads its main's `dispatch/main.go` (`databaseVersion`) and
   `dispatch/Pulumi.prod.yaml` (`<project>:listenerImage`).
-- **For the replay:** `LOADTEST_REPLAY_ISSUE`, the issue the parts are file artifacts of (the
-  manifest names none), and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` (a token that may read that
-  issue's artifacts), from which `replay-prepare` downloads the parts, as
+- **For the replay:** `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` (a token that may read the
+  artifacts of the issue the manifest names), from which `replay-prepare` downloads the parts, as
   `stack.sh replay-get` does. The copy's pods never reach production: the worker downloads, and
   pushes into the copy.
 - **An image of the commit** (An image for a commit, below).
@@ -4255,9 +4249,8 @@ its bundle and seed dump parts on dispatch://INFRA-639, and `loadgen run -source
 **`replay-prepare`** (once per run) refuses, before it touches the copy, a manifest whose `seed`
 is null (it says that INFRA-639's seed is not uploaded yet), a seed whose check failed:
 `check.passed` not true, or `version_size_mismatches` or `anchors_outside_logged_block` not 0
-(INFRA-514's architect requires both counts to be 0), and an unset `LOADTEST_REPLAY_ISSUE`, which
-names the issue the parts are file artifacts of, since the manifest names none (`--from-dir`
-included). Then, on the worker, it gets the parts under
+(INFRA-514's architect requires both counts to be 0), and a manifest that names no issue its parts
+are file artifacts of (`--from-dir` included). Then, on the worker, it gets the parts under
 `<run>/replay/` with `stack.sh replay-get`'s own code (common.sh `replay_get_bundle` and
 `replay_fetch_parts`): each part's sha256 against the manifest, downloaded from `DISPATCH_URL` or
 copied from `--from-dir`; the joined bundle parts against `tar_zst_sha256`, unpacked and checked by

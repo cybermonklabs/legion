@@ -269,7 +269,7 @@ type replayRosterEntry struct {
 	Cwd          string `json:"cwd,omitempty"`
 }
 
-// replayMeta is bundle.meta.json. It names no URL or hostname.
+// replayMeta is bundle.meta.json.
 type replayMeta struct {
 	Project   string       `json:"project"`
 	At        time.Time    `json:"at"`

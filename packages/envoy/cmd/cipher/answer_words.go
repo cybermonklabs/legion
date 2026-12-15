@@ -30,14 +30,12 @@ func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, ap
 // waitingOn is the sentence that says whom a pending request waits on and where they decide it:
 // the approver its credential record names (a person's login, or anyone signed in for a shared
 // secret), and the page where that person decides it. That page is brokerPage, the record's page
-// on the secrets broker, which the broker's answer carries as approve_url. It is the one place a
-// line of this command names the broker's own host, and it names it because a person must open
-// that page: the host is the one AGENT_SECRETS_URL already names, and no other line says where an
-// answer came from (source_test.go's TestNoSessionLineNamesAHostOrAStoreID). The approver alone
-// chooses the wording, so one switch writes all three sentences and the page is the suffix that
-// switch appends: a broker from before that page carries none, the suffix is empty, and the same
-// sentence names the approver alone, with no page - the request waits on the same person, who
-// opens the broker themselves. The broker names an approver for every pending request; one from
+// on the secrets broker, which the broker's answer carries as approve_url, and a person must open
+// it to decide the request. The approver alone chooses the wording, so one switch writes all three
+// sentences and the page is the suffix that switch appends: a broker from before that page carries
+// none, the suffix is empty, and the same sentence names the approver alone, with no page - the
+// request waits on the same person, who opens the broker themselves. The broker names an approver
+// for every pending request; one from
 // before it did names none, and the sentence says so rather than guessing. The page and the
 // approver are the broker's, so each prints as the broker's address base lets its answer print
 // (cipheraddr.Address.Words): on one line beside a clean address, Go-quoted where a control

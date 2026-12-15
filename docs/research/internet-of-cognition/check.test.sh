@@ -2063,7 +2063,7 @@ for form in 'gone|select(.id != "s-model-checksum")|claims\.jsonl holds no row s
         printf 'FAIL the row env.sh reads could not be planted %s in a copy of claims.jsonl\n' "$planted"
         exit 1
     }
-    out="$(IOC_EVIDENCE="$copy" IOC_DEPLOYMENT_REPO="$FIXTURE_DEPLOYMENT_REPO" DISPATCH_URL=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 no_proxy= NO_PROXY= stubbed_replay "$HERE/check.sh")"
+    out="$(IOC_EVIDENCE="$copy" DISPATCH_URL=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 no_proxy= NO_PROXY= stubbed_replay "$HERE/check.sh")"
     evidence_stop_result "--replay whose row env.sh reads is $planted fails claim-form alone, naming the row, and stops before it reads a source or builds anything, exit 1" "$detail" "$out"
 done
 out="$(bash -c '. "$1" && claims_parsed && env_functions && env_rows_judge claim-form && printf "it reported nothing\n"' _ "$HERE/check.sh" 2>&1)"
@@ -2766,28 +2766,27 @@ done
 
 # 115. A row that reads a private repository cannot run where git cannot read it (test round
 # 37, and R11 of round 38, under which the gate reads GitHub through git and the REST API and
-# never through gh). Rows read the deployment repository, a private repository
-# IOC_DEPLOYMENT_REPO names: most from the clone env.sh fetches with git, and a few its pull
-# requests through the REST API. A reader whose git cannot read that repository would see
-# env.sh refuse its clone, or each row's read fail, a FAIL of replay-command that is no
-# verdict on the deliverable. --replay reads the repository with git ls-remote through
-# live_read before the GitHub budget and before env.sh builds anything
-# (private_repository_read), after it read GitHub's own name for it
-# (deployment_repository_read), so such a reader gets check.sh cannot run, exit 2, naming the
-# input, IOC_DEPLOYMENT_REPO, never its value, and the rows. The case runs --replay over this
-# directory with IOC_DEPLOYMENT_REPO the placeholder FIXTURE_DEPLOYMENT_REPO and a git of
-# the case's own first on PATH, which refuses ls-remote of that repository with exit 128, as
-# git does for a repository its credential cannot read, and runs the real git for everything
-# else; the run must end exit 2, its last line naming the input and the rows, and quoting
-# git's own line with $IOC_DEPLOYMENT_REPO where git wrote the placeholder in the address,
-# with no FAIL line. A
-# curl of the case's own, also first on PATH, answers the gate's read of the repository's
-# name, the address it is handed as its config on its input, with the placeholder as
-# GitHub's full_name, and answers nothing else, so a gate that read the repository after the
-# budget, or not at all, would end at the budget's read, which names neither, and never start
-# the whole replay. Both reads are the case's own plants, GitHub's, so the run's reason is
-# read as planted when it is either, and a run that ends at the budget's read fails the case
-# rather than reading as one that could not run.
+# never through gh). Rows read the deployment repository, a private repository whose url
+# sources.json pins: most from the clone env.sh fetches with git, and a few its pull requests
+# through the REST API. A reader whose git cannot read that repository would see env.sh
+# refuse its clone, or each row's read fail, a FAIL of replay-command that is no verdict on
+# the deliverable. --replay reads the repository with git ls-remote through live_read before
+# the GitHub budget and before env.sh builds anything (private_repository_read), so such a
+# reader gets check.sh cannot run, exit 2, naming the repository and the rows. The case runs
+# --replay over this directory with a git of the case's own first on PATH, which refuses
+# ls-remote of that repository with exit 128, as git does for a repository its credential
+# cannot read, and runs the real git for everything else; the run must end exit 2, its last
+# line naming the repository and the rows, and quoting git's own line, with no FAIL line. A
+# curl of the case's own, also first on PATH, answers nothing, so a gate that read the
+# repository after the budget, or not at all, would end at the budget's read, which names
+# neither, and never start the whole replay. Both reads are the case's own plants, GitHub's,
+# so the run's reason is read as planted when it is either, and a run that ends at the
+# budget's read fails the case rather than reading as one that could not run.
+DEPLOYMENT_REPO="$(env_functions && ioc_env_deployment_repo "$HERE/sources.json")"
+[ -n "$DEPLOYMENT_REPO" ] || {
+    printf 'FAIL sources.json names no deployment repository env.sh reads, so case 115 has none to refuse\n'
+    exit 1
+}
 PRIVATE="$WORK/private-repository"
 mkdir -p "$PRIVATE/bin"
 cat >"$PRIVATE/bin/git" <<'STUB'
@@ -2800,29 +2799,21 @@ case " $* " in
 esac
 exec REAL_GIT "$@"
 STUB
-sed -i -e "s|REAL_GIT|'$(command -v git)'|" -e "s|THE_DEPLOYMENT_REPO|$FIXTURE_DEPLOYMENT_REPO|g" "$PRIVATE/bin/git"
+sed -i -e "s|REAL_GIT|'$(command -v git)'|" -e "s|THE_DEPLOYMENT_REPO|$DEPLOYMENT_REPO|g" "$PRIVATE/bin/git"
 cat >"$PRIVATE/bin/curl" <<'STUB'
 #!/bin/sh
-case " $* " in
-*" --config - "*)
-    if grep -q 'url = "https://api\.github\.com/repos/THE_DEPLOYMENT_REPO"'; then
-        printf '{"full_name": "THE_DEPLOYMENT_REPO"}\n200'
-        exit 0
-    fi
-    ;;
-esac
 printf 'curl: (7) the stub curl of case 115 answers no %s\n' "$*" >&2
 exit 7
 STUB
-sed -i -e "s|THE_DEPLOYMENT_REPO|$FIXTURE_DEPLOYMENT_REPO|g" "$PRIVATE/bin/curl"
 chmod +x "$PRIVATE/bin/git" "$PRIVATE/bin/curl"
-out="$(PATH="$PRIVATE/bin:$PATH" IOC_DEPLOYMENT_REPO="$FIXTURE_DEPLOYMENT_REPO" stubbed_replay "$HERE/check.sh")"
-private_case="--replay whose git cannot read the deployment repository cannot run, exit 2, naming the input and the rows that read it, and prints no FAIL"
+out="$(PATH="$PRIVATE/bin:$PATH" stubbed_replay "$HERE/check.sh")"
+private_case="--replay whose git cannot read the deployment repository cannot run, exit 2, naming the repository and the rows that read it, and prints no FAIL"
+deployment_pattern="$(printf '%s' "$DEPLOYMENT_REPO" | sed 's#[][\.*^$(){}?+|]#\\&#g')"
 if grep -q '^FAIL' "$out/text"; then
     case_failed "$private_case" "$(grep '^FAIL' "$out/text" | head -2 | tr '\n' ' ')"
 else
     ending_result "$private_case" 2 \
-        "^check\\.sh cannot run --replay: GitHub's answer to git ls-remote of the deployment repository IOC_DEPLOYMENT_REPO names, which the rows n-collector-keep-keys, [^,]*(, [a-z0-9-]+)* read, did not answer: remote: Repository not found\\. fatal: repository 'https://github\\.com/\\\$IOC_DEPLOYMENT_REPO\\.git/' not found" "$out" \
+        "^check\\.sh cannot run --replay: GitHub's answer to git ls-remote of the deployment repository $deployment_pattern, which the rows n-collector-keep-keys, [^,]*(, [a-z0-9-]+)* read, did not answer: remote: Repository not found\\. fatal: repository 'https://github\\.com/$deployment_pattern\\.git/' not found" "$out" \
         '^check\.sh cannot run --replay: GitHub'
 fi
 
@@ -4414,36 +4405,6 @@ for form in mistyped honest; do
     esac
 done
 
-# 173. The deployment repository is an input of --replay, never a name in this tree (the
-# architect's ruling of round 46 on AGENTS.md's rule for this public repository: name
-# neither the repository Legion is deployed from nor the company that runs it, and make a
-# value a live script needs a required input). At c7ba7ee3 check.sh, env.sh, sources.json
-# and the rows wrote that repository's owner and name; now IOC_DEPLOYMENT_REPO holds it as
-# <owner>/<name>, a variable of --replay's prerequisites whose form the prerequisite step
-# reads, a / between two words of letters, digits, ".", "_" and "-" (REPOSITORY_FORM). The
-# case runs --replay over the fixture twice, with the variable unset and with it holding
-# not-a-repo (FIXTURE_DEPLOYMENT_REPO, which fixture_run passes as IOC_DEPLOYMENT_REPO, set
-# empty and then to that word); each must end exit 2, cannot run, every assertion of the
-# kind prerequisite and none failed, its last line naming IOC_DEPLOYMENT_REPO, what is
-# wrong with it and what provides it. At c7ba7ee3 each passed every assertion.
-for form in unset malformed; do
-    case "$form" in
-    unset) value='' missing='the variable IOC_DEPLOYMENT_REPO is not set' ;;
-    malformed) value='not-a-repo' missing="the variable IOC_DEPLOYMENT_REPO holds 'not-a-repo', which is no GitHub repository written <owner>/<name>" ;;
-    esac
-    dir="$(fresh "deployment-repo-$form")"
-    out="$(FIXTURE_DEPLOYMENT_REPO="$value" fixture_run "$dir" --replay)"
-    deployment_case="--replay with IOC_DEPLOYMENT_REPO $form cannot run, exit 2, of the kind prerequisite, naming the variable and what provides it"
-    ending_read "$out"
-    if [ "$RUN_CRASH" != 1 ] && [ "$RUN_STATUS" = 2 ] && [ -z "$RUN_FAILED" ] &&
-        printf '%s\n' "$RUN_LINE" | grep -qxF -- "check.sh cannot run --replay: $missing; provided by: export IOC_DEPLOYMENT_REPO=<owner>/<name>, the repository the deployment applies from" &&
-        [ "$(printf '%s' "$RUN_UNRUN" | cut -f2 | sort -u)" = prerequisite ]; then
-        case_passed "$deployment_case"
-    else
-        case_failed "$deployment_case" "exit $RUN_STATUS, last line: $RUN_LINE; could not run, by kind: $(printf '%s' "$RUN_UNRUN" | cut -f2 | sort | uniq -c | tr -s ' \n' ' ')"
-    fi
-done
-
 for form in short honest; do
     case "$form" in
     short) local_part='matc' ;;
@@ -4610,168 +4571,6 @@ else
     case_failed "$mode_case" "exit $RUN_STATUS, the units that could not run: $(printf '%s' "$RUN_UNRUN" | cut -f1 | tr '\n' ' ')last line: $RUN_LINE"
 fi
 
-# 180. The deployment repository is read as GitHub names it, whatever case its input is
-# written in (the architect's fourth finding of round 47). GitHub reads an owner and a name
-# without case, so at 32a62b2d a value written with capitals passed the prerequisite step,
-# git ls-remote and env.sh's clone, and five rows that compare it with what GitHub and the
-# repository write failed replay-command on evidence that holds. --replay now reads GitHub's
-# own full_name for the value before the budget, env.sh or any row, and exports
-# IOC_DEPLOYMENT_REPO as that name (deployment_repository_read); a 404 ends it cannot run,
-# of the kind prerequisite, naming the variable and never the value. The case runs --replay
-# over this directory twice, with curl and git of its own first on PATH, as case 115 does:
-# with IOC_DEPLOYMENT_REPO the placeholder FIXTURE_DEPLOYMENT_REPO written in capitals, a
-# curl that answers the read of that repository, in any case, with the placeholder as
-# GitHub writes it, and a git that refuses every ls-remote: of the placeholder's address as
-# GitHub writes it with git's own two lines, and of any other with a line of its own, so the
-# run must end exit 2 quoting git's own lines, with $IOC_DEPLOYMENT_REPO in the address,
-# which only a gate that read the repository by GitHub's name reaches, and no line of its
-# text may hold the value in any case; and with a curl that answers 404, so the run must
-# end exit 2, of the kind prerequisite, naming the variable, and no line of its text may
-# hold the value. At 32a62b2d the first quoted the stub's own line, naming the capitals, and
-# the second read no repository's name.
-deployment="$WORK/deployment-name"
-mkdir -p "$deployment/found" "$deployment/missing"
-cat >"$deployment/found/curl" <<'STUB'
-#!/bin/sh
-case " $* " in
-*" --config - "*)
-    if grep -qi 'url = "https://api\.github\.com/repos/THE_DEPLOYMENT_REPO"'; then
-        printf '{"full_name": "THE_DEPLOYMENT_REPO"}\n200'
-        exit 0
-    fi
-    ;;
-esac
-printf 'curl: (7) the stub curl of case 180 answers no %s\n' "$*" >&2
-exit 7
-STUB
-cat >"$deployment/found/git" <<'STUB'
-#!/bin/sh
-case " $* " in
-*" ls-remote "*)
-    for a in "$@"; do
-        case "$a" in
-        https://github.com/THE_DEPLOYMENT_REPO.git) printf "remote: Repository not found.\nfatal: repository '%s/' not found\n" "$a" >&2 ;;
-        https://*) printf 'fatal: the stub git of case 180 was given the address %s, not as GitHub writes it\n' "$a" >&2 ;;
-        esac
-    done
-    exit 128
-    ;;
-esac
-exec REAL_GIT "$@"
-STUB
-cat >"$deployment/missing/curl" <<'STUB'
-#!/bin/sh
-case " $* " in
-*" --config - "*)
-    printf '{"message": "Not Found", "status": "404"}\n404'
-    printf 'curl: (22) The requested URL returned error: 404\n' >&2
-    exit 22
-    ;;
-esac
-printf 'curl: (7) the stub curl of case 180 answers no %s\n' "$*" >&2
-exit 7
-STUB
-sed -i -e "s|THE_DEPLOYMENT_REPO|$FIXTURE_DEPLOYMENT_REPO|g" "$deployment/found/curl"
-sed -i -e "s|REAL_GIT|'$(command -v git)'|" -e "s|THE_DEPLOYMENT_REPO|$FIXTURE_DEPLOYMENT_REPO|g" "$deployment/found/git"
-cp "$deployment/found/git" "$deployment/missing/git"
-chmod +x "$deployment/found/curl" "$deployment/found/git" "$deployment/missing/curl" "$deployment/missing/git"
-capitals="${FIXTURE_DEPLOYMENT_REPO^^}"
-[ "$capitals" != "$FIXTURE_DEPLOYMENT_REPO" ] && [[ "$capitals" =~ $REPOSITORY_FORM ]] || {
-    printf 'FAIL the placeholder could not be written in capitals\n'
-    exit 1
-}
-out="$(PATH="$deployment/found:$PATH" IOC_DEPLOYMENT_REPO="$capitals" stubbed_replay "$HERE/check.sh")"
-capitals_case="--replay whose IOC_DEPLOYMENT_REPO is written in capitals reads the repository by the name GitHub gives it, and git ls-remote reads that name"
-if grep -q '^FAIL' "$out/text"; then
-    case_failed "$capitals_case" "$(grep '^FAIL' "$out/text" | head -2 | tr '\n' ' ')"
-elif grep -qiF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text"; then
-    case_failed "$capitals_case" "its text names the value: $(grep -ciF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text") lines"
-else
-    ending_result "$capitals_case" 2 \
-        "^check\\.sh cannot run --replay: GitHub's answer to git ls-remote of the deployment repository IOC_DEPLOYMENT_REPO names, .* not found\\. fatal: repository 'https://github\\.com/\\\$IOC_DEPLOYMENT_REPO\\.git/' not found" "$out" \
-        '^check\.sh cannot run --replay: GitHub'
-fi
-out="$(PATH="$deployment/missing:$PATH" IOC_DEPLOYMENT_REPO="$FIXTURE_DEPLOYMENT_REPO" stubbed_replay "$HERE/check.sh")"
-missing_case="--replay whose IOC_DEPLOYMENT_REPO names a repository GitHub answers 404 for cannot run, of the kind prerequisite, naming the variable and not the value"
-if grep -qiF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text"; then
-    case_failed "$missing_case" "its text names the value: $(grep -ciF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text") lines"
-else
-    ending_read "$out"
-    if [ "$RUN_CRASH" != 1 ] && [ "$RUN_STATUS" = 2 ] && [ -z "$RUN_FAILED" ] &&
-        printf '%s\n' "$RUN_LINE" | grep -qxF -- "check.sh cannot run --replay: GitHub answered 404 to the read of the repository the variable IOC_DEPLOYMENT_REPO names, so it holds no such repository, or the token this machine's git credential helper gives for it cannot read it; provided by: export IOC_DEPLOYMENT_REPO=<owner>/<name>, the repository the deployment applies from" &&
-        [ "$(printf '%s' "$RUN_UNRUN" | cut -f2 | sort -u)" = prerequisite ]; then
-        case_passed "$missing_case"
-    else
-        case_failed "$missing_case" "exit $RUN_STATUS, last line: $RUN_LINE; could not run, by kind: $(printf '%s' "$RUN_UNRUN" | cut -f2 | sort | uniq -c | tr -s ' \n' ' ')"
-    fi
-fi
-
-# 181. An outage of the read of the deployment repository's name is a source that did not
-# answer, never a verdict, and its line names the input and not the value (the architect's
-# condition of round 47 on deployment_repository_read). The read goes through live_read, so
-# an answer that is neither the repository nor a 404 ends --replay cannot run, of the kind
-# source, as every read of a live source the gate makes itself does, and the line, written
-# by cannot_run, names IOC_DEPLOYMENT_REPO and quotes curl's own line. The case runs --replay
-# over this directory twice, as case 180 does, with IOC_DEPLOYMENT_REPO the placeholder
-# FIXTURE_DEPLOYMENT_REPO and a curl of its own first on PATH that answers that read with a
-# 503, then with no answer at all, exit 7, beside a git that refuses every ls-remote, so a
-# gate that went on past the read would end naming git instead; each run must end exit 2,
-# every assertion it leaves of the kind source, its last line naming IOC_DEPLOYMENT_REPO and
-# curl's line, and no line of its text may hold the value in any case. ba71a485 already
-# ends each run so; the case keeps that proven.
-outage="$WORK/deployment-outage"
-mkdir -p "$outage/503" "$outage/none"
-cat >"$outage/503/curl" <<'STUB'
-#!/bin/sh
-case " $* " in
-*" --config - "*)
-    printf '{"message": "Service Unavailable"}\n503'
-    printf 'curl: (22) The requested URL returned error: 503\n' >&2
-    exit 22
-    ;;
-esac
-printf 'curl: (7) the stub curl of case 181 answers no read but the one of the repository\n' >&2
-exit 7
-STUB
-cat >"$outage/none/curl" <<'STUB'
-#!/bin/sh
-printf "curl: (7) Failed to connect to api.github.com port 443 after 0 ms: Couldn't connect to server\n" >&2
-exit 7
-STUB
-cat >"$outage/503/git" <<'STUB'
-#!/bin/sh
-case " $* " in
-*" ls-remote "*)
-    printf 'fatal: the stub git of case 181 refuses every ls-remote\n' >&2
-    exit 128
-    ;;
-esac
-exec REAL_GIT "$@"
-STUB
-sed -i -e "s|REAL_GIT|'$(command -v git)'|" "$outage/503/git"
-cp "$outage/503/git" "$outage/none/git"
-chmod +x "$outage/503/curl" "$outage/none/curl" "$outage/503/git" "$outage/none/git"
-for form in 503 none; do
-    case "$form" in
-    503) said='curl: \(22\) The requested URL returned error: 503' what='a 503' ;;
-    none) said="curl: \\(7\\) Failed to connect to api\\.github\\.com port 443 after 0 ms: Couldn't connect to server" what='no answer' ;;
-    esac
-    out="$(PATH="$outage/$form:$PATH" IOC_DEPLOYMENT_REPO="$FIXTURE_DEPLOYMENT_REPO" stubbed_replay "$HERE/check.sh")"
-    outage_case="--replay whose read of the deployment repository's name gets $what cannot run, of the kind source, naming IOC_DEPLOYMENT_REPO and not the value"
-    if grep -qiF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text"; then
-        case_failed "$outage_case" "its text names the value: $(grep -ciF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text") lines"
-        continue
-    fi
-    ending_read "$out"
-    if [ "$RUN_CRASH" != 1 ] && [ "$RUN_STATUS" = 2 ] && [ -z "$RUN_FAILED" ] &&
-        printf '%s\n' "$RUN_LINE" | grep -qE -- "^check\\.sh cannot run --replay: GitHub, the read of the repository IOC_DEPLOYMENT_REPO names, did not answer: $said ?\$" &&
-        [ "$(printf '%s' "$RUN_UNRUN" | cut -f2 | sort -u)" = source ]; then
-        case_passed "$outage_case"
-    else
-        case_failed "$outage_case" "exit $RUN_STATUS, last line: $RUN_LINE; could not run, by kind: $(printf '%s' "$RUN_UNRUN" | cut -f2 | sort | uniq -c | tr -s ' \n' ' ')"
-    fi
-done
-
 # 182. A program a row's xargs runs that a signal ends is no row that failed (the
 # architect's second item of round 47, the class of case 161). A program xargs runs has no
 # function of its own, since xargs runs it, and GNU xargs exits 125 when a signal ended
@@ -4830,68 +4629,6 @@ for form in colon dot other; do
     *) honest_result "symbol parts each written as a file and a name that file holds, $symbol, in files that write neither a, b nor go as a word, pass citation-our-code" citation-our-code "$out" ;;
     esac
 done
-
-# 184. No PASS or FAIL line names the deployment repository (the architect's second note of
-# round 48). A row's command, the URL its curl read among it, reached fail() as it stood: a
-# deployment REST row, a curl of https://api.github.com/repos/$IOC_DEPLOYMENT_REPO/..., whose
-# read GitHub answered 404 failed replay-command quoting that curl with the value in its URL,
-# though every stop of a run wrote $IOC_DEPLOYMENT_REPO in its place (deployment_hidden).
-# Each PASS and FAIL line is now printed by deployment_hidden too. The case plants into the
-# fixture a row that reads a pull request of the deployment repository through that URL,
-# with a curl of its own first on PATH that answers every read of api.github.com 404 Not
-# Found as GitHub does: to the row, the body on stdout, curl's line on stderr and exit 22,
-# and to the gate's read again with -o, the body and the headers into the files it names
-# and the status. It runs --replay, whose IOC_DEPLOYMENT_REPO fixture_run sets to the
-# placeholder FIXTURE_DEPLOYMENT_REPO: no line of the run's text may hold the placeholder,
-# in any case, and the run must fail replay-command, naming the row, its curl with
-# $IOC_DEPLOYMENT_REPO in the URL, its exit 22 and GitHub's 404. At cf2e23db the FAIL line
-# held the placeholder.
-deployment_404="$WORK/deployment-404"
-mkdir -p "$deployment_404/bin"
-cat >"$deployment_404/bin/curl" <<'STUB'
-#!/bin/sh
-case " $* " in
-*" https://api.github.com/"*) ;;
-*) exec REAL_CURL "$@" ;;
-esac
-body='' dump='' format='' previous=''
-for word in "$@"; do
-    case "$previous" in
-    -o) body=$word ;;
-    -D) dump=$word ;;
-    -w) format=$word ;;
-    esac
-    previous=$word
-done
-answer='{"message": "Not Found", "documentation_url": "https://docs.github.com/rest/pulls/pulls#get-a-pull-request", "status": "404"}'
-if [ -n "$body" ]; then
-    printf '%s\n' "$answer" >"$body"
-    [ -z "$dump" ] || printf 'HTTP/2 404\r\ncontent-type: application/json; charset=utf-8\r\n\r\n' >"$dump"
-    [ -z "$format" ] || printf '404'
-    exit 0
-fi
-printf '%s\n' "$answer"
-printf 'curl: (22) The requested URL returned error: 404\n' >&2
-exit 22
-STUB
-sed -i "s|REAL_CURL|'$(command -v curl)'|" "$deployment_404/bin/curl"
-chmod +x "$deployment_404/bin/curl"
-dir="$(fresh deployment-read-404)"
-claims_copy="$dir/repo/docs/research/internet-of-cognition/claims.jsonl"
-jq -cn '{id: "f-deployment-read", requirement: "r7", source: "the case", kind: "behaviour", claim: "The deployment repository holds pull request 1.", mark: "verified", evidence: {surface: "cli"}, command: "curl -sS --fail-with-body https://api.github.com/repos/$IOC_DEPLOYMENT_REPO/pulls/1 | jq -r .title", expect: {equals: "the first pull request"}, output: "the first pull request", note: "planted by case 184"}' \
-    >>"$claims_copy"
-grep -F '"id":"f-deployment-read"' "$claims_copy" | grep -qF 'https://api.github.com/repos/$IOC_DEPLOYMENT_REPO/pulls/1' || {
-    printf 'FAIL the row that reads the deployment repository could not be planted in the fixture\n'
-    exit 1
-}
-out="$(PATH="$deployment_404/bin:$PATH" fixture_run "$dir" --replay)"
-hidden_case="a deployment REST row whose read GitHub answers 404 fails replay-command, naming the row, its curl with \$IOC_DEPLOYMENT_REPO in the URL and the 404, and no line of the run names the value"
-if grep -qiF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text"; then
-    case_failed "$hidden_case" "its text names the value: $(grep -ciF -- "$FIXTURE_DEPLOYMENT_REPO" "$out/text") lines"
-else
-    case_result "$hidden_case" \
-        'replay-command: f-deployment-read ran its command and a read inside it failed: .curl -sS --fail-with-body https://api\.github\.com/repos/\$IOC_DEPLOYMENT_REPO/pulls/1 ?. exited 22, and GitHub answered 404: Not Found' "$out"
-fi
 
 # 185. git's 129 is git's own exit and no signal (the architect's third note of round 48).
 # git exits 129 on a usage error, and 129 is 128 and SIGHUP's number too, so bounded_run,

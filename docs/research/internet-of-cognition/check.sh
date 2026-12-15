@@ -186,8 +186,8 @@
 # function, live_read, in the mode's own shell before any assertion over what it reads
 # judges: the judgement and the two records under check from Dispatch, whose copies every row
 # that reads a record reads too, Dispatch's answer to each dispatch:// reference, the
-# Dispatch API, the GitHub budget, GitHub's own name for the deployment repository and its
-# answer to git ls-remote of that private repository rows read, the default branch and its
+# Dispatch API, the GitHub budget, GitHub's answer to git ls-remote of the deployment
+# repository, the private repository rows read, the default branch and its
 # fetch, the branch's history and the fetch of the commit each landed step is read at by
 # --published, the fetch of each commit a landed step merged in another pull request names
 # for --landed, the fetch of each pinned clone, and the run of coordination/count.py, the
@@ -285,23 +285,14 @@
 # and every script one runs, and --admitted refuses a row that runs gh, since ADMITTED holds
 # no entry for it. A repository's files are read from a clone at the commits sources.json
 # pins, with git show, git log and git grep: the three projects' clones and the deployment
-# repository's, a private repository IOC_DEPLOYMENT_REPO names, since this public tree names
-# it nowhere, read as GitHub names it: GitHub reads an owner and a name without case, and
-# the rows compare the name with what GitHub and the repository write, so the value a reader
-# gives, in whatever case, is read once, before env.sh or any row, as GitHub's own full_name
-# for it, which IOC_DEPLOYMENT_REPO then holds for env.sh and every row; no line the gate
-# prints names the value, a stop of a run, a PASS or a FAIL line, which can quote a row's
-# command, the URL it read and what it printed, and a refusal of env.sh alike: each writes
-# the input, $IOC_DEPLOYMENT_REPO, in its place and in place of its address, in a line of
-# git's or curl's it quotes too (deployment_repository_read, deployment_hidden, pass and
-# fail, env.sh's ioc_env_hidden); env.sh fetches
-# that repository blobless through the
-# machine's git credential helper
-# (env.sh's ioc_env_clone_private). What only the REST API answers, a pull request's reviews,
-# its times and its size, is read with curl, sending the header file of the token git
-# credential fill gives for that repository ("The GitHub tokens stand on no command line"
-# below), or no header where it gives none, and then GitHub's sixty requests an hour for one
-# address bound the read.
+# repository's, a private repository whose url sources.json pins, and which the rows that
+# read it name by IOC_DEPLOYMENT_REPO, its <owner>/<name>, which --replay exports for env.sh
+# and every row (env.sh's ioc_env_deployment_repo); env.sh fetches that repository blobless
+# through the machine's git credential helper (env.sh's ioc_env_clone_private). What only
+# the REST API answers, a pull request's reviews, its times and its size, is read with curl,
+# sending the header file of the token git credential fill gives for that repository ("The
+# GitHub tokens stand on no command line" below), or no header where it gives none, and then
+# GitHub's sixty requests an hour for one address bound the read.
 #
 # Where it writes. It clones under the directory IOC_CLONES names, $TMPDIR/ioc-clones by
 # default, at the commits sources.json pins. Everything env.sh builds is under IOC_CACHE,
@@ -360,9 +351,7 @@
 #             IOC_NO_ENV=1, IOC_PUBLISHED_COMMIT to the fixture's head, IOC_ENDING to the
 #             record of that one run, IOC_CACHE to the fixture's own directory cache/,
 #             which the runs over that one fixture share and no run over another fixture
-#             reads, IOC_DEPLOYMENT_REPO to FIXTURE_DEPLOYMENT_REPO, a placeholder, since
-#             the fixture reads no deployment repository and a fixture's run never reads
-#             the caller's, and IOC_OMP_MODELS to FIXTURE_OMP_MODELS, the models.yml of
+#             reads, and IOC_OMP_MODELS to FIXTURE_OMP_MODELS, the models.yml of
 #             tests/omp-stub/, which names no provider, with FIXTURE_OMP_STUB, that
 #             directory, first on PATH, whose omp plays a session on canned replies, so that
 #             no fixture reaches a model and the caller's models file is never read
@@ -694,12 +683,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # fixture reads one only from a case that sets it on its own command.
 FIXTURE_CARRIED="PATH HOME TMPDIR DISPATCH_URL DISPATCH_TOKEN_FILE DISPATCH_HOST DISPATCH_SESSION_ID DISPATCH_STATE_DIR IOC_CLONES http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY GOPROXY GONOPROXY GOSUMDB GONOSUMDB GOPRIVATE GOINSECURE GOTOOLCHAIN"
 FIXTURE_INPUTS="IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_PY IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY IOC_FAKE_RATE_LIMIT IOC_GITHUB_HEADER_AGE IOC_CHILD_BOUND IOC_ACCORD_BOUND UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS"
-# The deployment repository a fixture's run is given as IOC_DEPLOYMENT_REPO, a placeholder
-# and never the caller's value: the fixture reads no deployment repository, and this tree
-# names the real one nowhere. A case of check.test.sh sets FIXTURE_DEPLOYMENT_REPO on its
-# own command to run a fixture with another value, or empty to run it with none
-# (fixture_run), and gives it to a run of its own over this tree, as case 115's.
-FIXTURE_DEPLOYMENT_REPO=example-owner/deployment
 if [ "${BASH_SOURCE[0]}" != "$0" ] || [ "${1:-}" = --self-test ]; then
     # shellcheck disable=SC2086
     unset $FIXTURE_INPUTS
@@ -980,11 +963,9 @@ usage() {
 # stands for (prerequisite_rows, SELF_TEST_STUBBED). The last column is what a reader runs to
 # provide it, and may hold a |. How each kind is checked:
 #   tool       the program is on PATH
-#   variable   the variable is set, one whose name ends _FILE names a readable file, one
+#   variable   the variable is set, one whose name ends _FILE names a readable file, and one
 #              whose name ends _MODELS names a readable file, which no line the gate prints
-#              names, since it is an omp models.yml and holds a credential, and one
-#              whose name ends _REPO holds a GitHub repository written <owner>/<name>, a /
-#              between two words of letters, digits, ".", "_" and "-" (REPOSITORY_FORM)
+#              names, since it is an omp models.yml and holds a credential
 #   history    the history ref, IOC_HISTORY_REF or else HEAD, names a commit of this
 #              repository
 #   clone      the directory IOC_CLONES names can be made, under which the mode clones each
@@ -1002,10 +983,9 @@ usage() {
 #              the script is the one under EVIDENCE, which a fixture's tree holds too, copied
 #              by fixture_build. A program not on PATH is left to its tool line, and a tree
 #              without the script to the row, whose read of it then fails
-REPOSITORY_FORM='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 prerequisite_table() {
     cat <<'TABLE'
-replay|tool|git|reads our own history, reads the deployment repository, the private repository rows read, with git ls-remote, clones it through the machine's credential helper with env.sh, and runs the recorded git commands|apt-get install git, with a credential helper that answers for https://github.com/<owner>/<name>.git, the repository IOC_DEPLOYMENT_REPO names, as a Legion pod's legion git-credential does
+replay|tool|git|reads our own history, reads the deployment repository, the private repository rows read, with git ls-remote, clones it through the machine's credential helper with env.sh, and runs the recorded git commands|apt-get install git, with a credential helper that answers for the url of the deployment repository sources.json pins, as a Legion pod's legion git-credential does
 replay|tool|jq|reads claims.jsonl and runs the recorded jq commands|apt-get install jq
 replay|tool|python3|runs the reader of every recorded command, the recorded python3 commands and coordination/count.py, which takes the count again|apt-get install python3
 replay|tool|curl|reads the GitHub budget and the review corpus env.sh fetches, and runs the recorded reads of the Dispatch API and of GitHub's REST API|apt-get install curl
@@ -1017,7 +997,6 @@ replay|flags|omp|the session of the row i-skills-run passes --max-cost, --max-ti
 replay|tool|tar|unpacks the two ACCORD skills that evidence/accord-skills-run.sh installs into the new HOME of that session|apt-get install tar
 replay|variable|DISPATCH_URL|the address every recorded read of the Dispatch API reads, and so does coordination/count.py's read of the feed of the count's window|export DISPATCH_URL=<the Dispatch server>, which a Legion pod sets
 replay|variable|DISPATCH_TOKEN_FILE|the bearer every recorded read of the Dispatch API sends, and so does coordination/count.py's read of the feed of the count's window|export DISPATCH_TOKEN_FILE=<a file holding the Dispatch bearer>, which a Legion pod sets
-replay|variable|IOC_DEPLOYMENT_REPO|the deployment repository, as <owner>/<name>, which this public tree names nowhere: GitHub's REST API reads its own name for it first, which the variable then holds for env.sh and every row, git ls-remote reads it, env.sh clones it under IOC_CLONES/deployment and writes the header file of its token, and the rows that read it name it by this variable|export IOC_DEPLOYMENT_REPO=<owner>/<name>, the repository the deployment applies from
 replay|variable|IOC_OMP_MODELS|the omp models.yml, which reaches one model, that evidence/accord-skills-run.sh copies into the new HOME of the session of the row i-skills-run; no line this gate prints names its path, since the file holds a credential|export IOC_OMP_MODELS=<the path of an omp models.yml that reaches a model>
 replay|clone|IOC_CLONES|env.sh clones mas-lab, scope, cognition-protocols and the deployment repository under it|export IOC_CLONES=<a directory this user can write>, or leave it unset for $TMPDIR/ioc-clones
 replay|tool|timeout|ends the mode, and each child of it the mode bounds, rows and count.py among them, at its bound, in a process group of its own (the header's "Every child the gate waits on ends")|apt-get install coreutils
@@ -1095,8 +1074,6 @@ prerequisite_missing() {
             printf 'the variable %s names %s, which is no readable file' "$name" "$value"
         elif [[ "$name" == *_MODELS ]] && { [ ! -f "$value" ] || [ ! -r "$value" ]; }; then
             printf 'the variable %s names no readable file' "$name"
-        elif [[ "$name" == *_REPO ]] && ! [[ "$value" =~ $REPOSITORY_FORM ]]; then
-            printf "the variable %s holds '%s', which is no GitHub repository written <owner>/<name>" "$name" "$value"
         else
             return 1
         fi
@@ -1203,17 +1180,15 @@ caches_report() {
 }
 
 # pass <family> <text>; fail <family> <text>; an assertion's verdict, written for finish and
-# printed. The text can carry what a row ran, the URL it read and what it printed, as a
-# FAIL of replay-command quotes a row's curl of the deployment repository's REST API, so it
-# is printed by deployment_hidden, as every stop of a run is.
+# printed.
 pass() {
     printf 'PASS %s\n' "$1" >>"$REPORTED"
-    printf 'PASS %s: %s\n' "$1" "$(deployment_hidden "$2")"
+    printf 'PASS %s: %s\n' "$1" "$2"
 }
 
 fail() {
     printf 'FAIL %s\n' "$1" >>"$REPORTED"
-    printf 'FAIL %s: %s\n' "$1" "$(deployment_hidden "$2")"
+    printf 'FAIL %s: %s\n' "$1" "$2"
 }
 
 # finish <mode>; the verdict of the mode over the assertions it declares, by the three
@@ -1285,24 +1260,9 @@ finish() {
     run_ending assertions
 }
 
-# deployment_hidden <text>; <text> by env.sh's ioc_env_hidden, the one rule by which a line
-# that can carry the deployment repository's name writes the input, $IOC_DEPLOYMENT_REPO,
-# in place of its value and of its address, in whatever case, a line of git's or curl's a
-# stop quotes among them. It loads env.sh's functions when they are not loaded, and prints
-# <text> as it stands where env.sh cannot load. Each stop of a run is written through it,
-# cannot_run, evidence_stops, bound_stop and ending_stop, and so is each PASS and FAIL line
-# (pass, fail), which can quote a row's command, its URL and its output.
-deployment_hidden() {
-    if declare -F ioc_env_hidden >/dev/null || { env_functions && declare -F ioc_env_hidden >/dev/null; }; then
-        ioc_env_hidden "$1"
-    else
-        printf '%s' "$1"
-    fi
-}
-
 cannot_run() {
     local line
-    line="$(deployment_hidden "check.sh cannot run${2//[$'\t\n']/ }")"
+    line="check.sh cannot run${2//[$'\t\n']/ }"
     printf '%s\n' "$line"
     printf '%s\t%s\n' "$1" "$line" >"$RUN_SCRATCH/stopped"
     exit 2
@@ -1315,7 +1275,7 @@ cannot_run() {
 # FAIL, so the run ends exit 1 by the precedence of the header, never exit 2.
 evidence_stops() {
     local line
-    line="$(deployment_hidden "${1//[$'\t\n']/ }")"
+    line="${1//[$'\t\n']/ }"
     printf '%s\n' "$line"
     printf 'evidence\t%s\n' "$line" >"$RUN_SCRATCH/stopped"
     exit 2
@@ -1396,7 +1356,7 @@ bound_tool() {
 
 bound_stop() {
     if [ ! -e "$RUN_SCRATCH/stopped.unprinted" ]; then
-        printf 'environment\tcheck.sh cannot run --%s: %s\n' "$MODE" "$(deployment_hidden "${1//[$'\t\n']/ }")" >"$RUN_SCRATCH/stopped"
+        printf 'environment\tcheck.sh cannot run --%s: %s\n' "$MODE" "${1//[$'\t\n']/ }" >"$RUN_SCRATCH/stopped"
         : >"$RUN_SCRATCH/stopped.unprinted"
     fi
     [ "$BASHPID" = "${MODE_SHELL:-$BASHPID}" ] || kill -USR1 "$MODE_SHELL" 2>/dev/null
@@ -1455,7 +1415,7 @@ ending_mode() {
 # ending_stopped answers, and run_ending writes the record of the stop.
 ending_stop() {
     ending_stopped && return 0
-    ENDING_STOP="$(deployment_hidden "check.sh cannot run${RUN_WHAT:+ $RUN_WHAT}: ${1//[$'\t\n']/ }")"
+    ENDING_STOP="check.sh cannot run${RUN_WHAT:+ $RUN_WHAT}: ${1//[$'\t\n']/ }"
     printf '%s\n' "$ENDING_STOP" >"$RUN_SCRATCH/ending-stopped" 2>/dev/null
     return 0
 }
@@ -1930,9 +1890,9 @@ PY
 # live_read <source> <file> <command...>; the one read of a live source the gate makes
 # itself, which every mode makes in its own shell before any assertion over what it reads
 # judges: the judgement and the records under check from Dispatch, a reference Dispatch is
-# asked to resolve, the Dispatch API, the GitHub budget and default branch, GitHub's own name
-# for the deployment repository (deployment_repository_read) and its answer to git ls-remote
-# of that private repository rows read (private_repository_read), a clone's
+# asked to resolve, the Dispatch API, the GitHub budget and default branch, GitHub's answer
+# to git ls-remote of the deployment repository, the private repository rows read
+# (private_repository_read), a clone's
 # fetch, and the run of coordination/count.py over the feed of the count's window
 # (count_load); a recorded command's own reads are the row's, which source_answer reads
 # (the header's live-read rule). It runs the command, writes what it printed into <file>,
@@ -2013,7 +1973,8 @@ dispatch_get() {
 # env_functions makes env.sh's functions and lists those of this shell, so that check.sh
 # and env.sh share each rule they both read: the command that reads a Dispatch record
 # (ioc_env_record_command), a clone (ioc_env_clone), git that never prompts (ioc_env_git),
-# the GitHub header files (ioc_env_github_auth), the table of tool caches and its
+# the deployment repository's <owner>/<name> (ioc_env_deployment_repo), the GitHub header
+# files (ioc_env_github_auth), the table of tool caches and its
 # export (ioc_env_cache_table, ioc_env_caches), the variables it sets or clears in every
 # row's environment (IOC_ENV_ENFORCED), the environments and their locks (IOC_ENV_FROZEN,
 # read by ioc_env_frozen_labels and ioc_env_frozen_entry), the stamp of an environment
@@ -2324,7 +2285,7 @@ prepare_env() {
 #   for loop                          21  for NAME in words; do list; done
 #   assignment before a command       30  NAME=value, set in that command's environment
 #   assignment alone                   6  NAME=value with no command word
-#   command substitution in a word    15  $( ) in a word, its code admitted by this table
+#   command substitution in a word    12  $( ) in a word, its code admitted by this table
 #   assigns ACCORD_MODEL_DIR          16  a name the rows assign
 #   assigns GOFLAGS                    1  a name the rows assign
 #   assigns IOC_EXPECT_STATUS         10  the declared status, the last prefix of one command
@@ -2345,7 +2306,7 @@ prepare_env() {
 #   program cmp                        2  wrapped in a function that records its status
 #   program cp                         1  wrapped in a function that records its status
 #   program curl                      35  wrapped in a function that records its status
-#   program cut                        8  wrapped in a function that records its status
+#   program cut                        5  wrapped in a function that records its status
 #   program dispatch                  76  wrapped in a function that records its status
 #   program echo                      31  wrapped in a function that records its status
 #   program git                      378  wrapped in a function that records its status
@@ -2354,10 +2315,10 @@ prepare_env() {
 #   program jq                        76  wrapped in a function that records its status
 #   program mkdir                      1  wrapped in a function that records its status
 #   program mktemp                     1  wrapped in a function that records its status
-#   program printf                    15  wrapped in a function that records its status
+#   program printf                    12  wrapped in a function that records its status
 #   program python3                   38  wrapped in a function that records its status
 #   program rm                         2  wrapped in a function that records its status
-#   program sed                      309  wrapped in a function that records its status
+#   program sed                      306  wrapped in a function that records its status
 #   program sh                         2  wrapped in a function that records its status
 #   program sha256sum                  8  wrapped in a function that records its status
 #   program sort                      33  wrapped in a function that records its status
@@ -2382,9 +2343,9 @@ prepare_env() {
 #   uv run python                      4  uv run's python, whose status uv run exits with
 #   sh running a script file           2  the script's status reaches the row as sh's
 #   true                               9  a command whose status is no read
-#   $NAME or ${NAME}                 458  a parameter, its name in braces or not
+#   $NAME or ${NAME}                 457  a parameter, its name in braces or not
 #   $?                                27  the status of the last command
-#   $( )                              15  a command substitution
+#   $( )                              12  a command substitution
 #   a literal $                        2  a $ that starts no expansion, left as it stands
 #
 # Each program the table names is wrapped in a function of that name that records its
@@ -2795,10 +2756,7 @@ failed_read() {
 # d-4636-files, d-4636-merged, n-3176-pr, tc-review-docs-only, tc-review-both-run,
 # tc-input-1 and tc-input-2, and evidence/concord-build-run.sh, which tc-rng-2 runs, makes
 # two more. A row or a script that comes to read that API, or a corpus that takes another
-# page, changes them. One request more is the gate's own and is not in the total: its read
-# of GitHub's own name for the deployment repository (deployment_repository_read), made
-# with that repository's header file before the budget is read, so the budget GitHub
-# answers here already holds it, and the total is the requests still to come.
+# page, changes them.
 GITHUB_CORPUS_REQUESTS=207
 GITHUB_ROW_REQUESTS=11
 github_budget() {
@@ -2820,79 +2778,26 @@ github_budget() {
     cannot_run source " --replay now: $budget has $remaining of its $limit requests left, and this mode makes $requests: $GITHUB_CORPUS_REQUESTS to read env.sh's review corpus and $GITHUB_ROW_REQUESTS for the rows. The budget resets at $(date -u -d "@$reset" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$reset")."
 }
 
-# deployment_repository_read
-#
-# IOC_DEPLOYMENT_REPO is an input a reader writes, and GitHub reads an owner and a name
-# without case, so a value written with capitals passes the prerequisite step, git ls-remote
-# and env.sh's clone, and the rows that compare it with what GitHub and the repository write,
-# as d-87's and n-collector-keep-keys's sed of the operator's prefix, n-spend-call-cost's,
-# n-arms-precedent's jq == against GitHub's full_name and n-3176-pr's grep -F, then fail on
-# evidence that holds, and print what their sed no longer hides. So the input is read once,
-# where it enters: after github_headers has written the header files and before the budget,
-# env.sh or any row, the gate reads GitHub's own full_name for it, with the deployment
-# repository's header file, through live_read, and exports IOC_DEPLOYMENT_REPO as that name
-# for env.sh and every row, writing the header files again for it when it differs. A read
-# that gets no answer, or any answer but the repository's or a 404, ends the mode cannot
-# run, of the kind source, as the gate's other reads do; a 404, a repository GitHub does not
-# hold or one the token the machine's git credential helper gives cannot read, ends it
-# cannot run, of the kind prerequisite, naming the input. The value is printed nowhere: the
-# address stands in curl's config on its input, never on its command line, and no line
-# names the value, only the variable.
-deployment_repository_read() {
-    local file="$RUN_SCRATCH/deployment-repository" name=""
-    # The self-test's fixture reads no GitHub, and it sets IOC_NO_ENV as it does for env.sh.
-    [ "${IOC_NO_ENV:-0}" = 1 ] && return 0
-    live_read "GitHub, the read of the repository IOC_DEPLOYMENT_REPO names," "$file" deployment_repository_answer ||
-        cannot_run prerequisite " --replay: GitHub answered 404 to the read of the repository the variable IOC_DEPLOYMENT_REPO names, so it holds no such repository, or the token this machine's git credential helper gives for it cannot read it; provided by: export IOC_DEPLOYMENT_REPO=<owner>/<name>, the repository the deployment applies from"
-    [ -s "$file" ] && IFS= read -r name <"$file"
-    [[ "$name" =~ $REPOSITORY_FORM ]] ||
-        cannot_run source " --replay: GitHub's answer to the read of the repository IOC_DEPLOYMENT_REPO names holds no full_name written <owner>/<name>"
-    [ "$name" = "$IOC_DEPLOYMENT_REPO" ] && return 0
-    export IOC_DEPLOYMENT_REPO="$name"
-    github_headers
-}
-
-# deployment_repository_answer; GitHub's answer to the read of the repository
-# IOC_DEPLOYMENT_REPO names, for live_read: its full_name, one line, and status 0; "not
-# found" and status 1 for a 404, which live_read reads as the source's answer that it holds
-# no such thing; and curl's own status otherwise, with curl's line on stderr. The address is
-# handed to curl as its config on its input, so it stands on no command line a stop names,
-# and GitHub's answer is read where it arrives: only the full_name reaches a file, the one
-# live_read writes under the run's scratch.
-deployment_repository_answer() {
-    local answer status
-    answer="$(printf 'url = "https://api.github.com/repos/%s"\n' "$IOC_DEPLOYMENT_REPO" |
-        curl -sS --fail-with-body -H @"$IOC_GITHUB_AUTH_PRIVATE" -w '\n%{http_code}' --config -)"
-    status=$?
-    if [ "$status" = 22 ] && [ "${answer##*$'\n'}" = 404 ]; then
-        printf 'not found\n'
-        return 1
-    fi
-    [ "$status" = 0 ] || return "$status"
-    printf '%s\n' "${answer%$'\n'*}" | jq -r '.full_name // empty'
-}
-
 # private_repository_read
 #
-# Rows of claims.jsonl read the deployment repository, a private repository that
-# IOC_DEPLOYMENT_REPO names as <owner>/<name>, since this public tree names it nowhere: most
-# with git, from the clone env.sh fetches under IOC_CLONES/deployment through the machine's
-# git credential helper, and a few its pull requests through the REST API, with the token
-# the same helper gives. A reader whose git cannot read that repository would see env.sh
-# refuse its clone, or each such row's read fail, a FAIL of replay-command that is no
-# verdict on the deliverable. So the repository is read, by the name GitHub gives it
-# (deployment_repository_read), with git ls-remote through live_read, before the budget and
-# before env.sh builds anything, and a run whose git cannot read it stops here, naming the
-# input, IOC_DEPLOYMENT_REPO, never its value, and the rows that read it, each row whose
-# command reads the clone or the repository's REST API, taken from claims.jsonl and not from
-# a list kept here, rather than printing a failure nobody should act on; a line of git's it
-# quotes names the input too, by cannot_run (deployment_hidden).
+# Rows of claims.jsonl read the deployment repository, a private repository, by
+# IOC_DEPLOYMENT_REPO: most with git, from the clone env.sh fetches under
+# IOC_CLONES/deployment through the machine's git credential helper, and a few its pull
+# requests through the REST API, with the token the same helper gives. A reader whose git
+# cannot read that repository would see env.sh refuse its clone, or each such row's read
+# fail, a FAIL of replay-command that is no verdict on the deliverable. So the repository is
+# read with git ls-remote through live_read, before the budget and before env.sh builds
+# anything, and a run whose git cannot read it stops here, naming the repository and the
+# rows that read it, each row whose command reads the clone or the repository's REST API,
+# taken from claims.jsonl and not from a list kept here, rather than printing a failure
+# nobody should act on.
 private_repository_read() {
-    local name="$IOC_DEPLOYMENT_REPO" file="$RUN_SCRATCH/private-repository" rows what
-    rows="$(claims 2>/dev/null | jq -r 'select((.command // "") | test("IOC_CLONES/deployment|repos/\\$IOC_DEPLOYMENT_REPO/")) | .id' 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
-    what="GitHub's answer to git ls-remote of the deployment repository IOC_DEPLOYMENT_REPO names, which the rows ${rows:-of claims.jsonl} read,"
+    local name file="$RUN_SCRATCH/private-repository" rows what
     # The self-test's fixture reads no GitHub, and it sets IOC_NO_ENV as it does for env.sh.
     [ "${IOC_NO_ENV:-0}" = 1 ] && return 0
+    name="$IOC_DEPLOYMENT_REPO"
+    rows="$(claims 2>/dev/null | jq -r 'select((.command // "") | test("IOC_CLONES/deployment|repos/\\$IOC_DEPLOYMENT_REPO/")) | .id' 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+    what="GitHub's answer to git ls-remote of the deployment repository $name, which the rows ${rows:-of claims.jsonl} read,"
     env_functions || cannot_run gate " --replay: env.sh, which holds the git that never prompts, did not load."
     live_read "$what" "$file" ioc_env_git ls-remote "https://github.com/$name.git" HEAD
     grep -qE '^[0-9a-f]{40}'$'\t''HEAD$' "$file" && return 0
@@ -4977,9 +4882,10 @@ mode_replay() {
     # run's scratch, which the EXIT trap removes however the run ends, and this function
     # removes it at its end too. env.sh clones the three repositories and the deployment
     # repository at the commits sources.json pins, so nothing clones them here.
-    # The GitHub header files are written first, then the deployment repository is read by
-    # the name GitHub gives it, which IOC_DEPLOYMENT_REPO then holds for env.sh and every row
-    # (deployment_repository_read), then the private repository a row reads is read with git
+    # The deployment repository is exported first as IOC_DEPLOYMENT_REPO, the <owner>/<name>
+    # of the url sources.json pins for it, the name its header file, private_repository_read,
+    # env.sh and every row read it by; the self-test's fixture names none. Then the GitHub
+    # header files are written, then the private repository a row reads is read with git
     # (private_repository_read), and then the budget is read, all before the live inputs
     # below and before the environment is prepared, so a run that cannot carry GitHub's
     # reads refuses at once rather than after count.py's read of the feed or an install, and
@@ -4991,10 +4897,14 @@ mode_replay() {
     # (github_budget). The self-test's fixture builds nothing with env.sh, so it writes them
     # only when one of its rows sends one, as check.test.sh's cases 117 to 119 plant, and
     # reads no budget.
+    if [ "${IOC_NO_ENV:-0}" != 1 ]; then
+        IOC_DEPLOYMENT_REPO="$(ioc_env_deployment_repo "$EVIDENCE/sources.json")" ||
+            cannot_run gate " --replay: sources.json's private_repositories entry deployment names no url https://github.com/<owner>/<name>."
+        export IOC_DEPLOYMENT_REPO
+    fi
     if [ "${IOC_NO_ENV:-0}" != 1 ] || claims | grep -qF 'IOC_GITHUB_AUTH_'; then
         github_headers
     fi
-    deployment_repository_read
     private_repository_read
     github_budget
     local label IOC_ENV_RECORDS_READ=1
@@ -8430,17 +8340,16 @@ fixture_run() {
     # read its own repository alone, so it needs nothing env.sh prepares and skips it. It
     # runs in an environment of its own, as the header's "The fixture of --self-test" states:
     # FIXTURE_CARRIED and FIXTURE_INPUTS, each where it is set, the fixture's own tree,
-    # judgement and head, FIXTURE_DEPLOYMENT_REPO as IOC_DEPLOYMENT_REPO and
-    # FIXTURE_OMP_MODELS as IOC_OMP_MODELS, each unless it is empty, FIXTURE_OMP_STUB first
-    # on PATH unless it is empty, the run's own record, and an IOC_CACHE of its own unless a
-    # case names one; no other variable of the caller's. The run is a child the caller waits
-    # on, under BOUND_RUN (the header's "Every child the gate waits on ends"): one that a
-    # signal or its bound ended holds the record bound_record writes for it.
+    # judgement and head, FIXTURE_OMP_MODELS as IOC_OMP_MODELS unless it is empty,
+    # FIXTURE_OMP_STUB first on PATH unless it is empty, the run's own record, and an
+    # IOC_CACHE of its own unless a case names one; no other variable of the caller's. The
+    # run is a child the caller waits on, under BOUND_RUN (the header's "Every child the gate
+    # waits on ends"): one that a signal or its bound ended holds the record bound_record
+    # writes for it.
     local dir="$1" mode="$2" name carried=() run status
     for name in $FIXTURE_CARRIED $FIXTURE_INPUTS; do
         [ -n "${!name+set}" ] && carried+=("$name=${!name}")
     done
-    [ -z "$FIXTURE_DEPLOYMENT_REPO" ] || carried+=("IOC_DEPLOYMENT_REPO=$FIXTURE_DEPLOYMENT_REPO")
     [ -z "$FIXTURE_OMP_MODELS" ] || carried+=("IOC_OMP_MODELS=$FIXTURE_OMP_MODELS")
     [ -z "$FIXTURE_OMP_STUB" ] || carried+=("PATH=$FIXTURE_OMP_STUB:$PATH")
     run="$(mktemp -d "$dir/run.XXXXXX")" || return 1

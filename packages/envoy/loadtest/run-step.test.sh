@@ -19,11 +19,11 @@
 # Asserts that: (a) a second run-step.sh is refused while a run-step.sh holds the root; (b) a
 # run-series.sh is refused while a run-step.sh holds it; (c) a run-step.sh is refused while a
 # run-series.sh holds it; (d) once the first run has exited, a new run on the root is not refused;
-# (e) a --replay step refuses --events, a --dispatch-commit that names no commit, and a missing
-# LOADTEST_REPLAY_ISSUE, before its build; (f) a step and a series refuse two CPU lists that
-# overlap, and a step a CPU list taskset refuses, before their build; (g) a step, a --replay step
-# and a series refuse a LOADTEST_GOMAXPROCS (--gomaxprocs) other than the server list's CPU count,
-# naming both numbers, before their build; (h) a step whose loadgen run refused it before its
+# (e) a --replay step refuses --events and a --dispatch-commit that names no commit, before its
+# build; (f) a step and a series refuse two CPU lists that overlap, and a step a CPU list taskset
+# refuses, before their build; (g) a step, a --replay step and a series refuse a
+# LOADTEST_GOMAXPROCS (--gomaxprocs) other than the server list's CPU count, naming both numbers,
+# before their build; (h) a step whose loadgen run refused it before its
 # window, for a GOMAXPROCS (meta.json) other than the server list's CPU count, closes on that
 # refusal and not on the generic failure; (i) a step refused at a flag check (also one whose --out
 # comes after the refused flag), at the lock another run holds (naming that run's pid), by the
@@ -258,8 +258,6 @@ expect_refused_before_build "a --replay step with --events" "--events is not a r
   bash "$run_step" replay-step --replay --events 1
 expect_refused_before_build "a --replay step with --dispatch-commit deadbeef" "--dispatch-commit 'deadbeef' names no commit" \
   bash "$run_step" replay-step --replay --dispatch-commit deadbeef
-expect_refused_before_build "a --replay step without LOADTEST_REPLAY_ISSUE" "LOADTEST_REPLAY_ISSUE is required" \
-  env -u LOADTEST_REPLAY_ISSUE bash "$run_step" replay-step --replay
 expect_refused_before_build "a step with overlapping CPU lists" "LOADTEST_SERVER_CPUS='0' and LOADTEST_GENERATOR_CPUS='0' overlap on CPU 0" \
   env LOADTEST_SERVER_CPUS=0 LOADTEST_GENERATOR_CPUS=0 bash "$run_step" cpu-step "${step_args[@]}"
 expect_refused_before_build "a step with a CPU list taskset refuses" "LOADTEST_GENERATOR_CPUS='4095' is a CPU list taskset refuses" \
@@ -271,7 +269,7 @@ expect_refused_before_build "a step whose LOADTEST_GOMAXPROCS is not the server 
   env LOADTEST_SERVER_CPUS=0 LOADTEST_GOMAXPROCS=2 bash "$run_step" cpu-step "${step_args[@]}"
 expect_refused_before_build "a --replay step whose --gomaxprocs is not the server list's CPU count" \
   "LOADTEST_GOMAXPROCS=2 (run-step.sh --gomaxprocs) differs from LOADTEST_SERVER_CPUS='0', 1 CPU" \
-  env LOADTEST_SERVER_CPUS=0 LOADTEST_REPLAY_ISSUE=INFRA-1 bash "$run_step" replay-step --replay --gomaxprocs 2
+  env LOADTEST_SERVER_CPUS=0 bash "$run_step" replay-step --replay --gomaxprocs 2
 expect_refused_before_build "a series whose LOADTEST_GOMAXPROCS is not the server list's CPU count" \
   "LOADTEST_GOMAXPROCS=2 (run-step.sh --gomaxprocs) differs from LOADTEST_SERVER_CPUS='0', 1 CPU" \
   env LOADTEST_SERVER_CPUS=0 LOADTEST_GOMAXPROCS=2 bash "$run_series"
@@ -379,7 +377,7 @@ chmod +x "${relay_dir}/stack.sh"
 : >"${relay_root}/logs/nats.out"
 rc=0
 env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
-  LOADTEST_ROOT="$relay_root" LOADTEST_REPLAY_ISSUE=INFRA-1 bash "${relay_dir}/run-step.sh" relay-step --replay \
+  LOADTEST_ROOT="$relay_root" bash "${relay_dir}/run-step.sh" relay-step --replay \
   >"${temporary_dir}/relay-output" 2>&1 || rc=$?
 last=$(tail -n 1 "${temporary_dir}/relay-output")
 if ((rc == 0)) || grep -q 'failed: loadgen run exited' "${temporary_dir}/relay-output" ||
@@ -392,7 +390,7 @@ printf 'PASS: a step refused for a GOMAXPROCS other than the server list'"'"'s C
 
 # The environment of a step on the faked stack.
 relay_env=(env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE
-  -u LOADTEST_QUIET_WAIT LOADTEST_ROOT="$relay_root" LOADTEST_REPLAY_ISSUE=INFRA-1)
+  -u LOADTEST_QUIET_WAIT LOADTEST_ROOT="$relay_root")
 
 # A step whose loadgen run ends before its window, writing no meta.json: its record holds the
 # refusal run-step.sh dies with and loadgen run's own line. Then the record of the step above,
