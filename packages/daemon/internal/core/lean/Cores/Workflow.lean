@@ -39,6 +39,7 @@ import Cores.Workflow.C5Answers
 import Cores.Workflow.Faults.SilentAnswers
 import Cores.Workflow.Faults.AwaitDropsOwed
 import Cores.Workflow.Faults.DeliveredDiscards
+import Cores.Workflow.Faults.WithdrawalSilent
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure
