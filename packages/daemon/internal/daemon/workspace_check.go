@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -1112,7 +1113,7 @@ func (r *outbox) saveIssueWorkspace(ctx context.Context, row record.OutboxRow, p
 }
 
 // saveWorkspace pushes issue's unsaved work through the shim of each of its claims whose process
-// runs, but the reviewer's, until one saves. A runtime whose workspace outlives every stop saves
+// runs, the reviewer's last (saveOrder), until one saves. A runtime whose workspace outlives every stop saves
 // nothing, and so does a runtime that holds no pod for the issue: no disk is left to lose. Where no
 // role process runs in the pod, no shim can push, so the pod's launcher reads the workspace
 // (readIssueWorkspace): a workspace that holds nothing unsaved is saved as it stands, and one that
@@ -1127,12 +1128,11 @@ func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime
 			return runtime.SavedWork{}, nil
 		}
 	}
-	var tokens []claim.Token
+	var published []supervise.Claim
 	for _, m := range r.supervisor.supervised() {
-		if c := m.Published(); c.Issue == issue.Key && c.Locator != nil && c.Role != claim.RoleReviewer {
-			tokens = append(tokens, c.Token)
-		}
+		published = append(published, m.Published())
 	}
+	tokens := saveOrder(published, issue.Key)
 	if len(tokens) == 0 {
 		work, err := r.readIssueWorkspace(ctx, issue.Key, record.IssueWorkspaceCheck{Launcher: true})
 		if err != nil {
@@ -1148,7 +1148,6 @@ func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime
 	if err != nil {
 		return runtime.SavedWork{}, fmt.Errorf("read the merged heads of %s: %w", issue.Key, err)
 	}
-	slices.Sort(tokens)
 	var failures []string
 	for _, token := range tokens {
 		saved, err := saver.SaveWorkspaceWork(ctx, issue.Key, token, heads)
@@ -1158,4 +1157,26 @@ func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime
 		failures = append(failures, err.Error())
 	}
 	return runtime.SavedWork{}, errors.New(strings.Join(failures, "; "))
+}
+
+// saveOrder is the claims of issue whose process runs, in the order a save asks their shims
+// (saveWorkspace): every process that can write the issue's work, the reviewer's among them, since
+// it writes the issue's workspace and a save through any process pushes every working copy. Token
+// order, but the reviewer's last: an earlier deployment's reviewer may still point at a private
+// clone, so a save through it may push nothing of the issue's own copy.
+func saveOrder(claims []supervise.Claim, issue string) []claim.Token {
+	var tokens, reviewers []claim.Token
+	for _, c := range claims {
+		if c.Issue != issue || c.Locator == nil {
+			continue
+		}
+		if c.Role == claim.RoleReviewer {
+			reviewers = append(reviewers, c.Token)
+		} else {
+			tokens = append(tokens, c.Token)
+		}
+	}
+	slices.Sort(tokens)
+	slices.Sort(reviewers)
+	return append(tokens, reviewers...)
 }

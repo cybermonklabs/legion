@@ -788,6 +788,44 @@ func TestASaveWithNoRoleRunningReadsThePodThroughItsLauncher(t *testing.T) {
 	}
 }
 
+// A backlog save asks every process of the issue's pod that can write its work, the reviewer's
+// among them (row 30 of the 2026-12-15 design): the reviewer writes to the issue's workspace, and a
+// save through any process pushes every working copy. The reviewer's is asked last, since an
+// earlier deployment's reviewer may still point at a private clone. An issue whose only process is
+// the reviewer's saves through it, rather than through the launcher's read, which fails whenever
+// the workspace holds work. Claims with no process are not asked.
+func TestABacklogSaveAsksEveryProcessTheReviewersLast(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	running := &runtime.Locator{Runtime: "sandbox", Incarnation: "p"}
+	of := func(role claim.Role, locator *runtime.Locator) supervise.Claim {
+		return supervise.Claim{Token: mustClaimToken(t, issue, role), Issue: issue, Role: role, Locator: locator}
+	}
+	for _, tc := range []struct {
+		name   string
+		claims []supervise.Claim
+		want   []claim.Token
+	}{
+		{name: "the reviewer alone", claims: []supervise.Claim{of(claim.RoleReviewer, running)},
+			want: []claim.Token{mustClaimToken(t, issue, claim.RoleReviewer)}},
+		{name: "the reviewer beside the implementer and the architect", claims: []supervise.Claim{
+			of(claim.RoleReviewer, running), of(claim.RoleImplementer, running), of(claim.RoleArchitect, running),
+			{Token: mustClaimToken(t, "LEGION-210", claim.RoleImplementer), Issue: "LEGION-210", Role: claim.RoleImplementer, Locator: running},
+		}, want: []claim.Token{
+			mustClaimToken(t, issue, claim.RoleArchitect), mustClaimToken(t, issue, claim.RoleImplementer),
+			mustClaimToken(t, issue, claim.RoleReviewer),
+		}},
+		{name: "a reviewer with no process", claims: []supervise.Claim{of(claim.RoleReviewer, nil)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := saveOrder(tc.claims, issue); !slices.Equal(got, tc.want) {
+				t.Fatalf("the save asks %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A start that comes while the save of a pause runs waits for the save: a todo before the save
 // succeeds ends the pause with nothing stopped, and no promotion queues the start again, so the
 // start runs once that todo comes.
