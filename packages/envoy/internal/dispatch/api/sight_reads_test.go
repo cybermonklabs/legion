@@ -495,7 +495,7 @@ func TestAWriterThatIsAHiddenSessionAnswersBlankOnTheRecordReads(t *testing.T) {
 			update check_results set session = $2, actor = `+writer+` where id = $1::uuid`, result, f.hiddenSession)
 	})
 	handoff := f.lookup(`select id::text from handoffs where issue_key = $1`, f.seen.issue)
-	record := f.lookup(`select id::text from near_copy_checks where title = 'Written by a session'`)
+	record := f.lookup(`select id::text from near_copy_checks where title = $1`, "Written by a session")
 	reads := map[string]string{
 		"/api/v1/handoffs/" + handoff:                                   handoff,
 		"/api/v2/handoffs/" + handoff:                                   handoff,
