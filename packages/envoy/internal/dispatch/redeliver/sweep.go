@@ -90,7 +90,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -151,25 +150,6 @@ type GitHub interface {
 	DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error)
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
-
-// ValidHook refuses a hook name a sweeper cannot keep its state under (Sweeper.Hook): anything but
-// one to 64 letters, digits, '-' and '_', which keeps every key it adds one token longer and no
-// more, and any first token of the App hook's own keys, whose records a scan of `guid.*` would
-// otherwise meet beside that hook's own state.
-func ValidHook(name string) error {
-	if len(name) == 0 || len(name) > 64 || strings.IndexFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
-	}) >= 0 {
-		return fmt.Errorf("a webhook redelivery hook is 1 to 64 letters, digits, '-' and '_'; got %q", githubapp.ShownBody(name))
-	}
-	if slices.Contains(appHookTokens, name) {
-		return fmt.Errorf("a webhook redelivery hook cannot be %q, a first token of the App hook's own keys (%s)", name, strings.Join(appHookTokens, ", "))
-	}
-	return nil
-}
-
-// appHookTokens are the first tokens of the App hook's keys, none of which a hook may be named.
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, sinceProgressKey}
 
 // OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
 // replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
