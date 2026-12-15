@@ -99,8 +99,9 @@
 #      says that MIRROR_JOB copies a row on a push to main or a dispatch of its branch, so
 #      the usual remedy is to merge the row, or dispatch that workflow on the branch, and let that job run. The message of a `built` row
 #      names its Dockerfile and .github/workflows/ci-image-build.yaml instead: that build runs
-#      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
-#      a later push.
+#      on a dispatch of .github/workflows/image-publish.yaml on the branch that adds the
+#      Dockerfile, or in the push to main that adds it, and the row carrying the digest it
+#      pushed lands in a later push.
 #      A row ghcr.io gave no answer for is refused too, as a row this mode could not read and
 #      never as one the package lacks: "CHECKS 9 AND 10 AND THE NETWORK" below says which tries
 #      are made again, and for how long.
@@ -329,8 +330,9 @@ REPOSITORY = "cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
-# The build of a `built:` row runs only in image-publish.yaml, on a push to main or a dispatch of
-# a branch: a pull request that changes a recipe dispatches it to get the digest its row pins.
+# The build of a `built:` row runs in .github/workflows/ci-image-build.yaml, which image-publish.yaml
+# calls on a push to main and on a dispatch of a branch: a pull request that changes a recipe
+# dispatches image-publish.yaml to get the digest its row pins.
 PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # The workflow that publishes a row of the second kind, and the Dockerfiles it builds with the
 # label each build writes the hash of its whole build recipe into, are ci_images.py's

@@ -499,11 +499,12 @@ filegroup(
 )
 
 # No test builds the images of .github/ci-images.yaml's `built:` rows (.github/docker/browser.Dockerfile
-# and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile). .github/workflows/image-publish.yaml
-# builds each one once per recipe change and pushes it. Every job runs the image at the digest its row
-# pins, and //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh)
-# refuses a tree whose recipe hash differs from the label of the image at that digest. A build here
-# would download from apt, PGDG and GitHub on every merge group, and no job would run what it built.
+# and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile). .github/workflows/ci-image-build.yaml,
+# which .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job runs the
+# image at the digest its row pins, and //.github/scripts:check_ci_images_package (rule 10 of
+# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of the
+# image at that digest. A build here would download from apt, PGDG and GitHub on every merge group,
+# and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
