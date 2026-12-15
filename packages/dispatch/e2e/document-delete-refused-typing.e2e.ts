@@ -1,12 +1,20 @@
-/** @stack real the server decides that what an open editor sends after its document's delete is
- *  refused for good: the restore brings the document back as it stood at the delete, and no
- *  keystroke the room was sent while the document was deleted reaches the store, then or later */
+/** @stack real the server removes an untouched document while an editor holds it open, and stores
+ *  nowhere what that editor sends after the removal: the page keeps it in the browser and lists it
+ *  for the person to copy or discard */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createProject } from "./api";
-import { documentEditor } from "./editor";
+import { connectedDot, documentEditor, documentTransport } from "./editor";
+import {
+  keptEditEntry,
+  missingRows,
+  openKeptEditsFromInbox,
+  removedDocument,
+  storedRows,
+} from "./kept-edits";
+import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -15,69 +23,69 @@ test.beforeEach(async ({ context }) => {
   await signIn(context, "alice");
 });
 
-const TEXT = "The launch goes out on Monday.";
-const TYPED = " Typed while deleted.";
+const TYPED = "Typed after the removal.";
 
-/** How long the stored text is watched after the restore: longer than a settlement's delay and a
- *  room's write, so a keystroke the restore lets through has landed by its end. */
+/** How long the store is watched once the page has sent what it holds: longer than a reconnect's
+ *  first draw, a room's write and a settlement's delay, so a keystroke that reached the store has
+ *  landed by its end. */
 const WATCH_MS = 3000;
 
-/** The stored markdown of the document at `textUrl` once it owes no settlement, or null while it
- *  does. */
-async function settledText(page: Page, textUrl: string): Promise<string | null> {
-  const answer = await page.request.get(textUrl);
-  expect(answer.status(), await answer.text()).toBe(200);
-  const body = (await answer.json()) as { markdown: string; unsettled: boolean };
-  return body.unsettled ? null : body.markdown;
+/** How many rows of the document `id` the database holds: its own, its versions and its stored
+ *  updates. */
+function storedOf(id: string): Promise<string> {
+  return sql(
+    `select (select count(*) from artifacts where id = '${id}')
+          + (select count(*) from artifact_versions where artifact_id = '${id}')
+          + (select count(*) from doc_updates where artifact_id = '${id}')`
+  );
 }
 
-// SLOW(>=2s): the live editor mounts twice, around a delete, keystrokes the room is sent after
-// it, and a restore whose stored text is watched for WATCH_MS.
-test("keystrokes an open editor sends after its document's delete are not stored by the restore", async ({
+// SLOW(>=2s): the live editor mounts, its socket is cut while keystrokes are typed, the document is
+// removed, and the reconnect that sends the keystrokes is watched for WATCH_MS.
+test("keystrokes an open editor sends after its document's removal are stored nowhere, and the page keeps and lists them", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Ship it" });
-  const notes = await createIssueArtifact(issue.key, {
-    content: `# Launch notes\n\n${TEXT}\n`,
-    name: "Launch notes",
-  });
-  const path = `/issues/${issue.key}/artifacts/${notes.artifact.slug}`;
-  await page.goto(path);
+  const spare = await createIssueArtifact(issue.key, { content: "", name: "Spare notes" });
+  const { id, slug } = spare.artifact;
+  const transport = await documentTransport(page);
+  await page.goto(`/issues/${issue.key}/artifacts/${slug}`);
   const editor = documentEditor(page);
-  await expect(editor).toContainText(TEXT);
+  await expect(editor).toHaveAttribute("contenteditable", "true");
+  await expect(connectedDot(page)).toBeVisible();
+
+  // The keystrokes wait in the browser while the socket is cut, so the document is untouched when
+  // it is removed, and the page sends them only after the removal.
+  transport.hold();
+  await transport.sever();
+  await editor.click();
+  await page.keyboard.type(TYPED);
+  await expect
+    .poll(async () => (await storedRows(page, id)).length, {
+      message: "the browser holds a row for each keystroke",
+    })
+    .toBeGreaterThanOrEqual(TYPED.length);
+  const rows = await storedRows(page, id);
+
   const origin = new URL(page.url()).origin;
-  const artifactUrl = `${origin}/api/v1/artifacts/${notes.artifact.id}`;
-  const textUrl = `${artifactUrl}/text`;
-  await expect.poll(() => settledText(page, textUrl)).not.toBeNull();
-  const atDelete = await settledText(page, textUrl);
-
-  await editor.getByText(TEXT).click();
-  await page.keyboard.press("End");
-  const removed = await page.request.delete(artifactUrl, { headers: { Origin: origin } });
-  expect(removed.status()).toBe(204);
-  // The page has not read the delete off its feed yet, so its editor sends these to its room.
-  await page.keyboard.type(TYPED, { delay: 60 });
-  await expect(page.getByTestId("deleted-document")).toBeVisible();
-
-  const restored = await page.request.post(`${artifactUrl}/restores`, {
-    data: {},
-    headers: { "Content-Type": "application/json", Origin: origin },
+  const removed = await page.request.delete(`${origin}/api/v1/artifacts/${id}`, {
+    headers: { Origin: origin },
   });
-  expect(restored.status()).toBe(200);
-  // The watch reads the stored text every 250 ms for WATCH_MS: no keystroke the restore let
-  // through may reach the store in that time, and WATCH_MS says why that window is long enough.
-  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; await sleep(250)) {
-    const stored = await settledText(page, textUrl);
-    if (stored !== null) {
-      expect(stored, "the restore stored a keystroke sent while the document was deleted").toBe(
-        atDelete
-      );
-    }
-  }
-  expect(await settledText(page, textUrl)).toBe(atDelete);
+  expect(removed.status(), await removed.text()).toBe(204);
+  await transport.release();
 
-  await page.reload();
-  await expect(documentEditor(page)).toContainText(TEXT);
-  await expect(documentEditor(page)).not.toContainText("Typed");
+  // The page meets the removal, through its own read of the text or through its list's.
+  await expect(
+    removedDocument(page)
+      .or(page.getByText(`No artifact ${slug} on ${issue.key}.`))
+      .first()
+  ).toBeVisible();
+  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; await sleep(250)) {
+    expect(await storedOf(id), "rows of the removed document the database holds").toBe("0");
+  }
+  expect(await missingRows(page, id, rows), "the keystrokes the page saved").toEqual([]);
+
+  const panel = await openKeptEditsFromInbox(page, id);
+  await expect(keptEditEntry(panel, TYPED)).toBeVisible();
 });

@@ -20,15 +20,20 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
   e2eAgentToken,
   editComment,
+  getArtifactText,
   getAsk,
   getComment,
   getIssueArtifactText,
   getIssueEvents,
+  getMyState,
   listComments,
+  putIssueState,
   rotateLiveSockets,
+  userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
@@ -47,6 +52,23 @@ import {
   processPinCookie,
   webDistOf,
 } from "./harness-processes";
+import { withIssuePage } from "./issue-page-option";
+import {
+  admissionMeetsRemoval,
+  answerOf,
+  keptEditEntry,
+  keptEditsPanel,
+  missingRows,
+  olderBuildCopies,
+  openKeptEditsFromInbox,
+  REMOVED_TEXT,
+  removeDocumentRow,
+  removedDocument,
+  rowsStay,
+  type SavedEditDocument,
+  seedRows,
+  typedOffline,
+} from "./kept-edits";
 import {
   answerTo,
   dropFirstAnswer,
@@ -69,7 +91,7 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
-import { startProcess, stopProcess } from "./process-control";
+import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -1763,6 +1785,454 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await expect(field).not.toBeEditable();
     await expect(card.getByRole("button", { name: "Use my edit" })).toBeVisible();
     await expect(card.getByRole("button", { name: "Discard my edit" })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// The saved-edit rows: what a page of each build does with the edits it saved in the browser for a
+// document that is then removed, while the other build's page or server is in play. A page of a
+// build before the kept rows deletes every row of a document stored under that document's id when
+// its admission's by-id text read answers 404 ARTIFACT_NOT_FOUND
+// (`IDBKeyRange.bound([id], [id, []])`), and its writable admission restores and drops every row
+// under that key. This tree's page keeps its own rows under another key, never deletes a row on a
+// 404 or a 410, and lists the rows it cannot send; this tree's server answers the by-id text read
+// of a removed document 404 ARTIFACT_TEXT_NOT_FOUND, a code the older page does not delete on, with
+// a sentence that tells that page's reader where the rows are. Each row removes its document in
+// the database (`removeDocumentRow`), so the document is gone the same way under every build, and
+// meets the removal at a page's admission (`admissionMeetsRemoval`). Each control is a row written
+// in the older build's own key, which the older page's step deletes in the same run, so a step
+// that leaves the other rows stored is a step that could see a deletion.
+
+/** Why the saved-edit rows cannot run with the B this run was given, or undefined where they can.
+ *  Each needs B to be a build before the kept rows, whose page deletes a removed document's rows
+ *  under its id: a page of B that holds the line "Unsent edits that could not be sent" keeps them.
+ *  Each also types into a page admitted writable on A, which the first-rollout build forbids while
+ *  it is live: it registers no schema numbers, and A admits every page read-only beside it
+ *  (`pageWritable`). */
+const noOlderSavedEdits =
+  binaryB === undefined
+    ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no page or " +
+      "server of a build before the kept rows takes part in the saved-edit rows"
+    : assetsContain(webDistOf("b"), "Unsent edits that could not be sent")
+      ? "Dispatch B's page already keeps a removed document's saved edits and lists them. The " +
+        "saved-edit rows need a build before the kept rows."
+      : firstRolloutCommit !== undefined
+        ? "the first-rollout build registers no schema numbers, so while it is live Dispatch A " +
+          "admits every page read-only, and no page of A types the edits these rows keep"
+        : undefined;
+
+/** The text each saved-edit document holds before anything is typed into it. */
+const savedEditText = "Written before the edits.";
+
+/** An issue of project XB holding one document for each of `names`, written through Dispatch A,
+ *  each holding `savedEditText`. */
+async function savedEditDocuments(
+  title: string,
+  names: readonly string[]
+): Promise<SavedEditDocument[]> {
+  const onA = { process: "a" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, onA);
+  const issue = await createIssue({ project: "XB", title }, onA);
+  const made: SavedEditDocument[] = [];
+  for (const name of names) {
+    const { artifact } = await createIssueArtifact(
+      issue.key,
+      { content: `# ${name}\n\n${savedEditText}\n`, name },
+      onA
+    );
+    made.push({
+      id: artifact.id,
+      path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
+      shows: savedEditText,
+    });
+  }
+  return made;
+}
+
+/** Points `context`'s page requests at `page` and every other request at `api`. */
+async function pinContext(
+  context: BrowserContext,
+  page: DispatchProcess,
+  api: DispatchProcess
+): Promise<void> {
+  await context.addCookies([
+    { name: pagePinCookie, url: baseUrl, value: page },
+    { name: apiPinCookie, url: baseUrl, value: api },
+  ]);
+}
+
+/** Meets the removal of `document` at the admission of a page loaded by `navigate` in `page`, and
+ *  waits until that page has shown its admission's answer: the sentence the server answered the
+ *  read with, which a page of either build shows once it has done what it does on that answer.
+ *  Answers that answer's status and code, and its sentence. */
+async function admissionAnswered(
+  page: Page,
+  document: { id: string },
+  navigate: () => Promise<unknown>
+): Promise<{ code: string; said: string }> {
+  const answer = await admissionMeetsRemoval(page, document.id, navigate);
+  const answered = await answerOf(answer);
+  expect(answered.said, "the server's answer to the text read names a sentence").not.toBe("");
+  await expect(page.getByText(answered.said, { exact: false }).first()).toBeVisible();
+  return answered;
+}
+
+/** Client ids the rows of a control are written under: no Yjs client of a page draws one of these,
+ *  whose ids are random 32-bit numbers, while the row runs. */
+const controlClients = [4_000_000_001, 4_000_000_002] as const;
+
+// SLOW(>=2s): two documents each typed into offline and removed under a page whose admission meets
+// the removal, one page of B against its own server and one against A, four page loads in all.
+test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a document removed under the server of ${builds.a} and shows that server's sentence, where the same step under its own server deletes them`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [control, removed] = await savedEditDocuments("Saved edits of a removed document", [
+    "Removed under its own server",
+    "Removed under the other server",
+  ]);
+
+  // The control: B's page under B's server deletes the rows it saved, which shows the step sees a
+  // deletion where one happens.
+  const own = await splitContext(browser, "b", "b");
+  try {
+    const { page, rows } = await typedOffline(own, control, "Typed under its own server");
+    const answered = await admissionAnswered(page, control, () => page.reload());
+    expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
+      "404 ARTIFACT_NOT_FOUND"
+    );
+    await expect
+      .poll(() => missingRows(page, control.id, rows), {
+        message: `${builds.b}'s page under its own server deleted the rows it saved`,
+      })
+      .toHaveLength(rows.length);
+  } finally {
+    await own.close();
+  }
+
+  const other = await splitContext(browser, "b", "a");
+  try {
+    const { page, rows } = await typedOffline(other, removed, "Typed under the other server");
+    const answered = await admissionAnswered(page, removed, () => page.reload());
+    expect(
+      await missingRows(page, removed.id, rows),
+      `the rows ${builds.b}'s page saved, which it shows the answer of ${builds.a}'s server beside`
+    ).toEqual([]);
+    expect(answered, `${builds.a}'s answer to the removed document's text`).toEqual({
+      code: "404 ARTIFACT_TEXT_NOT_FOUND",
+      said: REMOVED_TEXT,
+    });
+  } finally {
+    await other.close();
+  }
+});
+
+// SLOW(>=2s): a document typed into offline, a page of B that restores its rows, a page of B whose
+// admission meets the document's removal, and the Inbox and the kept edits of a page of A.
+test(`saved edits (c-pages): neither the restore nor the 404 of a page of ${builds.b} deletes the edits a page of ${builds.a} saved, and a page of ${builds.a} lists them after a reload`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Saved edits through a rollout", ["Rollout notes"]);
+  const typed = "Typed on this tree's page.";
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const ours = await typedOffline(context, document, typed);
+    // The control of the restore: the same updates in the older build's own key, which its page's
+    // writable admission sends and drops.
+    const restoredCopies = olderBuildCopies(document.id, ours.rows, controlClients[0]);
+    await seedRows(ours.page, restoredCopies);
+    await ours.page.close();
+
+    await pinContext(context, "b", "b");
+    const older = await context.newPage();
+    await older.goto(document.path);
+    await expect(documentEditor(older)).toContainText(savedEditText);
+    await expect(connectedDot(older)).toHaveText("connected");
+    await expect
+      .poll(() => missingRows(older, document.id, restoredCopies), {
+        message: `${builds.b}'s page restored and dropped the rows saved in its own key`,
+      })
+      .toHaveLength(restoredCopies.length);
+    await expect
+      .poll(async () => (await getArtifactText(document.id, { process: "b" })).markdown)
+      .toContain(typed);
+    expect(
+      await missingRows(older, document.id, ours.rows),
+      `the rows ${builds.a}'s page saved, after ${builds.b}'s page restored the document`
+    ).toEqual([]);
+
+    // The control of the 404: the same updates in the older build's key once more, which its
+    // page's admission deletes when its server answers that the document is gone.
+    const deletedCopies = olderBuildCopies(document.id, ours.rows, controlClients[1]);
+    await seedRows(older, deletedCopies);
+    const answered = await admissionAnswered(older, document, () => older.reload());
+    expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
+      "404 ARTIFACT_NOT_FOUND"
+    );
+    await expect
+      .poll(() => missingRows(older, document.id, deletedCopies), {
+        message: `${builds.b}'s page deleted the rows saved in its own key on the 404`,
+      })
+      .toHaveLength(deletedCopies.length);
+    expect(
+      await missingRows(older, document.id, ours.rows),
+      `the rows ${builds.a}'s page saved, after ${builds.b}'s page met the 404`
+    ).toEqual([]);
+
+    await pinContext(context, "a", "a");
+    const panel = await openKeptEditsFromInbox(older, document.id);
+    await expect(panel.getByRole("heading", { name: "This document was removed" })).toBeVisible();
+    await expect(keptEditEntry(panel, typed)).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a document typed into offline on a page of A that B serves, and that page reloaded
+// with its admission meeting the document's removal.
+test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOUND by the server of ${builds.b} keeps its saved edits and shows them in the removed-document view`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Saved edits under the older server", [
+    "Older server notes",
+  ]);
+  const typed = "Typed against the older server.";
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const { page, rows } = await typedOffline(context, document, typed);
+    const answer = await admissionMeetsRemoval(page, document.id, () => page.reload());
+    expect(
+      (await answerOf(answer)).code,
+      `${builds.b}'s answer to the removed document's text`
+    ).toBe("404 ARTIFACT_NOT_FOUND");
+    await rowsStay(
+      page,
+      document.id,
+      rows,
+      `the rows ${builds.a}'s page saved, after ${builds.b}'s server answered it 404`
+    );
+    const view = removedDocument(page);
+    await expect(view).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
+    await expect(keptEditEntry(keptEditsPanel(view), typed)).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a document typed into offline on a page of A, Dispatch A stopped, a page of B whose
+// admission meets the document's removal, and A started again for a page of A that lists the rows.
+test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 deletes the rows saved in its own key and none a page of ${builds.a} saved, which a page of ${builds.a} lists once A serves again`, async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Saved edits through a rollback", ["Rollback notes"]);
+  const typed = "Typed before the rollback.";
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const ours = await typedOffline(context, document, typed);
+    const copies = olderBuildCopies(document.id, ours.rows, controlClients[0]);
+    await seedRows(ours.page, copies);
+    await ours.page.close();
+
+    await stopProcess("a");
+    const older = await context.newPage();
+    try {
+      await pinContext(context, "b", "b");
+      const answered = await admissionAnswered(older, document, () => older.goto(document.path));
+      expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
+        "404 ARTIFACT_NOT_FOUND"
+      );
+      await expect
+        .poll(() => missingRows(older, document.id, copies), {
+          message: `${builds.b}'s page deleted the rows saved in its own key on the 404`,
+        })
+        .toHaveLength(copies.length);
+      expect(
+        await missingRows(older, document.id, ours.rows),
+        `the rows ${builds.a}'s page saved, after ${builds.b}'s page met the 404 with A stopped`
+      ).toEqual([]);
+    } finally {
+      await restoreProcesses();
+    }
+
+    await pinContext(context, "a", "a");
+    const panel = await openKeptEditsFromInbox(older, document.id);
+    await expect(keptEditEntry(panel, typed)).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+/** Why the rollback render row cannot run with the B this run was given, or undefined where it
+ *  can: it needs B to be a build of its own, which a rollback to the release before puts back in
+ *  front of A's data. The first-rollout build is not the release a rollback of this tree reaches. */
+const noRollbackBuild =
+  binaryB === undefined
+    ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no rollback " +
+      "puts a page of another build in front of this tree's data"
+    : firstRolloutCommit !== undefined
+      ? "the first-rollout build is not the release a rollback of this tree reaches"
+      : undefined;
+
+/** What a page of either build draws in place of a region a render failed in
+ *  (`features/shell/ErrorBoundary.tsx`), and what it says of a read that failed. */
+function failedRegion(page: Page): Locator {
+  return page.getByText(/Something went wrong in |Could not load /u);
+}
+
+// SLOW(>=2s): an issue written through A with a document removed and restores tried, A stopped, and
+// three pages of B, each waiting on its own content: the Activity tab, the margin's Pinned and the
+// new issue page's History.
+test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed and whose restores it was asked for, with no failed region`, async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
+  test.skip(noRollbackBuild !== undefined, noRollbackBuild);
+  const onA = { process: "a" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, onA);
+  const issue = await createIssue(
+    { project: "XB", spec: "# Rollback\n\nThe spec.\n", title: "Rolled back" },
+    onA
+  );
+  const notes = await createIssueArtifact(
+    issue.key,
+    { content: "# Notes\n\nWritten before the rollback.\n", name: "Notes" },
+    onA
+  );
+  const spare = await createIssueArtifact(issue.key, { content: "", name: "Spare" }, onA);
+  const pinned = await createComment(
+    issue.key,
+    { body: "A comment pinned before the rollback." },
+    onA
+  );
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+    { ...onA, actor: seedAgent, as: "agent" }
+  );
+  const read = await getAsk(ask.id, onA);
+  await answerAsk(
+    ask.id,
+    { expected_edited_at: read.ask.edited_at, selected: ["Ship"], text: "Ship." },
+    onA
+  );
+  // The way back a person has on A: a delete of the untouched document, and a restore of it and
+  // of the written one through both routes. What A answers each is A's own rows' to hold; here it
+  // is the data the rollback meets, so each answer is recorded and none is held.
+  const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
+  const answers: string[] = [];
+  for (const [method, path] of [
+    ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
+    ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
+    ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
+    ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
+    ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
+  ] as const) {
+    const answer = await fetch(new URL(path, baseUrl), {
+      body: method === "POST" ? "{}" : undefined,
+      headers: { ...asAlice, "Content-Type": "application/json" },
+      method,
+    });
+    answers.push(`${method} ${path}: ${answer.status}`);
+  }
+  test.info().annotations.push({ description: answers.join("; "), type: "A's answers" });
+  const events = await getIssueEvents(issue.key, {}, onA);
+  const state = (await getMyState("alice"))[issue.key];
+  await putIssueState(
+    issue.key,
+    {
+      dismissed: [
+        `pinned_items:comment:${pinned.id}`,
+        ...events.map((event) => `pinned_items:event:${event.id}`),
+      ],
+      seq: (state?.seq ?? 0) + 1,
+    },
+    { login: "alice", process: "a" }
+  );
+
+  await stopProcess("a");
+  try {
+    const tabs = await splitContext(browser, "b", "b");
+    try {
+      const page = await tabs.newPage();
+      await page.goto(`/issues/${issue.key}/activity`);
+      const activity = page.getByRole("list", { name: "Issue activity" });
+      await expect(activity.or(failedRegion(page)).first()).toBeVisible();
+      await expect(failedRegion(page), `${builds.b}'s Activity tab`).toHaveCount(0);
+      await expect(activity).toContainText("Spare");
+
+      await page.getByRole("tab", { exact: true, name: "Pinned" }).click();
+      const pin = page.getByText("A comment pinned before the rollback.");
+      await expect(pin.or(failedRegion(page)).first()).toBeVisible();
+      await expect(failedRegion(page), `${builds.b}'s Pinned`).toHaveCount(0);
+    } finally {
+      await tabs.close();
+    }
+
+    const outline = await splitContext(browser, "b", "b");
+    try {
+      await withIssuePage(outline, "alice");
+      const page = await outline.newPage();
+      await page.goto(`/issues/${issue.key}/activity`);
+      const history = page.getByText("Spare").first();
+      await expect(history.or(failedRegion(page)).first()).toBeVisible();
+      await expect(failedRegion(page), `${builds.b}'s History`).toHaveCount(0);
+    } finally {
+      await outline.close();
+    }
+  } finally {
+    await restoreProcesses();
+  }
+});
+
+// SLOW(>=2s): alice types into a document offline on a page of A and on a page of B, the document is
+// removed, and the kept edits are read as bob and then as alice again.
+test(`saved edits (login): bob is shown none of the edits alice saved on a page of ${builds.a}, which stay stored, and is shown the edit a page of ${builds.b} saved, which names no login`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Saved edits of two people", ["Shared notes"]);
+  const alices = "Typed by alice on this tree's page.";
+  const olders = "Typed on the older page.";
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const ours = await typedOffline(context, document, alices);
+    await ours.page.close();
+    await pinContext(context, "b", "a");
+    const older = await typedOffline(context, document, olders);
+    await older.page.close();
+    await removeDocumentRow(document.id);
+
+    await pinContext(context, "a", "a");
+    await signIn(context, "bob");
+    const page = await context.newPage();
+    const panel = await openKeptEditsFromInbox(page, document.id);
+    await expect(keptEditEntry(panel, olders)).toBeVisible();
+    await expect(keptEditEntry(panel, alices), "bob is shown alice's saved edits").toHaveCount(0);
+    expect(
+      await missingRows(page, document.id, ours.rows),
+      "the rows alice saved, after bob read the kept edits"
+    ).toEqual([]);
+
+    await signIn(context, "alice");
+    await page.reload();
+    await expect(keptEditEntry(panel, alices)).toBeVisible();
+    await expect(keptEditEntry(panel, olders)).toBeVisible();
   } finally {
     await context.close();
   }

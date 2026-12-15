@@ -1,10 +1,9 @@
 /**
- * What the two-process specs of a document's delete share
+ * What the two-process specs of a document's removal share
  * (`e2e/document-delete-outlived-room.multiprocess.e2e.ts` and
  * `e2e/document-delete-stale-readers.multiprocess.e2e.ts`): a person's browser context pinned to
- * one process, the pid of Dispatch A, which they stop while the delete and the restore run on B,
- * the stored text of a document as one process reads it, and the wait that each spec takes before
- * it stops A, until A is quiet.
+ * one process, the pid of Dispatch A, which they stop while the removal runs on B, and the wait
+ * that each spec takes before it stops A, until A is quiet.
  */
 import { readdirSync, readFileSync } from "node:fs";
 
@@ -79,7 +78,7 @@ const QUIET_MS = 750;
  *
  *  The quiet wait reads this, and not only the document's text, because the text read settled
  *  does not show that A is quiet. A settlement of any document of the issue holds the issue's
- *  owner lock (`lockArtifactOwner`), the lock the delete on B waits on, while this document's
+ *  owner lock (`lockArtifactOwner`), the lock the removal on B waits on, while this document's
  *  text can read settled. A wait on the settled text alone let the outlived-room row time out at
  *  its delete in 2 of 28 runs and 1 of 9 runs; with this read, none of 20 runs of that row and
  *  none of 40 of the stale-readers file did. */
@@ -99,7 +98,7 @@ async function settlementsInFlight(): Promise<number> {
  *  answered before the editor opened the document. A spec takes this wait right before each stop
  *  of A: a settlement holds its issue's owner lock in its transaction, whichever of the issue's
  *  documents it settles (`lockArtifactOwner`, internal/dispatch/docs/service.go), and a stop inside
- *  that transaction makes each write of the issue on B, the delete among them, wait on the lock
+ *  that transaction makes each write of the issue on B, the removal among them, wait on the lock
  *  until A runs again. */
 export async function awaitOpeningWriteSettled(
   page: Page,
@@ -113,6 +112,14 @@ export async function awaitOpeningWriteSettled(
       "the heading ids the editor gave"
     )
     .not.toBe(created);
+  await awaitQuiet(page, textUrl);
+}
+
+/** Waits until, for QUIET_MS in a row, the stored text at `textUrl` owes no settlement as B reads
+ *  it and no settlement runs on the database: the wait `awaitOpeningWriteSettled` takes after the
+ *  editor's opening write, and the whole wait for a document whose editor writes nothing as it
+ *  opens, such as one that holds no heading. */
+export async function awaitQuiet(page: Page, textUrl: string): Promise<void> {
   let quietSince: number | undefined;
   await expect
     .poll(
