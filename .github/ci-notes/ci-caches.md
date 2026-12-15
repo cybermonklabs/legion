@@ -273,11 +273,11 @@ fill's build and needed the module cache made writable first.
 
 ## The envoy race lane's family
 
-go-envoy-race holds the broad race build and the plain build of the connection sizing program
-(`go run ./internal/dispatch/store/cmd/connections`). The envoy-race job fills it on
-ubuntu-24.04-arm on every push to main.
-The retained native `envoy-go-race-docs` job restores it for its `go test -race` run and sizing
-step. Bazel's own caches hold the moved targets' objects.
+go-envoy-race holds the broad race build. The envoy-race job fills it on ubuntu-24.04-arm on every
+push to main.
+The retained native `envoy-go-race-docs` job restores it for its `go test -race` run. Its
+connection sizing step builds nothing: `pg-connection-ceiling.sh` reads its number from
+`.github/scripts/pg-connections-needed.txt`. Bazel's own caches hold the moved targets' objects.
 
 The following forced-order reader analysis and measurements predate the graph-only job cut.
 The `forced-order` unit of `envoy-go-race`
