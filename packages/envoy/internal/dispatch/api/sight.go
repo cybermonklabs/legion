@@ -200,7 +200,11 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 	if err != nil {
 		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
 	}
-	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !slices.Contains(reached, key) }), nil
+	seen := make(map[string]bool, len(reached))
+	for _, key := range reached {
+		seen[key] = true
+	}
+	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !seen[key] }), nil
 }
 
 // farEndUnseen reports whether a block a write's body names, of kind at address
