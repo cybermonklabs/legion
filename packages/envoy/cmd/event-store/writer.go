@@ -39,10 +39,14 @@ type writer struct {
 	// the serving replica's is the one read there or written since, whose at is the rollback time.
 	keys map[string]coverageRow
 	// known is every replica key a row the writer read names.
-	known    map[string]bool
-	readBack *readBackRange
-	rows     []busRow
-	body     []byte
+	known map[string]bool
+	// written is the last row this process wrote for each (stream, replica).
+	written map[coverageKey]coverageRow
+	// pendingReset is a reset whose writes failed; setup writes it before anything else it decides.
+	pendingReset *resetPlan
+	readBack     *readBackRange
+	rows         []busRow
+	body         []byte
 }
 
 // busRow is one stored message: its stream sequence, subject, stream timestamp and bytes.

@@ -160,9 +160,10 @@ same two SYNCs there; when one runs out of time, a part that replica is still to
 row's recorded block bound (one past the highest block each table held) sets its coverage to 0.
 `last_seen` is the highest that any row and the writer itself hold, so a replica that lags hides no
 message any of them recorded. When the own row's `last_seen` holds another message than it saw,
-or has left the stream while the writer does not already hold that very row, that replica's rows
-may predate a restore, and setup reads back. A read-back runs a batch at a time between delivered
-batches, so new messages are stored while it runs. The ClickHouse user needs `SELECT` and `INSERT`
+or has left the stream while the row is not the last this writer process wrote for that replica,
+that replica's rows may predate a restore, and setup reads back. A reset whose writes fail is
+written at the next setup. A read-back runs a batch at a time between delivered batches, so new
+messages are stored while it runs. The ClickHouse user needs `SELECT` and `INSERT`
 on `events.*`, `SYSTEM SYNC REPLICA` on `events.bus` and `events.gaps`, and `SELECT` on
 `system.parts` and `system.replication_queue`.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and

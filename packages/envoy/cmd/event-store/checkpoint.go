@@ -65,9 +65,9 @@ func checkpointDecision(covered, first, last uint64, caughtUp bool) (uint64, uin
 // setup runs at start and after every failure. It reads each address's replica once, takes the
 // checkpoint from the serving replica's own row and every row of every replica that answers
 // (readCoverage), proves that own row (guard), closes the rows of streams a recreation left behind
-// (closeStreams), records a restore or recreation of the stream, creates the durable when it is
-// gone, and starts a read-back of what the durable acknowledged past the coverage, which the serve
-// loop runs between delivered batches.
+// (closeStreams), writes a reset whose writes failed, records a restore or recreation of the
+// stream, creates the durable when it is gone, and starts a read-back of what the durable
+// acknowledged past the coverage, which the serve loop runs between delivered batches.
 func (w *writer) setup(ctx context.Context) error {
 	w.readBack = nil
 	if err := w.clickhouse.identifyAll(ctx); err != nil {
@@ -89,6 +89,8 @@ func (w *writer) setup(ctx context.Context) error {
 		return err
 	}
 	if found {
+		// Compared before setup writes the own row again.
+		ownWritten := merged.ownFound && w.wrote(merged.own)
 		synced, err := w.guard(ctx, merged.own, merged.ownFound)
 		if err != nil {
 			return err
@@ -96,19 +98,27 @@ func (w *writer) setup(ctx context.Context) error {
 		if err := w.closeStreams(ctx, closed, synced); err != nil {
 			return err
 		}
+		if w.pendingReset != nil {
+			if err := w.writeReset(ctx); err != nil {
+				return err
+			}
+		}
 		reason, err := w.streamReset(ctx, info)
 		// The serving replica's own row can predate a restore of the stream that the last_seen setup
 		// takes postdates: the message at its own last_seen is then another than the one it saw, and
 		// whatever coverage setup kept, that replica lacks the messages at the reused sequences. Where
 		// that last_seen has left the stream, nothing shows whether it was, so that replica vouches
-		// for nothing and the read-back records the potential gap. Unless the row is the very one
-		// the writer holds for that replica: the writer has watched the stream since it read or wrote
-		// that row, and a restore it found since would have lowered the row it holds (reset), so the
-		// two would differ.
+		// for nothing and the read-back records the potential gap. Unless this process wrote that
+		// very row: it has watched the stream since, and a restore it found since lowered that
+		// replica's row in a later write (reset, kept pending until written), so the row would not
+		// be its last. A row it only read, and every row at a cold start, takes the wide rule. This
+		// keeps no coverage the guard set to 0, and the read at the anchor runs whenever the anchor
+		// is in the stream. What it cannot see, nor can any rule of a running writer: a same-id
+		// restore followed by a purge past last_seen before any check of the writer reads the stream.
 		if err == nil && reason == "" && merged.anchor {
 			if merged.own.LastSeen >= max(info.State.FirstSeq, 1) {
 				reason, err = w.replacedAt(ctx, merged.own.LastSeen, merged.own.lastSeenAt())
-			} else if !merged.ownHeld {
+			} else if !ownWritten {
 				w.covered = 0
 			}
 		}
@@ -196,6 +206,20 @@ func (w *writer) replacedAt(ctx context.Context, seq uint64, at time.Time) (stri
 	return "", nil
 }
 
+// resetPlan is what a reset writes: a gap over the range seen past coverage, when that range is
+// not empty, and the own row that moves the checkpoint to the stream's position when the reset
+// was found, its coverage below the stream's first sequence then.
+type resetPlan struct {
+	gap *gapRange
+	own coverageRow
+}
+
+type gapRange struct {
+	stream      string
+	first, last uint64
+	reason      string
+}
+
 // reset records the range seen past coverage as a gap, unless it is empty, and moves the
 // checkpoint to the stream's current position. Coverage never stays above the stream's first
 // sequence, so a restored stream's reused sequences are counted again. After a restore every
@@ -203,21 +227,38 @@ func (w *writer) replacedAt(ctx context.Context, seq uint64, at time.Time) (stri
 // was proven to hold the reused sequences' new messages; a lowered row takes the reset's last_seen
 // only once that replica holds the gap row (its gaps SYNC returned), so a replica that lacks the
 // gap still names the old last_seen and finds the restore again. A recreation writes no row of
-// another key: rows of the old stream lend nothing to the new one.
+// another key: rows of the old stream lend nothing to the new one. A reset whose writes fail stays
+// pending, and the next setup writes it, on whichever replica it serves: a purge past last_seen
+// before then would leave nothing that finds the restore again.
 func (w *writer) reset(ctx context.Context, info *nats.StreamInfo, reason string) error {
-	wroteGap := w.covered < w.lastSeen
-	if wroteGap {
-		if err := w.writeGap(ctx, w.stream, w.covered+1, w.lastSeen, reason); err != nil {
-			return err
-		}
-	}
 	id, err := streamID(info)
 	if err != nil {
 		return err
 	}
+	plan := resetPlan{own: coverageRow{Stream: checkpointKey(id), LastSeen: info.State.LastSeq, LastSeenNS: nanos(info.State.LastTime)}}
+	if w.covered < w.lastSeen {
+		plan.gap = &gapRange{stream: w.stream, first: w.covered + 1, last: w.lastSeen, reason: reason}
+	}
+	if first := info.State.FirstSeq; plan.own.Stream == w.stream && first > 0 {
+		plan.own.Covered = min(w.covered, first-1)
+	}
+	w.pendingReset = &plan
+	return w.writeReset(ctx)
+}
+
+// writeReset writes the pending reset through the serving replica and then holds its checkpoint.
+func (w *writer) writeReset(ctx context.Context) error {
+	plan := w.pendingReset
+	if g := plan.gap; g != nil {
+		if err := w.writeGap(ctx, g.stream, g.first, g.last, g.reason); err != nil {
+			return err
+		}
+	}
 	serving := w.clickhouse.serving()
-	own := coverageRow{Stream: checkpointKey(id), Replica: serving, LastSeen: info.State.LastSeq, LastSeenNS: nanos(info.State.LastTime)}
+	own := plan.own
+	own.Replica = serving
 	held, heldOwn := w.keys[serving]
+	var err error
 	if own.Stream == w.stream && heldOwn {
 		own.BusBlock, own.GapsBlock = held.BusBlock, held.GapsBlock
 	} else if own.BusBlock, own.GapsBlock, err = w.clickhouse.blocks(ctx, w.clickhouse.current); err != nil {
@@ -225,14 +266,13 @@ func (w *writer) reset(ctx context.Context, info *nats.StreamInfo, reason string
 	}
 	rows := []coverageRow{own}
 	if own.Stream == w.stream {
-		if first := info.State.FirstSeq; first > 0 {
-			rows[0].Covered = min(w.covered, first-1)
-		}
-		rows = append(rows, w.lowered(ctx, rows[0], wroteGap)...)
+		rows[0].Covered = min(own.Covered, w.covered)
+		rows = append(rows, w.lowered(ctx, rows[0], plan.gap != nil)...)
 	}
 	if err := w.insertCoverage(ctx, rows); err != nil {
 		return err
 	}
+	w.pendingReset = nil
 	if rows[0].Stream != w.stream {
 		w.stream, w.keys = rows[0].Stream, map[string]coverageRow{serving: rows[0]}
 	}

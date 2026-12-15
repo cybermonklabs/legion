@@ -37,6 +37,16 @@ func (r coverageRow) newer(than coverageRow) bool {
 	return r.AtMillis > than.AtMillis
 }
 
+// coverageKey is the key of a coverage row.
+type coverageKey struct{ stream, replica string }
+
+// wrote reports whether row is the last row this process wrote for its (stream, replica): one it
+// only read, or one a process before it wrote, is not.
+func (w *writer) wrote(row coverageRow) bool {
+	last, ok := w.written[coverageKey{row.Stream, row.Replica}]
+	return ok && last.AtMillis == row.AtMillis
+}
+
 const coverageColumns = "SELECT stream, replica, toString(covered_through) AS covered_through, toString(last_seen) AS last_seen, toString(toUnixTimestamp64Nano(last_seen_published_at)) AS last_seen_ns, toString(bus_block) AS bus_block, toString(gaps_block) AS gaps_block, toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_coverage FINAL WHERE startsWith(stream, '" + streamName + "@')"
 
 // coverageQuery reads every row, of every stream and every replica key.
@@ -118,8 +128,6 @@ type setupCheckpoint struct {
 	anchor bool
 	// write: the serving replica holds no own row of the stream, or one with another pair.
 	write bool
-	// ownHeld: own is the row the writer already held for the serving key, from before this setup.
-	ownHeld bool
 }
 
 // mergeCheckpoint is setup's merge of the checkpoint the writer holds, the serving replica's own
@@ -188,8 +196,6 @@ func mergeCheckpoint(held heldCheckpoint, current, serving string, own, all []co
 		}
 	}
 	if merged.ownFound {
-		heldOwn, ok := held.keys[serving]
-		merged.ownHeld = held.stream == merged.stream && ok && heldOwn.AtMillis == merged.own.AtMillis
 		merged.keys[serving] = merged.own
 		merged.anchor = merged.own.LastSeen != merged.lastSeen || !merged.own.lastSeenAt().Equal(merged.lastSeenAt)
 	}
@@ -273,7 +279,8 @@ func (w *writer) checkStore(ctx context.Context) error {
 
 // insertCoverage writes rows through the serving replica in one insert, each with an at later than
 // every at the writer read or wrote, so each is its key's newest; replication carries them to the
-// replicas they name. Rows of the writer's stream become the rows it holds for their keys.
+// replicas they name. Rows of the writer's stream become the rows it holds for their keys, and
+// every row becomes the last this process wrote for its (stream, replica).
 func (w *writer) insertCoverage(ctx context.Context, rows []coverageRow) error {
 	if err := w.checkStore(ctx); err != nil {
 		return err
@@ -310,10 +317,14 @@ func (w *writer) insertCoverage(ctx context.Context, rows []coverageRow) error {
 	if w.keys == nil {
 		w.keys = map[string]coverageRow{}
 	}
+	if w.written == nil {
+		w.written = map[coverageKey]coverageRow{}
+	}
 	for _, row := range rows {
 		if row.Stream == w.stream {
 			w.keys[row.Replica] = row
 		}
+		w.written[coverageKey{row.Stream, row.Replica}] = row
 	}
 	return nil
 }

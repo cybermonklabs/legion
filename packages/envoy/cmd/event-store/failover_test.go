@@ -366,23 +366,13 @@ func TestReplicaLaggingAcrossAStreamRestoreLendsNoCoverage(t *testing.T) {
 			if err := setUp(ctx, &w); err != nil {
 				t.Fatal(err)
 			}
-			// store publishes payloads, stores every message the durable has pending, and covers
-			// them. After the restore the durable is new and delivers old-1 and old-2 again first.
+			// store publishes payloads, stores every message the durable delivers through the
+			// stream's last sequence, and covers them. After the restore the durable is new and
+			// delivers old-1 and old-2 again first.
 			store := func(payloads ...string) {
 				t.Helper()
 				publishAll(t, js, "notifications.legion.p.state", payloads...)
-				for {
-					info, err := js.ConsumerInfo(streamName, "event-store")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if info.NumPending == 0 {
-						break
-					}
-					if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
-						t.Fatal(err)
-					}
-				}
+				storeThroughLast(t, &w)
 				if err := w.checkCoverage(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -450,23 +440,13 @@ func TestReplicaLaggingAcrossAStreamRestoreAtATiedLastSeenLendsNoCoverage(t *tes
 			if err := setUp(ctx, &w); err != nil {
 				t.Fatal(err)
 			}
-			// deliver publishes payloads and stores every message the durable has pending. After the
-			// restore the durable is new and delivers old-1 and old-2 again first.
+			// deliver publishes payloads and stores every message the durable delivers through the
+			// stream's last sequence. After the restore the durable is new and delivers old-1 and
+			// old-2 again first.
 			deliver := func(payloads ...string) {
 				t.Helper()
 				publishAll(t, js, "notifications.legion.p.state", payloads...)
-				for {
-					info, err := js.ConsumerInfo(streamName, "event-store")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if info.NumPending == 0 {
-						return
-					}
-					if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
-						t.Fatal(err)
-					}
-				}
+				storeThroughLast(t, &w)
 			}
 			cover := func() {
 				t.Helper()
@@ -643,23 +623,13 @@ func TestReplicaLaggingAcrossAStreamRestoreUnderAHeldCoverageLendsNoCoverage(t *
 			if err := setUp(ctx, &w); err != nil {
 				t.Fatal(err)
 			}
-			// deliver publishes payloads and stores every message the durable has pending. After the
-			// restore the durable is new and delivers old-1 and old-2 again first.
+			// deliver publishes payloads and stores every message the durable delivers through the
+			// stream's last sequence. After the restore the durable is new and delivers old-1 and
+			// old-2 again first.
 			deliver := func(payloads ...string) {
 				t.Helper()
 				publishAll(t, js, "notifications.legion.p.state", payloads...)
-				for {
-					info, err := js.ConsumerInfo(streamName, "event-store")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if info.NumPending == 0 {
-						return
-					}
-					if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
-						t.Fatal(err)
-					}
-				}
+				storeThroughLast(t, &w)
 			}
 			cover := func() {
 				t.Helper()

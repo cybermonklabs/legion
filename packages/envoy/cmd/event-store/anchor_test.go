@@ -377,3 +377,140 @@ func TestRestartAfterAClosureTakesTheStreamNATSCarries(t *testing.T) {
 		t.Fatalf("the restart inserted %d bus rows, want none: it read back the new stream from coverage 0", now-inserted)
 	}
 }
+
+// The review's L1: a row this process only read is not its own. The second replica stops fetching
+// events.bus with its own row at 5/5, and then fetches the first replica's row at 6/6. The stream is
+// restored, keeping its id, to a snapshot at 2; new-3..new-7 reuse sequences 3..7 and are purged
+// past 7 before any writer reads the stream. The first replica then fails. "failover": a writer
+// process that started on the first replica after the freeze, and so only read the second's row,
+// moves to it. "coldstart": a new writer process starts on the second replica. Its own row's
+// last_seen, 5, left the stream, and no row says whether it predates a restore: the second replica
+// must hold each of new-3..new-5 or a gap over it.
+func TestRowOnlyReadBehindAnUnseenRestoreVouchesForNothing(t *testing.T) {
+	for _, mode := range []string{"failover", "coldstart"} {
+		t.Run(mode, func(t *testing.T) {
+			url := testnats.URL(t)
+			nc := testnats.Connect(t, url)
+			js, err := nc.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := "read-row-" + mode
+			notificationStream(t, js, id)
+			cluster := newFakeCluster(t)
+			first, second := cluster.replica("first"), cluster.replica("second")
+			ctx := context.Background()
+			cover := func(w *writer) {
+				t.Helper()
+				if err := w.checkCoverage(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := stepWriter(t, js, url, first, second)
+			if err := setUp(ctx, &w); err != nil {
+				t.Fatal(err)
+			}
+			publishAll(t, js, "notifications.legion.p.state", "old-1", "old-2")
+			storeDelivered(t, &w, 2)
+			cover(&w)
+			snapshot := snapshotStream(t, nc)
+			publishAll(t, js, "notifications.legion.p.state", "old-3", "old-4", "old-5")
+			storeDelivered(t, &w, 3)
+			cover(&w)
+			second.stop(busTable)
+			publishAll(t, js, "notifications.legion.p.state", "old-6")
+			storeDelivered(t, &w, 1)
+			cover(&w)
+			frozen := second.own()
+			if peer := second.coverage("first"); frozen.Covered != 5 || frozen.LastSeen != 5 || peer.Covered != 6 || peer.LastSeen != 6 {
+				t.Fatalf("the second replica's own row %+v and its copy of the first's %+v, want 5/5 and 6/6: the case judges nothing", frozen, peer)
+			}
+			var next writer
+			if mode == "failover" {
+				next = stepWriter(t, js, url, first, second)
+				if err := setUp(ctx, &next); err != nil {
+					t.Fatal(err)
+				}
+				if read := next.keys["second"]; read.Covered != 5 || len(next.written) != 0 {
+					t.Fatalf("the new writer holds the second's row %+v and wrote %+v; want the frozen row, read, and nothing written: the case judges nothing", read, next.written)
+				}
+			}
+			restoreStream(t, nc, js, snapshot)
+			fresh := []string{"new-3", "new-4", "new-5", "new-6", "new-7"}
+			publishAll(t, js, "notifications.legion.p.state", fresh...)
+			if err := js.PurgeStream(streamName, &nats.StreamPurgeRequest{Sequence: 8}); err != nil {
+				t.Fatal(err)
+			}
+			first.set(true, false)
+			if mode == "failover" {
+				if err := next.checkCoverage(ctx); err == nil {
+					t.Fatal("the coverage check reached the replica that is down")
+				}
+			} else {
+				next = stepWriter(t, js, url, second, first)
+			}
+			if err := setUp(ctx, &next); err != nil {
+				t.Fatal(err)
+			}
+			cover(&next)
+			if missing := unaccounted(second, checkpointKey(id), 3, fresh[:3]); len(missing) > 0 {
+				t.Fatalf("the second replica holds neither %v nor a gap over them: the writer took a row it never wrote as its own; it holds %v, gaps %v, rows %+v, writer coverage %d", missing, second.raws(), second.gapList(), second.allCoverage(), next.covered)
+			}
+		})
+	}
+}
+
+// The review's L2: a reset whose writes fail stays pending. The writer stores and covers old-1..old-5
+// on both replicas. The stream is restored, keeping its id, to a snapshot at 2, and new-3..new-7
+// reuse sequences 3..7. The first replica refuses coverage inserts, so setup finds the restore and
+// its reset's insert fails, moving the writer to the second replica. A purge then moves the
+// stream's head past 7 before the next setup reads the stream, so nothing there finds the restore
+// again: the second replica must hold each of new-3..new-5 or a gap over it.
+func TestRefusedResetIsWrittenAtTheNextSetup(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "refused-reset"
+	notificationStream(t, js, id)
+	cluster := newFakeCluster(t)
+	first, second := cluster.replica("first"), cluster.replica("second")
+	ctx := context.Background()
+	w := stepWriter(t, js, url, first, second)
+	if err := setUp(ctx, &w); err != nil {
+		t.Fatal(err)
+	}
+	cover := func() {
+		t.Helper()
+		if err := w.checkCoverage(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publishAll(t, js, "notifications.legion.p.state", "old-1", "old-2")
+	storeDelivered(t, &w, 2)
+	cover()
+	snapshot := snapshotStream(t, nc)
+	publishAll(t, js, "notifications.legion.p.state", "old-3", "old-4", "old-5")
+	storeDelivered(t, &w, 3)
+	cover()
+	restoreStream(t, nc, js, snapshot)
+	fresh := []string{"new-3", "new-4", "new-5", "new-6", "new-7"}
+	publishAll(t, js, "notifications.legion.p.state", fresh...)
+	first.refuseCoverageInserts(true)
+	refused := setUp(ctx, &w)
+	if own, peer := first.own(), second.own(); refused == nil || w.clickhouse.serving() != "second" || own.Covered != 5 || peer.Covered != 5 {
+		t.Fatalf("setup with the reset's insert refused returned %v and serves %q; the replicas' own rows %+v and %+v; want an error, the second replica, and both rows still covering 5: the case judges nothing", refused, w.clickhouse.serving(), own, peer)
+	}
+	if err := js.PurgeStream(streamName, &nats.StreamPurgeRequest{Sequence: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setUp(ctx, &w); err != nil {
+		t.Fatal(err)
+	}
+	cover()
+	if missing := unaccounted(second, checkpointKey(id), 3, fresh[:3]); len(missing) > 0 {
+		t.Fatalf("the second replica holds neither %v nor a gap over them: the refused reset was lost; it holds %v, gaps %v, rows %+v, writer coverage %d", missing, second.raws(), second.gapList(), second.allCoverage(), w.covered)
+	}
+}

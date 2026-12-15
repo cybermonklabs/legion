@@ -53,6 +53,29 @@ func settled(js nats.JetStreamContext) bool {
 	return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 }
 
+// storeThroughLast stores and acknowledges through w each message its durable delivers, until the
+// durable has delivered through the stream's last sequence. A pending count alone can read 0 for a
+// message just published, before the durable counts it.
+func storeThroughLast(t *testing.T, w *writer) {
+	t.Helper()
+	for {
+		info, err := w.js.ConsumerInfo(streamName, "event-store")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := w.js.StreamInfo(streamName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Delivered.Stream >= stream.State.LastSeq && info.NumAckPending == 0 {
+			return
+		}
+		if err := w.insertAndAck(context.Background(), fetchOne(t, w.js)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // storedReader reads the stream's stored messages as the writer does, through a bus client of its
 // own that the test closes when it ends.
 func storedReader(t *testing.T, url string) func(context.Context, string, uint64) (bus.StoredMessage, error) {
@@ -221,7 +244,9 @@ type fakeReplica struct {
 	cloned    map[string]map[uint64]bool
 	down      bool
 	refuseBus bool
-	syncCode  int
+	// refuseCoverage makes the replica refuse writer_coverage inserts.
+	refuseCoverage bool
+	syncCode       int
 	// queueCleared makes system.replication_queue read empty until the replica's fetches start
 	// again, as a cloning replica's does once cloneReplicaIfNeeded cleared its queue.
 	queueCleared bool
@@ -310,6 +335,12 @@ func (r *fakeReplica) view() func() {
 func (r *fakeReplica) set(down, refuseBus bool) {
 	defer r.lock()()
 	r.down, r.refuseBus = down, refuseBus
+}
+
+// refuseCoverageInserts makes the replica refuse, or take again, writer_coverage inserts.
+func (r *fakeReplica) refuseCoverageInserts(refuse bool) {
+	defer r.lock()()
+	r.refuseCoverage = refuse
 }
 
 // stop fetches what the replica can fetch now and then stops its fetches of tables, every table
@@ -661,6 +692,10 @@ func (r *fakeReplica) insert(w http.ResponseWriter, req *http.Request, query str
 	if !slices.Contains(fakeTableNames, table) {
 		r.cluster.t.Errorf("insert into an unknown table: %q", query)
 		http.Error(w, "unknown table", http.StatusBadRequest)
+		return
+	}
+	if table == coverageTable && r.refuseCoverage {
+		http.Error(w, "insert refused", http.StatusServiceUnavailable)
 		return
 	}
 	if table == busTable {
