@@ -420,6 +420,13 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger *slog.Logger
+	// AnswerNames is this process's memory of the names the answer hold reads: the sessions the
+	// store knows, and what each sight it has answered sees of the sessions and persons that have
+	// appeared in an answer (answer_names.go). cmd/dispatch registers one on the listener hub, so
+	// a write that moves a decision drops it. Nil, which every test rig and every other binary
+	// leaves it, keeps nothing: each answer reads its names again and takes every session-shaped
+	// string for a candidate, which is slower and answers the same.
+	AnswerNames *AnswerNames
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -583,6 +590,9 @@ type DepsInput struct {
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
+	// AnswerNames is this process's memory of the answer hold's names; see Deps.AnswerNames. Nil
+	// keeps nothing.
+	AnswerNames *AnswerNames
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
@@ -708,6 +718,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ParentStatusRule:         input.ParentStatusRule,
 		Logger:                   input.Logger,
 
+		AnswerNames:                  input.AnswerNames,
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
