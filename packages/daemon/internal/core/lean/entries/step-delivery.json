@@ -3,14 +3,14 @@
   "protocol": "the daemon's delivery of tasks and notices, internal/core/delivery",
   "owner": "dispatch://INFRA-6532",
   "limit": "5m",
-  "paths": [
-    "packages/daemon/internal/core/delivery/**",
-    "packages/daemon/internal/core/lean/Cores/Delivery/**",
+  "code": [
+    "packages/daemon/internal/core/delivery/",
+    "packages/daemon/internal/core/lean/Cores/Delivery/",
     "packages/daemon/internal/core/core.go",
     "packages/daemon/internal/core/lean/Cores/Core.lean",
     "packages/daemon/internal/core/lean/Cores/Codec.lean",
-    "packages/daemon/internal/core/leancodec/**",
-    "packages/daemon/internal/core/leanlink/**"
+    "packages/daemon/internal/core/leancodec/",
+    "packages/daemon/internal/core/leanlink/"
   ],
   "lean": {
     "modules": [

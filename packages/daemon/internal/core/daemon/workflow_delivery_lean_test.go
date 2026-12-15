@@ -55,7 +55,11 @@ func workflowDeliverySequence(t testing.TB, seed uint64) (daemon.WorkflowDeliver
 	t.Helper()
 	line := []workflow.LineStep{{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")},
 		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer), Implements: true}}
-	initial := daemon.WorkflowDeliveryState{Workflow: wfOpened(daemon.DefaultLimits(), wfAt(1, line)),
+	issue := wfAt(1, line)
+	if seed%2 != 0 {
+		issue.Issue = "LÉG-7"
+	}
+	initial := daemon.WorkflowDeliveryState{Workflow: wfOpened(daemon.DefaultLimits(), issue),
 		Delivery: delivery.State{Sessions: []delivery.Session{{Agent: wfOwner, Known: true, Up: true, Launch: 1,
 			Facts: delivery.Facts{Launch: 1, Ready: true, Recipient: true}}}}}
 	s := initial
@@ -66,7 +70,7 @@ func workflowDeliverySequence(t testing.TB, seed uint64) (daemon.WorkflowDeliver
 		s, effects = daemon.StepWorkflowDelivery(daemon.DefaultLimits(), delivery.Defaults(), s, e)
 		return effects
 	}
-	out := add(daemon.WorkflowDeliveryWorkflowEvent(daemon.WorkflowCoreEvent(wfIssue,
+	out := add(daemon.WorkflowDeliveryWorkflowEvent(daemon.WorkflowCoreEvent(issue.Issue,
 		workflow.NewReport(5000, wfReport("auditor", workflow.VerdictFail, "")))))
 	var published delivery.Publish
 	var publishID core.EffectID
