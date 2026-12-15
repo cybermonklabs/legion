@@ -28,7 +28,7 @@ func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionS
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	logger := logging.NewWithWriter("test", io.Discard)
@@ -101,7 +101,7 @@ func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)

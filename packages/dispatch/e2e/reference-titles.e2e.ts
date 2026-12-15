@@ -23,6 +23,7 @@ import {
   type Target,
   type TargetKind,
 } from "./reference-surfaces";
+import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -233,11 +234,7 @@ async function expectDrawnTitles(
  *  navigation that makes the reads. */
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
   return Promise.all(
-    seeded.missing.map(({ path }) =>
-      page.waitForResponse(
-        (response) => new URL(response.url()).pathname === path && response.status() === 404
-      )
-    )
+    seeded.missing.map(({ path }) => readAnswered(page, (read) => read.pathname === path, 404))
   );
 }
 

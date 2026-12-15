@@ -28,8 +28,10 @@ go_test(
     name = "kvwatch_test",
     srcs = [
         "abandoned_watch_test.go",
+        "callers_loss_recovery_test.go",
         "caught_up_test.go",
         "create_request_wait_test.go",
+        "end_close_test.go",
         "end_test.go",
         "export_test.go",
         "keys_test.go",
