@@ -465,6 +465,11 @@ type identifierComparisonConfig struct {
 	// members (compareR4StoredMember), the member's name and B's and H's strings there, which the
 	// permission verified.
 	storedMember [3]string
+	// EffectPasses is the reconcile pass each side witnessed inside this answer's window, left
+	// first (identifierDerivedConfig), through which every pass time the window's rows and calls
+	// print binds as the observed rows bind theirs (identifierEffectContext.bindPassRow,
+	// bindPassCall).
+	EffectPasses [2]*identifierReconcilePass
 }
 
 // identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
@@ -13249,6 +13254,7 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 	}
 	if log == "github" {
 		c.bindRunsListing(at, l, r, times)
+		c.bindPassCall(at, l, r, times)
 	}
 }
 
@@ -13343,6 +13349,198 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "runs-listing", Source: source})
 		}}
 	}
+}
+
+// identifierMergedWindowPattern is the merged: window of the merged search's query, each bound UTC
+// RFC3339 seconds (delivery/github_prs.go:537 mergedPullRequestQuery, at B d6f876b1 and H).
+var identifierMergedWindowPattern = regexp.MustCompile(` merged:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\.\.(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)`)
+
+// identifierPassCallWindow is the window a reconcile pass's GitHub call asks for: a workflow runs
+// listing's created window, with the workflow path it lists (delivery/github_runs.go:314-316 at B
+// d6f876b1, :352-354 at H), or the merged search's merged: window, with no path.
+type identifierPassCallWindow struct {
+	WorkflowPath string
+	Window       identifierWindowFragment
+}
+
+func identifierPassCallWindowOf(call map[string]any) (identifierPassCallWindow, bool) {
+	if uri, ok := identifierEffectBytes(call["request_uri"]); ok {
+		if created, err := identifierTargetWindows(string(uri)); err == nil && len(created) == 1 {
+			return identifierPassCallWindow{WorkflowPath: created[0].WorkflowPath, Window: created[0].Window}, true
+		}
+	}
+	q, _ := identifierJSONPathValue(call, "$.payload.json.variables.q")
+	if text, ok := q.(string); ok && call["escaped_path"] == "/graphql" {
+		if match := identifierMergedWindowPattern.FindStringSubmatch(text); match != nil {
+			return identifierPassCallWindow{Window: identifierWindowFragment{From: match[1], To: match[2]}}, true
+		}
+	}
+	return identifierPassCallWindow{}, false
+}
+
+// explained is nil where a sample of pass asks for w, by the derivation the observed rows' texts
+// take (identifierPassSamples): a created window by a step that reads its workflow
+// (identifierCreatedSamples), and a merged: window by the merged search's step, whole or halved
+// (identifierRegularSamples).
+func (w identifierPassCallWindow) explained(pass *identifierReconcilePass) error {
+	within, err := identifierPassWithin(pass, "GitHub call's window")
+	if err != nil {
+		return err
+	}
+	var samples identifierSampleSet
+	if w.WorkflowPath != "" {
+		samples, err = identifierCreatedSamples([]identifierTargetCreated{{WorkflowPath: w.WorkflowPath, Window: w.Window}}, pass, within)
+		if err != nil {
+			return err
+		}
+	}
+	for _, step := range pass.Steps {
+		if w.WorkflowPath != "" || !strings.HasPrefix(step.Step, "merged_pull_requests/") {
+			continue
+		}
+		stepSamples, err := identifierRegularSamples(w.Window, step, within)
+		if err != nil {
+			return err
+		}
+		samples = append(samples, stepSamples...)
+	}
+	if len(samples) == 0 {
+		return fmt.Errorf("no sample of its pass in [%s, %s] asks for %s..%s", within.From.Format(time.RFC3339Nano), within.To.Format(time.RFC3339Nano), w.Window.From, w.Window.To)
+	}
+	return nil
+}
+
+// replaced is value, a text or the bytes of a call that asks for w, with w's window, as the call
+// carries it decoded or query-escaped, put for to's; false where value carries it neither way.
+func (w identifierPassCallWindow) replaced(value any, to identifierPassCallWindow) (string, bool) {
+	text, ok := value.(string)
+	if raw, isBytes := identifierEffectBytes(value); isBytes {
+		text, ok = string(raw), true
+	}
+	from, into := w.Window.From+".."+w.Window.To, to.Window.From+".."+to.Window.To
+	if !ok || !strings.Contains(text, from) && !strings.Contains(text, url.QueryEscape(from)) {
+		return "", false
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(text, from, into), url.QueryEscape(from), url.QueryEscape(into)), true
+}
+
+// bindPassCall binds, in a window whose answer names each side's witnessed reconcile pass
+// (identifierComparisonConfig.EffectPasses), two paired GitHub calls of those passes that ask for
+// a window, whether or not the two sides' windows are equal: a runs listing's created window in its
+// created query member, raw query and request URI, and the merged search's merged: window in its
+// query variable and body. Each side's window must be one a sample of its own pass asks for
+// (identifierPassCallWindow.explained), and each member must be the left's with its window put
+// for the right's, so a window of another pass, or one shifted, fails.
+func (c *identifierEffectContext) bindPassCall(at string, l, r map[string]any, times map[string]identifierTimestampBinding) {
+	lp, rp := c.cfg.EffectPasses[0], c.cfg.EffectPasses[1]
+	lw, lok := identifierPassCallWindowOf(l)
+	rw, rok := identifierPassCallWindowOf(r)
+	if lp == nil && rp == nil || !lok && !rok {
+		return
+	}
+	members := []string{"payload.json.variables.q", "payload.raw"}
+	if lw.WorkflowPath != "" || rw.WorkflowPath != "" {
+		members = []string{"query.created[0]", "raw_query", "request_uri"}
+	}
+	for _, member := range members {
+		times[at+"."+member] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			var err error
+			switch {
+			case !lok || !rok:
+				err = fmt.Errorf("one side's call asks for no pass window")
+			case lw.WorkflowPath != rw.WorkflowPath:
+				err = fmt.Errorf("the two sides list %q and %q", lw.WorkflowPath, rw.WorkflowPath)
+			}
+			if err == nil {
+				if lErr := lw.explained(lp); lErr != nil {
+					err = fmt.Errorf("left %w", lErr)
+				} else if rErr := rw.explained(rp); rErr != nil {
+					err = fmt.Errorf("right %w", rErr)
+				}
+			}
+			if err == nil {
+				want, _ := rw.replaced(right, rw)
+				if bound, ok := lw.replaced(left, rw); !ok || bound != want {
+					err = fmt.Errorf("differs outside its pass window")
+				}
+			}
+			if err != nil {
+				res.differ(fmt.Sprintf("%s pass window is not its own pass's: %v", path, err), identifierGeneratedFact("pass-window", path, "pass window is not its own pass's", left, right))
+				return
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "pass-window",
+				Source: "the window each side's own reconcile pass asks for; left " + lp.summary(nil) + "; right " + rp.summary(nil)})
+		}}
+	}
+}
+
+// bindPassRow binds, in a window whose answer names each side's witnessed reconcile pass
+// (identifierComparisonConfig.EffectPasses), each text of a row's images that prints a pass time
+// (identifierPrintsPassValue) through the two passes, as the observed rows bind theirs
+// (identifierFragmentBinding), and a runs backfill's progress through after the window as the row
+// each side's pass left (identifierBackfillThroughBinding).
+func (c *identifierEffectContext) bindPassRow(root, table string, l, r map[string]any, times map[string]identifierTimestampBinding) {
+	lp, rp := c.cfg.EffectPasses[0], c.cfg.EffectPasses[1]
+	if lp == nil && rp == nil {
+		return
+	}
+	found := map[string]bool{}
+	identifierFragmentPaths(root, l, found)
+	identifierFragmentPaths(root, r, found)
+	for path := range found {
+		times[path] = identifierFragmentBinding(lp, rp)
+	}
+	lAfter, _ := l["after"].(map[string]any)
+	rAfter, _ := r["after"].(map[string]any)
+	if step, _ := lAfter["step"].(string); table == "delivery_reconcile_progress" && strings.HasPrefix(step, "backfill/") {
+		times[root+".after.through"] = identifierBackfillThroughBinding(lp, rp, lAfter, rAfter)
+	}
+}
+
+// identifierBackfillThroughBinding binds a runs backfill's progress through after a window, on
+// each side, to the row that side's pass left (identifierReconcileStep.Backfill), which a walk of
+// whole windows from the row it found reaches (identifierBackfillWindows): a through of another
+// pass, or one shifted, fails. lAfter and rAfter are the two rows after the window.
+func identifierBackfillThroughBinding(lp, rp *identifierReconcilePass, lAfter, rAfter map[string]any) identifierTimestampBinding {
+	explain := func(value any, image map[string]any, pass *identifierReconcilePass) (string, error) {
+		text, _ := value.(string)
+		at, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			return "", fmt.Errorf("holds no time")
+		}
+		within, err := identifierPassWithin(pass, "backfill progress")
+		if err != nil {
+			return "", err
+		}
+		for _, step := range pass.Steps {
+			if step.Backfill == nil || step.Step != image["step"] || step.ProgressScope != image["scope"] {
+				continue
+			}
+			_, _, samples, err := identifierBackfillWindows(step, within)
+			if err != nil {
+				return "", err
+			}
+			if !at.Equal(step.Backfill.After.Through) {
+				return "", fmt.Errorf("is not the through %s its pass left", step.Backfill.After.Through.UTC().Format(time.RFC3339Nano))
+			}
+			return pass.summary(samples), nil
+		}
+		return "", fmt.Errorf("its pass walks no %v backfill of scope %v", image["step"], image["scope"])
+	}
+	return identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lsum, err := explain(left, lAfter, lp)
+		if err != nil {
+			res.differ(path+" left "+err.Error(), identifierGeneratedFact("backfill-through", path, err.Error(), left, right))
+			return
+		}
+		rsum, err := explain(right, rAfter, rp)
+		if err != nil {
+			res.differ(path+" right "+err.Error(), identifierGeneratedFact("backfill-through", path, err.Error(), left, right))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "backfill-through",
+			Source: "delivery/reconcile_backfill.go backfillRuns's through from the delivery_reconcile_progress row each side's pass left; left " + lsum + "; right " + rsum})
+	}}
 }
 
 // identifierCallReceivedAt is the time a call's front received it (identifierCapturedRequest's
@@ -14458,7 +14656,9 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		rrows, _ := indexR4TableRows(right.Tables[table])
 		for _, row := range lrows {
 			if key, ok := resolveR4RightRowKey(row.Key, rrows, binder); ok {
-				ctx.bindRow(fmt.Sprintf("table:%s[%s]", table, row.Key), table, row.Key, key, row.Columns, rrows[key].Columns, tableCfg.TableIDPaths, tableCfg.TableTimestamps)
+				root := fmt.Sprintf("table:%s[%s]", table, row.Key)
+				ctx.bindRow(root, table, row.Key, key, row.Columns, rrows[key].Columns, tableCfg.TableIDPaths, tableCfg.TableTimestamps)
+				ctx.bindPassRow(root, table, row.Columns, rrows[key].Columns, tableCfg.TableTimestamps)
 			}
 		}
 	}

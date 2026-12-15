@@ -472,13 +472,15 @@ func (r *identifierPassRecord) log(t *testing.T) {
 }
 
 // identifierDerivedFacts is what one observation captured that the comparison derives bindings
-// from: each live frame a table row holds, by the row column's path, and the reconcile pass whose
+// from: each live frame a table row holds, by the row column's path, the reconcile pass whose
 // diagnostics each part of the observation holds, by the prefix of its answers', tables' and logs'
-// names.
+// names, and the reconcile pass the case names as the one that ran inside a window, by the
+// window's answer name.
 type identifierDerivedFacts struct {
-	mu     sync.Mutex
-	frames map[string]*identifierLiveFrame
-	passes map[string]*identifierPassRecord
+	mu      sync.Mutex
+	frames  map[string]*identifierLiveFrame
+	passes  map[string]*identifierPassRecord
+	windows map[string]*identifierPassRecord
 }
 
 type identifierDerivedKey struct {
@@ -490,7 +492,8 @@ var identifierDerivedRegistry sync.Map
 
 func identifierDerivedOf(t *testing.T, obs *r4Observation) *identifierDerivedFacts {
 	key := identifierDerivedKey{obs.Role, obs.Window.Start}
-	facts, loaded := identifierDerivedRegistry.LoadOrStore(key, &identifierDerivedFacts{frames: map[string]*identifierLiveFrame{}, passes: map[string]*identifierPassRecord{}})
+	facts, loaded := identifierDerivedRegistry.LoadOrStore(key, &identifierDerivedFacts{frames: map[string]*identifierLiveFrame{},
+		passes: map[string]*identifierPassRecord{}, windows: map[string]*identifierPassRecord{}})
 	if !loaded && t != nil {
 		t.Cleanup(func() { identifierDerivedRegistry.Delete(key) })
 	}
@@ -524,6 +527,33 @@ func identifierObservePass(t *testing.T, obs *r4Observation, prefix string, reco
 	facts.passes[prefix] = record
 }
 
+// identifierObservePassWindow records that record's pass is the one that ran inside the window obs
+// holds as answer (r4ObserveWindow), whose rows and calls then bind the times they print through it
+// (identifierComparisonConfig.EffectPasses). A window the case names no pass for binds none: a
+// prefix that names a pass's diagnostics (identifierObservePass) can cover a window another pass
+// ran in.
+func identifierObservePassWindow(t *testing.T, obs *r4Observation, answer string, record *identifierPassRecord) {
+	facts := identifierDerivedOf(t, obs)
+	facts.mu.Lock()
+	defer facts.mu.Unlock()
+	facts.windows[answer] = record
+}
+
+// windowPass is the pass the case named as the one that ran inside answer's window
+// (identifierObservePassWindow), nil where it named none.
+func (f *identifierDerivedFacts) windowPass(answer string, resolved map[*identifierPassRecord]*identifierReconcilePass) *identifierReconcilePass {
+	f.mu.Lock()
+	record := f.windows[answer]
+	f.mu.Unlock()
+	if record == nil {
+		return nil
+	}
+	if resolved[record] == nil {
+		resolved[record] = record.pass()
+	}
+	return resolved[record]
+}
+
 // passFor is the pass of the longest recorded prefix of name, nil where none is.
 func (f *identifierDerivedFacts) passFor(name string, resolved map[*identifierPassRecord]*identifierReconcilePass) *identifierReconcilePass {
 	f.mu.Lock()
@@ -544,30 +574,13 @@ func (f *identifierDerivedFacts) passFor(name string, resolved map[*identifierPa
 	return resolved[record]
 }
 
-// identifierFragmentPaths adds to found the path of every string under value that prints a
-// reconcile window or names a runs request's created window.
-func identifierFragmentPaths(path string, value any, found map[string]bool) {
-	switch node := value.(type) {
-	case string:
-		if identifierPrintsPassValue(node) {
-			found[path] = true
-		}
-	case map[string]any:
-		for key, member := range node {
-			identifierFragmentPaths(path+"."+key, member, found)
-		}
-	case []any:
-		for index, member := range node {
-			identifierFragmentPaths(fmt.Sprintf("%s[%d]", path, index), member, found)
-		}
-	}
-}
-
 // identifierDerivedConfig adds to cfg, the comparison of left with right, a binding of each value
 // the two sides derive from a witnessed generating operation: the mapped clock values and revisions
 // of every live frame a table row holds, through each side's frame and witness, and every
 // diagnostic or request target that prints a reconcile or created window, through the pass that
-// wrote it on each side, found by its answer's, table row's or log stream's name.
+// wrote it on each side, found by its answer's, table row's or log stream's name. A window the
+// case names a pass for on either side (identifierObservePassWindow) takes the two sides' named
+// passes (identifierComparisonConfig.EffectPasses), through which its rows and calls bind theirs.
 func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right *r4Observation) {
 	t.Helper()
 	lf, rf := identifierDerivedOf(t, left), identifierDerivedOf(t, right)
@@ -636,7 +649,9 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 				identifierFragmentPaths("$", value, found)
 			}
 		}
-		if len(found) == 0 {
+		windowPasses := [2]*identifierReconcilePass{lf.windowPass(name, resolved), rf.windowPass(name, resolved)}
+		windowed := windowPasses[0] != nil || windowPasses[1] != nil
+		if len(found) == 0 && !windowed {
 			continue
 		}
 		answerCfg := cfg.AnswerConfigs[name]
@@ -646,6 +661,7 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 		for path := range found {
 			answerCfg.TimestampPaths[path] = fragment(name)
 		}
+		answerCfg.EffectPasses = windowPasses
 		cfg.AnswerConfigs[name] = answerCfg
 	}
 	for _, table := range sortedMapKeys(left.Tables, right.Tables) {
@@ -682,7 +698,7 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 	records := map[*identifierPassRecord]bool{}
 	for _, facts := range []*identifierDerivedFacts{lf, rf} {
 		facts.mu.Lock()
-		for _, record := range facts.passes {
+		for _, record := range slices.Concat(slices.Collect(maps.Values(facts.passes)), slices.Collect(maps.Values(facts.windows))) {
 			records[record] = true
 		}
 		facts.mu.Unlock()
@@ -770,5 +786,31 @@ func identifierWrongPassControls(t *testing.T, caseID, left, right string, lp, r
 		}
 		t.Logf("wrong-pass control case=%s: the earliest step request of %s's pass (key=%q received %s) %s: refused: %v",
 			caseID, lp.role, earliest.Key, earliest.Receipt.Wall.Format(time.RFC3339Nano), control.name, err)
+	}
+}
+
+func TestIdentifierDerivedConfigBindsOnlyTheNamedWindowsPass(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	observe := func(role string) *r4Observation {
+		window := func() identifierObservedAnswer {
+			return identifierObservedAnswer{RequestEffects: &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}}}
+		}
+		return &r4Observation{Role: role, Window: identifierTimeWindow{Start: start}, Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Answers: map[string]identifierObservedAnswer{"window:pass": window(), "window:other pass": window()}}
+	}
+	left, right := observe("named-window-control-B"), observe("named-window-control-H")
+	for _, obs := range []*r4Observation{left, right} {
+		record := &identifierPassRecord{role: obs.Role}
+		identifierObservePass(t, obs, "", record)
+		identifierObservePassWindow(t, obs, "window:pass", record)
+	}
+	var cfg r4ComparisonConfig
+	identifierDerivedConfig(t, &cfg, left, right)
+	if passes := cfg.AnswerConfigs["window:pass"].EffectPasses; passes[0] == nil || passes[1] == nil {
+		t.Fatal("the window the case named its pass for took no pass")
+	}
+	if passes := cfg.AnswerConfigs["window:other pass"].EffectPasses; passes[0] != nil || passes[1] != nil {
+		t.Fatal("a window the case named no pass for took the pass a prefix of its name names")
 	}
 }

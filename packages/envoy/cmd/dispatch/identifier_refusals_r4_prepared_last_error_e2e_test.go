@@ -337,7 +337,7 @@ func r4PreparedReadDeliveryFreshness(t *testing.T, s *r4PreparedStack) (lastReco
 func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) *identifierPassRecord {
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
-	return r4PreparedLaunchReconcile(t, s, gh)
+	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedPassScopes)
 }
 
 // r4PreparedRestartReconcileWindowed is r4PreparedRestartReconcile with the pass's R4 window opened
@@ -346,7 +346,7 @@ func r4PreparedRestartReconcileWindowed(t *testing.T, s *r4PreparedStack, gh *r4
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
 	window := beginR4Window(t, s.Pool, s.Role+" delivery reconcile pass")
-	return r4PreparedLaunchReconcile(t, s, gh), window
+	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedPassScopes), window
 }
 
 // r4PreparedForgetReconcile stops s's process and forgets the delivery reconcile's served period.
@@ -363,10 +363,11 @@ func r4PreparedForgetReconcile(t *testing.T, s *r4PreparedStack) {
 	}
 }
 
-// r4PreparedLaunchReconcile starts s's process, whose at-start pass the answered record follows.
-func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) *identifierPassRecord {
+// r4PreparedLaunchReconcile starts s's process, whose at-start pass the answered record follows,
+// its steps named as scopes names them.
+func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, scopes identifierPassScopes) *identifierPassRecord {
 	t.Helper()
-	pass := identifierReconcilePassStart(t, s.identifierRoleStack, r4PreparedPassScopes, gh)
+	pass := identifierReconcilePassStart(t, s.identifierRoleStack, scopes, gh)
 	s.launch(t)
 	pass.launched(s.identifierRoleStack)
 	return pass
@@ -376,6 +377,10 @@ func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedR
 // the deploy repository alone, and every prepared workflow path is clean, so each program names it
 // as it is.
 var r4PreparedPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: func(path string) string { return path }}
+
+// r4PreparedBackfillPassScopes is r4PreparedPassScopes with the runs backfills observed, for a case
+// that starts no process on the database after its pass's (identifierPassScopes.Backfills).
+var r4PreparedBackfillPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: r4PreparedPassScopes.Shown, Backfills: true}
 
 func r4PreparedReadDeliveryCause(t *testing.T, s *r4PreparedStack) (at *time.Time, succeeded bool, cause string, found bool) {
 	t.Helper()
