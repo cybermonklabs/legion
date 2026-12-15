@@ -178,9 +178,9 @@ export const doubledHeader: PlacementExpectation = {
 
 /** What a row asserts of its run:
  *
- *  - `preserved`: no loss, less the words its order deletes on purpose and the words of an API
- *    write that `main` loses with the element a page replaces (`WitnessCase.apiAsAtMain`), and its
- *    placement where it names one: the change's result, a carried word among them;
+ *  - `preserved`: no loss, less the words its order deletes on purpose and the losses the spec
+ *    leaves as `main` gives them (`WitnessCase.asAtMain`), and its placement where it names one:
+ *    the change's result, a carried word among them;
  *  - `one copy`: the same, for two header-row promotions that a page of this release dedupes (R2);
  *  - `doubled header`: no loss, and the header cells `AA1` and `AA2` (`doubledHeader`);
  *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read;
@@ -207,9 +207,11 @@ export interface RowExpectation {
   /** Which line of the table, decision or record gives it. */
   readonly why: string;
   readonly placement?: PlacementExpectation;
-  /** For `lost as at main`: the words `main` lost on every surface. For `preserved`: the words of
-   *  the API's write that every surface loses as at `main` (`WitnessCase.apiAsAtMain`). */
+  /** For `lost as at main`: the words `main` lost on every surface. */
   readonly lost?: readonly string[];
+  /** For `preserved`: the losses every surface shows as at `main`, each `<kind> <what>` as the
+   *  judge names it (`WitnessCase.asAtMain`). */
+  readonly lostAsAtMain?: readonly string[];
 }
 
 /** A row as `rowExpectation` reads it. */
@@ -341,7 +343,12 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     const why = "a deletion control: the delete it names";
     return { class: "deletion control", why, ...placed(placement) };
   }
-  const oldTypists = row.crossBuild && structural ? typistsOf(witnessCase).filter(previous) : [];
+  // A case that names main's result for its edits (`asAtMain`) holds it in every topology: an
+  // edit the rewrite keeps in place needs no carry, so an old typist loses nothing more there.
+  const oldTypists =
+    row.crossBuild && structural && witnessCase.asAtMain?.[order] === undefined
+      ? typistsOf(witnessCase).filter(previous)
+      : [];
   if (oldTypists.length > 0) {
     return limit(
       "decision D1: a typist's page runs the previous release, so it carries nothing",
@@ -355,12 +362,12 @@ export function rowExpectation(row: RowPlace): RowExpectation {
         "so the typist's page finds no target"
     );
   }
-  const atMain = witnessCase.apiAsAtMain?.[order];
+  const atMain = witnessCase.asAtMain?.[order];
   return {
     class: "preserved",
     why: preservedWhy(row),
     ...placed(placement),
-    ...(atMain === undefined ? {} : { lost: atMain.lost }),
+    ...(atMain === undefined ? {} : { lostAsAtMain: atMain.lost }),
   };
 }
 
@@ -393,12 +400,12 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   if (read.surfaces.length === 0) return ["no surface was judged"];
   const lost = read.lost.map(({ kind, surface, what }) => `${surface}: ${kind} ${what}`).sort();
   const deleted = want.placement?.deleted ?? [];
-  const words =
-    want.class === "lost as at main"
-      ? (want.lost ?? [])
-      : [...deleted, ...(want.class === "preserved" ? (want.lost ?? []) : [])];
+  const words = want.class === "lost as at main" ? (want.lost ?? []) : deleted;
   const wanted = read.surfaces
-    .flatMap((surface) => words.map((word) => `${surface}: word ${word}`))
+    .flatMap((surface) => [
+      ...words.map((word) => `${surface}: word ${word}`),
+      ...(want.lostAsAtMain ?? []).map((loss) => `${surface}: ${loss}`),
+    ])
     .sort();
   if (want.class === "typed-word loss asserted; rest recorded") {
     return read.surfaces.flatMap((surface) =>

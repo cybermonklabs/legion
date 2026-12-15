@@ -320,19 +320,21 @@ export interface WitnessCase {
    *  ended (`placementOf`, `placement.ts`), held after the judge's verdict (`witnessRow`). An
    *  order it names no placement for is held to the verdict alone. */
   readonly placement?: Readonly<Partial<Record<OrderId, PlacementExpectation>>>;
-  /** For a case whose API writes into an element a page replaces at the same time, which the
-   *  spec leaves as `main` does (decision d-api-typist): what `main` does with that write in each
-   *  order, as measured at the merge base. A row of this release asserts the same beside its
-   *  placement (`rowExpectation`, `run.ts`). */
-  readonly apiAsAtMain?: Readonly<Partial<Record<OrderId, ApiResultAtMain>>>;
+  /** For a case some of whose edits the spec leaves as `main` gives them: an API write into an
+   *  element a page replaces at the same time (decision d-api-typist), or a page's edit in an
+   *  element that the rewrite of an API move keeps and fills with another block's text. What
+   *  `main` does with them in each order, as measured at the merge base; a row of this release
+   *  asserts the same beside its placement (`rowExpectation`, `run.ts`). */
+  readonly asAtMain?: Readonly<Partial<Record<OrderId, ResultAtMain>>>;
 }
 
-/** What `main` does with an API write into an element a page replaces at the same time. */
-export interface ApiResultAtMain {
-  /** The words of the write that every surface loses. */
+/** What `main` does with the edits `WitnessCase.asAtMain` names. */
+export interface ResultAtMain {
+  /** Each loss every surface shows, named `<kind> <what>` as the judge names it: `word KAPI`, or
+   *  `box checked=true of the item holding ASECOND`. */
   readonly lost: readonly string[];
-  /** Whether the server refuses the write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as the
-   *  page's replacement, applied while the write was parked, removed the text it writes. */
+  /** Whether the server refuses the API's write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as
+   *  the page's replacement, applied while the write was parked, removed the text it writes. */
   readonly refused?: true;
 }
 
@@ -1553,7 +1555,7 @@ function listScenario(spec: {
   readonly uses?: readonly string[];
   readonly placement: PlacementExpectation;
   readonly alone: WriterPlacements;
-  readonly apiAsAtMain?: WitnessCase["apiAsAtMain"];
+  readonly asAtMain?: WitnessCase["asAtMain"];
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
@@ -1563,7 +1565,7 @@ function listScenario(spec: {
     case: {
       ...(spec.after === undefined ? {} : { after: spec.after }),
       ...(spec.before === undefined ? {} : { before: spec.before }),
-      ...(spec.apiAsAtMain === undefined ? {} : { apiAsAtMain: spec.apiAsAtMain }),
+      ...(spec.asAtMain === undefined ? {} : { asAtMain: spec.asAtMain }),
       className: "list-kind-and-tab",
       expected: "no loss",
       fixture: seed.fixture,
@@ -1829,9 +1831,9 @@ const listScenarios: readonly Scenario[] = [
       ),
       B: itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP"),
     },
-    apiAsAtMain: {
-      "api-while-held": { lost: ["KAPI"] },
-      "page-before-api": { lost: ["KAPI"], refused: true },
+    asAtMain: {
+      "api-while-held": { lost: ["word KAPI"] },
+      "page-before-api": { lost: ["word KAPI"], refused: true },
     },
     id: "K-tab-api-word",
     placement: itemTwo(
@@ -1845,14 +1847,29 @@ const listScenarios: readonly Scenario[] = [
   // The API moves a whole list past a shorter one while page B types into one of its items and
   // checks another's box and page A types into a third. With a paragraph between the lists, both
   // servers write the moved list again, each item with its block id, and the carry keeps every
-  // edit in its own item, which main loses. The adjacent lists' row asserts the same; main's
-  // result there is measured before the row asserts it.
+  // edit in its own item, which main loses. With the lists side by side, the rewrite keeps the
+  // moved list's element and writes the other list's items into it: B's word and box stay in the
+  // kept items, which then read BFIRST and BSECOND, as at main, and ATHIRD, written again with its
+  // block id, takes A's word back, which main loses.
   ...(
     [
-      ["K-api-move-list", twoListsSeed],
-      ["K-api-move-list-adjacent", adjacentListsSeed],
+      [
+        "K-api-move-list",
+        twoListsSeed,
+        listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
+        undefined,
+      ],
+      [
+        "K-api-move-list-adjacent",
+        adjacentListsSeed,
+        listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
+        [
+          "box checked=true of the item holding ASECOND",
+          "box checked=false of the item holding BSECOND",
+        ],
+      ],
     ] as const
-  ).map(([id, seed]) =>
+  ).map(([id, seed, moved, lost]) =>
     listScenario({
       alone: {
         A: {
@@ -1871,12 +1888,11 @@ const listScenarios: readonly Scenario[] = [
           words: [placed("ATHIRD")],
         },
       },
+      ...(lost === undefined
+        ? {}
+        : { asAtMain: { "api-while-held": { lost }, "page-before-api": { lost } } }),
       id,
-      placement: {
-        item: "ATHIRD",
-        list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
-        words: [placed("ATHIRD"), placed("KNEW")],
-      },
+      placement: { item: "ATHIRD", list: moved, words: [placed("ATHIRD"), placed("KNEW")] },
       seed,
       steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
     })

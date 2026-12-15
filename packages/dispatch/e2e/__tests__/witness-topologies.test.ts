@@ -203,15 +203,47 @@ test("d-api-typist: the API's word a Tab's element takes with it is asserted los
     for (const variant of ["default", "api-b"] as const) {
       const row = plan("K-tab-api-word", order, variant);
       const wanted = rowExpectation(row);
-      expect({ class: wanted.class, lost: wanted.lost }).toEqual({
+      expect({ class: wanted.class, lost: wanted.lostAsAtMain }).toEqual({
         class: "preserved",
-        lost: ["KAPI"],
+        lost: ["word KAPI"],
       });
       expect(resultFailures(wanted, judged(row.case, reading("KTARGETKEPT KDROP")))).toEqual([]);
       expect(
         resultFailures(wanted, judged(row.case, reading("KTARGETKEPT KDROPKAPI")))
       ).not.toEqual([]);
       expect(resultFailures(wanted, judged(row.case, reading("KTARGET KDROP")))).not.toEqual([]);
+    }
+  }
+});
+
+test("side by side lists: the page's word and box stay in the kept items as at main, and the item written again carries its word", () => {
+  const seed = fixture("witness-K-two-lists-adjacent").pm_json;
+  const edited = (texts: Record<string, string>, checked: string): DocumentJSON => {
+    const visit = (node: DocumentJSON): DocumentJSON => {
+      const first = node.content?.[0]?.content?.[0]?.text;
+      const attrs =
+        node.type === "list_item" ? { ...node.attrs, checked: first === checked } : node.attrs;
+      return {
+        ...node,
+        ...(attrs === undefined ? {} : { attrs }),
+        ...(node.text === undefined ? {} : { text: texts[node.text] ?? node.text }),
+        ...(node.content === undefined ? {} : { content: node.content.map(visit) }),
+      };
+    };
+    return visit(seed);
+  };
+  const atMain = edited({ ATHIRD: "ATHIRDKNEW", BFIRST: "BFIRSTKEPT" }, "BSECOND");
+  const inOwnItems = edited({ AFIRST: "AFIRSTKEPT", ATHIRD: "ATHIRDKNEW" }, "ASECOND");
+  // Beside a page of the previous release too: the kept items need no carry.
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    for (const crossBuild of [false, true]) {
+      const row = plan("K-api-move-list-adjacent", order, "default", crossBuild);
+      const wanted = rowExpectation(row);
+      expect(wanted.class).toBe("preserved");
+      expect(resultFailures(wanted, judged(row.case, atMain))).toEqual([]);
+      expect(misplaced(atMain, wanted)).toEqual([]);
+      expect(resultFailures(wanted, judged(row.case, inOwnItems))).not.toEqual([]);
+      expect(misplaced(inOwnItems, wanted)).not.toEqual([]);
     }
   }
 });
