@@ -101,7 +101,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {
+				if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 0 {
 					t.Fatalf("old snapshot should delay repair: processed=%d error=%v", n, err)
 				}
 			}
@@ -124,12 +124,12 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				t.Fatalf("stale copy: raw=%d checked=%d; want 1,0", rawOld, safeOld)
 			}
 			if xidControl {
-				if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {
+				if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 0 {
 					t.Fatalf("control unexpectedly repaired after dropping its queue: %d %v", n, err)
 				}
 				return
 			}
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
+			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 {
 				t.Fatalf("released snapshot repair: processed=%d error=%v", n, err)
 			}
 			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-1'`).Scan(&rawOld); err != nil || rawOld != 0 {

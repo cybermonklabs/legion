@@ -132,7 +132,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 				if err := writer.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 					t.Fatal(err)
 				}
 			}

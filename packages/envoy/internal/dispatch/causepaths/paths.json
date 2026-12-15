@@ -559,6 +559,7 @@
         "embedqueue.writeOwed",
         "store.Store.FillMeaningVectorsBatch",
         "store.Store.fillEmbeddingProjectKeysBatch",
+        "store.repairMeaningVectorOwnerBatch",
         "store.repairOneMeaningVectorOwner"
       ]
     },
@@ -566,16 +567,24 @@
       "id": "meaning-default-lock",
       "role": "moved-wait",
       "wait": "meaning-default",
-      "title": "the meaning vectors' default partition, which a partition attach takes in access exclusive mode NOWAIT (store.attachMeaningVectorPartitionInTx)",
+      "title": "the meaning vectors' default partition, which a partition attach takes in access exclusive mode NOWAIT (store.attachMeaningVectorPartitionInTx); a request or window write takes it NOWAIT in its first round trip and waits outside (store.HoldStep.AwaitingMeaningVectorsDefault), the queue's writes, the fill and the repair under a 1 ms lock_timeout",
       "kinds": [],
       "statements": [
         "\\block\\s+table\\s+(?:only\\s+)?public\\.meaning_vectors_default\\b",
         "\\bmeaning_vectors_default\\b"
       ],
       "frames": [
+        "api.beginOwnerReadHolding",
+        "api.writeIssue",
+        "docs.Service.windowTransactionOnce",
+        "embedqueue.claimSome",
+        "embedqueue.commitEmbeddings",
+        "embedqueue.coverStatement.apply",
+        "embedqueue.writeOwed",
         "store.Store.BuildMeaningVectorIndexes",
         "store.Store.FillMeaningVectorsBatch",
-        "store.Store.attachMeaningVectorPartition"
+        "store.Store.attachMeaningVectorPartition",
+        "store.repairMeaningVectorOwnerBatch"
       ]
     },
     {
@@ -594,7 +603,7 @@
       "title": "a meaning vector copy's row, which the fill's insert and the owner repair's take under lock_timeout 1 ms",
       "kinds": [],
       "statements": ["\\binsert\\s+into\\s+public\\.meaning_vectors\\b"],
-      "frames": ["store.Store.FillMeaningVectorsBatch", "store.repairOneMeaningVectorOwner"]
+      "frames": ["store.Store.FillMeaningVectorsBatch", "store.repairMeaningVectorOwnerBatch"]
     },
     {
       "id": "meaning-fill",
@@ -614,10 +623,10 @@
     },
     {
       "id": "meaning-repair",
-      "title": "a meaning vector owner repair (store.repairOneMeaningVectorOwner)",
+      "title": "a meaning vector owner repair's batch (store.repairMeaningVectorOwnerBatch), or a whole repair of a build before 20261215130306",
       "role": "census",
       "kinds": [],
-      "statements": ["\\bmeaning_vectors_repair_owner\\s*\\("],
+      "statements": ["\\bmeaning_vectors_repair_owner(?:_batch)?\\s*\\("],
       "frames": []
     },
     {

@@ -742,20 +742,64 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 		hold.steps = append(hold.steps, s.deps.SpecForm.specTermsHoldOfMove(root, current, p0.parent))
 	}
 	if input.Title != nil {
-		hold.steps = append(hold.steps, issueVectorHold(key))
+		partitioned, err := store.MeaningVectorPartitionAttached(ctx, pool, "issue", key)
+		if err != nil {
+			return patchHolding{}, err
+		}
+		hold.steps = append(hold.steps, issueVectorHold(key, partitioned))
 	}
 	return hold, nil
 }
 
 // issueVectorHold is the last step of the hold of an issue write that writes its title: the title
 // trigger's upsert of the issue's embeddings row (embeddings_enqueue) can relabel it, which runs the
-// vector trigger, so the write holds the issue's meaning vector owner key, and takes the row without
-// waiting in its first round trip, waiting for it outside the transaction where another holds it
-// (store.HoldStep.AwaitingRows): an owner repair of a build before 20261215120225 holds it FOR
-// SHARE for its whole transaction.
-func issueVectorHold(key string) store.HoldStep {
-	row := `select 1 from embeddings where kind = 'issue' and id = $1 for update`
-	return store.HoldKeys(store.MeaningVectorOwnerKey("issue", key)).AwaitingRows(row, row+` nowait`, key)
+// vector trigger, so the write holds the issue's meaning vector owner key, and waits for the row
+// outside the transaction before it begins (store.HoldStep.AwaitingRows): an owner repair of a
+// build before 20261215120225 holds it FOR SHARE for its whole transaction. The write takes the row
+// without waiting in its update's round trip (issueVectorRowTake), not in the transaction's first,
+// since the row lock gives the transaction its xid. Unless partitioned, the issue's project having a
+// partition of its own attached (store.MeaningVectorPartitionAttached), it takes the meaning
+// vectors' default partition without waiting in the first round trip, waiting for it outside the
+// transaction where a partition attach holds it (store.HoldStep.AwaitingMeaningVectorsDefault).
+func issueVectorHold(key string, partitioned bool) store.HoldStep {
+	step := store.HoldKeys(store.MeaningVectorOwnerKey("issue", key)).
+		AwaitingRows(`select 1 from embeddings where kind = 'issue' and id = $1 for update`, "", key)
+	if !partitioned {
+		step = step.AwaitingMeaningVectorsDefault()
+	}
+	return step
+}
+
+// issueVectorRowTake is what an issue write that writes its title sends ahead of its update, in the
+// update's round trip: the issue's embeddings row, taken without waiting (issueVectorHold). A row
+// another transaction holds rolls the write back with store.ErrRowsBusy, and the write runs again
+// (writeIssueAgainOnStale), its hold waiting for the row before it begins.
+const issueVectorRowTake = `select 1 from embeddings where kind = 'issue' and id = $1 for update nowait`
+
+// writeIssueRow runs update, the write of issue key's row, with args. A write of the title sends
+// issueVectorRowTake ahead of it in its round trip, and answers store.ErrRowsBusy where another
+// transaction holds that row.
+func writeIssueRow(ctx context.Context, tx pgx.Tx, key string, title bool, update string, args []any) error {
+	if !title {
+		_, err := tx.Exec(ctx, update, args...)
+		return err
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(issueVectorRowTake, key)
+	batch.Queue(update, args...)
+	results := tx.SendBatch(ctx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		if store.IsLockNotAvailable(err) {
+			return fmt.Errorf("%w: take the embeddings row of issue %s: %w", store.ErrRowsBusy, key, err)
+		}
+		return err
+	}
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return err
+	}
+	return results.Close()
 }
 
 // inheritingBelow is the keys of the issues under key that take their priority from it, where the

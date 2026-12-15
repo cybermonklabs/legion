@@ -437,7 +437,12 @@ func (s *server) beginOwnerReadHolding(ctx context.Context, statement, id string
 			return nil, err
 		}
 		for _, kind := range windowed {
-			steps = append(steps, refs.OwnerWindowsHold(kind.WindowKind(), kind.WindowOwnerKey(parsed.String())))
+			owner := kind.WindowOwnerKey(parsed.String())
+			partitioned, err := store.MeaningVectorPartitionAttached(ctx, pool, kind.WindowKind(), owner)
+			if err != nil {
+				return nil, err
+			}
+			steps = append(steps, refs.OwnerWindowsHold(kind.WindowKind(), owner, partitioned))
 		}
 	}
 	steps[0] = own.hold()

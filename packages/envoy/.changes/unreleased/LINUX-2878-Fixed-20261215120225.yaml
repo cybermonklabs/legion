@@ -1,14 +1,16 @@
 kind: Fixed
 body: |-
   No write of Dispatch waits inside its transaction for a meaning vector lock any more. A comment
-  or message delete and an issue title change hold the owner's meaning vector key and its rows
-  before their transaction begins; the embedding queue, the coverage pass, the block index's window
-  writes, the project-key fill and a spec version try the key in their statement and leave a busy
-  owner for their next pass. The owner repair tries the key in place of locking the owner's rows,
-  the fill takes its progress row and its copies without waiting, each fill batch is bounded at
-  3.5 s and halves after a batch that passes it (DISPATCH_MEANING_FILL_BATCH sets the first), a
-  partition attach takes its locks NOWAIT, and the task progress publish is a try. Each refusal is
-  logged at INFO.
+  or message delete and an issue title change hold the owner's meaning vector key, its rows and the
+  meaning vectors' default partition before their transaction begins, and so does a block index
+  window write; the embedding queue, the coverage pass, the project-key fill and a spec version try
+  the key in their statement and leave a busy owner for their next pass, and the queue's writes run
+  under a 1 ms lock_timeout. The owner repair tries the key before it begins and repairs in
+  batches, each a transaction of at most 2.5 s that records how far it reached
+  (DISPATCH_MEANING_REPAIR_BATCH sets how many copies a batch walks); the fill takes its progress
+  row and its copies without waiting, each fill batch is bounded at 3.5 s and halves after a batch
+  that passes it (DISPATCH_MEANING_FILL_BATCH sets the first), a partition attach takes its locks
+  NOWAIT, and the task progress publish is a try. Each refusal is logged at INFO.
 time: 2026-12-15T12:02:25Z
 custom:
     Issue: LINUX-2878

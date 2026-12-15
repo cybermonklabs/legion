@@ -9,5 +9,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The cluster write-ahead log rate the meaning vector fill paces to, as a positive whole number of bytes per second. Other writers contribute, so a busier database slows the fill. Read at boot."},
 		{Name: "DISPATCH_MEANING_FILL_BATCH", Default: "`200`", Required: "no",
 			Description: "How many sources the meaning vector fill's first batch reads, a positive whole number. A batch that passes its 3.5-second statement bound rolls back and the next one reads half as many. The fill logs the size it begins with. Read at boot."},
+		{Name: "DISPATCH_MEANING_REPAIR_BATCH", Default: "`1`", Required: "no",
+			Description: "How many copies each batch of a meaning vector owner repair walks, a positive whole number. Each batch is a transaction of its own that ends at 2.5 seconds, and logs `dispatch: meaning vector owner repair batch committed` with its size. Read at boot."},
 	},
 })

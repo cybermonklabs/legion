@@ -1555,13 +1555,32 @@ func TryLockOwnerWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string) 
 
 // OwnerWindowsHold is the last hold step of a request transaction that deletes every window of
 // the owner ownerKey of kind (TombstoneItem), whose delete runs the vector trigger: the owner's
-// meaning vector key (store.MeaningVectorOwnerKey), and its window rows, taken NOWAIT in the
-// transaction's first round trip and waited for outside it where another transaction holds one
-// (store.HoldStep.AwaitingRows): an owner repair of a build before 20261215120225 holds them FOR
-// SHARE for its whole transaction.
-func OwnerWindowsHold(kind, ownerKey string) store.HoldStep {
-	rows := `select 1 from embeddings where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2 for update`
-	return store.HoldKeys(store.MeaningVectorOwnerKey(kind, ownerKey)).AwaitingRows(rows, rows+` nowait`, kind, ownerKey)
+// meaning vector key (store.MeaningVectorOwnerKey), and its window rows, waited for outside the
+// transaction before it begins (store.HoldStep.AwaitingRows): an owner repair of a build before
+// 20261215120225 holds them FOR SHARE for its whole transaction. The delete takes them without
+// waiting in the round trip of its write (QueueTakeOwnerWindows), not in the transaction's first,
+// since a row lock gives the transaction its xid. Unless partitioned, the owner's project having a
+// partition of its own attached (store.MeaningVectorPartitionAttached), it takes the meaning
+// vectors' default partition, which the delete's copies are in and a partition attach holds,
+// without waiting in the first round trip, waiting for it outside the transaction where another
+// holds it (store.HoldStep.AwaitingMeaningVectorsDefault).
+func OwnerWindowsHold(kind, ownerKey string, partitioned bool) store.HoldStep {
+	step := store.HoldKeys(store.MeaningVectorOwnerKey(kind, ownerKey)).AwaitingRows(ownerWindowRows+` for update`, "", kind, ownerKey)
+	if !partitioned {
+		step = step.AwaitingMeaningVectorsDefault()
+	}
+	return step
+}
+
+// ownerWindowRows selects the window rows of the owner $2 of kind $1.
+const ownerWindowRows = `select 1 from embeddings where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2`
+
+// QueueTakeOwnerWindows queues on b the take, without waiting, of every window row of the owner
+// ownerKey of kind, ahead of a write that deletes them (OwnerWindowsHold): where another
+// transaction holds one, b's batch fails with 55P03 (store.IsLockNotAvailable), and its caller
+// rolls back and begins again, its hold waiting for the rows before it begins.
+func QueueTakeOwnerWindows(b *store.WriteBatch, kind, ownerKey string) {
+	b.Queue(fmt.Sprintf("take the windows of %s %s", kind, ownerKey), ownerWindowRows+` for update nowait`, kind, ownerKey)
 }
 
 // WindowHNSWInserts is how many HNSW indexes hold a vector of kind, as embedqueue.hnswInserts

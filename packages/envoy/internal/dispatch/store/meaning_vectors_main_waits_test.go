@@ -81,18 +81,16 @@ func requireNoTransactionPastFiveSeconds(t *testing.T, db *Store, holder *pgx.Co
 }
 
 // seedMeaningSource gives LABL-1 an embeddings row holding a vector, unlabelled when unlabelled,
-// and empties meaning_vectors, so the copy the row's trigger made is gone.
+// and empties meaning_vectors, so the copy the row's trigger made is gone. The insert's trigger
+// labels the row (embeddings_project_key_label), so an unlabelled row has its label cleared after.
 func seedMeaningSource(t *testing.T, db *Store, unlabelled bool) {
 	t.Helper()
-	project := "'LABL'"
+	statements := []string{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		 values ('issue', 'LABL-1', 'test', 'v1', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`}
 	if unlabelled {
-		project = "null"
+		statements = append(statements, `update embeddings set project_key = null where kind = 'issue' and id = 'LABL-1'`)
 	}
-	for _, sql := range []string{
-		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, project_key)
-		 values ('issue', 'LABL-1', 'test', 'v1', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now(), ` + project + `)`,
-		`truncate meaning_vectors`,
-	} {
+	for _, sql := range append(statements, `truncate meaning_vectors`) {
 		if _, err := db.Pool.Exec(context.Background(), sql); err != nil {
 			t.Fatal(err)
 		}
@@ -197,6 +195,25 @@ func TestTheMeaningVectorFillWaitsInNoTransactionForAHeldCopy(t *testing.T) {
 	}
 	if _, err := holder.Exec(ctx, `insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 		values ('LABL', 'issue', 'LABL-1', 'LABL-1', 'first', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::halfvec(1536))`); err != nil {
+		t.Fatal(err)
+	}
+	requireNoTransactionPastFiveSeconds(t, db, holder, `rollback`, func(ctx context.Context) error { return fillUntilWritten(ctx, db) })
+}
+
+// While an attach holds the default partition ACCESS EXCLUSIVE, the fill's insert of LABL-1's copy,
+// which LABL, a project with no partition of its own, sends there, waits for nothing inside the
+// batch's transaction.
+func TestTheMeaningVectorFillWaitsInNoTransactionForTheDefaultPartition(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	seedMeaningSource(t, db, false)
+	execFixture(t, ctx, db, "run the fill", `update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`)
+	holder := connectForTest(t, ctx, db)
+	if _, err := holder.Exec(ctx, `begin`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 	requireNoTransactionPastFiveSeconds(t, db, holder, `rollback`, func(ctx context.Context) error { return fillUntilWritten(ctx, db) })

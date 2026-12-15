@@ -354,6 +354,13 @@ creates missing project partitions and moves their rows from the default partiti
 attaching them; project creation does not run partition DDL. `dispatch-seed` runs this pass after
 creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
 On an older schema without `meaning_vectors`, it skips the pass.
+The attach takes the parent's and the default partition's locks NOWAIT and tries again the next
+minute when either is held. No Dispatch writer waits inside its transaction for the default
+partition while an attach holds it: a comment or message delete, an issue title change and a
+block index window write take its ROW EXCLUSIVE lock NOWAIT as their transaction begins and wait
+for it outside the transaction when refused (`store.HoldStep.AwaitingMeaningVectorsDefault`); the
+embedding queue's writes, the fill and the owner repair run under a 1 ms `lock_timeout` and leave
+the row for their next pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses
 them in the meantime. Moves are rare; repair normally runs on the next minute's maintenance pass
 after older transactions end, but a backlog or busy source can delay it. No search reads this table
@@ -399,13 +406,14 @@ document, comment, message or ask whose window it is;
 `hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`). The source
 triggers' sync, and the statement-level delete and clear triggers, take the same key in shared
 mode before they read (`store.MeaningVectorOwnerKey`). No Dispatch writer waits for that key inside
-its transaction: a comment or message delete and an issue title change hold it, with the owner's
-source rows taken without waiting, before their transaction begins; the embedding queue's
-statements, the coverage pass's vector clears, the block index's window writes, the project-key
-fill and a spec version's trigger try it in their statement and leave a busy owner for their next
-pass. A refusal is logged at INFO as `dispatch: meaning vectors: a try was refused; the write is
-left for the next pass`, with its `site` and `owner`. The trigger's own wait stays for a writer
-outside Dispatch, which deletes, clears or re-embeds a source while the fill's copy is
+its transaction: a comment or message delete and an issue title change hold it before their
+transaction begins, wait there for the owner's source rows, and take the rows without waiting in
+the round trip of the write that needs them, since a row lock gives the transaction its xid; the
+embedding queue's statements, the coverage pass's vector clears, the block index's window writes,
+the project-key fill and a spec version's trigger try it in their statement and leave a busy owner
+for their next pass. A refusal is logged at INFO as `dispatch: meaning vectors: a try was refused;
+the write is left for the next pass`, with its `site` and `owner`. The trigger's own wait stays for
+a writer outside Dispatch, which deletes, clears or re-embeds a source while the fill's copy is
 uncommitted, waits for the fill, then removes or replaces the copy. A batch that meets a key a
 writer holds, its progress row held, or a copy or a partition held past its 1 ms `lock_timeout`
 yields without waiting and leaves its cursor unchanged; the leased fill logs `dispatch: meaning
@@ -439,8 +447,14 @@ after such a source, is an exceptional enqueue. Enqueue triggers take no owner-r
 no vectors.
 The maintenance pass records when it first sees each committed entry. It repairs that owner only
 after earlier transactions of the Dispatch login in this database end and no prepared transactions
-remain. Repair tries the owner's key exclusively, with every lock it then takes a try of 1 ms, and
-leaves a busy owner queued. It takes no owner-row locks and warns rather than repairing if
+remain. Repair tries the owner's key exclusively at session level on a connection it holds, before
+any transaction, and leaves a busy owner queued. Holding the key, it repairs in batches
+(`meaning_vectors_repair_owner_batch`, migration `20261215130306`), each a transaction of its own
+under a 2.5 s `transaction_timeout` and a 1 ms `lock_timeout`: first it deletes the stale copies
+among `DISPATCH_MEANING_REPAIR_BATCH` (default `1`) copies at a time in id order, then it writes
+the copies of as many sources at a time. Each batch records how far it reached in the queue entry,
+so a pass that stops resumes there, and logs `dispatch: meaning vector owner repair batch
+committed`. It takes no owner-row locks and warns rather than repairing if
 transaction activity is hidden. When
 an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an
 older transaction blocking the drain when no entry is eligible. A busy source lock alone does not

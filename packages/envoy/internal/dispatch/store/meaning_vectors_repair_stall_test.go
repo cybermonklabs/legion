@@ -61,7 +61,7 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 				values('issue','LABL-1',`+queued+`,clock_timestamp())`)
 			var logs logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {
+			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 0 {
 				t.Fatalf("held repair: count=%d error=%v", n, err)
 			}
 			out := logs.String()
@@ -82,7 +82,7 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 			} else if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
+			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 {
 				t.Fatalf("released repair: count=%d error=%v", n, err)
 			}
 		})
