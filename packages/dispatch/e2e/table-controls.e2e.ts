@@ -4714,9 +4714,11 @@ test("a bulk action that takes the marked rows out of the project List's view ha
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(44, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
@@ -5165,20 +5167,16 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-/** Makes `count` issues under `epic` in `project`, titled `${title} 0` on, ten writes at a time.
- *  The rows that seed through this read the issues in the order the List draws them, never in the
- *  order they were made, so no write waits on the one before it. */
-async function createEpicRows(
-  epic: string,
-  project: string,
+/** Makes `count` issues, the one numbered `index` (from 0) as `input(index)` says, ten writes at
+ *  a time. The rows that seed through this read the issues in the order the List draws them,
+ *  never in the order they were made, so no write waits on the one before it. */
+async function createIssues(
   count: number,
-  title: string
+  input: (index: number) => Parameters<typeof createIssue>[0]
 ): Promise<void> {
   let next = 0;
   const writer = async () => {
-    for (let index = next++; index < count; index = next++) {
-      await createIssue({ parent: epic, project, title: `${title} ${index}` });
-    }
+    for (let index = next++; index < count; index = next++) await createIssue(input(index));
   };
   await Promise.all(Array.from({ length: Math.min(10, count) }, writer));
 }
@@ -5291,7 +5289,11 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  await createEpicRows(epic.key, "CORE", 44, "Epic row");
+  await createIssues(44, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
@@ -6560,9 +6562,11 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(44, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
@@ -7187,9 +7191,7 @@ test("Clear selection with the row marked last below the view and not drawn by t
 }) => {
   test.setTimeout(120_000);
   await createProject({ key: "LONG", name: "Long list" });
-  for (let index = 0; index < 90; index++) {
-    await createIssue({ project: "LONG", title: `Long row ${index}` });
-  }
+  await createIssues(90, (index) => ({ project: "LONG", title: `Long row ${index}` }));
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -7306,7 +7308,11 @@ test("Take out of epic with the row now at the place of the row marked last cut 
   await createProject({ key: "CUT", name: "Cut" });
   const epic = await createIssue({ project: "CUT", title: "Cut epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  await createEpicRows(epic.key, "CUT", 60, "Cut row");
+  await createIssues(60, (index) => ({
+    parent: epic.key,
+    project: "CUT",
+    title: `Cut row ${index}`,
+  }));
   const view = `/projects/CUT/issues?f.epic=${encodeURIComponent(`${epic.key} · Cut epic`)}`;
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
@@ -7616,9 +7622,11 @@ test.describe("with touch on, as on a phone", () => {
     await createProject({ key: "CORE", name: "Core" });
     const epic = await createIssue({ project: "CORE", title: "Table epic" });
     await patchIssue(epic.key, { labels: ["epic"] });
-    for (let index = 0; index < 90; index++) {
-      await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-    }
+    await createIssues(90, (index) => ({
+      parent: epic.key,
+      project: "CORE",
+      title: `Epic row ${index}`,
+    }));
     const bar = page.getByRole("toolbar", { name: "Selected issues" });
     const box = page.getByTestId("issues-table-scroll");
     await page.goto(
@@ -7839,9 +7847,11 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 90; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(90, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
   // The watch of the page's requests, which says when nothing the press starts is out.
@@ -8001,9 +8011,11 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 40; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  await createIssues(40, (index) => ({
+    parent: epic.key,
+    project: "CORE",
+    title: `Epic row ${index}`,
+  }));
   // Each issue write is held while `holding` is true, and let through after.
   let holding = false;
   const held: Route[] = [];
