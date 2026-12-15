@@ -305,6 +305,9 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          # The services build links its Go repositories from the fill's repo contents cache
+          # (.github/ci-notes/ci-caches.md#the-repo-contents-cache).
+          repo-contents: 'true'
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
       # scripts.

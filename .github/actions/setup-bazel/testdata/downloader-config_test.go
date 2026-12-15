@@ -187,8 +187,8 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 
 // fetch runs `bazel fetch` of repos with the case's own output base, repository cache and repo
 // contents cache; every other option comes from the fixture home's ~/.bazelrc, which --announce_rc
-// prints. The home rc's repo contents cache is the job's shared one, where an earlier case's
-// fetch would serve this case's repository without a download.
+// prints. The case names its own repo contents cache so that no case's repository comes from an
+// earlier case's fetch without a download, whether or not the home rc names one.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
 		"--batch", "--output_base=" + filepath.Join(caseDir, "output-base"),
@@ -276,6 +276,20 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	f.config = strings.TrimSpace(string(printed))
 	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
 		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
+	}
+	// A job names the repo contents cache only when it asks for it (setup-bazel's repo-contents).
+	const contentsLine = "common --repo_contents_cache=/tmp/legion-bazel/repo-contents\n"
+	if home, _ := readFile(filepath.Join(f.home, ".bazelrc")); strings.Contains(home, contentsLine) {
+		t.Errorf("home-rc.sh named the repo contents cache with no REPO_CONTENTS:\n%s", home)
+	}
+	asking := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+	askingHome := t.TempDir()
+	asking.Env = append(os.Environ(), "HOME="+askingHome, "RUNNER_TEMP="+runnerTemp, "REPO_CONTENTS=true")
+	if out, err := asking.CombinedOutput(); err != nil {
+		t.Fatalf("home-rc.sh with REPO_CONTENTS=true: %v\n%s", err, out)
+	}
+	if home, _ := readFile(filepath.Join(askingHome, ".bazelrc")); !strings.Contains(home, contentsLine) {
+		t.Errorf("home-rc.sh did not name the repo contents cache with REPO_CONTENTS=true:\n%s", home)
 	}
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))

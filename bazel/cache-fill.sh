@@ -24,12 +24,13 @@
 #       --config=<x> set used by jobs on that platform (over the union of their units' patterns,
 #       covering manual targets and tag-gated dependencies), executing zero build actions. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. It empties
-#       the repo contents cache (contents/, which setup-bazel's home rc names) before the first
-#       fetch, so the cache saves the repositories this fill fetched and no other, and afterwards
-#       keeps only the downloads (content_addressable/) read or written by this run (newer than the
-#       moment this verb started). It prints the cache's size (to $GITHUB_STEP_SUMMARY too where it
-#       is set).
-#       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
+#       the repo contents cache (REPO_CONTENTS_CACHE, which setup-bazel's home rc names when the
+#       job asks for it) before the first fetch, so that entry saves the repositories this fill
+#       fetched and no other, and afterwards keeps only the downloads (content_addressable/ of the
+#       repository cache) read or written by this run (newer than the moment this verb started).
+#       It prints both caches' sizes (to $GITHUB_STEP_SUMMARY too where it is set).
+#       Env: REPOSITORY_CACHE and REPO_CONTENTS_CACHE, the directories setup-bazel gave the job's
+#       Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
 set -euo pipefail
@@ -56,6 +57,7 @@ case "${1:-}" in
     os=$2
     arch=$3
     : "${REPOSITORY_CACHE:?REPOSITORY_CACHE names the repository cache setup-bazel restored}"
+    : "${REPO_CONTENTS_CACHE:?REPO_CONTENTS_CACHE names the repo contents cache setup-bazel restored}"
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     # A first fill restores nothing, and a build that writes nothing there makes no directory.
@@ -63,7 +65,7 @@ case "${1:-}" in
     # No Bazel server of this job has linked a repository out of the restored contents yet: this
     # verb runs the job's first Bazel command.
     # why: .github/ci-notes/ci-caches.md#the-repo-contents-cache
-    rm -rf -- "$REPOSITORY_CACHE/contents"
+    rm -rf -- "$REPO_CONTENTS_CACHE"
     # The moment the fill starts: every entry older than it after the fetches is one they never read.
     touch "$work/stamp"
     failed=0
@@ -180,8 +182,8 @@ PY
         [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
       done
     fi
-    contents=$(du -sh "$REPOSITORY_CACHE/contents" 2>/dev/null | cut -f1) || contents=0
-    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE, ${contents:-0} of it the repo contents cache, after keeping what this fill used"
+    contents=$(du -sh "$REPO_CONTENTS_CACHE" 2>/dev/null | cut -f1) || contents=0
+    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE after keeping what this fill used, and ${contents:-0} in the repo contents cache $REPO_CONTENTS_CACHE"
     echo "$line"
     [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$line" >> "$GITHUB_STEP_SUMMARY"
     ;;

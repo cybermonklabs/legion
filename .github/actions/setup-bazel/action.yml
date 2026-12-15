@@ -14,8 +14,9 @@ description: >-
   /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved
-  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why). Its second line
-  puts Bazel's repo contents cache in that directory's `contents`, so a job links each
+  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why). Where a job asks
+  for it (`repo-contents: 'true'`), a second line puts Bazel's repo contents cache at
+  /tmp/legion-bazel/repo-contents and the action restores that entry too, so the job links each
   reproducible external repository that the fill fetched (every Go module go_deps names, gazelle's
   own tools, archives of the module registry) instead of fetching it again
   (.github/ci-notes/ci-caches.md#the-repo-contents-cache).
@@ -134,6 +135,15 @@ inputs:
       verify the installed binaries and run no Bazel build or test).
     required: false
     default: "true"
+  repo-contents:
+    description: >-
+      'true' to name Bazel's repo contents cache in ~/.bazelrc and restore the entry the fill
+      saved for it (bazel-repo-contents-<os>-<arch>), about 760 MB. A job whose analysis fetches
+      many Go repositories (the daemon-go jobs, the browser jobs, envoy-go-build) links them from
+      it instead of fetching them again; for a job that fetches few, the larger restore costs more
+      than it saves (.github/ci-notes/ci-caches.md#the-repo-contents-cache).
+    required: false
+    default: "false"
 outputs:
   remote-cache:
     description: Whether the job actually started the remote cache, which it reads and writes.
@@ -149,6 +159,7 @@ runs:
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+        REPO_CONTENTS: ${{ inputs.repo-contents }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -264,6 +275,16 @@ runs:
         path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # The repo contents cache the same fill saves for this OS and architecture, in an entry of its
+    # own, for a job that asks for it: about 760 MB, which a job that fetches few repositories
+    # restores for more than it saves (.github/ci-notes/ci-caches.md#the-repo-contents-cache).
+    - if: inputs.restore-cache != 'false' && inputs.repo-contents == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repo-contents
+        key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-
 
     # The cache needs all four R2 inputs, or all three S3 inputs, and a run that is not from a
     # fork. A fork or an empty input starts no cache and fails no step for that absence. This step
