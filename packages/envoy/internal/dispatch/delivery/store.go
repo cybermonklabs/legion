@@ -675,30 +675,32 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 }
 
 // errRunAnswerRefused ends the transaction of a run write whose row refused the answer (UpsertRun),
-// so the delivery records no effect for an answer it did not store.
+// so the delivery's record holds only answers it stored.
 var errRunAnswerRefused = errors.New("the stored run holds a later state than the answer")
 
 // UpsertRun writes run, keyed on (repo, run_id): the intake's read, the repair of an owed read, the
-// reconcile's listing and its backfills all write GitHub's whole answer through it. An answer read
-// before another can land after it, so the row, not the order of the writes, decides: an answer
-// naming an earlier attempt than the row's changes nothing, since the row holds a run's latest
-// attempt alone, and neither does one naming the row's attempt still running once the row holds it
-// completed, since a re-run is a new attempt and a completed attempt never runs again. Every other
-// answer replaces the row: a later attempt, or the row's attempt as it moves from queued to running
-// to completed. An answer naming no attempt cannot be ordered against a row that names one, so it
-// changes nothing there; a row naming none takes any answer that names one, and between two that
-// name none the completed one stands, as within one attempt. Within one attempt the later start
-// stands too: a queued answer has no run_started_at, so its start is the run's creation, before the
-// attempt started (FetchedRun.StartedAt). An answer the row refuses records no effect for the
-// delivery ctx carries, so a later read of that delivery, a redelivery or a replay, still stores
-// what GitHub reports by then.
+// reconcile's listing and its backfills all write GitHub's whole answer through it. The row is a
+// register over its version, the attempt and then a completed run over a running one, and an
+// answer read before another can land after it, so the row, not the order of the writes, decides:
+// an answer naming an earlier attempt than the row's changes nothing, since the row holds a run's
+// latest attempt alone, and neither does one naming the row's attempt still running once the row
+// holds it completed, since a re-run is a new attempt and a completed attempt never runs again.
+// Every other answer replaces the row: a later attempt, or the row's attempt as it moves from queued
+// to running to completed. An answer naming no attempt cannot be ordered against a row that names
+// one, so it changes nothing there; a row naming none takes any answer that names one, and between
+// two that name none the completed one stands, as within one attempt. Within one attempt the later
+// start stands too: a queued answer has no run_started_at, so its start is the run's creation,
+// before the attempt started (FetchedRun.StartedAt). The delivery ctx carries is recorded as having
+// written the run where the row took the answer, and the record decides nothing
+// (appliedMonotonic): a later read of that delivery, a redelivery or a replay, writes what GitHub
+// reports by then.
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
 		c := string(*run.Conclusion)
 		conclusion = &c
 	}
-	err := appliedOnce(ctx, pool, effectRun, func(q dbWriter) error {
+	err := appliedMonotonic(ctx, pool, effectRun, func(q dbWriter) error {
 		tag, err := q.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -765,19 +767,20 @@ var ErrRunGone = errors.New("the run is not stored")
 // UpsertRunJobs writes every job of one run, keyed on (repo, run_id, name): a job's own identity
 // is its name, since GitHub does not number jobs and a run never repeats one within the attempt
 // intake and reconcile keep. The run's row must already be stored: where no delivery_runs row has
-// repo and runID, it writes nothing and answers ErrRunGone.
+// repo and runID, it writes nothing and answers ErrRunGone. A job that names no attempt is written
+// as a job of the attempt the stored run names, under the run's lock (upsertRunJobs).
 // complete is whether this listing came from GitHub after every listed job finished. It sets
 // jobs_complete, which the release before this one reads, and proves nothing to this one: a listing
 // made while the run ran can show every listed job finished before GitHub has created the rest. A
 // complete listing with a running job is a caller bug and is refused before anything is written.
 // This write records no final listing (upsertRunJobs), and a job row it changes leaves a final
 // listing recorded before it unproved (ListRunIDsSkippingJobs).
-// A read never undoes a later one: a finished job is never replaced by an unfinished one, and
-// jobs_complete never goes back to false, so a read taken while the run ran that lands after the
-// run's end changes nothing. Reaching here means ListWorkflowRunJobs just succeeded for this run,
-// so this also clears jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is
-// itself the "it is fetchable after all" signal, the same way a successful writePullRequest
-// clears unfetchable_at/unfetchable_reason.
+// A read never undoes a later one: each job row is a register over its version (upsertRunJobs),
+// and jobs_complete never goes back to false, so a read taken while the run ran that lands after
+// the run's end changes nothing. Reaching here means ListWorkflowRunJobs just succeeded for this
+// run, so this also clears jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful
+// listing is itself the "it is fetchable after all" signal, the same way a successful
+// writePullRequest clears unfetchable_at/unfetchable_reason.
 //
 // A first statement locks the run for no key update, in the write's transaction, and the upsert
 // that follows takes its snapshot once that lock is granted, so it reads the job rows every jobs
@@ -788,21 +791,29 @@ var ErrRunGone = errors.New("the run is not stored")
 // Taking the run first keeps the order of the previous release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool) error {
-	_, err := upsertRunJobs(ctx, pool, repo, runID, jobs, complete, nil, nil, "")
-	if errors.Is(err, errJobsEffectApplied) {
+	_, err := upsertRunJobs(ctx, pool, repo, runID, jobs, complete, nil, "")
+	if errors.Is(err, errJobsSuperseded) {
 		return nil
 	}
 	return err
 }
 
-// errJobsSuperseded is upsertRunJobs' answer where the stored run names a later attempt than the
-// run answer its jobs were listed under: that listing is an earlier attempt's, read before the
-// later one was stored, and it writes nothing.
-var errJobsSuperseded = errors.New("the stored run names a later attempt than the listing's")
+// errJobsSuperseded is upsertRunJobs' answer where a stored job row held a later version than the
+// job the listing names, which the write left as it was: the listing is, in that job, older than
+// what is stored.
+var errJobsSuperseded = errors.New("a stored job holds a later version than the listing's")
 
-// errJobsEffectApplied is upsertRunJobs' answer where the delivery ctx carries wrote the run's jobs
-// before (appliedInTx), so this write wrote nothing.
-var errJobsEffectApplied = errors.New("the delivery wrote the run's jobs before")
+// jobVersionAtLeast is the condition that job row r holds a version at or above stored job row s:
+// the attempt GitHub named on the job, where a row naming none orders before every attempt, then a
+// finished job (a completion time or a conclusion; a skipped job may have no times) over an
+// unfinished one. A row naming no attempt is at or above no row that names one.
+func jobVersionAtLeast(r, s string) string {
+	return fmt.Sprintf(`(coalesce(%[1]s.run_attempt > %[2]s.run_attempt, false)
+		or (%[2]s.run_attempt is null and %[1]s.run_attempt is not null)
+		or (%[1]s.run_attempt is not distinct from %[2]s.run_attempt
+			and (%[1]s.completed_at is not null or %[1]s.conclusion is not null
+				or (%[2]s.completed_at is null and %[2]s.conclusion is null))))`, r, s)
+}
 
 // jobsDigest hashes job rows under the alias j, ordered by name under the C collation: each job's
 // name, started_at, completed_at, conclusion, apply_step and apply_step_conclusion, as JSON arrays,
@@ -820,26 +831,28 @@ const (
 		as j (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion))`
 )
 
-// upsertRunJobs is UpsertRunJobs for a listing that reflects attempt listed at the least
-// (listingAttempt; nil fences nothing): under the run's lock, where the stored run names a later
-// attempt than listed, the listing is an earlier attempt's that landed after the later one was
-// stored, or one no attempt orders against the stored run's, and it writes nothing, answering
-// errJobsSuperseded, so it never replaces the later attempt's jobs, whose names it shares. It also
-// records the final listing of attempt finalAttempt where that is not nil: the caller listed the
-// jobs after it saw that attempt end, in one whole listing every job of which that attempt ran
-// (finalListingAttempt), and made the rows under rule (jobsRule). The write records it, as
-// jobs_final_attempt, jobs_final_rule and the digest of the run's job rows as the write leaves them
-// (jobs_final_digest, runJobsDigest), only where the listing is complete, the stored run has ended
-// at that same attempt, and the run's job rows are then exactly the jobs the listing names. A
-// re-run stored meanwhile, ended or not, takes no proof from an earlier attempt's listing; nor does
-// a listing whose write kept a row it did not name: a stored job of an earlier attempt that has a
-// completion time where the listing names that job with none (a skipped job may have no times), or
-// a row under a name the listing does not hold, since no write deletes a job row. The digest is
+// upsertRunJobs is UpsertRunJobs for jobs as GitHub's answer named them. Each job row is a
+// register over its version (jobVersionAtLeast): under the run's lock, a job replaces its stored
+// row only where it holds a version at or above the row's, so an answer of an earlier attempt, or
+// an unfinished job over a finished one of its attempt, leaves that row as it was, whatever the
+// other jobs of the listing name. A job that names no attempt is taken as a job of the attempt the
+// locked run names; a caller with a run answer names its attempt on such a job first, which is the
+// attempt GitHub's latest listing names on every job. Where it left a row so, it answers
+// errJobsSuperseded, with the rows it wrote written, and sets no jobs_complete. It also records the
+// final listing of attempt finalAttempt where that is not nil:
+// the caller listed the jobs after it saw that attempt end, in one whole listing every job of which
+// that attempt ran (finalListingAttempt), and made the rows under rule (jobsRule). The write
+// records it, as jobs_final_attempt, jobs_final_rule and the digest of the run's job rows as the
+// write leaves them (jobs_final_digest, runJobsDigest), only where the listing is complete, the
+// stored run has ended at that same attempt, and the run's job rows are then exactly the jobs the
+// listing names. A re-run stored meanwhile, ended or not, takes no proof from an earlier attempt's
+// listing; nor does a listing whose write kept a row it did not name, a later attempt's job or a
+// row under a name the listing does not hold, since no write deletes a job row. The digest is
 // taken in the write's transaction, under the run's lock every jobs write takes first, so no other
 // write of the run's jobs lands between the two. It answers how many job rows the write inserted or
-// changed. A superseded listing records no effect for the delivery ctx carries, and where that
-// delivery wrote the run's jobs before it writes nothing and answers errJobsEffectApplied.
-func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool, listed, finalAttempt *int, rule string) (int64, error) {
+// changed. The delivery ctx carries is recorded as having written the jobs (appliedMonotonic), a
+// record that decides nothing.
+func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool, finalAttempt *int, rule string) (int64, error) {
 	if complete {
 		for _, job := range jobs {
 			if jobUnfinished(job) {
@@ -847,101 +860,93 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			}
 		}
 	}
-	// One statement writes each name once, so a listing that repeats a name is folded here by the
-	// statement's own rule (a finished job is never replaced by an unfinished one), leaving the
-	// stored row as writing each job in turn would.
-	type foldedJob struct {
-		name                                       string
-		startedAt, completedAt                     *time.Time
-		conclusion, applyStep, applyStepConclusion *string
-	}
+	// One statement writes each name once, so a listing that repeats a name is folded here to the
+	// job of the greatest version, leaving the stored row as writing each job in turn would.
 	index := make(map[string]int, len(jobs))
-	folded := make([]foldedJob, 0, len(jobs))
+	folded := make([]DeliveryRunJob, 0, len(jobs))
 	for _, job := range jobs {
-		row := foldedJob{name: job.Name, startedAt: job.StartedAt, completedAt: job.CompletedAt, applyStep: job.ApplyStep}
-		if job.Conclusion != nil {
-			c := string(*job.Conclusion)
-			row.conclusion = &c
-		}
-		if job.ApplyStepConclusion != nil {
-			c := string(*job.ApplyStepConclusion)
-			row.applyStepConclusion = &c
-		}
 		i, seen := index[job.Name]
 		if !seen {
 			index[job.Name] = len(folded)
-			folded = append(folded, row)
+			folded = append(folded, job)
 			continue
 		}
-		if folded[i].completedAt == nil || row.completedAt != nil {
-			folded[i] = row
+		if jobAtLeast(job, folded[i]) {
+			folded[i] = job
 		}
 	}
-	slices.SortFunc(folded, func(a, b foldedJob) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(folded, func(a, b DeliveryRunJob) int { return strings.Compare(a.Name, b.Name) })
 	names := make([]string, len(folded))
 	started := make([]*time.Time, len(folded))
 	completed := make([]*time.Time, len(folded))
 	conclusions := make([]*string, len(folded))
 	steps := make([]*string, len(folded))
 	stepConclusions := make([]*string, len(folded))
-	for i, row := range folded {
-		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
-			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
+	attempts := make([]*int, len(folded))
+	for i, job := range folded {
+		names[i], started[i], completed[i], steps[i], attempts[i] = job.Name, job.StartedAt, job.CompletedAt, job.ApplyStep, job.RunAttempt
+		if job.Conclusion != nil {
+			conclusions[i] = new(string(*job.Conclusion))
+		}
+		if job.ApplyStepConclusion != nil {
+			stepConclusions[i] = new(string(*job.ApplyStepConclusion))
+		}
 	}
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
-	var found, superseded, proves bool
-	var changed int64
-	ran := false
+	var found, proves bool
+	var older, changed int64
 	write := func(q dbWriter) error {
-		ran = true
 		if _, err := q.Exec(ctx, `select 1 from delivery_runs where repo = $1 and run_id = $2 for no key update`, repo, runID); err != nil {
 			return fmt.Errorf("lock run %d: %w", runID, err)
 		}
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id, coalesce(run_attempt > $11::integer, false) as superseded,
-				$9 and completed_at is not null and run_attempt = $10::integer as proves
+			select repo, run_id, run_attempt, $9 and completed_at is not null and run_attempt = $10::integer as proves
 			from delivery_runs where repo = $1 and run_id = $2 for no key update
+		), listing as (
+			select l.name, l.started_at, l.completed_at, l.conclusion, l.apply_step, l.apply_step_conclusion,
+				coalesce(l.run_attempt, (select run_attempt from locked)) as run_attempt
+			from unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[], $11::integer[])
+				as l (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion, run_attempt)
+		), before as (
+			select j.name, j.started_at, j.completed_at, j.conclusion, j.apply_step, j.apply_step_conclusion, j.run_attempt
+			from delivery_run_jobs j join locked on j.repo = locked.repo and j.run_id = locked.run_id
+		), older as (
+			select count(*) as n from listing l join before b on b.name = l.name
+			where not `+jobVersionAtLeast("l", "b")+`
 		), run as (
 			update delivery_runs r
-			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9
+			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null,
+				jobs_complete = r.jobs_complete or ($9 and (select n from older) = 0)
 			from locked
-			where r.repo = locked.repo and r.run_id = locked.run_id and not locked.superseded
-		), before as (
-			select j.name, j.started_at, j.completed_at, j.conclusion, j.apply_step, j.apply_step_conclusion
-			from delivery_run_jobs j join locked on j.repo = locked.repo and j.run_id = locked.run_id
+			where r.repo = locked.repo and r.run_id = locked.run_id
 		), job_rows as (
-			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
-			select locked.repo, locked.run_id, job.name, job.started_at, job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion
-			from locked cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
-				as job (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
-			where not locked.superseded
-			order by job.name collate "C"
+			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion, run_attempt)
+			select locked.repo, locked.run_id, l.name, l.started_at, l.completed_at, l.conclusion, l.apply_step, l.apply_step_conclusion, l.run_attempt
+			from locked cross join listing l
+			order by l.name collate "C"
 			on conflict (repo, run_id, name) do update set
 				started_at = excluded.started_at,
 				completed_at = excluded.completed_at,
 				conclusion = excluded.conclusion,
 				apply_step = excluded.apply_step,
-				apply_step_conclusion = excluded.apply_step_conclusion
-			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
-			returning name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion
+				apply_step_conclusion = excluded.apply_step_conclusion,
+				run_attempt = excluded.run_attempt
+			where `+jobVersionAtLeast("excluded", "delivery_run_jobs")+`
+			returning name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion, run_attempt
 		)
-		select exists (select 1 from locked), coalesce((select superseded from locked), false),
-			coalesce((select proves from locked), false),
+		select exists (select 1 from locked), coalesce((select proves from locked), false), (select n from older),
 			(select count(*) from job_rows n left join before b on b.name = n.name
-				where b.name is null or (b.started_at, b.completed_at, b.conclusion, b.apply_step, b.apply_step_conclusion)
-					is distinct from (n.started_at, n.completed_at, n.conclusion, n.apply_step, n.apply_step_conclusion))
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt, listed).Scan(&found, &superseded, &proves, &changed); err != nil {
+				where b.name is null or (b.started_at, b.completed_at, b.conclusion, b.apply_step, b.apply_step_conclusion, b.run_attempt)
+					is distinct from (n.started_at, n.completed_at, n.conclusion, n.apply_step, n.apply_step_conclusion, n.run_attempt))
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt, attempts).Scan(&found, &proves, &older, &changed); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
 			return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, ErrRunGone)
 		}
-		if superseded {
-			return errJobsSuperseded
-		}
-		if !proves {
+		if !proves || older > 0 {
 			return nil
 		}
 		if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_attempt = $3, jobs_final_rule = $4, jobs_final_digest = `+runJobsDigest+`
@@ -951,14 +956,26 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 		return nil
 	}
-	err := appliedInTx(ctx, pool, effectRunJobs, write)
-	switch {
-	case err != nil:
+	if err := appliedMonotonic(ctx, pool, effectRunJobs, write); err != nil {
 		return 0, err
-	case !ran:
-		return 0, errJobsEffectApplied
+	}
+	if older > 0 {
+		return changed, errJobsSuperseded
 	}
 	return changed, nil
+}
+
+// jobAtLeast is jobVersionAtLeast for two jobs of one listing.
+func jobAtLeast(r, s DeliveryRunJob) bool {
+	switch {
+	case r.RunAttempt != nil && s.RunAttempt == nil:
+		return true
+	case r.RunAttempt == nil && s.RunAttempt != nil:
+		return false
+	case r.RunAttempt != nil && *r.RunAttempt != *s.RunAttempt:
+		return *r.RunAttempt > *s.RunAttempt
+	}
+	return !jobUnfinished(r) || jobUnfinished(s)
 }
 
 // JobsComplete reports whether one GitHub jobs listing proves that every listed job has finished.

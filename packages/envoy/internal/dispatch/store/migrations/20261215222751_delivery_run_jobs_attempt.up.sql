@@ -1,0 +1,26 @@
+-- 20261215222751_delivery_run_jobs_attempt.up.sql
+--
+-- The attempt each stored job ran in. A run's row and its job rows are each a register over a
+-- version, and a write replaces a row only with an answer at or above the version it holds: for a
+-- job, the attempt GitHub names on the job (its run_attempt), then a finished job over an
+-- unfinished one (delivery.upsertRunJobs). The intake's read, the repair of an owed read, the
+-- reconcile's listing and the job events' read can each land an older jobs answer after a newer
+-- one, and a job of a re-run carries the name of the job it re-runs, so without the attempt a late
+-- answer of attempt 1 replaces attempt 2's job by its name.
+--
+--   delivery_run_jobs.run_attempt the job's attempt as GitHub's answer named it, null where it
+--                                 named none and for every row written before this migration. A
+--                                 null orders before every attempt: a row naming none takes any
+--                                 answer that names one, and an answer naming none replaces no row
+--                                 that names one.
+--
+-- The column is new, nullable and has no default, so the ALTER is a catalog write and rewrites no
+-- row. The release before this one neither reads nor writes it, so while both run, its writes leave
+-- it as they find it on the rows they update, and null on the rows they insert, which this release
+-- reads as a job of no known attempt.
+--
+-- The way back is an image rollback alone. By hand, with no process of this release serving:
+--
+-- alter table delivery_run_jobs drop column run_attempt;
+-- delete from schema_migrations where version = 20261215222751;
+alter table delivery_run_jobs add column run_attempt integer;

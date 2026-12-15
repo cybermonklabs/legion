@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -247,5 +248,87 @@ func TestARunWriteKeepsTheLaterStartOfOneAttempt(t *testing.T) {
 	write(3, created)
 	if got := stored(); !got.Equal(created) {
 		t.Errorf("control: attempt 3 of run 990 starts at %s, want its own %s: a later attempt's start replaces the row's", got, created)
+	}
+}
+
+// TestEveryOrderOfTwoAnswersStoresTheLater: for every ordered pair of two answers of one run, and of
+// one job, written in turn, the stored row is the later of the two by the version rule: for a run,
+// its attempt, where a run naming none comes first, then completed over running; for a job, the
+// attempt GitHub named on it, then finished over unfinished. Each pair is written in both orders, so
+// a row that takes whichever answer lands last fails one of them.
+// Negative controls: a run write that takes every answer stores the earlier of a pair written
+// second; a jobs write ordered by completion alone stores attempt 1's finished job over attempt 2's
+// unfinished one.
+func TestEveryOrderOfTwoAnswersStoresTheLater(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	type answer struct {
+		attempt   *int
+		completed bool
+	}
+	label := func(a answer) string {
+		return fmt.Sprintf("attempt %s, completed %t", attemptText(a.attempt), a.completed)
+	}
+	runID := int64(1000)
+
+	runs := []answer{{nil, false}, {nil, true}, {new(1), false}, {new(1), true}, {new(2), false}, {new(2), true}}
+	for i, a := range runs {
+		for j, b := range runs {
+			if i == j {
+				continue
+			}
+			runID++
+			for _, o := range []answer{a, b} {
+				run := DeliveryRun{Repo: "acme/widgets", RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: label(o), HeadCommitAt: started,
+					StartedAt: started, URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), RunAttempt: o.attempt}
+				if o.completed {
+					run.CompletedAt, run.Conclusion = &ended, new(DeliveryRunConclusionSuccess)
+				}
+				if err := UpsertRun(ctx, pool, run); err != nil {
+					t.Fatalf("write run %d as %s: %v", runID, label(o), err)
+				}
+			}
+			stored, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, runID))
+			if err != nil {
+				t.Fatalf("read run %d back: %v", runID, err)
+			}
+			if want := label(runs[max(i, j)]); stored.HeadSHA != want {
+				t.Errorf("a run written as %s, then as %s, holds the answer %s, want %s", label(a), label(b), stored.HeadSHA, want)
+			}
+		}
+	}
+
+	jobs := []answer{{new(1), false}, {new(1), true}, {new(2), false}, {new(2), true}}
+	for i, a := range jobs {
+		for j, b := range jobs {
+			if i == j {
+				continue
+			}
+			runID++
+			if err := UpsertRun(ctx, pool, DeliveryRun{Repo: "acme/widgets", RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: "run",
+				HeadCommitAt: started, StartedAt: started, CompletedAt: &ended, Conclusion: new(DeliveryRunConclusionSuccess),
+				URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), RunAttempt: new(2)}); err != nil {
+				t.Fatalf("store run %d: %v", runID, err)
+			}
+			for _, k := range []int{i, j} {
+				o := jobs[k]
+				job := DeliveryRunJob{Repo: "acme/widgets", RunID: runID, Name: "production", StartedAt: new(started.Add(time.Duration(k) * time.Minute)), RunAttempt: o.attempt}
+				if o.completed {
+					job.CompletedAt, job.Conclusion = &ended, new(DeliveryJobConclusionSuccess)
+				}
+				if _, err := upsertRunJobs(ctx, pool, "acme/widgets", runID, []DeliveryRunJob{job}, false, nil, ""); err != nil && !errors.Is(err, errJobsSuperseded) {
+					t.Fatalf("write run %d's job as %s: %v", runID, label(o), err)
+				}
+			}
+			var start time.Time
+			if err := pool.QueryRow(ctx, `select started_at from delivery_run_jobs where repo = 'acme/widgets' and run_id = $1 and name = 'production'`, runID).Scan(&start); err != nil {
+				t.Fatalf("read run %d's job back: %v", runID, err)
+			}
+			if want := max(i, j); !start.Equal(started.Add(time.Duration(want) * time.Minute)) {
+				t.Errorf("a job written as %s, then as %s, holds the answer started %s, want %s", label(a), label(b), start, label(jobs[want]))
+			}
+		}
 	}
 }

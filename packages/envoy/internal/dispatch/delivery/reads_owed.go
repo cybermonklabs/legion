@@ -183,8 +183,10 @@ func scanOwedRead(row pgx.CollectableRow) (owedReadRow, error) {
 // writeOwedRead owes the read owe names, at at. An owe of a row already owed makes it due at at,
 // takes owe's reason, run kind and delivery, merges owe's obligation into the row's as
 // runObligation.with does, and gives the row a new revision, so a reader that took the row's state
-// before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the row's owed_at
-// and reads.
+// before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the row's reads, and
+// its owed_at unless owe advances the obligation, to a later attempt, or to the completion of the
+// attempt owed: such an owe is a fact the row did not owe before, so its 28 days start at at
+// (dropOwedReadsBefore), and an older obligation's age never drops it unread.
 func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.Time) error {
 	var runKind *string
 	if owe.subject == OwedReadRun {
@@ -197,6 +199,10 @@ func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.
 			owed_at, last_owed_at, next_read_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)
 		on conflict (repo, subject, number) do update set
+			owed_at = case
+				when coalesce(excluded.run_attempt > o.run_attempt, o.run_attempt is null and excluded.run_attempt is not null)
+					or (excluded.run_attempt is not distinct from o.run_attempt and excluded.completed and not o.completed)
+				then excluded.owed_at else o.owed_at end,
 			run_kind = excluded.run_kind,
 			completed = case
 				when o.run_attempt > excluded.run_attempt then o.completed
@@ -480,16 +486,15 @@ func mergeStoredAs(ctx context.Context, pool *store.Pool, repo string, number in
 // (UpsertRun) and counts as stored, since the row holds what the answer reported or later. The
 // read is held to the row its write leaves, not to GitHub's answer alone: an answer naming no
 // attempt leaves a row that names one as it is, and where that row is behind need the read stays
-// owed (OwedReadBehind). The jobs are held the same way: where the stored run is a later attempt
-// than GitHub's answer, the read lists no jobs and stays owed; a listing the stored run has passed,
-// one read under an earlier attempt that landed after a later attempt was stored, writes nothing
-// (upsertRunJobs) and leaves the read owed; and so does a listing of the completed run that is not
-// settled (jobsListingSettled), which is stored for no delivery, so a later read of the same
-// delivery still stores the settled listing. A settled listing is stored even where the delivery
-// wrote the run's jobs before, for no delivery then: the read finishes on the listing it made, which
-// can be a later attempt's than the one the delivery wrote. It answers whether it stored the run,
-// and, where the read did not finish, the reason it stays owed, with the read's error, as readMerge
-// does.
+// owed (OwedReadBehind). The jobs are held the same way, to the rows the write leaves: the stored
+// run must hold the answer's attempt, completed, before the jobs are listed and after their write,
+// or the read stays owed, since the stored jobs would be no listing of the stored attempt; where
+// the write left a stored job of a later version than the listing's (upsertRunJobs) it stays owed;
+// and so it does where the listing of the completed run is not settled (jobsListingSettled). Every
+// write of the read records its delivery, a record that decides nothing (appliedMonotonic), so a
+// later read of the same delivery writes what GitHub reports by then. It answers whether it stored
+// the run, and, where the read did not finish, the reason it stays owed, with the read's error, as
+// readMerge does.
 func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, kind DeliveryRunKind, production Production, runID int64, need runObligation) (bool, OwedReadReason, error) {
 	fetched, err := FetchWorkflowRun(ctx, waits, github, owner, repo, runID)
 	if err != nil {
@@ -522,9 +527,9 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 	if fetched.CompletedAt == nil {
 		return true, "", nil
 	}
-	if storedAttempt != nil && fetched.RunAttempt != nil && *storedAttempt > *fetched.RunAttempt {
-		return true, OwedReadBehind, fmt.Errorf("run %d of %s: the stored row holds attempt %d, past the attempt %d GitHub reported, whose jobs it would list",
-			runID, repoFull, *storedAttempt, *fetched.RunAttempt)
+	if !sameAttempt(storedAttempt, fetched.RunAttempt) || !storedCompleted {
+		return true, OwedReadBehind, fmt.Errorf("run %d of %s: the stored row holds attempt %s, completed %t, not the attempt %s GitHub reported completed, whose jobs it would list",
+			runID, repoFull, attemptText(storedAttempt), storedCompleted, attemptText(fetched.RunAttempt))
 	}
 	if proved, err := runJobsProved(ctx, pool, repoFull, fetched, production); err != nil {
 		slog.Warn("dispatch delivery: read whether a run's jobs are proved; reading them", "repo", repoFull, "run_id", runID, "error", err)
@@ -535,36 +540,45 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 	if err != nil {
 		return true, owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
-	jobs := RunJobs(repoFull, runID, fetchedJobs, production)
-	settled := jobsListingSettled(jobs, whole)
-	jobsCtx := ctx
-	if !settled {
-		jobsCtx = withoutDeliveryID(ctx)
-	}
-	listed, final, rule := listingAttempt(fetchedJobs, fetched.RunAttempt), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production)
-	_, err = upsertRunJobs(jobsCtx, pool, repoFull, runID, jobs, JobsComplete(jobs), listed, final, rule)
-	if errors.Is(err, errJobsEffectApplied) {
-		_, err = upsertRunJobs(withoutDeliveryID(ctx), pool, repoFull, runID, jobs, JobsComplete(jobs), listed, final, rule)
-	}
+	jobs := jobsOfAttempt(RunJobs(repoFull, runID, fetchedJobs, production), fetched.RunAttempt)
+	_, err = upsertRunJobs(ctx, pool, repoFull, runID, jobs, JobsComplete(jobs), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production))
 	switch {
 	case errors.Is(err, errJobsSuperseded):
-		return true, OwedReadBehind, fmt.Errorf("jobs of run %d of %s listed under attempt %s: %w", runID, repoFull, attemptText(fetched.RunAttempt), err)
+		return true, OwedReadBehind, fmt.Errorf("jobs of run %d of %s listed after attempt %s: %w", runID, repoFull, attemptText(fetched.RunAttempt), err)
 	case err != nil:
 		return true, OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", runID, err)
-	case !settled:
-		return true, OwedReadBehind, fmt.Errorf("jobs of run %d of %s, which GitHub reports completed: the listing of %d jobs is short of its total, changed its total between pages, or lists an unfinished job", runID, repoFull, len(jobs))
+	case !jobsListingSettled(jobs, whole, fetched.RunAttempt):
+		return true, OwedReadBehind, fmt.Errorf("jobs of run %d of %s, which GitHub reports completed at attempt %s: the listing of %d jobs is short of its total, changed its total between pages, lists an unfinished job, or lists a job of another attempt",
+			runID, repoFull, attemptText(fetched.RunAttempt), len(jobs))
+	}
+	if err := pool.QueryRow(ctx, `select run_attempt from delivery_runs where repo = $1 and run_id = $2`, repoFull, runID).Scan(&storedAttempt); err != nil {
+		return true, OwedReadFailure, fmt.Errorf("read run %d back after its jobs: %w", runID, err)
+	}
+	if !sameAttempt(storedAttempt, fetched.RunAttempt) {
+		return true, OwedReadBehind, fmt.Errorf("run %d of %s: the stored row moved to attempt %s while the jobs of attempt %s were listed",
+			runID, repoFull, attemptText(storedAttempt), attemptText(fetched.RunAttempt))
 	}
 	return true, "", nil
 }
 
-// jobsListingSettled reports whether a jobs listing of a run GitHub reports completed is one a read
-// may finish on: whole (every page named one total, and the pages held that many jobs) with no job
-// that has neither a completion time nor a conclusion (jobUnfinished). A re-run of failed jobs
-// lists the jobs an earlier attempt ran beside its own, finished, so they settle the listing as the
-// attempt's own do. An empty whole listing settles too: a run that ended with no job, as one whose
-// workflow could not start, has none to come.
-func jobsListingSettled(jobs []DeliveryRunJob, whole bool) bool {
-	return whole && !slices.ContainsFunc(jobs, jobUnfinished)
+// sameAttempt reports whether a and b name one attempt, or both name none.
+func sameAttempt(a, b *int) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+// jobsListingSettled reports whether a jobs listing of a run GitHub reported completed at attempt is
+// one a read may finish on: whole (every page named one total, and the pages held that many jobs),
+// with no job that has neither a completion time nor a conclusion (jobUnfinished), and every job
+// naming exactly attempt. GitHub's latest listing (filter=latest, the one every read here makes)
+// names the run's latest attempt on every job, a re-run of failed jobs included, whose kept jobs it
+// lists under the new attempt with their first start; so a job of another attempt means the run was
+// re-run while the pages were read, whichever way the pages straddle it. An empty whole listing
+// settles too: a run that ended with no job, as one whose workflow could not start, has none to
+// come.
+func jobsListingSettled(jobs []DeliveryRunJob, whole bool, attempt *int) bool {
+	return whole && !slices.ContainsFunc(jobs, func(job DeliveryRunJob) bool {
+		return jobUnfinished(job) || !sameAttempt(job.RunAttempt, attempt)
+	})
 }
 
 // attemptText is attempt for a log line or an error, "none" where it is nil.

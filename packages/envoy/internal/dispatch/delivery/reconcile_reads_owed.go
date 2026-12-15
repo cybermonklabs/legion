@@ -197,24 +197,28 @@ func runScan(kind DeliveryRunKind) scanKind {
 // failed, with why (reason: why it was skipped, or what failed); what it covered, the earliest start
 // of the windows it read (from, zero for none), the windows it visited and the facts it examined;
 // and of those, the facts it alone brought (recovered), those of them younger than
-// scanRecoveryGrace (lagging), and those whose check Postgres did not answer (unknown). A run scan
-// also counts the concluded runs whose jobs it read because no final listing covered the stored
-// ones (jobsRead), the runs among them whose job rows its read inserted or changed while no read of
-// the run was owed (jobsRecovered), and those whose owed read Postgres did not answer (jobsUnknown).
+// scanRecoveryGrace (lagging), and those whose check Postgres did not answer (unknown). The
+// merged-PR search also counts the stored rows it deleted, finding the pull request outside the
+// population, while no read of it was owed (removed). A run scan also counts the concluded runs
+// whose jobs it read because no final listing covered the stored ones (jobsRead), the runs among
+// them whose job rows its read inserted or changed while no read of the run was owed
+// (jobsRecovered), and those whose owed read Postgres did not answer (jobsUnknown).
 type scanTally struct {
-	status, reason                                 string
-	from                                           time.Time
-	windows, examined, recovered, lagging, unknown int64
-	jobsRead, jobsRecovered, jobsUnknown           int64
+	status, reason                                          string
+	from                                                    time.Time
+	windows, examined, recovered, lagging, unknown, removed int64
+	jobsRead, jobsRecovered, jobsUnknown                    int64
 }
 
-// scanRecoveries counts, for one pass, what each fallback scan stored that neither an event nor an
-// owed read had brought: a merged pull request of the population the merged-PR search found with no
-// row stored and no read owed, a run a listing named whose attempt, or whose completion, no stored
-// row and no owed read held, and the job rows of a run a listing named that its read inserted or
-// changed while no read of the run was owed. Each window is checked in one statement before any of
-// it is written, so an event that lands during the write, or a write that fails and is counted again
-// at the pass that stores it, counts a fact the scan did not alone bring: the counts err high. They
+// scanRecoveries counts, for one pass, what each fallback scan stored or removed that neither an
+// event nor an owed read had brought: a merged pull request of the population the merged-PR search
+// found with no row stored and no read owed, a stored row of a pull request the search found outside
+// the population with no read owed, which it deleted, a run a listing named whose attempt, or whose
+// completion, no stored row and no owed read held, and the job rows of a run a listing named that
+// its read inserted or changed while no read of the run was owed. Each window is checked in one
+// statement before any of it is written, so an event that lands during the write, or a write that
+// fails and is counted again at the pass that stores it, counts a fact the scan did not alone
+// bring: the counts err high. They
 // do not tell a job fact an event would have brought later from one it never would: a run whose
 // event stored its row and whose jobs no read stored is counted where the scan stores them. Each
 // recovery log includes the fact's age. The summary distinguishes a failed or skipped scan from one
@@ -292,21 +296,29 @@ func (s *scanRecoveries) visited(scan scanKind, facts int) {
 // one no stored row and no owed read held, and unowed, for a run, whether no read of it was owed. A
 // failed comparison makes every visited fact unknown, not a zero recovery.
 type scanWindow struct {
-	finds         *scanRecoveries
-	kind          scanKind
-	alone, unowed []bool
-	err           error
+	finds                    *scanRecoveries
+	kind                     scanKind
+	alone, unowed, removable []bool
+	err                      error
 }
 
+// mergeWindow checks the pull requests a merged-PR search window found, in one statement before any
+// is written: alone, whether no row is stored and no read is owed, which a row the search stores
+// then counts as a recovery (note); and removable, whether a row is stored and no read is owed,
+// which the search's deletion of a pull request it finds outside the population then counts as a
+// removal (noteRemoval).
 func (s *scanRecoveries) mergeWindow(ctx context.Context, q store.Queryer, repos []string, numbers []int) scanWindow {
 	w := scanWindow{finds: s, kind: scanMergedPullRequests}
 	if s != nil && len(repos) > 0 {
 		w.err = q.QueryRow(ctx, `
-			select array(
-				select not exists (select 1 from delivery_pull_requests p where p.repo = x.repo and p.number = x.number)
-					and not exists (select 1 from delivery_reads_owed o where o.repo = x.repo and o.subject = 'merge' and o.number = x.number)
+			with x as (
+				select x.pos,
+					exists (select 1 from delivery_pull_requests p where p.repo = x.repo and p.number = x.number) as stored,
+					not exists (select 1 from delivery_reads_owed o where o.repo = x.repo and o.subject = 'merge' and o.number = x.number) as unowed
 				from unnest($1::text[], $2::bigint[]) with ordinality as x(repo, number, pos)
-				order by x.pos)`, repos, numbers).Scan(&w.alone)
+			)
+			select array(select not stored and unowed from x order by pos), array(select stored and unowed from x order by pos)`,
+			repos, numbers).Scan(&w.alone, &w.removable)
 	}
 	return w
 }
@@ -401,6 +413,30 @@ func (w scanWindow) note(i int, at time.Time, fields ...any) {
 	}
 }
 
+// noteRemoval counts the merged-PR search's deletion of the window's i-th pull request, which it
+// found outside the population: a removal where the window's check found its row stored and no read
+// of it owed, and unknown where that check failed.
+func (w scanWindow) noteRemoval(i int, at time.Time, fields ...any) {
+	if w.finds == nil {
+		return
+	}
+	s, scan, err := w.finds, w.kind, w.err
+	removed := err == nil && w.removable[i]
+	s.mu.Lock()
+	tally := &s.scans[scan]
+	switch {
+	case err != nil:
+		tally.unknown++
+	case removed:
+		tally.removed++
+	}
+	s.mu.Unlock()
+	if removed {
+		slog.Info("dispatch delivery: a scan removed a row no event or owed read removed",
+			append([]any{"scan", scanNames[scan], "at", at}, fields...)...)
+	}
+}
+
 func (s *scanRecoveries) log() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -412,7 +448,7 @@ func (s *scanRecoveries) log() {
 		}
 		attrs = append(attrs, slog.Group(scanNames[kind],
 			"status", tally.status, "reason", tally.reason, "from", from, "windows", tally.windows, "examined", tally.examined,
-			"recovered", tally.recovered, "lagging", tally.lagging, "unknown", tally.unknown,
+			"recovered", tally.recovered, "lagging", tally.lagging, "unknown", tally.unknown, "removed", tally.removed,
 			"jobs_read", tally.jobsRead, "jobs_recovered", tally.jobsRecovered, "jobs_unknown", tally.jobsUnknown))
 	}
 	slog.Info("dispatch delivery: what the scans stored that no event or owed read brought", attrs...)

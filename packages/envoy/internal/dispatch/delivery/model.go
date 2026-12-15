@@ -249,7 +249,9 @@ func (run DeliveryRun) Created() time.Time {
 // DeliveryRunJob is one job of a DeliveryRun, identified within it by Name (GitHub does not
 // number jobs, and a run never repeats a job name within the attempt intake and reconcile keep).
 // RunJobs records ApplyStep and ApplyStepConclusion only when the job is listed in a production
-// rule whose apply step is configured.
+// rule whose apply step is configured. RunAttempt is the attempt GitHub named on the job, which a
+// write orders the stored row by (upsertRunJobs); the reads of stored jobs do not select it, and the
+// API does not send it.
 type DeliveryRunJob struct {
 	Repo                string                 `json:"repo"`
 	RunID               int64                  `json:"run_id"`
@@ -259,6 +261,7 @@ type DeliveryRunJob struct {
 	Conclusion          *DeliveryJobConclusion `json:"conclusion"`
 	ApplyStep           *string                `json:"apply_step"`
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
+	RunAttempt          *int                   `json:"-"`
 }
 
 // DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus). The API

@@ -55,7 +55,7 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 		t.Fatalf("UpsertRun once ended: %v", err)
 	}
 	build.CompletedAt, build.Conclusion = &finished, &success
-	if _, err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, nil, new(1), ""); err != nil {
+	if _, err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, new(1), ""); err != nil {
 		t.Fatalf("upsertRunJobs once ended: %v", err)
 	}
 	jobs, err = ListRunJobs(ctx, pool, "acme/widgets", 800)
@@ -591,7 +591,7 @@ func TestAJobsWriteCountsTheRowsItChangesBehindAnotherWrite(t *testing.T) {
 	}
 	writes := make(chan written, 1)
 	go func() {
-		changed, err := upsertRunJobs(ctx, pool, "acme/widgets", 820, []DeliveryRunJob{failed}, true, new(1), nil, "")
+		changed, err := upsertRunJobs(ctx, pool, "acme/widgets", 820, []DeliveryRunJob{failed}, true, nil, "")
 		writes <- written{changed, err}
 	}()
 	storetest.WaitForLockWaiters(t, tx, 1)

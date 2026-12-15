@@ -733,7 +733,7 @@ func RunJobs(repo string, runID int64, fetched []FetchedJob, production Producti
 	for i, job := range fetched {
 		jobs[i] = DeliveryRunJob{
 			Repo: repo, RunID: runID, Name: job.Name, StartedAt: job.StartedAt,
-			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion),
+			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion), RunAttempt: job.RunAttempt,
 		}
 		if production.ApplyStep == nil || !slices.Contains(production.JobNames, job.Name) {
 			continue
@@ -744,6 +744,17 @@ func RunJobs(repo string, runID int64, fetched []FetchedJob, production Producti
 				jobs[i].ApplyStepConclusion = mapJobConclusion(step.Conclusion)
 				break
 			}
+		}
+	}
+	return jobs
+}
+
+// jobsOfAttempt names attempt, the run answer's a listing was made after, on each job of jobs that
+// names none, as GitHub's latest listing names it on every job.
+func jobsOfAttempt(jobs []DeliveryRunJob, attempt *int) []DeliveryRunJob {
+	for i := range jobs {
+		if jobs[i].RunAttempt == nil {
+			jobs[i].RunAttempt = attempt
 		}
 	}
 	return jobs
@@ -777,25 +788,4 @@ func finalListingAttempt(run FetchedRun, fetched []FetchedJob, whole bool) *int 
 		named[job.Name] = true
 	}
 	return run.RunAttempt
-}
-
-// listingAttempt is the attempt a jobs listing reflects at the least: the latest of run, the attempt
-// of the run answer it was listed after (nil where it was listed after none), and the attempt each
-// job it lists ran in, as GitHub names on each job. GitHub lists a run's latest attempt, a re-run's
-// with the jobs an earlier attempt ran beside its own, so a listing made after an answer of attempt
-// n is of attempt n or a later one. Where neither names an attempt it is 0, which orders the
-// listing before any attempt: such a listing cannot be ordered against a stored run that names
-// one, so it writes nothing over that run's jobs, and it is written over a run that names none
-// (upsertRunJobs).
-func listingAttempt(fetched []FetchedJob, run *int) *int {
-	latest := run
-	for _, job := range fetched {
-		if job.RunAttempt != nil && (latest == nil || *job.RunAttempt > *latest) {
-			latest = job.RunAttempt
-		}
-	}
-	if latest == nil {
-		return new(0)
-	}
-	return latest
 }

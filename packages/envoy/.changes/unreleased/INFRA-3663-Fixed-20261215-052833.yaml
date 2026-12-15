@@ -7,11 +7,14 @@ body: |-
   minute, until the database takes it. A run whose GitHub answer is behind its event, still
   running, an earlier attempt, or naming no attempt while the stored attempt is behind it, stays
   owed, and a later delivery of the same event still stores the completion. So does a completed
-  run whose jobs listing is short of its total, changes its total between pages, or lists an
-  unfinished job. A stored run never moves back to an earlier attempt, from completed to running,
-  or to an earlier start of one attempt, when an older answer of GitHub lands after a newer one,
-  whichever read or listing wrote it, and an earlier attempt's jobs listing never replaces a later
-  attempt's jobs. When the intake and the reconcile read one merged pull request at once, the
+  run whose jobs listing is short of its total, changes its total between pages, lists an
+  unfinished job, or lists a job of another attempt than the run's. A stored run never moves back
+  to an earlier attempt, from completed to running, or to an earlier start of one attempt, when an
+  older answer of GitHub lands after a newer one, whichever read or listing wrote it, and a stored
+  job never moves back to an earlier attempt's job (`delivery_run_jobs.run_attempt`) or from
+  finished to unfinished. A delivery seen again writes what GitHub reports by then. A newer
+  attempt, or a newly owed completion, starts its own 28 days before an owed read is dropped.
+  When the intake and the reconcile read one merged pull request at once, the
   merged-PR search and the attribution backfill included, a read that began before another read
   wrote the row writes nothing over it (`delivery_merge_reads`), and its read stays owed unless the
   stored row agrees with GitHub's answer on whether the pull request belongs to the population; a
@@ -20,9 +23,10 @@ body: |-
   10 minutes to 6 hours, including a run whose completion no listing would find and a pull
   request whose task label arrives after its merge; a `labeled` event reads such a pull request at
   once.
-  Each pass logs what the merged-PR search and the run listings stored that no event or owed
-  read brought, at any age, the job rows a run listing's read stored among them, with whether
-  each scan finished, failed or was skipped, so the scans can be compared before they are removed.
+  Each pass logs what the merged-PR search and the run listings stored or removed that no event
+  or owed read brought, at any age, the job rows a run listing's read stored and the rows the
+  search deleted outside the population among them, with whether each scan finished, failed or
+  was skipped, so the scans can be compared before they are removed.
   The deployment history backfills share the hours they finish in one pass instead of
   asking GitHub twice for each hour. Older installations keep their independent progress.
 time: 2026-12-15T05:28:33Z

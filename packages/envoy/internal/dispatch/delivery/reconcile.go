@@ -616,6 +616,9 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	read := mergeRead{repo: repoFull, number: pr.Number, ticket: ticket}
 	if !isPopulation {
 		err = deletePullRequestAsRead(ctx, r.pool, read)
+		if err == nil {
+			window.noteRemoval(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
+		}
 	} else {
 		window.note(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
 		err = upsertPullRequestAsRead(ctx, r.pool, DeliveryPullRequest{
@@ -1058,8 +1061,8 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 // completePartialPullRequest gives an already-unfetchable pull request, or one whose stored jobs a
 // final listing of the attempt listed proves. A listing it reads records the final listing of
 // that attempt where it is one (finalListingAttempt), so a later pass reads the run's jobs again
-// only once GitHub lists another attempt or a write has changed them, and writes nothing where the
-// stored run names a later attempt than the listing's (upsertRunJobs). It answers whether it read
+// only once GitHub lists another attempt or a write has changed them, and leaves each stored job
+// that holds a later version than the listing's as it was (upsertRunJobs). It answers whether it read
 // the run's jobs and how many job rows its write inserted or changed, which its caller counts
 // (scanWindow.noteJobs).
 func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, skipJobs map[int64]bool) (bool, int64, error) {
@@ -1082,10 +1085,10 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 		}
 		return false, 0, fmt.Errorf("list jobs: %w", err)
 	}
-	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	changed, err := upsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs), listingAttempt(fetchedJobs, run.RunAttempt), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production))
+	jobs := jobsOfAttempt(RunJobs(repoFull, run.RunID, fetchedJobs, production), run.RunAttempt)
+	changed, err := upsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production))
 	if errors.Is(err, errJobsSuperseded) {
-		return true, 0, nil
+		return true, changed, nil
 	}
 	return true, changed, err
 }

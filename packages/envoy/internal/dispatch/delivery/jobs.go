@@ -245,9 +245,9 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 
 // read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
 // only when the same listing shows every job finished, so a listing taken before the run ended
-// never marks the run complete because another consumer recorded its end meanwhile. A listing of an
-// earlier attempt than the stored run's, read before a re-run was stored, writes nothing
-// (upsertRunJobs, listingAttempt).
+// never marks the run complete because another consumer recorded its end meanwhile. A job of an
+// earlier attempt than its stored row's, read before a re-run was stored, leaves that row as it was
+// (upsertRunJobs).
 func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
@@ -260,7 +260,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if _, err := upsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, JobsComplete(jobs), listingAttempt(fetched, nil), nil, ""); err != nil && !errors.Is(err, errJobsSuperseded) {
+	if _, err := upsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, JobsComplete(jobs), nil, ""); err != nil && !errors.Is(err, errJobsSuperseded) {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

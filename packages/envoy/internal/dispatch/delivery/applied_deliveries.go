@@ -113,6 +113,26 @@ func appliedInTx(ctx context.Context, pool *store.Pool, effect string, write fun
 	return tx.Commit(ctx)
 }
 
+// appliedMonotonic runs write, a write of facts each row orders by a version of its own (UpsertRun,
+// upsertRunJobs), in one transaction with the record that the delivery ctx carries applied effect.
+// The record decides nothing: a delivery seen again writes again, since GitHub's answer to its new
+// read can be newer than the one it wrote before, and each row refuses an answer below the version
+// it holds. A ctx with no delivery records nothing.
+func appliedMonotonic(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := claimEffect(ctx, tx, effect); err != nil {
+		return err
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // PruneAppliedDeliveries deletes the records of the effects applied before before, and answers how
 // many it deleted.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
