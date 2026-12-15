@@ -13,7 +13,8 @@ body: |-
     move the pull request, and every other row copies its issue; an edit marks the stored inputs
     of every spelling stale, so the pass never moves the edit back, and a head write that changes
     the copy marks it stale too, so stored text older than a read of GitHub never undoes that
-    read. A pull request with no head row
+    read; a re-read GitHub answers gone leaves stale inputs and their mark as they are, so the
+    newer issue stands until GitHub answers again. A pull request with no head row
     has its moves made on and appended from its owner row, and its first head row moves from that
     row's issue. Migration `20261215043907_delivery_pull_requests_head_repo` stores the head
     branch's repository beside the attribution inputs, read against the base of the same GitHub

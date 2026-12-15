@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -483,6 +484,58 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 	}
 	if got := m.moves(); !sameCounts(got, before) {
 		t.Fatalf("after the paused walk the issues carry %v attribution events, carried %v: a row moved a head row it no longer follows", got, before)
+	}
+}
+
+// TestAGoneReadAfterAnEditKeepsTheEditsIssue: an edit marks the stored inputs stale and its head
+// write moves the pull request to the issue the edited text names. The backfill's re-read then
+// gets a "gone" answer (the App's installation removed). The stored inputs are the text from
+// before the edit, so the backfill must neither store them back nor end the mark: the row stays
+// unread, the walk writes nothing of it, and the edit's issue stands, with no move appended. Once
+// the App is installed again, the backfill reads the edited text and the walk agrees with the head
+// row, still with no move.
+func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2381
+	pull := &firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Do the work"},
+	}
+	m.merge(number, pull)
+	m.credited(number, "the merge", m.issues.bystander)
+
+	// The edit, as its envelope writes it: the stale mark, then a full read of the edited text.
+	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
+	if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
+		t.Fatalf("mark #%d's inputs stale: %v", number, err)
+	}
+	m.refresh(number)
+	m.credited(number, "the edit", m.issues.own)
+	want := map[string]int{m.issues.bystander: 2, m.issues.own: 1}
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the edit the issues carry %v attribution events, want %v", got, want)
+	}
+
+	m.fake.answerInstallation("acme/gadgets", http.StatusNotFound)
+	for pass := 1; pass <= 2; pass++ {
+		m.pass()
+		m.credited(number, fmt.Sprintf("pass %d after a gone answer", pass), m.issues.own)
+		if got := m.moves(); !sameCounts(got, want) {
+			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: the older inputs moved the edit back", pass, got, want)
+		}
+		if !m.unread(number) {
+			t.Fatalf("after pass %d the backfill no longer lists #%d, whose stored inputs are older than the edit", pass, number)
+		}
+	}
+
+	m.fake.answerInstallation("acme/gadgets", 0)
+	m.pass()
+	m.credited(number, "a pass after the App was installed again", m.issues.own)
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the App was installed again the issues carry %v attribution events, want %v", got, want)
+	}
+	if m.unread(number) {
+		t.Fatalf("after the App was installed again the backfill still lists #%d", number)
 	}
 }
 

@@ -55,12 +55,14 @@ func (row storedAttribution) String() string {
 }
 
 // TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but stale — its trailer keys were never read (#503), or an edit after the
-// merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, that
-// row is not marked unfetchable: it is complete, the timeline's metrics read it, and nothing clears
-// the mark. Nor does it lose the inputs it has, which are all the batch can credit it by. The read
-// ends, the row keeps every input, its sessions and its issue exactly, #503's null trailer columns
-// becoming empty, and the backfill does not list it again.
+// inputs are stored but unread — its trailer keys were never read (#503), or an edit after the
+// merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, neither
+// row is marked unfetchable: each is complete, the timeline's metrics read it, and nothing clears
+// that mark. Nor does either lose the inputs it has. #503's read ends: it keeps every input, its
+// sessions and its issue exactly, its null trailer columns becoming empty, and the backfill does
+// not list it again. #504's inputs are the text from before the edit, so it keeps them and its
+// stale mark (StoreGoneAttributionInputs): the backfill lists it again, and the walk judges
+// nothing of it, until a read of GitHub answers.
 //
 // The pull request names something in every input, so an input written over with an empty array,
 // or with another read's, differs from the one stored, and the check before the read fails the
@@ -120,7 +122,11 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list the unread rows: %v", err)
 	}
-	if len(listed) != 0 {
-		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: a gone pull request is read once", len(listed))
+	if len(listed) != 1 || listed[0].Number != 504 {
+		numbers := make([]int, 0, len(listed))
+		for _, pr := range listed {
+			numbers = append(numbers, pr.Number)
+		}
+		t.Errorf("after GitHub answered both gone the backfill lists %v, want [504]: #503 is read once, and #504's inputs stay stale", numbers)
 	}
 }

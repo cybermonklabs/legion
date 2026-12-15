@@ -389,16 +389,32 @@ func nonNil(list []string) []string {
 // A new writer of the stale mark, or of inputs read from the text, must move updated_at the same
 // way. No other write of the row writes either, and updated_at is no version of the whole row:
 // MarkPullRequestUnfetchable and RecordDeployedEvents leave it as it is, and AttributePullRequests
-// and a head write's copy of its issue (followHeadIssue) move it only where they move the issue.
-//
-// The backfill also stores a row's own inputs back where GitHub answers its pull request or
-// repository gone (readAttributionInputs): the row keeps the inputs and sessions it has, a null
-// trailer column becomes empty, which the batch reads exactly as it read the null, a null head
-// repository becomes the empty string where the row's head row credits nobody and the row's own repository
-// otherwise (goneHeadRepository), and the stale mark ends. So the backfill does not
-// ask again every pass, and the row is not marked unfetchable (MarkPullRequestUnfetchable): it is
-// complete, the timeline's metrics read it, and nothing would clear that mark.
+// moves it only where it moves the issue.
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
+	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
+}
+
+// StoreGoneAttributionInputs stores a row's own inputs back where GitHub answers its pull request
+// or repository gone (readAttributionInputs): the row keeps the inputs and sessions it has, a null
+// trailer column becomes empty, which the batch reads exactly as it read the null, a null head
+// repository becomes the empty string where the row's head row credits nobody and the row's own
+// repository otherwise (goneHeadRepository), and the read ends. So the backfill does not ask again
+// every pass, and the row is not marked unfetchable (MarkPullRequestUnfetchable): it is complete,
+// the timeline's metrics read it, and nothing would clear that mark.
+//
+// It writes nothing of a row whose inputs are stale (ForgetAttributionInputs, followHeadIssue):
+// those inputs are the text from before an edit, or from before a read of GitHub that credited
+// the head row otherwise, and storing them back would end the mark and let the walk move the head
+// row back to the issue that older text names. Such a row stays unread, the walk writes nothing of
+// it, and the issue the newer read gave stands until a read of GitHub answers again. Its retry
+// costs nothing of the backfill's call budget where the App has no installation for the
+// repository (fetchAttributionFacts counts no call before its token), and one call where the pull
+// request answers 404.
+func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
+	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, " and not attribution_inputs_stale")
+}
+
+func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
@@ -406,8 +422,8 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
 			attribution_inputs_stale = false, updated_at = now()
-		where repo = $1 and number = $2 and updated_at = $10
-	`, repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
+		where repo = $1 and number = $2 and updated_at = $10`+also,
+		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
 		inputs.HeadRepo)
 	return err
@@ -421,8 +437,8 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // the text named at the merge after the edit moved it. While the mark stands the batch moves no
 // head row by the stored inputs, and the delivery row keeps the issue the edit's head write gave
 // it (followHeadIssue). The stored inputs stay until the read replaces them, and a read GitHub
-// answers gone stores them back as they are (StoreAttributionInputs) rather than leaving a row
-// with no inputs, which the batch would skip for good.
+// answers gone leaves them and the mark as they are (StoreGoneAttributionInputs): the row stays
+// unread, and the issue the edit gave stands until a read of GitHub answers again.
 //
 // The mark is safe to end only where a read that began after this forget has been stored, so the
 // forget also moves updated_at past the value the row holds, and the backfill's store applies

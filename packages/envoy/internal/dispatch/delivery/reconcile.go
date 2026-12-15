@@ -774,11 +774,13 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
 // the pull request or its repository gone, a row whose inputs were never read is marked
 // unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
-// with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs),
-// with a head repository where none is stored (goneHeadRepository): no read can name the head
-// again, so the row takes no repository where its head row credits nobody and its own where that
-// row credits an issue, or where it has no head row. Without a stored value the row would stay
-// unread, and the backfill, newest merge first, would spend its calls on it at every pass for good.
+// with stored inputs stores them back, which keeps them and ends its read
+// (StoreGoneAttributionInputs), with a head repository where none is stored (goneHeadRepository):
+// no read can name the head now, so the row takes no repository where its head row credits nobody
+// and its own where that row credits an issue, or where it has no head row. Without a stored value
+// the row would stay unread, and the backfill, newest merge first, would spend its calls on it at
+// every pass for good. A row whose inputs are stale stores nothing: they are older than an edit or
+// a newer read, and the issue that newer write gave stands until a read of GitHub answers again.
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -796,8 +798,8 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			// A row with stored inputs keeps them, and storing them back ends its read; a row whose
-			// inputs were never read has none to keep and is marked unfetchable.
+			// A row with stored inputs keeps them, and storing them back ends its read, unless they
+			// are stale; a row whose inputs were never read has none to keep and is marked unfetchable.
 			if pr.Attribution != nil {
 				inputs := *pr.Attribution
 				if inputs.HeadRepo == nil {
@@ -808,7 +810,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 					}
 					inputs.HeadRepo = &headRepo
 				}
-				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
+				if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
 					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 				}
 				return nil
