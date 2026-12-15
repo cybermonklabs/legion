@@ -2,16 +2,25 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -226,11 +235,15 @@ const staleCopies = meaningVectorWalkDepth + 100
 // live rows inside the walk: 3,100 copies of the windows of one comment, each nearer the query
 // than the world's comment and document, stay live in the walked partition after their owner moved
 // to another project ("moved") or was deleted ("deleted"), as they do until an owner repair. The
-// search's answer, its hits in order and its totals, equals its answer once those copies are
-// deleted, and holds the world's comment and document. The controls are fault injections: without
-// the owner-project test or the deleted test in the walk the stale comment is answered, and with
-// the owner-project test moved above the walk's limit the copies fill the limit and the world's
-// comment is not.
+// scoped vector statement runs with sorts off, as a partition of production's size plans it: this
+// test's partition is small enough that the planner would sort its windows exactly, and an exact
+// sort keeps a dropped window out of the limit by SQL alone, whatever the walk does. The test
+// holds the plan to reading rows through the partition's graph first. The statement's answer, its
+// hits in order, its total and its reachable count, equals its answer once those copies are
+// deleted and the partition vacuumed, so its graph holds no dead entry of them either, and holds
+// the world's comment and document. The controls are fault injections: without the owner-project
+// test or the deleted test in the walk the stale comment is answered, and with the owner-project
+// test moved above the walk's limit the copies fill the limit and the world's comment is not.
 func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -267,41 +280,51 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				t.Fatalf("the walked partition holds %d of the stale comment's %d copies (error %v), so this reads nothing", live, staleCopies, err)
 			}
 			graphs(t, w.database)
-			w.prewarm(t, slices.Sorted(slices.Values([]string{"VSDS", row.project}))...)
-			query := url.Values{"q": {searchAtCutQuery}, "project": {row.project}}
-			answer := func() (items []string, total, reachable int) {
-				response := w.searchNow(t, query)
-				for _, result := range response.Results {
-					items = append(items, result.Kind+"/"+result.ID)
+			parameters := searchParameters{text: searchAtCutQuery, project: row.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{row.project})
+			statement := parameters.kinds.statements().vectors.meaningScoped
+			settings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local enable_sort = off")
+			index := "meaning_vectors_p_" + strings.ToLower(row.project) + "_hnsw"
+			var walked float64
+			for _, node := range explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, statement, settings, arguments...)) {
+				if node.Index == index {
+					walked += node.Rows * node.Loops
 				}
-				return items, response.Total, response.Reachable
 			}
-			withStale, total, reachable := answer()
+			if walked == 0 {
+				t.Fatalf("the statement read no row through %s, so its walk is no graph walk and this reads nothing", index)
+			}
+			withStale := readStatementAnswer(t, ctx, w.database, statement, arguments, settings)
 			for _, want := range []string{"comment/" + w.comment, "document/" + w.document} {
-				if !slices.Contains(withStale, want) {
-					t.Errorf("with the stale copies the search answered %v, want %s among them", withStale, want)
+				if !slices.Contains(withStale.items, want) {
+					t.Errorf("with the stale copies the statement answered %v, want %s among them", withStale.items, want)
 				}
 			}
-			if slices.Contains(withStale, "comment/"+stale) {
-				t.Errorf("the search answered the stale comment %s: %v", stale, withStale)
+			if slices.Contains(withStale.items, "comment/"+stale) {
+				t.Errorf("the statement answered the stale comment %s: %v", stale, withStale.items)
 			}
 			seedExec(t, w.database, "delete the stale copies", `delete from meaning_vectors where project_key = $1 and owner_id = $2`, row.project, stale)
-			without, totalWithout, reachableWithout := answer()
-			if !slices.Equal(withStale, without) || total != totalWithout || reachable != reachableWithout {
-				t.Errorf("with the stale copies the search answered %v (total %d, reachable %d), without them %v (total %d, reachable %d)",
-					withStale, total, reachable, without, totalWithout, reachableWithout)
+			seedExec(t, w.database, "vacuum the partition", `vacuum meaning_vectors_p_`+strings.ToLower(row.project))
+			without := readStatementAnswer(t, ctx, w.database, statement, arguments, settings)
+			if !slices.Equal(withStale.items, without.items) || withStale.total != without.total || withStale.reachable != without.reachable {
+				t.Errorf("with the stale copies the statement answered %v (total %d, reachable %d), without them %v (total %d, reachable %d)",
+					withStale.items, withStale.total, withStale.reachable, without.items, without.total, without.reachable)
 			}
 		})
 	}
 }
 
-// TestASearchWalksNoGraphThatIsMissingColdRebuiltOrFromBeforeARestart holds the arms to the
-// graphs this process prewarmed: a project whose partition has no valid graph, a graph built and
-// not prewarmed, a graph rebuilt since its prewarm (another OID), and every graph once the server
-// has started since the prewarm each keep the statement of before the arms, which finds neither
-// the comment nor the document by meaning alone and names its shape alone. Each has its control,
-// the warm graph that finds both and names +vectors.
-func TestASearchWalksNoGraphThatIsMissingColdRebuiltOrFromBeforeARestart(t *testing.T) {
+// TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash holds the arms to the graphs the
+// database records as read into shared buffers (meaning_vectors_residency): a project whose
+// partition has no valid graph, a graph built and not prewarmed, a graph rebuilt since its prewarm
+// concurrently (another OID) or in place (the same OID and another file), a partition rewritten in
+// place (VACUUM FULL), the record emptied as crash recovery empties every unlogged table, and an
+// epoch of an earlier server start, which a clean restart leaves, each keep the statement of before
+// the arms, which finds neither the comment nor the document by meaning alone and names its shape
+// alone. The process's own state still holds the partition warm through each, so each is read off
+// the database. Each has its control, the prewarm pass after it, after which the search finds both
+// and names +vectors.
+func TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VCLD")
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VCLD"}}.Encode()
@@ -327,15 +350,21 @@ func TestASearchWalksNoGraphThatIsMissingColdRebuiltOrFromBeforeARestart(t *test
 	falls(t, "a graph built and not prewarmed")
 	w.prewarm(t, "VCLD")
 	walks(t, "the graph prewarmed")
-	seedExec(t, w.database, "rebuild the graph", `reindex index concurrently meaning_vectors_p_vcld_hnsw`)
-	falls(t, "the graph rebuilt since its prewarm")
-	w.prewarm(t, "VCLD")
-	walks(t, "the rebuilt graph prewarmed")
-	warm := w.residency.warm.Load()
-	w.residency.publish(warm.serverStarted.Add(-time.Hour), warm.graphs)
-	falls(t, "a server started since the prewarm")
-	w.residency.publish(warm.serverStarted, warm.graphs)
-	walks(t, "the prewarm's own server start")
+	for _, change := range []struct{ why, statement string }{
+		{"the graph rebuilt concurrently since its prewarm", `reindex index concurrently meaning_vectors_p_vcld_hnsw`},
+		{"the graph rebuilt in place since its prewarm", `reindex index meaning_vectors_p_vcld_hnsw`},
+		{"the partition rewritten in place since its prewarm", `vacuum full meaning_vectors_p_vcld`},
+		{"the record emptied as crash recovery empties it", `truncate meaning_vectors_residency, meaning_vectors_residency_epochs`},
+		{"an epoch of an earlier server start", `update meaning_vectors_residency_epochs set server_started = server_started - interval '1 hour'`},
+	} {
+		seedExec(t, w.database, change.why, change.statement)
+		if warm := w.residency.Warm(); !slices.Equal(warm, []string{"VCLD"}) {
+			t.Fatalf("%s: the process holds %v warm, want VCLD, so the search would not read the database", change.why, warm)
+		}
+		falls(t, change.why)
+		w.prewarm(t, "VCLD")
+		walks(t, "the pass after "+change.why)
+	}
 }
 
 // TestAPrewarmReadsTheRowsAWalkReads holds the prewarm to reading into shared buffers the rows a
@@ -395,11 +424,11 @@ func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 		return in
 	}
 	read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, []string{"VROW"})
-	if err != nil || len(read.Indexes) != 1 {
-		t.Fatalf("read VROW's graph: %v, %v", read.Indexes, err)
+	if err != nil || len(read) != 1 {
+		t.Fatalf("read VROW's graph: %v, %v", read, err)
 	}
 	evict()
-	if _, err := w.database.PrewarmMeaningVectorPartition(ctx, read.Indexes[0]); err != nil {
+	if _, err := w.database.PrewarmMeaningVectorPartition(ctx, read[0]); err != nil {
 		t.Fatal(err)
 	}
 	if in := resident(); len(in) != 0 {
@@ -414,9 +443,9 @@ func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 
 // TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt holds a search of every project
 // to walking the graphs of the warm projects alone: VWRM's comment and document are found by
-// meaning, and VCOL's, whose partition has a graph this process has not prewarmed, are not, as
-// before the arms. The control prewarms VCOL too, after which the same search finds its comment
-// and document as well.
+// meaning, and VCOL's, whose partition the database no longer records as read though this process
+// still holds it warm, are not, as before the arms. The control prewarms VCOL again, after which the
+// same search finds its comment and document as well.
 func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VWRM")
@@ -427,10 +456,9 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 	processAllPending(t, w.database, w.embedder)
 	recordEmbeddingProjectKeyFill(t, w.database, true)
 	graphs(t, w.database)
-	w.residency.Prewarm(context.Background(), w.database, time.Minute)
-	warm := w.residency.warm.Load()
-	graphsWarm := map[string]uint32{"VWRM": warm.graphs["VWRM"]}
-	w.residency.publish(warm.serverStarted, graphsWarm)
+	w.prewarm(t, "VCOL", "VWRM")
+	seedExec(t, w.database, "forget that VCOL's partition was read",
+		`delete from meaning_vectors_residency where partition_oid = 'meaning_vectors_p_vcol'::regclass`)
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}}.Encode()
 	comments, documents, shape := w.meaningHits(t, target)
 	if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != searchShapeMeaningEvery+searchShapeVectors {
@@ -526,5 +554,249 @@ func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 	if comments, documents, shape := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Contains(documents, w.document) ||
 		shape != searchShapeMeaningScoped+searchShapeVectors {
 		t.Errorf("the search answered the comments %v and documents %v with shape %q, want %s among the documents", comments, documents, shape, w.document)
+	}
+}
+
+// TestAVectorArmLeavesOutADeletedDocument holds the document vector arm to the delete rule every
+// other search path applies (the arm over embeddings, the keyword arms' owner filter): once
+// DELETE /api/v1/artifacts/{id} marks the notes deleted in artifact_deletions, a search with the
+// arms on no longer answers them, though a delete keeps the artifact's rows and their windows'
+// copies in the walked partition. The control is the same search before the delete, which answers
+// the notes by meaning alone; TestTheSearchArmsLeaveOutADeletedDocument, which runs no residency,
+// never reaches this arm.
+func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VDEL")
+	graphs(t, w.database)
+	w.prewarm(t, "VDEL")
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VDEL"}}.Encode()
+	if _, documents, shape := w.meaningHits(t, target); !slices.Equal(documents, []string{w.document}) || shape != searchShapeMeaningScoped+searchShapeVectors {
+		t.Fatalf("control: before the delete the arm answered the documents %v with shape %q, want %s by meaning", documents, shape, w.document)
+	}
+	removedDocument(t, w.handler, w.document)
+	var copies int
+	if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
+		where project_key = 'VDEL' and kind = 'document_block' and owner_id = $1`, w.document).Scan(&copies); err != nil || copies == 0 {
+		t.Fatalf("the deleted notes left %d copies in the partition (error %v), so this reads nothing", copies, err)
+	}
+	if _, documents, shape := w.meaningHits(t, target); slices.Contains(documents, w.document) {
+		t.Errorf("after its delete the search (shape %q) answered the deleted notes %s among %v", shape, w.document, documents)
+	}
+}
+
+// TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit holds the arms to the test the
+// own-window legs make of a window's covered blocks (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning):
+// the notes' one window is made to cover only a block its author, alice, keeps to herself, so bob,
+// who may read the notes but not that block, is not answered the notes by meaning alone. The
+// control is alice's same search, which may see the block and is answered the notes.
+func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VPRB")
+	ctx := context.Background()
+	var refKey string
+	if err := w.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, w.document).Scan(&refKey); err != nil {
+		t.Fatal(err)
+	}
+	const hidden = "vprivate"
+	seedExec(t, w.database, "make the notes' windows cover the hidden block alone",
+		`update embeddings set covers = array[$2::text] where kind = 'document_block' and split_part(id, '#', 1) = $1`, w.document, hidden)
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		Kind: "block", ID: refKey + "#" + hidden, Supertag: "block", State: graphstore.StateLive,
+		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+	}); err != nil {
+		t.Fatalf("keep the hidden block to alice: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	graphs(t, w.database)
+	w.prewarm(t, "VPRB")
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VPRB"}}.Encode()
+	documentsAs := func(login string) []string {
+		return unindexedKindsAnswerOf(t, target, serveSearch(w.handler, searchAs(target, login, ""))).hits["document"]
+	}
+	if documents := documentsAs("alice"); !slices.Contains(documents, w.document) {
+		t.Fatalf("control: alice, who may see the hidden block, was answered the documents %v, want %s", documents, w.document)
+	}
+	if documents := documentsAs("bob"); slices.Contains(documents, w.document) {
+		t.Errorf("bob, who may not see the one block the notes' window covers, was answered the notes %s by meaning alone: %v", w.document, documents)
+	}
+}
+
+// TestAColdPartitionLeavesTheWarmOnesUnreadUntilTheRefresh holds a pass to reading a warm
+// partition again only at the refresh cadence (meaningVectorRefreshEvery), whatever stays cold. The
+// passes run as a login that owns VWRA's partition and not VCLX's: pg_prewarm reads a relation only
+// for a login that may select from it, and a partition's graph and TOAST table only for their
+// owner, so every pass warms VWRA and leaves VCLX cold. Once the first pass has read VWRA, its
+// partition and graph are evicted from shared buffers; the next pass leaves them there unread. The
+// control moves the last refresh back past the cadence, after which the next pass reads VWRA again
+// and its graph's pages are back.
+func TestAColdPartitionLeavesTheWarmOnesUnreadUntilTheRefresh(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VWRA")
+	other := createInteractionIssue(t, w.handler, "VCLX", "Rig the ketch", "The other plan.")
+	otherComment := decodeBody[model.Comment](t, asOfWrite(t, w.handler, "POST", "/api/v1/issues/"+other.Key+"/comments",
+		map[string]any{"body": "The hull needs fresh tar."}, "alice")).ID
+	w.embedPost(t, "comment", otherComment, angledVector(0.95, 7))
+	processAllPending(t, w.database, w.embedder)
+	graphs(t, w.database)
+	ctx := context.Background()
+	seedExec(t, w.database, "install pg_prewarm and pg_buffercache", `create extension if not exists pg_prewarm; create extension if not exists pg_buffercache`)
+	role := "meaning_prewarm_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	password := strings.ReplaceAll(uuid.NewString(), "-", "")
+	var owner string
+	if err := w.database.Pool.QueryRow(ctx, `select current_user`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, w.database, "make the prewarm's login", `create role `+role+` login password '`+password+`'`)
+	t.Cleanup(func() {
+		for _, statement := range []string{
+			`alter table meaning_vectors_p_vwra owner to ` + owner,
+			`revoke all on all tables in schema public from ` + role,
+			`revoke usage on schema public from ` + role,
+			`drop role ` + role,
+		} {
+			if _, err := w.database.Pool.Exec(context.Background(), statement); err != nil {
+				t.Errorf("%s: %v", statement, err)
+			}
+		}
+	})
+	seedExec(t, w.database, "let the login read every table and write the residency record",
+		`grant usage on schema public to `+role+`; grant select, insert, update on all tables in schema public to `+role)
+	seedExec(t, w.database, "give the login VWRA's partition", `alter table meaning_vectors_p_vwra owner to `+role)
+	limited := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.ConnConfig.User, config.ConnConfig.Password = role, password
+		config.MinConns, config.MinIdleConns = 0, 0
+	})
+	residency := NewMeaningVectorResidency()
+	pass := func(want ...string) {
+		t.Helper()
+		residency.Prewarm(ctx, limited, time.Minute)
+		if got := residency.Warm(); !slices.Equal(got, want) {
+			t.Fatalf("the pass holds %v warm, want %v", got, want)
+		}
+	}
+	graphPages := func() int {
+		t.Helper()
+		var pages int
+		if err := w.database.Pool.QueryRow(ctx, `select count(*) from pg_buffercache
+			where reldatabase = (select oid from pg_database where datname = current_database())
+			  and relfilenode = pg_relation_filenode('meaning_vectors_p_vwra_hnsw')`).Scan(&pages); err != nil {
+			t.Fatal(err)
+		}
+		return pages
+	}
+	evict := func() {
+		t.Helper()
+		seedExec(t, w.database, "evict VWRA's partition and graph",
+			`select pg_buffercache_evict_relation('meaning_vectors_p_vwra'), pg_buffercache_evict_relation('meaning_vectors_p_vwra_hnsw')`)
+		if pages := graphPages(); pages != 0 {
+			t.Fatalf("after the eviction %d pages of VWRA's graph are in shared buffers, so this reads nothing", pages)
+		}
+	}
+	pass("VWRA")
+	evict()
+	pass("VWRA")
+	if pages := graphPages(); pages != 0 {
+		t.Errorf("a pass with VCLX still cold read VWRA's warm graph again (%d pages), before the refresh cadence", pages)
+	}
+	residency.refreshed = time.Now().Add(-meaningVectorRefreshEvery - time.Minute)
+	pass("VWRA")
+	if pages := graphPages(); pages == 0 {
+		t.Errorf("control: the pass after the refresh cadence read none of VWRA's graph")
+	}
+}
+
+// TestTheRowsPrewarmReadsEveryWindowInBatches holds the rows prewarm (prewarmMeaningVectorRows) to
+// reading the rows of every document and comment window of a partition across batches of its own
+// transactions: a partition of more comment windows than one batch holds (meaningVectorRowsBatch)
+// is read whole, its window count equal to the partition's. The control is a partition of fewer
+// windows than one batch, read in one.
+func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VBAT")
+	ctx := context.Background()
+	if err := w.database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	partition := func() int64 {
+		t.Helper()
+		var windows int64
+		if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'VBAT' and kind in ($1, $2)`,
+			refs.DocumentWindowKind, refs.ItemComment.WindowKind()).Scan(&windows); err != nil {
+			t.Fatal(err)
+		}
+		return windows
+	}
+	if read, err := prewarmMeaningVectorRows(ctx, w.database, "VBAT"); err != nil || read != partition() || read >= meaningVectorRowsBatch {
+		t.Fatalf("control: the rows prewarm read %d windows (error %v) of a partition of %d, want all in one batch", read, err, partition())
+	}
+	seedExec(t, w.database, "add more comment windows than one batch holds",
+		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		 select 'comment_block', 'comment/' || $1 || '#x' || g, 'window', 'h' || g, 'h' || g,
+		        (select array_agg(case when d = 1 then 0.5 when d = 2 + g % 1000 then 0.5 else 0 end order by d) from generate_series(1, 1536) d)::vector,
+		        $2, now()
+		   from generate_series(1, $3::int) g`, w.comment, w.embedder.Identity(), meaningVectorRowsBatch+500)
+	windows := partition()
+	if windows <= meaningVectorRowsBatch {
+		t.Fatalf("the partition holds %d windows, not more than one batch of %d", windows, meaningVectorRowsBatch)
+	}
+	if read, err := prewarmMeaningVectorRows(ctx, w.database, "VBAT"); err != nil || read != windows {
+		t.Errorf("the rows prewarm read %d windows (error %v) of a partition of %d", read, err, windows)
+	}
+}
+
+// TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone holds every
+// description a client reads of search to what search does since the vector arms: the committed
+// OpenAPI documents' GET /api/v1/search, GET /api/v1/search/results and GET /api/v2/search-results,
+// and the dispatch_search tool, each say comments and documents are found by meaning where their
+// project's meaning vector graph is read, and none says they are found by their words alone until
+// those kinds have vector indexes of their own (c-coverage-restored). The control is the
+// related-item routes' description, which still says the related-item check finds them by their
+// words, as its statement walks no graph.
+func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
+	t.Parallel()
+	const stale, current = "vector indexes of their own", "meaning vector graph"
+	described := map[string]string{}
+	for _, document := range []struct {
+		version apiVersion
+		paths   []string
+	}{
+		{apiV1, []string{"/api/v1/search", "/api/v1/search/results", "/api/v1/projects/{key}/related"}},
+		{apiV2, []string{"/api/v2/search-results"}},
+	} {
+		var read struct {
+			Paths map[string]map[string]struct {
+				Description string `json:"description"`
+			} `json:"paths"`
+		}
+		if err := json.Unmarshal(committedOpenAPIOf(t, document.version), &read); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range document.paths {
+			described["GET "+path] = read.Paths[path]["get"].Description
+		}
+	}
+	for _, tool := range contracts.DispatchTools {
+		if tool.Name == "dispatch_search" {
+			described["tool dispatch_search"] = tool.Description
+		}
+	}
+	if related := described["GET /api/v1/projects/{key}/related"]; !strings.Contains(related, relatedVectorArmsLead) {
+		t.Fatalf("control: the related-item route's description does not say its check finds comments and documents by their words: %q", related)
+	}
+	delete(described, "GET /api/v1/projects/{key}/related")
+	if len(described) != 4 {
+		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
+	}
+	for name, description := range described {
+		if strings.Contains(description, stale) || !strings.Contains(description, current) {
+			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s they are found through: %q", name, stale, current, description)
+		}
 	}
 }

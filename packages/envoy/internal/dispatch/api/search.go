@@ -887,31 +887,28 @@ func (k searchKinds) candidateKinds() searchKinds {
 	return k
 }
 
-// searchMeaningUnindexedKinds are the kinds whose windows have no vector index of their own: a
-// document's (document_block) and a comment's (comment_block). The issue, ask and message arms
-// each have an HNSW index of their own kind's vectors alone to walk (migrations 20261206023335 to
-// 20261206023337). A document or comment arm either reads every vector of its kind, each an
-// out-of-line vector(1536), or walks embeddings_cosine, which holds every kind's vectors, under
-// a kind filter, and on a corpus of production's size either read alone outlasts the statement's
-// bound (SearchStatementBound). So every meaning statement of the present, search's in each
-// project scope and the related-item check's, leaves those two arms out
-// (buildSearchMeaningBody), and finds documents and comments by their keyword arms alone until
-// those kinds have an index of their own: a document or comment that shares no word with the
-// query is not found at the present. Each document and comment its kind's keyword arm keeps takes
-// the meaning of its own windows instead, read through embeddings_window_owner within a window
-// budget of each kind (searchOwnWindowLegs). So a search of the present whose kinds are those
-// alone still runs a meaning statement, which reads the query's vector, the floor and the
-// embedder's identity in those windows alone; since it runs no meaning arm, runSearch gives it a
-// meaning slot only if one is free, and with none answers it by its keyword statement, unmarked
-// and with no embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm),
-// where any other interactive search waits in line for a slot (meaningSlots.waitInteractive). A
-// search at a cut reads
-// their windows by walks of its own (searchAsOfMeaningBody) and keeps both arms. An index of their
-// own for those two kinds, a binary HNSW graph of each kind's vectors alone, removes every use of
-// this set at once: the mask in buildSearchMeaningBody, the own-window legs that stand in for the
-// arms, and the keyword answer a set with no other arm takes when every slot is held. Restoring
-// the arms alone would give a keyword-matched document or comment two meaning rows, its arm's and
-// its own windows', and count its meaning twice.
+// searchMeaningUnindexedKinds are the kinds whose windows have no vector index of their own in
+// embeddings: a document's (document_block) and a comment's (comment_block). The issue, ask and
+// message arms each have an HNSW index of their own kind's vectors alone to walk (migrations
+// 20261206023335 to 20261206023337). A document or comment arm over embeddings either reads every
+// vector of its kind, each an out-of-line vector(1536), or walks embeddings_cosine, which holds
+// every kind's vectors, under a kind filter, and on a corpus of production's size either read
+// alone outlasts the statement's bound (SearchStatementBound). So every meaning statement of the
+// present, search's in each project scope and the related-item check's, leaves those two arms over
+// embeddings out (buildSearchMeaningBody). A search's statement reads those kinds by meaning from
+// meaning_vectors instead, through the graph of each searched project the database records as read
+// into shared buffers (searchMeaningVectorArms, meaningVectorProjects), and finds there a document
+// or comment that shares no word with the query. In every other project, and in the related-item
+// check's statement, which walks no such graph, documents and comments are found by their keyword
+// arms alone: each one its kind's keyword arm keeps takes the meaning of its own windows instead,
+// read through embeddings_window_owner within a window budget of each kind (searchOwnWindowLegs),
+// which leaves out the candidates of the projects the vector arms walk. So a search of the present
+// whose kinds are those alone still runs a meaning statement; where no searched project's graph is
+// warm it runs no meaning arm, and runSearch gives it a meaning slot only if one is free, and with
+// none answers it by its keyword statement, unmarked and with no embedding call, as the search with
+// keywords_only answers (searchKinds.hasMeaningArm, meaningVectorsMayRun), where any other
+// interactive search waits in line for a slot (meaningSlots.waitInteractive). A search at a cut
+// reads their windows by walks of its own (searchAsOfMeaningBody) and keeps both arms.
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
 // hasMeaningArm reports whether the meaning statement of the present over this set runs a

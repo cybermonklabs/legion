@@ -260,15 +260,16 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured. %s A search of "+
-	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
-	"and with none answers by keywords alone, unmarked. A search at a past time (as_of) is "+
+	"the present whose kind= names only comments, documents or both, of no project whose meaning vector graph is "+
+	"read into shared buffers, takes a meaning slot only if one is free, and with none answers by keywords alone, "+
+	"unmarked; one of a project whose graph is read waits for a slot as any other search does. A search at a past time (as_of) is "+
 	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(searchVectorArmsLead), searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.

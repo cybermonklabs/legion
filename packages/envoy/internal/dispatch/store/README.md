@@ -368,8 +368,10 @@ The final review's probe showed the effect: with `hnsw.ef_search = 10` and the i
 
 The search arm checks each graph hit against its live rows inside its walk, before the walk's limit counts it: the owner's current project must be the walked partition's key, the owner must not be deleted, the source `embeddings` row must exist with `embedded_hash = content_hash` under the query embedder's model, and the arm's existing access and visibility rules must admit it.
 The walk is an iterative index scan (`hnsw.iterative_scan = relaxed_order`), so a hit the checks drop takes none of the walk's 3,000 places, and the walk reads on past it, within pgvector's `hnsw.max_scan_tuples` of 20,000 visited entries.
-So a stale or hidden entry changes no count and no rank a reader sees, as INFRA-6722's spec (v4, R5) requires: `TestAStaleGraphEntryTakesNoPlaceInTheWalk` puts 3,100 live but stale copies nearer the query than any readable window, left by an owner's move and by an owner's deletion, and holds the search's answer, its hits in order and its totals, equal to its answer once those copies are deleted.
-A dead entry the scan returns no row for still costs a visit.
+So a stale or hidden entry the walk reaches takes no place among the 3,000 and none on the page: `TestAStaleGraphEntryTakesNoPlaceInTheWalk` puts 3,100 live but stale copies nearer the query than any readable window, left by an owner's move and by an owner's deletion, holds the statement's plan to reading rows through the partition's graph, and holds its answer, its hits in order, its total and its reachable count, equal to its answer once those copies are deleted and the partition vacuumed.
+That holds while the walk keeps its 3,000 within its 20,000 visits.
+Each stale entry, and each dead entry the scan returns no row for, still spends one visit, so enough of them nearer the query than the readable windows end the walk before it keeps 3,000, and a readable window past that point then takes no place it would have had: a count or a rank can change until the owner repair moves the stale copies out and a vacuum removes the dead entries.
+The document walk of the production-shaped INFRA partition already ends at the 20,000 visits, with about 2,300 documents kept.
 
 The default partition can hold multiple projects and has no HNSW index; the search arm never walks it, and a project whose rows are there keeps the meaning half it had before the arm.
 The searchable document, comment, message and ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s `CheckVisibilityAdmitted` does not admit author-only visibility for them.
@@ -492,22 +494,28 @@ A fully cold walk of the largest partition took 59 seconds on a production-shape
 So the arms walk a project's graph only where the serving process holds it warm:
 
 - At start, and every minute after, each process with an embedder reads every named partition whose `<partition>_hnsw` index is valid, ready and live into shared buffers with `pg_prewarm`: the partition's heap, its TOAST table and that table's index, then the graph, smallest partition first.
-  It then reads every row a walk of the partition reads beside it: for each document and comment window, the window's source `embeddings` row, the owner's comment or artifact, the owner's issue, its document's search row and its `graph_nodes` row, each through the index a walk probes (the read runs with hash and merge joins off), and the owner item's `search_items` row and a document's artifact by its text key, which the page's count and visibility reads take.
-  A partition is held warm only once both reads finish.
+  It then reads every row a search with the arms reads beside it: for each document and comment window, the window's source `embeddings` row, the owner's comment or artifact, the owner's issue, its document's search row, its `graph_nodes` row and the `graph_nodes` row of each block the window covers, each through the index a walk probes (the read runs with hash and merge joins off), and the owner item's `search_items` row and a document's artifact by its text key, which the page's count and visibility reads take.
+  It reads those rows 2,000 windows a statement, each in a transaction of its own, so no pass holds a snapshot for minutes: the owner repair waits for every transaction older than its move, and vacuum keeps every row version a snapshot may still read.
+  A pass reads the partitions no record names first and the recorded ones after them, at most every 10 minutes, so an evicted page comes back; a pass that begins that refresh starts the next 10 minutes, whatever stays cold.
   A pass is bounded at 10 minutes.
   It logs `dispatch: prewarming meaning vector partitions` with the partitions and bytes it reads, and `dispatch: prewarmed meaning vector partitions; a search walks their graphs` with the projects warmed, those left cold, the blocks and windows read and how long it took.
-  A pass also reads every warm partition and its rows again at most every 10 minutes, so an evicted page comes back.
-- The process holds each partition warm by its graph's OID and the server's start time (`pg_postmaster_start_time()`).
-  A search reads both from the catalog in its own transaction and walks only the graphs whose OID and start time still match.
-  A graph rebuilt since its prewarm (`REINDEX CONCURRENTLY` gives it another OID), one dropped or made invalid, and every graph after a server restart drop out until the next pass reads them.
+- Once both reads of a partition finish, the pass records it in `meaning_vectors_residency` (migration `20261215174226`), by the partition's and the graph's OIDs and current files (`pg_relation_filenode`), under the epoch of the server's current start (`meaning_vectors_residency_epochs`), which the pass reads, or makes, before it reads anything.
+  Both tables are unlogged, so crash recovery truncates them as it empties shared buffers: a backend's crash restarts every server process without a new `pg_postmaster_start_time()`, so the start time alone does not tell a crash.
+  A clean restart keeps their rows and leaves an epoch whose start no longer matches, and the next pass replaces it.
+  The record is written only where the pass's epoch still stands and both files are still the ones it read, so a crash or a rebuild during the pass records nothing.
+- A search reads that record in its own transaction (`internal/dispatch/api/search_meaning_vectors.go`, `meaningVectorProjects`) and walks only the graphs it names by their current files under the current epoch.
+  A graph rebuilt since its prewarm (`REINDEX CONCURRENTLY` gives it another OID; a plain `REINDEX`, a `VACUUM FULL` or a `CLUSTER` another file), one dropped or made invalid, and every graph after a crash or a restart drop out until a pass reads them again.
+  The read keeps the locks it takes on each partition and graph to the search's end, so no rebuild swaps a graph in between the read and the statement that walks it.
 - A project whose graph is missing or not warm keeps the meaning half it had before the arms: its documents and comments are ranked by their keyword arms and the meaning of their own windows.
   A search none of whose projects is warm runs the statement of before the arms unchanged, with no degraded mark, as that statement answered before.
 
 The precondition is that shared buffers hold every named partition, heap, TOAST and graph, and the rows the prewarm reads beside them, with the rest of the working set.
 On the production-shaped copy (350,809 windows, 22 named partitions) the partitions took 2,963 MB of shared buffers and the rows another 2,725 MB (`search_items` 748, `embeddings` and its key 755, `comments` 686, `graph_nodes` and its key 428, the rest 108).
 After a restart with the copy's files evicted from the page cache, a pass read both in 2 min 26 s to 2 min 36 s over 7 restarts on 16 guaranteed vCPU, and in 3 to 4 minutes on a loaded host.
-Production's estimated 4.25 million windows extrapolate to about 12 times as much.
-Read the partitions' size with `select sum(pg_total_relation_size(inhrelid)) from pg_inherits where inhparent = 'meaning_vectors'::regclass;` and compare it with `show shared_buffers;` before the fill is resumed.
+The partitions are read in sequence and the rows by index probes, one random page a probe, so a pass's time grows with the rows' pages as much as with the partitions' bytes.
+Production's estimated 4.25 million windows extrapolate to about 12 times as much, about 68 GB and about 30 minutes, so there the startup pass reads about a third within its bound and the next two passes the rest, cold partitions first.
+Read an upper bound of both before the fill is resumed, and compare it with shared buffers: `select pg_size_pretty((select sum(pg_total_relation_size(inhrelid)) from pg_inherits where inhparent = 'meaning_vectors'::regclass) + (select sum(pg_relation_size(t) + pg_relation_size(i.indexrelid)) from unnest(array['embeddings', 'search_items', 'comments', 'artifacts', 'issues', 'document_search', 'graph_nodes']::regclass[]) t join pg_index i on i.indrelid = t and i.indisprimary)), current_setting('shared_buffers');`
+The second term counts those tables' whole heaps and primary keys, where the prewarm reads only the pages of the document and comment windows' rows: on the production-shaped copy it read 8,189 MB for the 2,725 MB the prewarm held.
 Where shared buffers are too small, a prewarm evicts the pages it read before, and a walk can read from disk within the bound.
 
 `pg_prewarm` ships with PostgreSQL but is not a trusted extension.

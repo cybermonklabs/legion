@@ -16,30 +16,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MeaningVectorResidency is which project partitions of meaning_vectors this process has read
-// into the database's shared buffers, by their graph's OID and the server start they were read
-// in. A search walks a project's graph only where this holds it warm and the catalog, read in the
-// search's own transaction, still names that graph under that start (meaningVectorProjects). A
-// fully cold walk of the largest partition took 59 s on a production-shaped copy, four times the
-// statement's bound, so a partition this process has not prewarmed keeps the meaning half it had
-// before the arm: its documents and comments are ranked by their keyword arms and by the meaning
-// of their own windows (searchOwnWindowLegs).
+// MeaningVectorResidency prewarms the project partitions of meaning_vectors into the database's
+// shared buffers and holds which are warm. The database holds the answer a search acts on: a pass
+// records each partition it read, by its files, in meaning_vectors_residency under the epoch of
+// the server's current start (store.RecordMeaningVectorResidency), and a search walks a
+// project's graph only where the catalog, read in the search's own transaction, still finds that
+// record (meaningVectorProjects). Crash recovery truncates the unlogged record as it empties shared
+// buffers, and a clean restart leaves an epoch of another start, so after either no graph is walked
+// until a pass reads it again. This process's state is the pass's last reading of it, which a
+// search reads before it takes a meaning slot or a transaction (meaningVectorCandidates).
+//
+// A fully cold walk of the largest partition took 59 s on a production-shaped copy, four times the
+// statement's bound, so a partition no pass has read keeps the meaning half it had before the arm:
+// its documents and comments are ranked by their keyword arms and by the meaning of their own
+// windows (searchOwnWindowLegs).
 //
 // The zero value holds nothing warm. A nil residency is a server with no arm (Deps.MeaningVectors).
 type MeaningVectorResidency struct {
 	warm atomic.Pointer[meaningVectorsWarm]
-	// refreshed is when the last pass read every warm partition again, and unavailable that a pass
-	// found pg_prewarm missing and not creatable, which it logs once. Only Prewarm's one goroutine
-	// reads or writes them.
+	// refreshed is when a pass last began to read every warm partition again, and unavailable that
+	// a pass found pg_prewarm missing and not creatable, which it logs once. Only Prewarm's one
+	// goroutine reads or writes them.
 	refreshed   time.Time
 	unavailable bool
 }
 
-// meaningVectorsWarm is one published state: the server start the graphs were read in, and the
-// OID of each project's graph read.
+// meaningVectorsWarm is one published state: the files of each project's partition and graph that
+// the database last recorded as read (store.MeaningVectorIndex.Resident).
 type meaningVectorsWarm struct {
-	serverStarted time.Time
-	graphs        map[string]uint32
+	graphs map[string]store.MeaningVectorGraph
 }
 
 // NewMeaningVectorResidency is a residency that holds no partition warm.
@@ -59,18 +64,28 @@ func (r *MeaningVectorResidency) Warm() []string {
 
 const (
 	// meaningVectorPrewarmEvery is how often RunMeaningVectorPrewarm reads the catalog for a graph
-	// built, rebuilt or dropped and a server restart since its last pass, the index build's own
+	// built, rebuilt or dropped, a restart or a crash since its last pass, the index build's own
 	// cadence (RunMeaningVectorIndexBuild).
 	meaningVectorPrewarmEvery = time.Minute
 	// meaningVectorRefreshEvery is how often a pass reads every warm partition again, which puts
 	// back any page evicted since and marks each page used. A read of a page in shared buffers is
-	// a hit, so a warm partition costs a pass CPU and no I/O.
+	// a hit, so a warm partition costs a pass CPU and no I/O. A pass that begins a refresh starts
+	// the next interval, whether or not it reads every partition, so a partition that stays cold
+	// does not make every pass read the warm ones again.
 	meaningVectorRefreshEvery = 10 * time.Minute
 	// meaningVectorPrewarmBound bounds one pass, the startup pass among them: a partition the pass
-	// has not read by then stays cold until a later pass reads it. At an extrapolated 31.6 GB of
-	// partitions for production's estimated 4.25 million windows and a disk read of about 200 MB/s,
-	// the startup pass takes under three minutes.
+	// has not read by then stays cold, and the next pass reads the cold partitions before it reads
+	// any warm one again. A pass reads each partition in sequence and the rows a walk reads beside
+	// it by index probes, one page a probe. On 16 vCPU with the files out of the page cache, a pass
+	// over a production-shaped copy's 2,963 MB of partitions and 2,725 MB of rows took 2 min 26 s
+	// to 2 min 36 s; production's estimated 4.25 million windows are about 12 times as many, about
+	// 30 minutes, so the startup pass there reads about a third and the next two passes the rest.
 	meaningVectorPrewarmBound = 10 * time.Minute
+	// meaningVectorRowsBatch is how many windows one statement of the rows prewarm reads the rows of
+	// (prewarmMeaningVectorRows), each in a transaction of its own, so that no pass holds a snapshot
+	// for minutes: the owner repair waits for every transaction older than its move, and vacuum
+	// keeps every row version a snapshot may still read.
+	meaningVectorRowsBatch = 2000
 )
 
 // Log lines of the prewarm, which an operator greps for.
@@ -80,6 +95,7 @@ const (
 	meaningVectorPrewarmFailedLine      = "dispatch: prewarming a meaning vector partition failed; a search ranks its documents and comments as before until a later pass reads it"
 	meaningVectorPrewarmUnavailableLine = "dispatch: meaning vector partitions cannot be prewarmed: pg_prewarm is not installed and this login may not create it; a search ranks documents and comments as before"
 	meaningVectorPrewarmReadFailedLine  = "dispatch: reading the meaning vector graphs to prewarm failed"
+	meaningVectorPrewarmStaleLine       = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
 )
 
 // RunMeaningVectorPrewarm prewarms meaning vector partitions at start, under
@@ -94,17 +110,26 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 	}
 }
 
-// Prewarm is one pass of RunMeaningVectorPrewarm, bounded by bound. It reads the graphs a search
-// may walk (store.ReadMeaningVectorIndexes) and at once stops holding warm each partition whose
-// graph is gone or rebuilt, and every partition where the server restarted since it was read. It
-// then reads each partition not held warm into shared buffers, smallest first: the partition and
-// its graph (store.PrewarmMeaningVectorPartition), then every row a walk of it reads beside it
-// (prewarmMeaningVectorRows). It holds the partition warm as soon as both are read; at most every
-// meaningVectorRefreshEvery it reads the warm ones again too. A partition the bound or a failure
+// Prewarm is one pass of RunMeaningVectorPrewarm, bounded by bound. It reads the epoch of the
+// server's current start (store.MeaningVectorResidencyEpoch) and then the graphs a search may
+// walk, each with whether the database records it as read (store.ReadMeaningVectorIndexes), and
+// publishes the ones it does. It then reads into shared buffers, smallest first, each partition
+// not recorded, and, at most every meaningVectorRefreshEvery, each recorded one after them: the
+// partition and its graph (store.PrewarmMeaningVectorPartition), then every row a search with the
+// arms reads beside it (prewarmMeaningVectorRows). It records the partition under the epoch as soon
+// as both are read, which records nothing where a crash or a restart since the pass began replaced
+// the epoch or a rebuild replaced a file, and publishes it. A partition the bound or a failure
 // leaves unread stays cold until a later pass. Only one goroutine calls Prewarm at a time.
 func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.Store, bound time.Duration) {
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
+	epoch, err := database.MeaningVectorResidencyEpoch(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
+		}
+		return
+	}
 	read, err := store.ReadMeaningVectorIndexes(ctx, database.Pool, nil)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -112,97 +137,125 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		}
 		return
 	}
-	previous := r.warm.Load()
-	kept := map[string]uint32{}
-	if previous != nil && previous.serverStarted.Equal(read.ServerStarted) {
-		for _, graph := range read.Indexes {
-			if oid, ok := previous.graphs[graph.Project]; ok && oid == graph.OID {
-				kept[graph.Project] = oid
-			}
-		}
-	}
-	r.publish(read.ServerStarted, kept)
+	warm := map[string]store.MeaningVectorGraph{}
+	var cold, again []store.MeaningVectorIndex
 	refresh := time.Since(r.refreshed) >= meaningVectorRefreshEvery
-	var todo []store.MeaningVectorIndex
-	var bytes int64
-	for _, graph := range read.Indexes {
-		if _, warm := kept[graph.Project]; warm && !refresh {
-			continue
+	for _, index := range read {
+		switch {
+		case !index.Resident:
+			cold = append(cold, index)
+		case refresh:
+			warm[index.Project] = index.Graph
+			again = append(again, index)
+		default:
+			warm[index.Project] = index.Graph
 		}
-		todo = append(todo, graph)
-		bytes += graph.Bytes
 	}
+	r.publish(warm)
+	if refresh {
+		r.refreshed = time.Now()
+	}
+	todo := append(cold, again...)
 	if len(todo) == 0 {
 		return
 	}
+	var bytes int64
+	for _, index := range todo {
+		bytes += index.Bytes
+	}
 	started := time.Now()
-	slog.Info(meaningVectorPrewarmStartLine, "partitions", len(todo), "bytes", bytes, "bound", bound.String())
-	var warmed, cold []string
+	slog.Info(meaningVectorPrewarmStartLine, "partitions", len(todo), "cold", len(cold), "bytes", bytes, "bound", bound.String())
+	var warmed, left []string
 	var blocks, windows int64
-	for _, graph := range todo {
-		n, err := database.PrewarmMeaningVectorPartition(ctx, graph)
-		switch {
-		case errors.Is(err, store.ErrMeaningVectorPrewarmUnavailable):
+	for _, index := range todo {
+		n, err := database.PrewarmMeaningVectorPartition(ctx, index)
+		if errors.Is(err, store.ErrMeaningVectorPrewarmUnavailable) {
 			if !r.unavailable {
 				slog.Warn(meaningVectorPrewarmUnavailableLine, "error", err)
 				r.unavailable = true
 			}
 			return
-		case err != nil:
-			if ctx.Err() == nil {
-				slog.Warn(meaningVectorPrewarmFailedLine, "partition", graph.Table, "error", err)
-			}
-			cold = append(cold, graph.Project)
-			continue
 		}
-		rows, err := prewarmMeaningVectorRows(ctx, database, graph.Project)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Warn(meaningVectorPrewarmFailedLine, "partition", graph.Table, "error", err)
+		var rows int64
+		if err == nil {
+			rows, err = prewarmMeaningVectorRows(ctx, database, index.Project)
+		}
+		var recorded bool
+		if err == nil {
+			recorded, err = database.RecordMeaningVectorResidency(ctx, index, epoch)
+		}
+		if err != nil || !recorded {
+			if err != nil && ctx.Err() == nil {
+				slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", err)
+			} else if err == nil {
+				slog.Warn(meaningVectorPrewarmStaleLine, "partition", index.Table)
 			}
-			cold = append(cold, graph.Project)
+			left = append(left, index.Project)
 			continue
 		}
 		blocks += n
 		windows += rows
-		warmed = append(warmed, graph.Project)
-		kept[graph.Project] = graph.OID
-		r.publish(read.ServerStarted, kept)
+		warmed = append(warmed, index.Project)
+		warm[index.Project] = index.Graph
+		r.publish(warm)
 	}
-	if refresh && len(cold) == 0 {
-		r.refreshed = time.Now()
-	}
-	slog.Info(meaningVectorPrewarmDoneLine, "warmed", warmed, "cold", cold, "blocks", blocks, "windows", windows,
+	slog.Info(meaningVectorPrewarmDoneLine, "warmed", warmed, "cold", left, "blocks", blocks, "windows", windows,
 		"took", time.Since(started).String(), "bound_passed", ctx.Err() != nil)
 }
 
-// prewarmMeaningVectorRows reads every row a walk of project's partition reads beside the
-// partition (meaningVectorRowsSQL) into shared buffers, and answers the windows it read them for.
-// A walk reads one owner, its issue and document, the owner's graph_nodes row and the window's
+// prewarmMeaningVectorRows reads every row a search with the arms reads beside project's partition
+// (meaningVectorRowsSQL) into shared buffers, meaningVectorRowsBatch windows a transaction, and
+// answers the windows it read them for. A walk reads one owner, its issue and document, the
+// owner's graph_nodes row, the graph_nodes row of each block the window covers and the window's
 // source embeddings row for each window it visits; a graph prewarmed without them left the first
 // search after a restart reading them from disk, up to 17.7 s on a production-shaped copy, past
-// the statement's bound. The read runs with hash and merge joins off, so each row is reached by
-// the index probe a walk makes, and with no credential, so a node reserved for its author is read
-// and not admitted, as a walk reads it.
+// the statement's bound. The read runs with hash and merge joins off, so each row is reached by the
+// index probe a walk makes, and with no credential, so a node reserved for its author is read and
+// not admitted, as a walk reads it.
 func prewarmMeaningVectorRows(ctx context.Context, database *store.Store, project string) (int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("prewarm the rows of meaning vector partition of %s: %w", project, err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local statement_timeout = 0"} {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			return 0, fmt.Errorf("prewarm the rows of meaning vector partition of %s: %w", project, err)
-		}
-	}
 	var windows int64
-	if err := tx.QueryRow(ctx, meaningVectorRowsSQL(), project, refs.VisibilityArg(model.Actor{})).Scan(&windows); err != nil {
-		return 0, fmt.Errorf("prewarm the rows of meaning vector partition of %s: %w", project, err)
+	for _, kind := range []string{refs.DocumentWindowKind, refs.ItemComment.WindowKind()} {
+		statement := meaningVectorRowsSQL(kind)
+		for last := ""; ; {
+			read, next, err := prewarmMeaningVectorRowsBatch(ctx, database, statement, project, last)
+			if err != nil {
+				return windows, fmt.Errorf("prewarm the rows of meaning vector partition of %s: %w", project, err)
+			}
+			windows += read
+			if read < meaningVectorRowsBatch {
+				break
+			}
+			last = next
+		}
 	}
 	return windows, nil
 }
 
-// publish stores a copy of graphs read under serverStarted as the warm state searches read.
-func (r *MeaningVectorResidency) publish(serverStarted time.Time, graphs map[string]uint32) {
-	r.warm.Store(&meaningVectorsWarm{serverStarted: serverStarted, graphs: maps.Clone(graphs)})
+// prewarmMeaningVectorRowsBatch runs statement (meaningVectorRowsSQL) for the windows of project
+// after last, in a transaction of its own, and answers how many windows it read and the last one.
+func prewarmMeaningVectorRowsBatch(ctx context.Context, database *store.Store, statement, project, last string) (int64, string, error) {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, setting := range []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local statement_timeout = '60s'"} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return 0, "", err
+		}
+	}
+	var read, joined int64
+	var next *string
+	if err := tx.QueryRow(ctx, statement, project, refs.VisibilityArg(model.Actor{}), last, meaningVectorRowsBatch).Scan(&read, &next, &joined); err != nil {
+		return 0, "", err
+	}
+	if next == nil {
+		return read, last, nil
+	}
+	return read, *next, nil
+}
+
+// publish stores a copy of graphs as the warm state searches read.
+func (r *MeaningVectorResidency) publish(graphs map[string]store.MeaningVectorGraph) {
+	r.warm.Store(&meaningVectorsWarm{graphs: maps.Clone(graphs)})
 }

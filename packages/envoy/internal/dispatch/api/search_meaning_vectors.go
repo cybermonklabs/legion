@@ -150,19 +150,38 @@ var meaningVectorCommentReads = `
     left join projects p on p.key = a.project_key`
 
 // meaningVectorDocumentLive is the document arm's tests of a walked window's live rows that read a
-// table: the owner is a document of the walked partition's project, and the reader may see its
-// node (refs.VisibleKind, one read of graph_nodes by its key), with the acting credential at seen.
+// table: the owner is a document of the walked partition's project that is not deleted (a delete
+// keeps the artifact's rows and marks it in artifact_deletions, as the arm over embeddings and the
+// keyword arms read it), the reader may see its node (refs.VisibleKind, one read of graph_nodes by
+// its key), and the reader may see every block the window covers (meaningVectorBlocksSeen), with
+// the acting credential at seen.
 func meaningVectorDocumentLive(seen string) string {
 	return `a.kind = 'doc' and ` + meaningVectorTestNeutral("a.project_key = v.project_key") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", seen)
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and ` + refs.VisibleKind("artifact", "a.ref_key", seen) + `
+     and ` + meaningVectorBlocksSeen(refs.BlockNodeKind, "a.ref_key", seen)
 }
 
 // meaningVectorCommentLive is the comment arm's tests of a walked window's live rows that read a
-// table: the comment is not deleted, its project is the walked partition's, and the reader may see
-// its node, as meaningVectorDocumentLive is the document arm's.
+// table: the comment is not deleted, its project is the walked partition's, the reader may see its
+// node, and the reader may see every block the window covers, as meaningVectorDocumentLive is the
+// document arm's.
 func meaningVectorCommentLive(seen string) string {
 	return `c.deleted_at is null and ` + meaningVectorTestNeutral("coalesce(i.project_key, a.project_key) = v.project_key") + `
-     and ` + refs.VisibleKind("comment", "c.id::text", seen)
+     and ` + refs.VisibleKind("comment", "c.id::text", seen) + `
+     and ` + meaningVectorBlocksSeen(refs.ItemComment.BlockKind(), "'"+refs.ItemComment.WindowOwnerKey("")+"' || c.id", seen)
+}
+
+// meaningVectorBlocksSeen is true of a walked window whose every covered block (e.covers, the
+// source row's) the reader may see: the test the own-window legs make of a window
+// (searchOwnWindowLeg's seen), over blocks of blockKind whose node is keyed owner || '#' || the
+// block's id. A window over a block the reader may not see gives them no meaning, even where they
+// may see its owner.
+func meaningVectorBlocksSeen(blockKind, owner, seen string) string {
+	return `not exists (
+           select from unnest(e.covers) covered(block_id)
+            where (` + refs.VisibleEnd(searchBlockKinds, "'"+blockKind+"'", owner+" || '#' || covered.block_id", true, seen) + `) is not true
+         )`
 }
 
 // searchMeaningVectorDocumentArm is the document arm over meaning_vectors: a document block's
@@ -202,26 +221,33 @@ func meaningVectorSourceRead(kind, model string) string {
                    limit 1) e on true`
 }
 
-// meaningVectorRowsSQL reads, for every document and comment window of the partition of the
-// project at $1, every row a search with the arms reads for the window beside the partition: the
-// window's source embeddings row, the owner's rows and the owner's graph_nodes row, which the walk
-// reads (with the acting credential at $2), and the owner item's search_items row and, for a
-// document, its artifact by its text key, which the page's count and visibility reads take for
-// each candidate the arms add. Hash and merge joins are off for the read
-// (prewarmMeaningVectorRows), so each row is read by the same index probe the search makes and the
-// read leaves that index's pages and the row's page in shared buffers. It answers the windows read.
-// Each joined row's columns are counted, so no join is removed as unused.
-func meaningVectorRowsSQL() string {
-	document, comment := refs.DocumentWindowKind, refs.ItemComment.WindowKind()
-	return `select (select count(e.covers) + count(i.updated_at) + count(p.key) + count(ds.created_at) + count(s.search) + count(x.slug)
-          from meaning_vectors v` + meaningVectorDocumentReads + meaningVectorSourceRead(document, "v.model") + `
+// meaningVectorRowsSQL reads, for the next $4 windows of kind after the window $3 of the partition
+// of the project at $1, every row a search with the arms reads for each window beside the
+// partition: the window's source embeddings row, the owner's rows, the owner's graph_nodes row and
+// the graph_nodes row of each block the window covers, which the walk reads (with the acting
+// credential at $2), and the owner item's search_items row and, for a document, its artifact by its
+// text key, which the page's count and visibility reads take for each candidate the arms add. It
+// answers the windows it read, the last of them by key, and the rows the joins read. Hash and merge
+// joins are off for the read (prewarmMeaningVectorRowsBatch), so each row is read by the same index
+// probe the search makes and the read leaves that index's pages and the row's page in shared
+// buffers. Each joined row's columns are counted, so no join is removed as unused.
+func meaningVectorRowsSQL(kind string) string {
+	batch := `with v as materialized (
+  select v.project_key, v.kind, v.id, v.owner_id, v.model from meaning_vectors v
+   where v.project_key = $1 and v.kind = '` + kind + `' and v.id > $3 order by v.id limit $4
+)
+select (select count(*) from v), (select max(v.id) from v), `
+	if kind == refs.DocumentWindowKind {
+		return batch + `(select count(e.covers) + count(i.updated_at) + count(p.key) + count(ds.created_at) + count(s.search) + count(x.slug)
+          from v` + meaningVectorDocumentReads + meaningVectorSourceRead(kind, "v.model") + `
           left join lateral (select s.search from search_items s where s.kind = 'document' and s.id = a.id::text limit 1) s on true
           left join lateral (select x.slug from artifacts x where x.id::text = a.id::text limit 1) x on true
-         where v.project_key = $1 and v.kind = '` + document + `' and ` + meaningVectorDocumentLive("$2") + `)
-     + (select count(e.covers) + count(i.updated_at) + count(a.slug) + count(p.key) + count(s.search)
-          from meaning_vectors v` + meaningVectorCommentReads + meaningVectorSourceRead(comment, "v.model") + `
+         where ` + meaningVectorDocumentLive("$2") + `)`
+	}
+	return batch + `(select count(e.covers) + count(i.updated_at) + count(a.slug) + count(p.key) + count(s.search)
+          from v` + meaningVectorCommentReads + meaningVectorSourceRead(kind, "v.model") + `
           left join lateral (select s.search from search_items s where s.kind = 'comment' and s.id = c.id::text limit 1) s on true
-         where v.project_key = $1 and v.kind = '` + comment + `' and ` + meaningVectorCommentLive("$2") + `)`
+         where ` + meaningVectorCommentLive("$2") + `)`
 }
 
 // meaningVectorCandidates is the projects a search of the present reads whose partitions warm
@@ -259,18 +285,20 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 
 // meaningVectorProjects is the projects whose partitions a search's vector arms walk, read on its
 // own transaction tx: of meaningVectorCandidates, each whose graph the catalog still names valid
-// under the OID the residency read, on a server that has not restarted since it read them. A graph
-// rebuilt, dropped or made invalid since, and every graph after a restart, drops out here until a
-// prewarm reads it again, so no search walks a graph this process has not read into shared
-// buffers. The read runs in a savepoint of its own, as embeddingProjectKeysFilled's does: a
-// failure answers no project, which is the statement the search ran before the arms, and leaves
-// the transaction as it was.
+// and the database records as read into shared buffers, by the files it holds now, in the epoch of
+// the server's current start (store.MeaningVectorIndex.Resident). A graph rebuilt, dropped or made
+// invalid since, a partition or graph whose file a rewrite replaced, and every graph after a crash
+// or a restart drop out here until a prewarm reads them again, so no search walks a graph no pass
+// has read into shared buffers. The read runs in a savepoint of its own, as
+// embeddingProjectKeysFilled's does: a failure answers no project, which is the statement the search
+// ran before the arms, and rolls the savepoint back. A read that answers releases it, so the locks
+// the read took on each partition and graph (pg_relation_size's) last to the transaction's end, and
+// no rebuild can swap a graph in between the read and the statement that walks it.
 func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameters searchParameters) []string {
 	if s.deps.MeaningVectors == nil {
 		return nil
 	}
-	warm := s.deps.MeaningVectors.warm.Load()
-	candidates := meaningVectorCandidates(warm, parameters)
+	candidates := meaningVectorCandidates(s.deps.MeaningVectors.warm.Load(), parameters)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -279,19 +307,19 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
 		return nil
 	}
-	defer func() { _ = read.Rollback(context.WithoutCancel(ctx)) }()
-	graphs, err := store.ReadMeaningVectorIndexes(ctx, read, candidates)
+	indexes, err := store.ReadMeaningVectorIndexes(ctx, read, candidates)
+	if err == nil {
+		err = read.Commit(ctx)
+	}
 	if err != nil {
+		_ = read.Rollback(context.WithoutCancel(ctx))
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
 		return nil
 	}
-	if !graphs.ServerStarted.Equal(warm.serverStarted) {
-		return nil
-	}
 	var projects []string
-	for _, graph := range graphs.Indexes {
-		if oid, ok := warm.graphs[graph.Project]; ok && oid == graph.OID {
-			projects = append(projects, graph.Project)
+	for _, index := range indexes {
+		if index.Resident {
+			projects = append(projects, index.Project)
 		}
 	}
 	slices.Sort(projects)
