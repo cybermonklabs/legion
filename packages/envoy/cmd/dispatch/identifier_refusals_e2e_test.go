@@ -3411,13 +3411,13 @@ func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 // compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
 // answer B (compareWToB) or H (compareWToH) gave req, the same form's request on that side, under
 // compatibility list v1's rules for the case and, W-to-H, the builder's own W-to-H rules and the
-// case's R4 permissions (Decision 1, dispatch://LINUX-3242/comment/1ac191f3-1da6-4e78-87a2-0b3a3c2ecbf2).
-// Outside collect mode each difference fails the case, and so does a form warning-build stored no
-// W answer for; in collect mode the comparison is recorded alone
-// (identifierWarningComparisonFailure). The binder runs on W's stack and the right side's, W on the
-// left: the builder's W-to-H binder where it has one, and otherwise its own binder under a soft
-// handle, so a check of it that fails, or a database read that fails, leaves a value unbound, a
-// difference, rather than failing the case by itself.
+// case's R4 permissions: H incorporates B's main, so W may differ from either only as the list and
+// R4 allow. Outside collect mode each difference fails the case, and so does a form warning-build
+// stored no W answer for; in collect mode, which gathers the differences the list does not yet
+// name, the comparison is recorded alone (identifierWarningComparisonFailure). The binder runs on
+// W's stack and the right side's, W on the left: the builder's W-to-H binder where it has one, and
+// otherwise its own binder under a soft handle, so a check of it that fails, or a database read
+// that fails, leaves a value unbound, a difference, rather than failing the case by itself.
 func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode identifierComparisonMode, id, form string, req identifierBuiltRequest, right identifierObservedAnswer, rightStack *identifierRoleStack) {
 	t.Helper()
 	collect := identifierInventoryEnabled()
@@ -5039,8 +5039,8 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 }
 
 // idRefEffectCapture is on while a complete-mode run captures each request's effects, which its
-// refusal-build comparisons of W with B and with H compare (Decision 1): a stand-in keeps a call's
-// whole request only while it is on, so a run that compares no effects keeps no request bodies.
+// refusal-build comparisons of W with B and with H compare: a stand-in keeps a call's whole request
+// only while it is on, so a run that compares no effects keeps no request bodies.
 var idRefEffectCapture atomic.Bool
 
 // identifierEffectRequest is request while effects are captured (idRefEffectCapture), and nil
