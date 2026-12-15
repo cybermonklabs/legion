@@ -2052,6 +2052,7 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
         eventId: MESSAGE,
         messageId: MESSAGE,
         nativeAttempt: { messageId: MESSAGE, attempt: 1 },
+        publishedAt: "2025-10-09T08:53:20Z",
       },
     ])
     expect(mod.calls).toEqual([])
@@ -2145,6 +2146,7 @@ test("in a Legion pane a Send the inbox rejected is handed to the inbox again by
     eventId: MESSAGE,
     messageId: MESSAGE,
     nativeAttempt: { messageId: MESSAGE, attempt: 1 },
+    publishedAt: "2025-10-09T08:53:20Z",
   }
   expect(lines).toEqual([line, line])
   expect(requests).toEqual(["accept", "recover", "written"])

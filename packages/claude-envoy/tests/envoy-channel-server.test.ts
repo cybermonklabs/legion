@@ -591,11 +591,18 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const stateFile = userTurnStateFile(rig.stateDirectory, recipient)
       // What reaches the host for a Send is Dispatch's stored body, under the person's Dispatch
       // message as its event id. A Claude Code pane line also names that message, which a Stop
-      // withdraws by, and the attempt, which the bridge's row id of the line names.
+      // withdraws by, the attempt, which the bridge's row id of the line names, and the time of
+      // the frame's envelope.
       const written = (messageId: string) => ({
         content: `stored ${messageId}`,
         eventId: messageId,
-        ...(host === "Claude Code" ? { messageId, nativeAttempt: { messageId, attempt: 1 } } : {}),
+        ...(host === "Claude Code"
+          ? {
+              messageId,
+              nativeAttempt: { messageId, attempt: 1 },
+              publishedAt: "2025-10-09T08:53:20Z",
+            }
+          : {}),
       })
       const replayFile = replayStateFile(rig.stateDirectory, recipient)
       try {
