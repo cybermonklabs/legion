@@ -202,6 +202,10 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
 	case strings.HasSuffix(pattern, "/changes"):
+		if route.columns {
+			// A /api/v2 row refuses a query key it does not declare.
+			return []string{"version_from=1&version_to=2"}
+		}
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
