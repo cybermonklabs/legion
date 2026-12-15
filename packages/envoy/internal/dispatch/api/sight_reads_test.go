@@ -153,6 +153,9 @@ func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.V
 	case "/api/v1/words", "/api/v2/words":
 		return []url.Values{{"reader": {sightControl}}}
 	case "/api/v1/deploys", "/api/v2/deploys":
+		if route.Method != http.MethodGet {
+			return nil
+		}
 		return []url.Values{{"repo": {sightDeployRepo}}}
 	case "/api/v1/near-copy-checks":
 		return []url.Values{{"project": {of.key}}}
