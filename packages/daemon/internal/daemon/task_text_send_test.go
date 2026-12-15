@@ -58,8 +58,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock.UTC()}
 	tasks := []record.PlanTask{
 		{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: aText, Needs: []string{"b"}, State: record.TaskWaiting},
-		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: bNow, State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: bNow, State: record.TaskWaiting},
 	}
 	steps := []record.PlanStep{
 		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
@@ -69,6 +68,10 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, "b"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
 		// b's implementer's step runs: the run the seed opened on the default plan ends, as a start
