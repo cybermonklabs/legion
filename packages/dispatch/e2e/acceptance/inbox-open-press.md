@@ -52,6 +52,10 @@ The modes:
 `SEED=small` writes small owners for a loop run.
 `RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
 `PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, `e2e/README.md`), for a passing run too; no gate reads them.
+Just before the first timed press the spec takes a checkpoint, so the checkpoints the production seed's WAL requests are behind the presses rather than writing through them (`e2e/harness-postgres.ts`).
+`head.json` names the node the run's pod ran on (`NODE_NAME`, else the instance the GCE metadata server names) and the pod;
+`run.json` holds the node's pressure (`/proc/pressure/io`, `/proc/pressure/cpu`) and the run's own container's (its cgroup's `io.pressure`, `cpu.pressure`), read just before the first timed press and just after the last.
+The report puts both beside its verdict, in `report.json`'s `pressure` and at the head of `report.md`: for each file's `some` and `full` line, its stall over the timed presses in microseconds and as a share of that time, and its avg10 and avg60 at each end, so a stall another tenant of the node caused shows in the run's own record; no gate reads them.
 `e2e/acceptance/inbox-open-press-report.ts` reads the run (`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and `$OUT/report.json`;
 given the web build it also attributes a profile run's CPU time to the source.
 For each case, a layout and a kind, and each sequence, it holds:

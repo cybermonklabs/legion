@@ -72,6 +72,8 @@ import {
   type Layout,
   type Mode,
   type PressRecord,
+  type PressureFile,
+  type PressureLine,
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResourceEntry,
@@ -635,6 +637,91 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
         ? ["not decided", 3]
         : ["pass", 0];
   return { coverage, exitCode, failures, presses: judged, sequences, verdict };
+}
+
+// --- where the run ran -------------------------------------------------------------------------
+
+/** A pressure file the run read: the node's, which every pod on the node adds to, or the run's own
+ *  container's. */
+export type PressureSource = "node io" | "node cpu" | "cgroup io" | "cgroup cpu";
+
+/** One line of one pressure file over the timed presses: the stall it counted between the reading
+ *  before the first press and the one after the last, in microseconds and as a share of the time
+ *  between them, and its 10 s and 60 s averages, in percent, at each end. */
+export interface PressureSpan {
+  readonly source: PressureSource;
+  readonly line: "some" | "full";
+  readonly stallUs: number;
+  readonly share: number;
+  readonly start: { readonly avg10: number; readonly avg60: number };
+  readonly end: { readonly avg10: number; readonly avg60: number };
+}
+
+/** The node and pod the run ran on and the pressure over its timed presses, so a stall another
+ *  tenant of the node caused shows in the run's own record. `spans` is null for a run recorded
+ *  before the spec read the pressure. */
+export interface TimedPhasePressure {
+  readonly node: string | null;
+  readonly pod: string | null;
+  readonly from: string | null;
+  readonly to: string | null;
+  readonly spans: readonly PressureSpan[] | null;
+}
+
+export function timedPhasePressure(head: RunHead, run: RunShape): TimedPhasePressure {
+  const where = { node: head.node ?? null, pod: head.pod ?? null };
+  if (run.pressure === undefined) return { ...where, from: null, spans: null, to: null };
+  const { start, end } = run.pressure;
+  const microseconds = (Date.parse(end.at) - Date.parse(start.at)) * 1000;
+  const files: [PressureSource, PressureFile | null, PressureFile | null][] = [
+    ["node io", start.node.io, end.node.io],
+    ["node cpu", start.node.cpu, end.node.cpu],
+    ["cgroup io", start.cgroup.io, end.cgroup.io],
+    ["cgroup cpu", start.cgroup.cpu, end.cgroup.cpu],
+  ];
+  const spans = files.flatMap(([source, first, last]) =>
+    (["some", "full"] as const).flatMap((line): PressureSpan[] => {
+      const before: PressureLine | null = first?.[line] ?? null;
+      const after: PressureLine | null = last?.[line] ?? null;
+      if (before === null || after === null) return [];
+      const stallUs = after.total - before.total;
+      return [
+        {
+          end: { avg10: after.avg10, avg60: after.avg60 },
+          line,
+          share: microseconds > 0 ? stallUs / microseconds : 0,
+          source,
+          stallUs,
+          start: { avg10: before.avg10, avg60: before.avg60 },
+        },
+      ];
+    })
+  );
+  return { ...where, from: start.at, spans, to: end.at };
+}
+
+/** The report's verdict, with the node the run ran on and the pressure over its timed presses
+ *  beside it. */
+export function verdictLines(judgement: Judgement, pressure: TimedPhasePressure): string[] {
+  const named = (value: string | null) => (value === null ? "not recorded" : `\`${value}\``);
+  const spans =
+    pressure.spans === null
+      ? ["Pressure over the timed presses: not recorded."]
+      : [
+          `Pressure over the timed presses, ${pressure.from} to ${pressure.to} (stall, its share of that time, avg10 and avg60 at the start and the end):`,
+          ...(pressure.spans.length === 0
+            ? ["- no pressure file was readable."]
+            : pressure.spans.map(
+                ({ source, line, stallUs, share, start, end }) =>
+                  `- ${source} ${line}: ${stallUs} µs (${(share * 100).toFixed(1)}%), avg10 ${start.avg10} → ${end.avg10}, avg60 ${start.avg60} → ${end.avg60}`
+              )),
+        ];
+  return [
+    `Verdict: **${judgement.verdict}** (exit ${judgement.exitCode}).`,
+    "",
+    `Node ${named(pressure.node)}, pod ${named(pressure.pod)}.`,
+    ...spans,
+  ];
 }
 
 // --- the stored run ----------------------------------------------------------------------------
@@ -1416,7 +1503,7 @@ function renderReport(
   return [
     "# Inbox open press",
     "",
-    `Verdict: **${judgement.verdict}** (exit ${judgement.exitCode}).`,
+    ...verdictLines(judgement, timedPhasePressure(stored.head, stored.run)),
     "",
     "## Run",
     "",
@@ -1501,7 +1588,12 @@ if (import.meta.main) {
   writeFileSync(
     join(out, "report.json"),
     JSON.stringify(
-      { ...judgement, attribution: parts, usage },
+      {
+        ...judgement,
+        attribution: parts,
+        pressure: timedPhasePressure(stored.head, stored.run),
+        usage,
+      },
       (_key, value) => (value === Number.POSITIVE_INFINITY ? "over the bound" : value),
       1
     )
