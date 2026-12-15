@@ -102,6 +102,12 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 			if again := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo), ""); again != tc.kept {
 				t.Fatalf("the task sent with no correction = %q, want it as it was composed, %q", again, tc.kept)
 			}
+			// Sent to the tester's session, the line names that session's own copy of the branch
+			// (workspace.CopyName), which its `legion working-copy` line makes.
+			own := "Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208.agent.tester."
+			if mine := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo), "tester"); mine != tc.kept[:tc.at]+own+tc.kept[tc.at+len(old):] {
+				t.Fatalf("the task sent to the tester's session = %q, want its line to name the tester's own copy: %q", mine, own)
+			}
 		})
 	}
 
