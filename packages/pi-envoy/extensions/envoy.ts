@@ -42,16 +42,6 @@ import {
 import { shellCommandFrom } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
-  type AskgateOwner,
-  closeStore,
-  dropAskgateRecord,
-  keepStore,
-  recordedOwnerMode,
-  STORE_BEAT_MS,
-  selfOwner,
-  writeAskgateRecord,
-} from "@legion/envoy-client/askgate-marker";
-import {
   type BrokerSessionName,
   forgetBrokerSession,
 } from "@legion/envoy-client/broker-credential";
@@ -86,11 +76,9 @@ import {
   releasedOnResume,
   storedText,
 } from "@legion/envoy-client/delivery-ledger";
-import { commandName } from "@legion/envoy-client/dispatch-command";
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
-  dispatchSettings,
 } from "@legion/envoy-client/dispatch-config";
 import { defaultExec } from "@legion/envoy-client/dispatch-cwd";
 import {
@@ -115,11 +103,7 @@ import {
   resultsEnd,
   writeSessionTitle,
 } from "@legion/envoy-client/dispatch-session-state";
-import {
-  askgateSetting,
-  askNudgeSetting,
-  readEnvoyConfig,
-} from "@legion/envoy-client/envoy-config";
+import { askNudgeSetting } from "@legion/envoy-client/envoy-config";
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
   heartbeatRetryDelayMs,
@@ -165,7 +149,6 @@ import {
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers";
 import {
-  type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionDispatchUrl,
@@ -368,18 +351,6 @@ import {
   sessionTakes,
 } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
-import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
-import {
-  ADVISOR_GATE_ENTRY_TYPE,
-  ADVISOR_GATE_RECORD_ENTRY_TYPE,
-  type GateEntry,
-  type GateRecordEntry,
-} from "./askgate/askgate-core";
-import {
-  type RecordStillRunning,
-  recordErrorText,
-  unconfirmedRecordText,
-} from "./askgate/decision-record";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -1096,28 +1067,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`requireInbound`).
   const inbound = envoy.enabled && !("off" in envoy.inbound);
   const startNotice = atStart.notice ?? "";
-  // AskGate (extensions/askgate/) reviews each gated Dispatch write before it posts, in a session
-  // whose own envoy.json sets `askgate.enabled: true` and that has Dispatch. It is off by default,
-  // since each review sends the session's context to a model. A session or pod with no Dispatch
-  // has no write to review, so the gate binds nothing there and says nothing. A checkout's file can
-  // give the session a Dispatch, and so bind the gate, but cannot unbind it: turning off its own
-  // checkout's Dispatch leaves the gate, which a later shell command can still pass with
-  // DISPATCH_URL. The session's own envoy.json is the gate's only switch. Its one `tool_call`
-  // handler registers with this factory's own handlers (after this entry's handler, below) and
-  // waits for the Oh My Pi modules the gate loads. A switch that cannot be read, and a gate that
-  // did not load, are said at every session start; a gate that did not load refuses each write it
-  // would review.
-  const askgateNotices: string[] = [];
-  let askgateLoad: Promise<void> = Promise.resolve();
-  // The gate's registration while it is bound holds the load, which the start notice reads.
-  // `recordUnmarked` publishes a Dispatch record for an unmarked write carrying asks for a person.
-  // This includes writes outside the literal grammar and literal writes whose marker expired or
-  // no longer matches, including changed file bytes. The caller requires positive `asksCarried`.
-  // `askgate.ts` registers the recorder's shutdown when the gate binds, so this entry holds no cut.
-  let askgateRecorder: AskGateRegistration | undefined;
-  // The session's envoy.json as the gate's own reads go through it, set only where the switch is
-  // on: the file object the session resolved, not a path rebuilt from it.
-  let askgateFile: Extract<SessionConfigFile, { error: null }> | null = null;
   const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
   // Only the session's file can disable the run-end self-check, never a checkout's settings.
   const askNudge =
@@ -1133,36 +1082,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     askNudgeEnvironment === "" || askNudgeEnvironment === "on" || askNudgeEnvironment === "off"
       ? null
       : `ENVOY_ASK_NUDGE=${JSON.stringify(askNudgeEnvironment)} is not read; accepted values are off, on, or empty`;
-  const ownDispatch = async (file: string): Promise<boolean> => {
-    const own = await readEnvoyConfig(file, process.env, { cwd: process.cwd() });
-    return (
-      await dispatchSettings(process.env, own.kind === "read" ? { ...own, checkout: null } : own)
-    ).enabled;
-  };
-  if (configFile !== null && (atStart.dispatch.enabled || (await ownDispatch(configFile.path)))) {
-    const setting = await askgateSetting(configFile.path);
-    if (setting.error !== null) askgateNotices.push(setting.error);
-    if (setting.enabled) askgateFile = configFile;
-  }
-  // The record that makes the `dispatch` CLI require AskGate's marker for a gated write
-  // (`@legion/envoy-client/askgate-marker`): written, while the gate is bound, for each session id
-  // this top-level instance binds (`bindDispatchSession`; a subagent's instance binds none), and
-  // kept for every one of them until shutdown, since a shell or kernel started before a switch
-  // still acts as the session it started in. A gate that did not load refuses each literal call at
-  // the hook (`loadFailureGate`), so those never reach the CLI; it mints no marker and records no
-  // mode, so every gated write that does reach the CLI — one outside the literal form, and a
-  // subagent's literal one — is refused where the session chose block (`OMP_ASKGATE=block`, which
-  // `bindDispatchSession` writes beside the record), and at the warn default posts with a warning
-  // and an `unmarked` entry.
-  const askgateOwner: AskgateOwner | undefined =
-    askgateFile === null ? undefined : selfOwner(sessionStateRoot(process.env));
-  const askgateRecords = new Set<string>();
-  // While this instance keeps a record, it touches its store every STORE_BEAT_MS (`keepStore`). A
-  // process of another pid namespace that shares the state directory (the host, or another agent
-  // box, while this process runs in one) cannot look this process up by its pid, so it counts the
-  // record live, and its prune keeps the store, only while the store keeps changing. A beat also
-  // makes the store again when another process removed it.
-  let askgateBeat: Timer | undefined;
   // The listener client exists only while Envoy is on. The listener calls and the NATS connection
   // reach it through `requireEnvoy`, which refuses, saying why Envoy is off, so this session
   // reaches no listener and no NATS server its configuration does not name. Tools, `/whoami`,
@@ -1500,16 +1419,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Names the top-level session in the environment every later shell command takes, and starts
   // its ledger at the end, so a resumed or switched session never reads an earlier run's calls.
   // It also names the CLI state root (`DISPATCH_STATE_DIR`, unless it is already set), so a
-  // command that changes HOME or XDG_STATE_HOME still finds the session's ledger and AskGate
-  // record. Oh My Pi refreshes the shell's environment after `session_start`, `session_switch`
-  // and `session_branch`; any other caller refreshes it itself. A caller after `session_start`
-  // passes `ui`, so a record it cannot write is a notice at once: the start notices are shown once.
+  // command that changes HOME or XDG_STATE_HOME still finds the session's ledger. Oh My Pi
+  // refreshes the shell's environment after `session_start`, `session_switch` and
+  // `session_branch`; any other caller refreshes it itself.
   // A session with no id yet names none, as "" rather than a delete: a delete reaches
   // `process.env` alone, and the C environment the process started with keeps a value it
   // inherited (an omp started from another session's shell), which a child Oh My Pi starts in a
   // PTY begins from with the variables built from `Bun.env` laid over it. "" lies over that value,
-  // and every reader takes "" as unset (the `dispatch` CLI, `legion git`, this file, AskGate).
-  const bindDispatchSession = (id: string, ui?: SessionContext["ui"]): void => {
+  // and every reader takes "" as unset (the `dispatch` CLI, `legion git`, this file).
+  const bindDispatchSession = (id: string): void => {
     process.env.DISPATCH_STATE_DIR ||= sessionStateRoot(process.env);
     if (id === "") {
       process.env.DISPATCH_SESSION_ID = "";
@@ -1517,43 +1435,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     process.env.DISPATCH_SESSION_ID = id;
-    if (askgateOwner !== undefined) {
-      const dir = dispatchSessionDirectory(process.env, id);
-      try {
-        // The session's own check mode at the bind: block when it chose block through OMP_ASKGATE,
-        // which survives a gate that does not load, or when this process already recorded block for
-        // this session id. The gate reads an arm per call and records it in the owner file, so a
-        // rebind (a start, a switch, a branch, a host move) keeps a recorded block rather than turn
-        // it back to warn before the gate's next call; the gate's call still sets warn when the arm
-        // is off. Kept per session in its owner file, so a switch never changes another session's.
-        // The write makes this process's store first, so the record never names a missing one.
-        const recorded = recordedOwnerMode(dir, askgateOwner);
-        writeAskgateRecord(
-          dir,
-          askgateOwner,
-          process.env.OMP_ASKGATE?.trim() === "block" || recorded === "block" ? "block" : "warn"
-        );
-        askgateRecords.add(dir);
-        if (askgateBeat === undefined) {
-          const { store } = askgateOwner;
-          askgateBeat = setInterval(() => {
-            try {
-              keepStore(store, Date.now());
-            } catch (error) {
-              logger.warn(
-                `AskGate could not touch its marker store ${store}: ${messageFor(error)}`
-              );
-            }
-          }, STORE_BEAT_MS);
-          askgateBeat.unref();
-        }
-      } catch (error) {
-        const notice = `AskGate could not write its record for session ${id} (${messageFor(error)}), so the dispatch CLI does not ask for AskGate's marker there: a Dispatch write AskGate cannot read posts unreviewed.`;
-        logger.warn(notice);
-        if (ui === undefined) askgateNotices.push(notice);
-        else notify({ ui }, `envoy: ${notice}`, "warning");
-      }
-    }
     dispatchLedger = {
       sessionID: id,
       offset: resultsEnd(dispatchSessionDirectory(process.env, id)),
@@ -6323,7 +6204,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A move with no session event refreshed no shell environment: name the live id, and
       // refresh the snapshot the shell takes, as the host does after a session event.
       if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
-        bindDispatchSession(host, context.ui);
+        bindDispatchSession(host);
         procmgr.refreshShellConfigCache();
       }
       tellIdChanged(host);
@@ -6931,8 +6812,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       notify(context, `envoy: ${askNudgeEnvironmentError}; ${askNudgeState}`, "warning");
     }
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
-    await askgateLoad;
-    for (const notice of askgateNotices) notify(context, `envoy: ${notice}`, "warning");
     if (!inbound) return;
     let established = false;
     const establish = async (): Promise<void> => {
@@ -7056,7 +6935,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // The answer goes on to `rebind`, which asks nothing again.
     const subagent = shuttingDown ? undefined : await isSubagent(context);
     if (subagent === false && !shuttingDown) {
-      bindDispatchSession(context.sessionManager.getSessionId(), context.ui);
+      bindDispatchSession(context.sessionManager.getSessionId());
     }
     await rebind(reason, context, subagent);
   };
@@ -7172,21 +7051,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     // The relay's unsettled frames go back to the listener before the connection drains.
     closeRelay();
-    // The process ends, and with it every record it keeps live; removing them, and its store, is
-    // tidiness (a dead process's record is inert). Only the instance that wrote records has any.
-    if (askgateOwner !== undefined && askgateRecords.size > 0) {
-      for (const dir of askgateRecords) {
-        try {
-          dropAskgateRecord(dir, askgateOwner);
-        } catch {
-          // A record left behind names a process that is gone.
-        }
-      }
-      askgateRecords.clear();
-      clearInterval(askgateBeat);
-      askgateBeat = undefined;
-      closeStore(askgateOwner.store);
-    }
     // The token keeper stops before the drain: a renewal it ran on a draining connection would be
     // refused and warned about as a failure, at a stop nobody asked to be warned of.
     stopInboundKeeper();
@@ -7836,116 +7700,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return undefined;
   });
 
-  // AskGate's `tool_call` handler, registered now, in the factory, so it is there for the first
-  // call; it waits for the modules the gate loads (`registerAskGate`). Only a session with
-  // Dispatch and the switch on has one (`askgateFile`, above).
-  if (askgateFile !== null) {
-    const gateFile = askgateFile;
-    // What the gate logs at bind is also a notice at session start: the one it logs there says
-    // the review deadline is under 30 s, which at the host's default handler limit is every
-    // profile that sets nothing, and a review that times out lets the write post. A warning a
-    // gated call raises later goes to the plain log alone (`runtimeLogger`): it is about that
-    // session's calls, and a notice here would show again at every later session start.
-    const gateLogger = {
-      warn: (message: string) => {
-        logger.warn(message);
-        askgateNotices.push(message);
-      },
-    };
-    const registration = registerAskGate(pi, {
-      configFile: gateFile,
-      logger: gateLogger,
-      runtimeLogger: logger,
-      session: currentSessionID,
-      userAgent: PI_ENVOY_USER_AGENT,
-    });
-    askgateRecorder = registration;
-    askgateLoad = registration.loaded.catch((error: unknown) => {
-      const notice = `AskGate did not load, so it refuses each Dispatch write it would review: ${messageFor(error)}. To turn AskGate off for this session, set askgate.enabled to false in ${gateFile.path}.`;
-      logger.warn(notice);
-      askgateNotices.push(notice);
-    });
-  }
-
   pi.on("tool_result", async (event, context) => {
     // Read, and the offset advanced, on every result, failed or not and armed period or not, so a
     // later result never counts the calls this one ran.
     const entries = readNewDispatchResults();
-    // A gated write the CLI found no AskGate marker for (refused in block mode, posted with a
-    // warning in warn mode) becomes an `advisor-gate` entry, so AskGate's report counts it. Only
-    // the top-level instance records it: it reads each line of the session's ledger once, the
-    // lines of a subagent's calls included.
-    if (
-      askgateOwner !== undefined &&
-      entries.some((entry) => entry.askgate !== undefined) &&
-      !(await isSubagent(context))
-    ) {
-      for (const [line, { tool, askgate }] of entries.entries()) {
-        if (askgate === undefined) continue;
-        const entry: GateEntry = {
-          advisor: "AskGate",
-          tool,
-          path: `dispatch ${commandName(tool)}`,
-          toolCallId: event.toolCallId,
-          decision: askgate.mode === "block" ? "revise" : "allow",
-          outcome: "unmarked",
-          verdictMode: askgate.mode,
-          reason: askgate.why,
-          latencyMs: 0,
-          revisesForKey: 0,
-          argsDigest: "",
-        };
-        // The entry above reaches only this machine's disk. A write that would have opened an
-        // ask for a person also goes to Dispatch, where a session with no access to this machine
-        // counts the asks that went out, or were refused, unreviewed: the record carries the
-        // tool, the mode and how many asks the write carried, and no ask text. The entry is
-        // appended first and the record started behind it, awaited by nothing of this call: a
-        // session's records are written one at a time and each read and write has the client's
-        // own deadline, so awaiting one here would hold this tool result for as long as every record
-        // queued before it took, past the host's handler limit. A
-        // record that fails or that the shutdown cuts rides on an `advisor-gate-record` follow-up
-        // of its own, as a gated call's does (`askgate-core.ts`), appended while the session is
-        // still live; the recorder's cut at shutdown is what bounds it.
-        const asksCarried = askgate.asksCarried ?? 0;
-        // One tool call can log several gated writes, so the record's id names the ledger line's
-        // own place in it: what the reader de-duplicates a replayed write by, and what ties the
-        // follow-up of a record that failed to this entry alone — the gated calls of that same
-        // tool call carry its id too.
-        const recordId = `${event.toolCallId}#${line}`;
-        const recorder = asksCarried > 0 ? askgateRecorder : undefined;
-        pi.appendEntry(ADVISOR_GATE_ENTRY_TYPE, {
-          ...entry,
-          ...(recorder === undefined ? {} : { recordId }),
-        } satisfies GateEntry);
-        if (recorder === undefined) continue;
-        void (async () => {
-          let answer: string | RecordStillRunning | undefined;
-          try {
-            answer = await recorder.recordUnmarked({
-              entry: { ...entry, asksCarried },
-              sessionId: context.sessionManager.getSessionId(),
-              directory: context.cwd,
-              id: recordId,
-            });
-          } catch (error) {
-            answer = messageFor(error);
-          }
-          if (answer === undefined) return;
-          logger.warn(`envoy: ${unconfirmedRecordText(`the unmarked ${entry.path}`, answer)}`);
-          try {
-            pi.appendEntry(ADVISOR_GATE_RECORD_ENTRY_TYPE, {
-              toolCallId: entry.toolCallId,
-              tool: entry.tool,
-              recordId,
-              recordError: recordErrorText(answer),
-            } satisfies GateRecordEntry);
-          } catch {
-            // The session is sealed or its file is gone: there is nothing left to tell, and the
-            // tool result this record belongs to was answered long before it ran.
-          }
-        })();
-      }
-    }
     if (event.isError) return;
     // The host's live id, never the module's `sessionID`, for the reason the stop guard reads
     // it: in a fresh TUI's drift window the two disagree, and the period is armed against the

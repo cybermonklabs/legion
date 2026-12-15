@@ -153,8 +153,6 @@ So an answer that names this call's key back is Dispatch's word about this write
 A landing needs that key.
 The client takes a write as made, with its answer gone, only from an answer that names the call's key back.
 The rule is the same for a 2xx and for a `409 KEY_COMMITTED` (`#missingWriteAnswer`).
-A key that a caller gives is the call's key: `docEdit` and the upload of a project's document take one.
-An empty key names no request, so no answer names it back, and an answer that names no key is no landing of it.
 
 A write that Dispatch made and whose answer is gone is a `DispatchWriteLandedError`, with `code`, a `DispatchLandedCode`, and `status`.
 On a route that stores what it is sent, these answers are a landing when they name the call's key back:

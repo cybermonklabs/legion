@@ -1,9 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import {
-  type CommentWriteResponse,
-  type EditArtifactResponse,
-  IDEMPOTENCY_KEY_IN_FLIGHT,
-} from "@legion/contracts";
+import { type CommentWriteResponse, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -285,60 +281,41 @@ test.each([
 
 // A caller inside an agent's process names a deadline of its own, since an agent's turn or a
 // queue of the session's writes waits on its write. That deadline ends a write Dispatch may still
-// be running at the minute, as still running rather than failed, naming its key, and the same
-// request under that key collects the outcome once Dispatch's run ends. It is told running only
-// where Dispatch said so with a 409 KEY_IN_FLIGHT; silence alone says the write may be running.
+// be running at the minute, as still running rather than failed, naming its one key. It is told
+// running only where Dispatch said so with a 409 KEY_IN_FLIGHT; silence alone says the write may
+// be running.
 test.each([
   { how: "KEY_IN_FLIGHT", silent: (_ask: number) => false, told: true },
   { how: "silence", silent: (_ask: number) => true, told: false },
   { how: "silence then KEY_IN_FLIGHT", silent: (ask: number) => ask === 1, told: true },
-])(
-  "a named minute ends $how as still running, and the same key collects the outcome",
-  async (row) => {
-    const { retry, stall, elapsed } = fakePacing();
-    const keys: string[] = [];
-    let ended = false;
-    const edited = routeAnswer<EditArtifactResponse>("POST /api/v1/artifacts/{id}/edits", {
-      applied: 1,
-    });
-    const fetchImpl = keyedLayer(async (_input, init) => {
-      keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
-      if (ended) return Response.json(edited, { headers: { "Idempotency-Replayed": "?1" } });
-      return row.silent(keys.length) ? stall(init?.signal) : keyInFlight();
-    }) as typeof fetch;
-    const options = { deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS, writeRetry: retry };
-    const key = "askgate-rec.0123abcd";
-    const edit = { ops: [{ op: "insert" as const, markdown: "A line.", after: "end" }], actor };
+])("a named minute ends $how as still running under the write's one key", async (row) => {
+  const { retry, stall, elapsed } = fakePacing();
+  const keys: string[] = [];
+  const fetchImpl = keyedLayer(async (_input, init) => {
+    keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+    return row.silent(keys.length) ? stall(init?.signal) : keyInFlight();
+  }) as typeof fetch;
+  const options = { deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS, writeRetry: retry };
+  const edit = { ops: [{ op: "insert" as const, markdown: "A line.", after: "end" }], actor };
 
-    const error = await new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      options
-    )
-      .docEdit("doc-1", edit, key)
-      .catch((error: unknown) => error);
+  const error = await new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential("secret"),
+    fetchImpl,
+    options
+  )
+    .docEdit("doc-1", edit)
+    .catch((error: unknown) => error);
 
-    expect(elapsed()).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
-    expect(new Set(keys)).toEqual(new Set([key]));
-    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toMatchObject({ key, running: { told: row.told } });
-    expect((error as Error).message).toContain(`${stillRunningText(row.told)} on Dispatch`);
-    expect((error as Error).message).toContain(key);
-
-    // Dispatch's run ends, and the same request under the same key is answered its outcome.
-    ended = true;
-    await expect(
-      new DispatchClient(
-        "http://dispatch.test",
-        bearerCredential("secret"),
-        fetchImpl,
-        options
-      ).docEdit("doc-1", edit, key)
-    ).resolves.toEqual(edited);
-    expect(keys.at(-1)).toBe(key);
-  }
-);
+  const key = keys[0] ?? "";
+  expect(key).not.toBe("");
+  expect(elapsed()).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+  expect(new Set(keys)).toEqual(new Set([key]));
+  expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+  expect(error).toMatchObject({ key, running: { told: row.told } });
+  expect((error as Error).message).toContain(`${stillRunningText(row.told)} on Dispatch`);
+  expect((error as Error).message).toContain(key);
+});
 
 // A call that writes nothing (a conversion, a related-item check, a dry run), with a body under a
 // megabyte, keeps only the in-flight asking while Dispatch may still be working on an attempt it

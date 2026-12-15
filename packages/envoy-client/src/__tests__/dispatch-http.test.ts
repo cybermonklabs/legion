@@ -2287,28 +2287,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // One call is one intent, so every send of it carries the one key, the caller's own where it
-  // named one. The refusal was answered before Dispatch's keyed layer claimed that key, so the
-  // repeat runs the write once rather than replaying an answer.
-  test("repeats a write under the key its caller named", async () => {
-    const uploaded = routeAnswer("POST /api/v1/projects/{key}/artifacts", {
-      artifact: { id: "doc-1" },
-    });
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "EDIT_QUEUE_FULL", "1"),
-      jsonResponse(uploaded),
-    ]);
-    const { writeRetry } = fakeClock();
-    const client = retryClient(fetchImpl, writeRetry);
-    const callerKey = "askgate-doc.3f7a91";
-
-    await expect(
-      client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
-    ).resolves.toMatchObject(uploaded);
-
-    expect(keysOf(requests)).toEqual([callerKey, callerKey]);
-  });
-
   // Dispatch sends each of these to a write before the write's COMMIT: admission's 429 OVERLOADED
   // before its keyed layer runs (no key back), the writer gate's 429 EDIT_QUEUE_FULL and a busy
   // bound's 503 DATABASE_BUSY from inside that layer (the key back), a busy bound's 503 before it
