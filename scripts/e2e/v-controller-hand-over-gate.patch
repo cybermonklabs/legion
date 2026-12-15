@@ -1,0 +1,70 @@
+diff --git a/packages/daemon/internal/daemon/daemon.go b/packages/daemon/internal/daemon/daemon.go
+index 2227779b559f..f9a4ed4f321a 100644
+--- a/packages/daemon/internal/daemon/daemon.go
++++ b/packages/daemon/internal/daemon/daemon.go
+@@ -3278,6 +3278,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
+ 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
+ 		PhaseRole:               p.phaseRole,
+ 		OwesWork:                p.owesWork,
++		IssueInTurn:             sup.issueInTurn,
+ 		IssueRank:               p.issueRank,
+ 		RootHears:               p.rootHears,
+ 		RootTask:                p.rootTask,
+diff --git a/packages/daemon/internal/daemon/supervisor.go b/packages/daemon/internal/daemon/supervisor.go
+index 64135d462d08..ba07aaa2727a 100644
+--- a/packages/daemon/internal/daemon/supervisor.go
++++ b/packages/daemon/internal/daemon/supervisor.go
+@@ -472,6 +472,21 @@ func (s *supervisor) supervised() []*supervise.Machine {
+ 	return nil
+ }
+ 
++// issueInTurn is the first claim of issue other than except in a turn, no architect and no
++// controller, whose task, where it holds one, is in the working copy of branch.
++func (s *supervisor) issueInTurn(issue string, except claim.Token, branch string) (claim.Token, bool) {
++	for _, m := range s.supervised() {
++		c := m.Published()
++		if c.Issue != issue || c.Token == except || c.State != supervise.StateWorking || c.Role == claim.RoleArchitect || c.Role == claim.RoleController {
++			continue
++		}
++		if c.Pending == nil || c.Pending.Branch == branch {
++			return c.Token, true
++		}
++	}
++	return "", false
++}
++
+ // supervisedMachine is the claim's machine, read without mu from members (supervisedMember),
+ // for the readers that must not wait on a Create: every read of a claim through the outbox's
+ // supervisedClaim, the engine's reads of a step's agent and of its agents' totals (stepAgent,
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 34974e885713..0f09fcbf32fa 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -1511,6 +1511,13 @@ func (m *Machine) sendPending(ctx context.Context) error {
+ 			return err
+ 		}
+ 	}
++	if p.Phase != "" && m.deps.IssueInTurn != nil {
++		if holder, held := m.deps.IssueInTurn(m.claim.Issue, m.claim.Token, p.Branch); held {
++			m.log.Info("v-controller mutation: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
++				"delivery", p.ID, "inTurn", holder)
++			return nil
++		}
++	}
+ 	return m.startSend(ctx, conn)
+ }
+ 
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 290fda1c1074..eefe81d0beb4 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1473,6 +1473,9 @@ type Deps struct {
+ 	Log      *slog.Logger
+ 	Limits   Limits
+ 	Timeouts Timeouts
++	// IssueInTurn is a claim of issue other than except that is in a turn in the working copy of
++	// branch, the hand-over gate the v-controller control puts back.
++	IssueInTurn func(issue string, except claim.Token, branch string) (claim.Token, bool)
+ 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
+ 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
+ 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,

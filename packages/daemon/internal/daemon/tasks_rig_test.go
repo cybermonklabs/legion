@@ -27,7 +27,9 @@
 // (copies). Every git command in the pod
 // takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
 // each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
-// pod's launcher refuses a session no store holds (Resume).
+// pod's launcher refuses a session no store holds (Resume). A test can have the pod's launcher refuse
+// one start of a claim (refuseNextStart). Only a rig booted with podPass answers whether it holds an
+// issue's Sandbox (tasksPodPass), so the daemon runs its pod pass over that rig alone.
 //
 // Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a
 // write to its store. An implementer commits in the directory its task's working copy line names,
@@ -106,6 +108,7 @@ type tasksRig struct {
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
+	podPass     bool
 	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
 	// while it answers as though the need were in it (joinOmission): the stand-in of a GitHub that
 	// lies, which no positive walk sets.
@@ -210,17 +213,49 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
-// newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
-// (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
-// architect, the issue's owner, whose session file it keeps on the pod's disk (keepSessionFile) and
-// whose pane the walk plays at each step of a task it is given, as the retro of a task with no
-// implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
-// (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
+// tasksRigOptions are what a test changes of the tasks rig's daemon before its boot.
+type tasksRigOptions struct {
+	// conflicting has the implementers of a and c each change the one line of x.txt main holds.
+	conflicting bool
+	// dispatchEvents has the scratch Dispatch publish its events on the daemon's broker, so a
+	// person's status write in Dispatch reaches the daemon as Dispatch's own event.
+	dispatchEvents bool
+	// podPass boots the daemon over tasksPodPass.
+	podPass bool
+	// clock and tune are the step records' rig's (stepRecordsRig.clock, stepRecordsRig.tune).
+	clock supervise.Clock
+	tune  func(*overrides)
+	// silence is config.Config.WorkerSilence, which testConfig leaves zero, and zero turns the
+	// silence sweep off.
+	silence time.Duration
+}
+
+// newTasksRig is newTasksRigWith of the rig's own daemon, its implementers of a and c changing the
+// one line of x.txt where conflicting is set.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	return newTasksRigWith(t, tasksRigOptions{conflicting: conflicting})
+}
+
+// newTasksRigWith readies the owner's rig over a repository whose main holds x.txt with one line
+// (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) as options say and
+// registers its architect, the issue's owner, whose session file it keeps on the pod's disk
+// (keepSessionFile) and whose pane the walk plays at each step of a task it is given, as the retro of
+// a task with no implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
+// (stepClaimant.turnsAtArrival).
+func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
+	t.Helper()
+	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
+	proof.cfg.WorkerSilence = options.silence
+	r := newTasksPodRig(t, &proof, options.conflicting)
+	r.podPass = options.podPass
+	dispatch := scratchDispatchOptions{}
+	if options.dispatchEvents {
+		dispatch.natsURL = natsURL
+	}
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
+	r.clock, r.tune = options.clock, options.tune
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -262,12 +297,12 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 }
 
 // boot starts the whole daemon on the store as it stands, as the step records' rig boots it
-// (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
-// pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
-// on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
-// lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
-// (restartAttestation) keeps it, so each issue's pod, its disk and the runtime's record of each
-// launch outlive the daemon, as a deployment's restart leaves them.
+// (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock unless
+// the test gave a clock of its own: the pod's start gate (supervise.PodStarts, which a Kubernetes
+// daemon runs) ends a role's session load on a timer of that clock, and the next role of the pod
+// starts only then. The outbox sweeps its lanes every second, as the idle rig's does. The first boot
+// makes the pod; a boot after a restart (restartAttestation) keeps it, so each issue's pod, its disk
+// and the runtime's record of each launch outlive the daemon, as a deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -278,13 +313,23 @@ func (r *tasksRig) boot() {
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
-	o := fakeRuntime(r.pod, r.built)
+	var rt runtime.Runtime = r.pod
+	if r.podPass {
+		rt = tasksPodPass{r.pod}
+	}
+	o := fakeRuntime(rt, r.built)
 	o.clock = nil
+	if r.clock != nil {
+		o.clock = r.clock
+	}
 	o.outboxSweep = time.Second
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -375,6 +420,48 @@ type tasksPod struct {
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
+	// refuse is the refusal of the next start of refuseClaim (refuseNextStart), nil once it is spent.
+	refuse      error
+	refuseClaim claim.Token
+	// refusedStarts is each start refused so, `<claim> <method> generation <n>`, in order.
+	refusedStarts []string
+}
+
+// tasksPodPass is tasksPod answering whether it holds an issue's Sandbox, which is what makes the
+// daemon read a runtime as one that runs a pod per issue (issuePods) and run its pod pass over it.
+type tasksPodPass struct{ *tasksPod }
+
+// IssueSandbox is the Sandbox launch names for issue, present once its first launch created it.
+func (p tasksPodPass) IssueSandbox(issue string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := tasksSandboxName(issue)
+	_, present := p.pods[name]
+	return name, present
+}
+
+// tasksSandboxName is the name of issue's Sandbox in the tasks rig's pod.
+func tasksSandboxName(issue string) string { return "sandbox-" + strings.ToLower(issue) }
+
+// refuseNextStart has the pod's launcher refuse the next start of token with err, before the
+// embedded fake records it: a start that ran nothing is no launch whose pane attach could meet.
+func (p *tasksPod) refuseNextStart(token claim.Token, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refuse, p.refuseClaim = err, token
+}
+
+// refused spends the refusal refuseNextStart armed where spec is a start of its claim.
+func (p *tasksPod) refused(method string, spec runtime.SpawnSpec) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refuse == nil || spec.Claim != p.refuseClaim {
+		return nil
+	}
+	err := p.refuse
+	p.refuse = nil
+	p.refusedStarts = append(p.refusedStarts, fmt.Sprintf("%s %s generation %d", spec.Claim, method, spec.Generation))
+	return fmt.Errorf("the pod's launcher refused the start of %s generation %d: %w", spec.Claim, spec.Generation, err)
 }
 
 // tasksPodLaunch is one launch into the tasks rig's pod.
@@ -391,6 +478,9 @@ type podCopy struct {
 
 // Spawn records the launch (the embedded fake) and puts it in its issue's pod (launch).
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.refused("Spawn", spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -403,6 +493,9 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 // launcher refuses one its table holds no row of (the sandbox runtime's startRefusal); it is no
 // launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.refused("Resume", spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()
@@ -423,7 +516,7 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	name := "sandbox-" + strings.ToLower(spec.Issue)
+	name := tasksSandboxName(spec.Issue)
 	pod, ok := p.pods[name]
 	if !ok {
 		pod = fmt.Sprintf("pod-%d-%s", len(p.pods)+1, strings.ToLower(spec.Issue))
@@ -1483,7 +1576,7 @@ func (r *tasksRig) mergeOf(step taskStep) {
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
 // walk saw each task first run in, what each task's first step was told, the working copies the
 // roles' `legion working-copy` made, the commits each implementer pushed, every launch with its pod and every
-// pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
+// pod created, each Resume and each start the pod refused, the pull requests, the requests GitHub had no route
 // for, every prompt, each step the walk took with the claim and the session that took it, and the
 // last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
 // callers) prints what it has.
@@ -1518,6 +1611,7 @@ func (r *tasksRig) diagnose() string {
 		for _, launch := range r.pod.launches {
 			fmt.Fprintf(&out, "  %s %s in %s\n", launch.method, launch.claim, launch.pod)
 		}
+		fmt.Fprintf(&out, "the starts the pod's launcher refused (refuseNextStart): %v\n", r.pod.refusedStarts)
 		r.pod.mu.Unlock()
 	}
 	for _, pull := range r.repo.PullRequests() {
