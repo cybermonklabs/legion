@@ -1135,9 +1135,9 @@ in the session's Dispatch state directory carries the same name. Its negative co
 first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
 `0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
 It needs `bun`, `curl`, `jq`, `go` and `nats-server`
-(`GOWORK=off go -C packages/envoy build -o "$(go env GOPATH)/bin/nats-server" github.com/nats-io/nats-server/v2`
-builds the version `packages/envoy/go.mod` pins: the listener refuses a nats-server below
-v2.11.12, v2.12.4 or v2.14.0), and no Claude
+(`scripts/go-build-module.sh github.com/nats-io/nats-server/v2 "$(GOWORK=off go -C packages/envoy list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)" github.com/nats-io/nats-server/v2 "$(go env GOPATH)/bin/nats-server"`
+builds the version `packages/envoy/go.mod` pins, from nats-server's own module: the listener
+refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
 authentication: the two hook payloads are written by the script, and that the field arrives
 at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
 image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as

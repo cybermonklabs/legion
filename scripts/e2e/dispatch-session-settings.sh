@@ -39,8 +39,8 @@
 #   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as
 #                               Dispatch's migrations need; the run creates a database of its own in
 #                               it and drops it on any exit
-#   LEGION_E2E_NATS_BIN         a nats-server; default the pinned v2.15.1, built once from
-#                               packages/envoy into /legion/scratch/bin on an issue pod's volume,
+#   LEGION_E2E_NATS_BIN         a nats-server; default v2.15.1, the version packages/envoy pins,
+#                               built once into /legion/scratch/bin on an issue pod's volume,
 #                               else into the run's own directory
 #   LEGION_TEST_OMP             the Oh My Pi binary; default the `omp` on PATH, else the worker
 #                               image's /opt/omp/bin/omp

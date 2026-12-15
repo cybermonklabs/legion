@@ -946,8 +946,8 @@ cmd_setup() {
   nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
   [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
   if ! { [ -x "$BIN/nats-server" ] && "$BIN/nats-server" --version | grep -qF "$nats_version"; }; then
-    note "building nats-server $nats_version from $ENVOY_SRC into $BIN"
-    build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version did not build from $ENVOY_SRC"
+    note "building nats-server $nats_version, the version $ENVOY_SRC/go.mod pins, into $BIN"
+    build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the version $ENVOY_SRC/go.mod pins, did not build"
   fi
   note "$("$BIN/nats-server" --version)"
 

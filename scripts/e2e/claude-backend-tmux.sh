@@ -91,7 +91,7 @@
 # Postgres and NATS are docker containers where docker is on PATH. Where it is not, as in a Legion
 # issue pod, Postgres is a private cluster of the pod's legion-testpg in the run's work directory,
 # on a loopback port the kernel picked, for the user legion_e2ecc with no password, and NATS is the
-# nats-server packages/envoy/go.mod pins, built from that module (start_postgres, start_nats); the
+# nats-server packages/envoy/go.mod pins, built for the run (start_postgres, start_nats); the
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
@@ -338,7 +338,7 @@ trap 'exit 143' TERM
 # start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
 # db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
 # they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
-# pod's legion-testpg in $work and NATS a nats-server built from packages/envoy. Either way
+# pod's legion-testpg in $work and NATS the nats-server packages/envoy pins. Either way
 # start_postgres sets pg_url, from which write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
@@ -390,20 +390,20 @@ start_nats() {
     return 0
   fi
   # The release packages/envoy/go.mod pins, which Envoy and Dispatch are built and tested against
-  # and which lib/nats-image.sh's image carries, built from that module. Its port is the kernel's
+  # and which lib/nats-image.sh's image carries, built into $work. Its port is the kernel's
   # own pick (-p -1), read back from the line the server logs once it listens (lib/rig.sh's
   # report_port).
   nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
   build_nats_server "$root/packages/envoy" "$nats_version" "$work/nats-server" ||
-    fail "nats-server $nats_version did not build from packages/envoy (above)"
+    fail "nats-server $nats_version, the version packages/envoy pins, did not build (above)"
   mkdir -p "$work/nats-store"
   start_process nats "$work/nats-server" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
   await_start nats "$nats_pid" 60 "NATS (nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
   port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
     fail "the nats-server logged no client port; see $evidence/logs/nats.log"
-  rig_nats="nats-server $nats_version built from packages/envoy"
+  rig_nats="nats-server $nats_version, the version packages/envoy pins"
 }
 
 stop_rig_services() {
@@ -1217,7 +1217,7 @@ for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/
 # start_nats, db_value, resolve_claude_code).
 if ! command -v docker >/dev/null; then
   command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and a nats-server built from packages/envoy"
+    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
   command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
 fi
 command -v claude >/dev/null || command -v npm >/dev/null ||

@@ -374,15 +374,15 @@ pane_rig_services() {
   local nats_bin nats_port
   begin services
   # The box's own nats-server where there is one, as this pod and the worker image carry; else the
-  # pinned one, built from packages/envoy.
+  # one built at packages/envoy's pin.
   if [ -x /usr/local/bin/nats-server ]; then
     nats_bin=/usr/local/bin/nats-server
     note "nats-server $("$nats_bin" --version) at $nats_bin"
   else
     nats_bin=$work/bin/nats-server
-    note "this box has no /usr/local/bin/nats-server, so the run builds $pane_rig_nats_version from packages/envoy"
+    note "this box has no /usr/local/bin/nats-server, so the run builds $pane_rig_nats_version, the version packages/envoy pins"
     build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
-      fail "nats-server $pane_rig_nats_version did not build from packages/envoy"
+      fail "nats-server $pane_rig_nats_version, the version packages/envoy pins, did not build"
   fi
   mkdir -p "$work/nats-store"
   # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it

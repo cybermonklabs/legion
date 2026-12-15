@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const scratch = temporaryDirectories("daemon-go-job");
@@ -1126,6 +1126,105 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
+/**
+ * Writes a ci-tools manifest beside `dir` whose nats-server rows name release tarballs of `server`,
+ * at the github.com addresses of the real rows, which the CI_TOOLS_GITHUB_BASE seam set to
+ * `file://${release}` serves from `release`. With `wrongDigest`, each row's digest is that of
+ * other bytes. Returns the manifest's path.
+ */
+function natsManifest(dir: string, server: string, release: string, wrongDigest = false): string {
+  const rows = [
+    ["nats-server", "amd64"],
+    ["nats-server-aarch64", "arm64"],
+  ].map(([row, arch]) => {
+    const top = `nats-server-v2.15.3-linux-${arch}`;
+    mkdirSync(join(dir, "tarball", top), { recursive: true });
+    copyFileSync(server, join(dir, "tarball", top, "nats-server"));
+    const path = `nats-io/nats-server/releases/download/v2.15.3/${top}.tar.gz`;
+    mkdirSync(dirname(join(release, path)), { recursive: true });
+    const packed = Bun.spawnSync([
+      "tar",
+      "-czf",
+      join(release, path),
+      "-C",
+      join(dir, "tarball"),
+      top,
+    ]);
+    if (packed.exitCode !== 0) throw new Error(`tar: ${packed.stderr.toString()}`);
+    const bytes = wrongDigest ? Buffer.from("other bytes") : readFileSync(join(release, path));
+    const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    return `  - name: ${row}
+    version: 2.15.3
+    digest: "${digest}"
+    primary_source: github-release
+    primary: https://github.com/${path}
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+`;
+  });
+  const manifest = join(dir, "ci-tools.yaml");
+  writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
+  return manifest;
+}
+
+test("the runner refuses a nats-server tarball of another digest and starts no step", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "nats-server"), "#!/bin/sh\necho 'Server is ready'\nexec sleep 30\n", {
+    mode: 0o755,
+  });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+    { mode: 0o755 }
+  );
+  const release = join(dir, "release");
+  const manifest = natsManifest(dir, join(bin, "nats-server"), release, true);
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: true,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  const work = join(dir, "work");
+  const result = Bun.spawnSync(["bash", runner, config, join(dir, "out"), remote, work], {
+    cwd: root,
+    env: {
+      ...process.env,
+      CI_TOOLS_MANIFEST: manifest,
+      CI_TOOLS_GITHUB_BASE: `file://${release}`,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("could not be fetched");
+  expect(existsSync(join(work, "bin", "nats-server"))).toBe(false);
+  expect(existsSync(join(dir, "out", "artifacts", "go-ran.txt"))).toBe(false);
+});
+
 test("a later step cannot change an earlier verdict or step status", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -1148,36 +1247,11 @@ echo 'Listening for client connections on 127.0.0.1:4222'
 echo 'Server is ready'
 exec sleep 30`
   );
-  // The runner takes the nats-server release .github/ci-tools.yaml pins and holds it to that row's
-  // digest: here a manifest whose rows name tarballs of the stand-in above, by file:// address.
+  // The runner takes the nats-server release .github/ci-tools.yaml pins through ci-tools.sh, which
+  // holds it to that row's digest: here a manifest whose rows name tarballs of the stand-in above,
+  // served from a directory through the CI_TOOLS_GITHUB_BASE seam.
   const release = join(dir, "release");
-  const manifest = join(dir, "ci-tools.yaml");
-  const rows = [
-    ["nats-server", "amd64"],
-    ["nats-server-aarch64", "arm64"],
-  ].map(([row, arch]) => {
-    const top = `nats-server-v2.15.3-linux-${arch}`;
-    mkdirSync(join(dir, "tarball", top), { recursive: true });
-    copyFileSync(join(bin, "nats-server"), join(dir, "tarball", top, "nats-server"));
-    const at = join(release, "nats-io/nats-server/releases/download/v2.15.3");
-    mkdirSync(at, { recursive: true });
-    const tarball = join(at, `${top}.tar.gz`);
-    const packed = Bun.spawnSync(["tar", "-czf", tarball, "-C", join(dir, "tarball"), top]);
-    if (packed.exitCode !== 0) throw new Error(`tar: ${packed.stderr.toString()}`);
-    const digest = new Bun.CryptoHasher("sha256").update(readFileSync(tarball)).digest("hex");
-    return `  - name: ${row}
-    version: 2.15.3
-    digest: ${digest}
-    primary_source: github-release
-    primary: file://${tarball}
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-`;
-  });
-  writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
+  const manifest = natsManifest(dir, join(bin, "nats-server"), release);
   program(
     "go",
     `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
@@ -1226,6 +1300,7 @@ esac`
       CONFIG: "private-config",
       CGO_ENABLED: "0",
       CI_TOOLS_MANIFEST: manifest,
+      CI_TOOLS_GITHUB_BASE: `file://${release}`,
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",

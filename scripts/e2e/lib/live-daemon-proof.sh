@@ -23,8 +23,8 @@
 # refuses. Exit 1 is every other failure.
 # prerequisites wants LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, which
 # nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads
-# (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or the pinned
-# one built from packages/envoy (require_nats_server); lib/live-rig.sh's run makes those two
+# (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or the one
+# built at packages/envoy's pin (require_nats_server); lib/live-rig.sh's run makes those two
 # checks through the same two helpers. It refuses two inputs with exit 2, before the driver is built and
 # before the broker starts: a LEGION_TEST_PG_DSN that is unset, and one whose host is not
 # loopback, which lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the
@@ -155,7 +155,7 @@ key_leaks() {
 
 # The nats-server the run builds when the caller names none: v2.15.1, the version
 # packages/envoy/go.mod pins and the VM hub runs. The daemon refuses a nats-server below v2.11.12,
-# v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is built from this checkout's packages/envoy,
+# v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's packages/envoy,
 # named here while root is this checkout: a caller may set root to a base tree, whose go.mod can
 # pin another version.
 nats_version=v2.15.1
@@ -216,9 +216,9 @@ require_test_pg_dsn() {
 }
 
 # require_nats_server is the nats-server's part of the prerequisites both runs make: it sets the
-# caller's nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to nats_version built from
-# nats_envoy into the run's own $work/bin, fails (exit 1) when it can build none or nats_bin names
-# no executable, and notes the server's version.
+# caller's nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to nats_version built at
+# nats_envoy's pin into the run's own $work/bin, fails (exit 1) when it can build none or nats_bin
+# names no executable, and notes the server's version.
 require_nats_server() {
   nats_bin=${LEGION_E2E_NATS_BIN:-}
   if [ -z "$nats_bin" ]; then

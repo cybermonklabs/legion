@@ -39,7 +39,7 @@ Each file's header says what it holds.
   In an issue pod the key is `LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key` and the base URL is the pod's own `ANTHROPIC_BASE_URL`.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
-  Without it the run installs `nats_version` with `go install` into a GOBIN of its own.
+  Without it the run builds `nats_version` (`build_nats_server`) into a directory of its own.
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, 90 minutes when unset.
 

@@ -26,7 +26,6 @@ import (
 // GolangciVersion is the golangci-lint release the report installs and runs on both sides.
 const GolangciVersion = "v2.15.0"
 
-// golangciModule is the module that provides golangciPackage.
 const golangciModule = "github.com/golangci/golangci-lint/v2"
 
 // golangciPackage is the command the report installs at GolangciVersion.

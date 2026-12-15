@@ -93,6 +93,20 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job test (unit test/test): go-build-module.sh's test (`bash scripts/go-build-module.test.sh`). It
+# builds a module it makes up, from a file:// proxy of its own with nothing else on GOPROXY, with
+# the host go, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
+# no-sandbox; the Go it runs is the one the job installs from the daemon's go.mod (in its data).
+harness_test(
+    name = "go_build_module_test",
+    src = "go-build-module.test.sh",
+    data = [
+        "go-build-module.sh",
+        "//packages/daemon:go.mod",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 

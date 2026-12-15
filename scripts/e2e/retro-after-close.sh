@@ -72,7 +72,7 @@
 #     bash scripts/e2e/retro-after-close.sh
 # LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL server; prerequisites refuses any
 # non-loopback host with exit 2 before the driver builds or the broker starts. The broker is the
-# run's own: LEGION_E2E_NATS_BIN, or the pinned v2.15.1 built from packages/envoy, started with
+# run's own: LEGION_E2E_NATS_BIN, or the v2.15.1 that packages/envoy pins, started with
 # JetStream on a port the kernel picks and stopped on any exit. RETRO_AFTER_CLOSE_EVIDENCE_DIR
 # (default a fresh directory under TMPDIR, or /tmp when unset, kept and printed) holds the
 # transcript, the nats-server's log, the daemon's own log and the driver's output.

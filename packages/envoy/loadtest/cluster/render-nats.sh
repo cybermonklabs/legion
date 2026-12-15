@@ -47,10 +47,12 @@ CHART_REPO=https://nats-io.github.io/k8s/helm/charts
 CHART_VERSION=2.15.1
 CHART_SHA256=b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1
 CHART=$here/nats-$CHART_VERSION.tgz
-# The helm module and version the render runs. The helm row of .github/ci-tools.yaml, which CI
+# The helm command and version the render runs. The helm row of .github/ci-tools.yaml, which CI
 # installs, carries the same version, and .github/scripts/check-ci-tools.sh refuses the two apart,
 # so a raise moves this line and that row (its version, digest and URLs) in one commit.
 HELM=helm.sh/helm/v3/cmd/helm@v3.20.2
+# The module that provides HELM's command, which scripts/go-build-module.sh builds it from.
+HELM_MODULE=helm.sh/helm/v3
 # Each image: the chart value that names it, and the tag render-nats.sh pins (the chart's own
 # defaults, on mirror.gcr.io).
 IMAGES=(
@@ -118,7 +120,7 @@ for entry in "${IMAGES[@]}"; do
 done
 
 if [ ${#helm[@]} -eq 0 ]; then
-  "$REPO_DIR/scripts/go-build-module.sh" "${helm_package%/cmd/helm}" "$helm_version" "$helm_package" "$tmp/helm" ||
+  "$REPO_DIR/scripts/go-build-module.sh" "$HELM_MODULE" "$helm_version" "$helm_package" "$tmp/helm" ||
     die "scripts/go-build-module.sh could not build $HELM"
   helm=("$tmp/helm")
 fi

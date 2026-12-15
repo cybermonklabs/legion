@@ -106,7 +106,9 @@
 # .github/actions/install-helm installs it, and needs no network; otherwise it builds helm with
 # scripts/go-build-module.sh, so it needs go's module proxy, or offline
 # GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
-# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
+# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; and with no
+# helm on PATH, render-nats.sh builds HELM from HELM_MODULE with scripts/go-build-module.sh (a
+# stand-in of a copied tree here, so no network) and renders with that build; (i) the run's
 # residual notes are replay-residual.md's lines, then the seed
 # check's anchors by placement rule (with the share on the nearest surviving block) and its
 # sign-flipped versions, a count the check lacks written as "not recorded"; (j) stored-order.json
@@ -4152,6 +4154,64 @@ if PATH=$real_path command -v go >/dev/null; then
 else
   printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
 fi
+
+# Where no helm on PATH answers HELM's version, render-nats.sh builds helm with
+# scripts/go-build-module.sh and renders with that build. This half runs that path with no network:
+# a copy of render-nats.sh's tree at the repository paths cluster.sh reads, whose
+# scripts/go-build-module.sh is a stand-in that records its arguments and writes a helm stand-in,
+# which records its own and prints a render of one ConfigMap. The PATH is the real one with each
+# directory that holds helm replaced by links to its other entries, and the fakes' go first, so the
+# render finds go and no helm.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
+  helm_line=$(sed -n 's/^HELM=//p' "$here/render-nats.sh")
+  helm_module=$(sed -n 's/^HELM_MODULE=//p' "$here/render-nats.sh")
+  repo=$tmp/fallback-repo
+  cluster_dir=$repo/packages/envoy/loadtest/cluster
+  mkdir -p "$cluster_dir/manifests" "$repo/scripts"
+  cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cat >"$repo/scripts/go-build-module.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >"$tmp/fallback-build.args"
+cat >"\$4" <<'HELM'
+#!/bin/sh
+printf '%s\n' "\$*" >"$tmp/fallback-helm.args"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nats-config\n'
+HELM
+chmod +x "\$4"
+EOF
+  chmod +x "$repo/scripts/go-build-module.sh"
+  path=$fake farms=0
+  IFS=: read -ra dirs <<<"$real_path"
+  for dir in "${dirs[@]}"; do
+    if [ -e "${dir:-.}/helm" ]; then
+      farms=$((farms + 1))
+      mkdir -p "$tmp/no-helm/$farms"
+      dir=$(cd -- "${dir:-.}" && pwd)
+      links=()
+      for entry in "$dir"/*; do
+        if [ "${entry##*/}" != helm ] && [ -e "$entry" ]; then links+=("$entry"); fi
+      done
+      [ ${#links[@]} -eq 0 ] || ln -s -- "${links[@]}" "$tmp/no-helm/$farms/"
+      dir=$tmp/no-helm/$farms
+    fi
+    path+=:$dir
+  done
+  ! PATH=$path command -v helm >/dev/null || fail "the PATH built for the helm fallback still finds helm"
+  PATH=$path bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh with no helm on PATH failed: $(cat "$tmp/out")"
+  read -r build_module build_version build_package build_out <"$tmp/fallback-build.args" ||
+    fail "render-nats.sh with no helm on PATH did not run scripts/go-build-module.sh"
+  [ "$build_module $build_version $build_package" = "$helm_module ${helm_line##*@} ${helm_line%@*}" ] ||
+    fail "render-nats.sh built helm with '$build_module $build_version $build_package', want HELM_MODULE and HELM's '$helm_module ${helm_line##*@} ${helm_line%@*}'"
+  [ "${build_out##*/}" = helm ] || fail "render-nats.sh built helm into $build_out"
+  grep -q '^template nats nats.tgz --skip-tests -f ' "$tmp/fallback-helm.args" ||
+    fail "render-nats.sh did not render with the helm it built: $(cat "$tmp/fallback-helm.args" 2>/dev/null)"
+  grep -qx 'kind: ConfigMap' "$tmp/fallback.yaml" || fail "render-nats.sh did not write the built helm's render to --out"
+)
+pass "with no helm on PATH, render-nats.sh builds HELM from HELM_MODULE with scripts/go-build-module.sh and renders with that build"
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 

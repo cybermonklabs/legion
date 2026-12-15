@@ -271,6 +271,8 @@ jobs:
         run: .github/scripts/bun_test_run.py scripts-check-comment-citations bun test scripts/check-comment-citations.test.ts
       - name: Test the red-at-base tool (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
+      - name: Test go-build-module.sh against a file proxy of its own
+        run: .github/scripts/harness-pool.sh start scripts/go-build-module.test.sh bash scripts/go-build-module.test.sh
       - name: Test the build cache prune of the cache fills
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
       - name: Test the testcontainers link check
