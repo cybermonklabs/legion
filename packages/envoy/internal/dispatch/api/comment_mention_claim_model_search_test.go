@@ -261,7 +261,6 @@ func (k *cmKey) send(s mentionSend) {
 	k.str(s.comment.ID)
 	k.claim(s.claimed)
 	k.str(s.heldFor.session)
-	k.str(s.heldFor.keptRole)
 	k.int(int(s.heldBy.EventID))
 	k.bool(!s.heldSince.IsZero())
 	k.bool(s.warned)

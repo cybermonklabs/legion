@@ -56,8 +56,8 @@ const (
 // recording that hand-off's subject; for any other role, 202 kept. While publishAnswer names it,
 // it answers 200 naming woken, a live holder that claimed the role meanwhile, or 404 for a publish
 // it kept nothing of. Its role lookup names roleHolder as the role's holder while that is set -
-// live, or unresponsive while holderUnresponsive is set too - and does not answer while rolesDown
-// is set.
+// live, or unresponsive while holderUnresponsive is set too - and so does its read of that
+// session's record, and it does not answer the role lookup while rolesDown is set.
 type stoppedAgentListener struct {
 	*httptest.Server
 	refuseSends        atomic.Bool
@@ -87,6 +87,17 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+			if holder := listener.roleHolder.Load(); holder != nil && id == *holder {
+				state := "live"
+				if listener.holderUnresponsive.Load() {
+					state = "unresponsive"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"session_id": id, "title": "planner " + id, "state": state,
+					"capabilities": []string{"aside", "btw", "steer"},
+				})
+				return
+			}
 			refusal := map[string]any{"error": contracts.NoLiveSession + " " + id, "state": "gone"}
 			if id == stoppedAgent || id == stoppedNewest {
 				listener.says(refusal, "handoff")

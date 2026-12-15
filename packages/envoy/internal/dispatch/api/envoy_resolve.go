@@ -141,37 +141,31 @@ func resolveThenLock[R, T any](
 // daemon takes the send (below). Every other failure takes the error path, so an unreachable
 // listener never reads as an ended session.
 //
-// A session the listener holds no record of, and a role it holds no live holder for, may still be
-// answered by a Legion daemon: the listener hands a send to a stopped agent's session to that
-// agent's daemon, and a publish for a role no live session holds to the daemon of the role's
-// newest stopped agent, and answers either as delivered (cmd/listener/legion_handoff.go). The
-// listener says so on the very 404 this read gets, by the test its send applies, so the read alone
-// decides, and Dispatch chooses no stopped session itself:
+// A session the listener holds no record of may still be answered by a Legion daemon: the
+// listener hands a send to a stopped agent's session to that agent's daemon, and answers it as
+// delivered (cmd/listener/legion_handoff.go). The listener says so on the very 404 this read
+// gets, by the test its send applies, so the read alone decides, and Dispatch chooses no stopped
+// session itself: a session read whose 404 says a send to the session would now be handed off
+// (dispatchenvoy.HandsOff, listenerwire.NoLiveSessionRefusal.Handoff) makes that session the
+// target (unknownSessionTarget). It skips the capability check, because its daemon answers every
+// mode by reply, and the attempt records that session, so the reply its daemon posts as it is the
+// attempt's own. A 404 that does not say so - a project whose daemon runs without `answers` or
+// that never stated anything, an edge listener, which hands nothing off, a listener that predates
+// the field - keeps the listener's "no live session", which a targeted message then takes to
+// Dispatch's own queueing (mayQueueForUnknownSession).
 //
-//   - a session read whose 404 says a send to the session would now be handed off
-//     (dispatchenvoy.HandsOff, listenerwire.NoLiveSessionRefusal.Handoff) makes that session the
-//     target (unknownSessionTarget). It skips the capability check, because its daemon answers
-//     every mode by reply, and the attempt records that session, so the reply its daemon posts as
-//     it is the attempt's own;
-//   - a role read whose no-holder 404 says the role token's project answers
-//     (dispatchenvoy.RoleAnswers, listenerwire.RoleRefusal.Answering) makes the role itself the
-//     target, kept for its holder (handoffRedirect.keepForRole, unheldRoleTarget): the delivery
-//     publishes on the role's topic, and the listener hands it to the daemon of the role's newest
-//     stopped agent, keeps it on the role's kept lane for the role's first holder and raises the
-//     role's wake, or delivers it to a live holder that took the role meanwhile, and its answer
-//     names the session the publish reached, which the attempt records (publishForRole).
+// A role no live session holds is the listener's no-holder refusal, whatever else that refusal
+// says: its answering (listenerwire.RoleRefusal.Answering), that the role token's project
+// answers, is not read, and nothing is published for the role. The release before this one
+// records that refusal too, and cannot settle a delivery the listener keeps for the role's first
+// holder: its outbox passes the listener's notice of the kept copy's end over and moves the cursor
+// both releases share past it, so such an attempt would read queued for good.
 //
-// A 404 that says neither - a project whose daemon runs without `answers` or that never stated
-// anything, an edge listener, which hands nothing off, a listener that predates the two fields -
-// keeps the listener's own answer, and nothing is sent or published: a role's no-holder failure,
-// a session's "no live session", which a targeted message then takes to Dispatch's own queueing
-// (mayQueueForUnknownSession).
-//
-// The listener answers the read before the send and decides again at the send, so it may still
-// hand the send to no daemon: it refuses it, or, for a project that said it stopped answering in
-// between, only stores it for the stopped session. The target therefore keeps the listener's own
-// answer beside it (handoffRedirect.listenerAnswer), and an attempt whose send the listener
-// refuses or only stores records that answer (sendResolvedDelivery).
+// The listener answers the session read before the send and decides again at the send, so it may
+// still hand the send to no daemon: it refuses it, or, for a project that said it stopped
+// answering in between, only stores it for the stopped session. The target therefore keeps the
+// listener's own answer beside it (handoffRedirect.listenerAnswer), and an attempt whose send the
+// listener refuses or only stores records that answer (sendResolvedDelivery).
 func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
 	if s.deps.Envoy == nil {
 		return deliveryTarget{resolveError: listenerNotConfiguredText}
@@ -180,9 +174,6 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	var err error
 	if route.Kind == "role" {
 		target, err = s.deps.Envoy.Role(ctx, route.ID)
-		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-			return unheldRoleTarget(route.ID, err)
-		}
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
@@ -206,25 +197,19 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 
 // deliveryTarget is what resolveDeliveryTarget found for a route: the session a delivery goes to,
 // what the listener calls it, and why it cannot receive this mode. redirect is set only on a
-// target the listener refused while saying a Legion daemon takes a send to it (handoffRedirect) -
-// a stopped agent's session, or a role kept for its holder, which then names no session.
+// target the listener refused while saying a Legion daemon takes a send to it (handoffRedirect): a
+// stopped agent's session.
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
 }
 
 // handoffRedirect is a route's target where the listener's read refused the route and said a
-// Legion daemon takes a send to it (unknownSessionTarget, unheldRoleTarget), in place of that
-// refusal. listenerAnswer is the refusal, which an attempt records when the listener refuses the
-// send or only stores it. keepForRole names the role token of a role no live session holds whose
-// project answers (unheldRoleTarget): the delivery is published on that role's topic, which the
-// listener hands to the role's stopped agent or keeps for the role's first holder. It is empty for
-// a stopped agent's session, which the target carrying the redirect names. The two are one value
-// so that no target names a role to keep for without the answer a refusal records: redirect != nil
-// is the one check a reader of either makes. A is the answer's own shape: deliveryTarget where the
-// listener is read, ResolvedMention once a mention carries it (resolvedMention).
+// Legion daemon takes a send to it (unknownSessionTarget), in place of that refusal.
+// listenerAnswer is the refusal, which an attempt records when the listener refuses the send or
+// only stores it. A is the answer's own shape: deliveryTarget where the listener is read,
+// ResolvedMention once a mention carries it (resolvedMention).
 type handoffRedirect[A any] struct {
-	keepForRole    string
 	listenerAnswer A
 }
 
@@ -238,24 +223,6 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 		return answer
 	}
 	return deliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
-}
-
-// unheldRoleTarget is the target of a role route whose read the listener answered with no live
-// holder (err, dispatchenvoy.ErrNoRoleHolder): the role itself, kept for its holder and carrying
-// the listener's no-holder answer beside it, where the refusal said the role token's project
-// answers (dispatchenvoy.RoleAnswers), and that answer alone otherwise.
-//
-// A role kept for its holder pins no session, since none holds the role now: the delivery
-// publishes on the role's topic (publishForRole), and the listener's answer names the session the
-// publish reached, if any - the role's stopped agent whose daemon it handed the message to, or a
-// live holder that took the role meanwhile - which the attempt then records. The listener's
-// no-holder answer stays beside the target, for a delivery no keep may take (publishForRole).
-func unheldRoleTarget(roleToken string, err error) deliveryTarget {
-	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
-	if !dispatchenvoy.RoleAnswers(err) {
-		return answer
-	}
-	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener
@@ -521,13 +488,11 @@ type attemptClaim struct {
 }
 
 // deliveryOutcome maps what a send reported to the state and error an attempt row records.
-// queued is the listener's own word that it stored the message for a recipient that will take it
-// later rather than handing it to one now: a session it knows and that is not running
-// (dispatchenvoy.SendStateStopped on the send's answer), or a role no live session holds, whose
-// message it keeps for the role's next holder (dispatchenvoy.RolePublishResult.Kept). The send's
+// queued is the listener's own word for the target it stored the message for: a session it knows
+// and that is not running (dispatchenvoy.SendStateStopped on the send's answer). The send's
 // answer decides it, not the registry read before it, so a session whose read showed it live and
 // whose process had gone by the send - one that crashed with its registry entry still in place -
-// is recorded queued too, and a role a live session claimed by the publish is recorded sent.
+// is recorded queued too.
 func deliveryOutcome(deliveryError string, queued bool) (string, *string) {
 	switch {
 	case deliveryError != "":

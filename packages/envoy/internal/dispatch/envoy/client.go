@@ -5,7 +5,6 @@ package envoy
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,8 +68,7 @@ func unavailableStatus(code int, err error) error {
 // ErrReceiptTimeout reports a send the listener never answered within the client's window. It
 // is the one failure that says nothing about whether the message landed: the listener publishes
 // the envelope, or keeps a role's copy, before it answers (cmd/listener/api.go), so the agent may
-// already hold it. Only the two delivery paths return it (Send, PublishToRole); a resolution
-// lookup that times out sent nothing.
+// already hold it. Only the send path returns it; a resolution lookup that times out sent nothing.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
 
 // ErrNotFound reports that the listener has no record of the requested session.
@@ -85,27 +83,13 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
 // roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
-// answering is the role lookup's own word on a refusal that names no live holder
-// (listenerwire.RoleRefusal.Answering, read by RoleAnswers), false on every other refusal.
 type roleRefusalError struct {
-	kind      error
-	reason    string
-	answering bool
+	kind   error
+	reason string
 }
 
 func (e roleRefusalError) Error() string        { return e.reason }
 func (e roleRefusalError) Is(target error) bool { return target == e.kind }
-
-// RoleAnswers reports whether err is Role's ErrNoRoleHolder whose refusal said that the role
-// token's project last stated its Legion daemon answers for its stopped agents
-// (listenerwire.RoleRefusal.Answering): a publish for the role is then handed to that daemon or
-// kept for the role's first holder (PublishToRole) rather than refused. It is false for every
-// other error, and for the refusal of a listener that hands nothing off - an edge listener, one
-// that predates the field - which leaves the field out.
-func RoleAnswers(err error) bool {
-	var refusal roleRefusalError
-	return errors.As(err, &refusal) && refusal.kind == ErrNoRoleHolder && refusal.answering
-}
 
 // lookupNotFoundError is a registry lookup's 404 (readSessionInfo): ErrNotFound under errors.Is
 // and in its words, carrying the refusal's handoff (listenerwire.NoLiveSessionRefusal.Handoff,
@@ -598,16 +582,15 @@ func (b windowedBody) Close() error {
 // rewrites a projected token in place, or a Google token minted again, the refused one dropped
 // (listenerIdentity.forget). A call that still has no token the listener takes ends with the
 // second try's answer, logged at Error, when it is made on Dispatch's identity alone
-// (identityAlone set) or the client holds no shared token. A send (Send) and a publish for a role
-// (PublishToRole) are made on that identity alone: each carries the source dispatch, a send for a
-// role its role mark and a role publish the post it delivers, which the listener takes from
-// Dispatch's identity alone, so neither is made on another credential, and the delivery records
-// its failure. Any other call - a read, an unsubscribe - is made on the shared token (WithToken),
-// with a WARN line, where the client holds one: a listener that does not verify Dispatch's
-// identity yet - one of the release before, still serving while a deploy rolls - takes the shared
-// token, and nothing of such a call needs Dispatch's identity. A 401 is answered before the
-// listener's route runs (cmd/listener, apiAuth), so a try it answered did nothing and the next is
-// no repeat.
+// (identityAlone set) or the client holds no shared token. A send (Send) is made on that identity
+// alone: it carries the source dispatch, and a send for a role its role mark, which the listener
+// takes from Dispatch's identity alone, so it is never made on another credential, and the
+// delivery records its failure. Any other call - a read, an unsubscribe - is made on the shared
+// token (WithToken), with a WARN line, where the client holds one: a listener that does not verify
+// Dispatch's identity yet - one of the release before, still serving while a deploy rolls - takes
+// the shared token, and nothing of such a call needs Dispatch's identity. A 401 is answered before
+// the listener's route runs (cmd/listener, apiAuth), so a try it answered did nothing and the next
+// is no repeat.
 //
 // A try the listener answered 503 with listenerwire.CodeIdentityUnchecked, which says it could not
 // check the identity token, is made again on Dispatch's identity after that answer's Retry-After,
@@ -882,8 +865,7 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 // than state, and a holder that is only unresponsive still holds the role: the caller delivers to
 // it and the message waits for it. Only a holder the listener has no live claim for at all is the
 // 404 whose reason is one of the listener's no-holder reasons, which matches ErrNoRoleHolder so a
-// caller can tell it from a read that failed, and carries the refusal's answering, which
-// RoleAnswers reads.
+// caller can tell it from a read that failed.
 //
 // The listener answers an unresponsive holder either way, and both are resolved here. A 200
 // naming it holder_state unresponsive is read as it stands. The 404 the lookup route writes for
@@ -936,8 +918,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 // Everything else is the listener's own refusal: a role no session claims, a holder the registry
 // calls gone, and a holder whose record could not be read at all. A holder whose record has gone
 // between the two reads is the same answer, so a role is never resolved to a session the
-// listener no longer holds. A refusal for a no-holder reason carries its answering
-// (listenerwire.RoleRefusal.Answering), which says whether the role token's project answers.
+// listener no longer holds.
 func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) (Session, error) {
 	var refusal listenerwire.RoleRefusal
 	if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
@@ -954,7 +935,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error(), answering: refusal.Answering}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }
@@ -1131,12 +1112,8 @@ func deliveryBody(source, text string, payload *string, key, urgency string, exp
 	return body, nil
 }
 
-// sendRoute and publishRoute are the two routes a Dispatch delivery is posted to: a send to a
-// session (Send), and a publish to a role's topic (PublishToRole).
-const (
-	sendRoute    = "/v1/messages/send"
-	publishRoute = "/v1/messages/publish"
-)
+// sendRoute is the route a Dispatch delivery is posted to (Send).
+const sendRoute = "/v1/messages/send"
 
 // sendSource is the source every delivery Dispatch makes through the listener names itself by.
 const sendSource = "dispatch"
@@ -1228,130 +1205,16 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	}, nil
 }
 
-// RolePublishInput is a targeted Dispatch delivery published to a role's topic through the
-// listener (PublishToRole): the same body, frame, key, urgency and expects_reply a send carries
-// (SendInput), addressed to the role token rather than to a session, and the post the delivery is
-// of (Post: the comment whose mention, or the message, it delivers), which the listener writes
-// into the copy it keeps and names back to Dispatch when the copy's hour ends.
-type RolePublishInput struct {
-	Role           string
-	Post           listenerwire.DispatchPost
-	Message        string
-	Payload        json.RawMessage
-	IdempotencyKey string
-	Urgency        string
-	ExpectsReply   contracts.ExpectsReply
-}
-
-// described names a publish in the errors PublishToRole reports: its role and the post it
-// delivers.
-func (input RolePublishInput) described() string {
-	return fmt.Sprintf("a publish for role %s, delivering %s %s", input.Role, input.Post.Kind, input.Post.ID)
-}
-
-// RolePublishResult is what the listener did with a role publish it took. Kept false is its 200:
-// the message reached a session, and EnvelopeID names the envelope forwarded to it, or the
-// hand-off's. Session is the session that 200 names: the role's live holder that took the message
-// (listenerwire.PublishResponse.Holder), or the role's stopped Legion agent
-// whose daemon the listener handed the message to while no live session held the role
-// (listenerwire.PublishResponse.Recipient). An answer that names neither, as an older listener's
-// may, leaves Session empty. Kept true is its 202: no live session holds the role, and the
-// listener keeps the message on the role's kept lane for the next session that holds the role
-// live, until KeptUntil (milliseconds since the epoch, zero when the listener named no end);
-// EnvelopeID names the kept copy, which for a repeat of an idempotency key whose copy is still
-// kept is that earlier copy, and Session is empty, whatever holder the answer names: that holder
-// is not live, and the copy goes to whichever session holds the role live next. The result
-// carries no duplicate verdict: the route answers one for a repeat, and EnvelopeID names the copy
-// the listener holds either way, since this client reads the key-taken answer (post).
-type RolePublishResult struct {
-	EnvelopeID string
-	Kept       bool
-	KeptUntil  int64
-	Session    string
-}
-
-// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
-// through the listener's publish route (cmd/listener/api.go publishHandler), asking it to keep the
-// message for the role's next holder when no live session holds the role (keep true, the route's
-// own default written out), and naming the post the publish delivers
-// (listenerwire.PublishRequest.DispatchPost). The route answers a role publish one of three ways
-// (roleSend): 200, a live holder took it or the role's Legion daemon was handed it for the role's
-// stopped agent (RolePublishResult.Session); 202, it was kept (RolePublishResult.Kept);
-// 404, nothing was kept, which is an error carrying the listener's own text that matches
-// ErrNoRoleHolder. Every other answer and every failure is Send's: a refusal the listener named is
-// its reason alone; a listener outage (listenerwire.Outage: a 408, a 429, each 5xx but 500) and a
-// transport failure are ErrUnavailable and ErrUnreachable; and a publish written whose answer
-// missed the client's window is ErrReceiptTimeout, since the listener keeps or forwards the
-// message before it answers.
-//
-// The publish names no session, and the listener keeps such a publish only for the post it names,
-// whose copy's end it tells Dispatch (internal/dispatch/outbox settles the attempt it carried); it
-// takes the post, and the source dispatch the publish carries as every send does, from
-// Dispatch's own identity alone (Send). So the publish is made on that identity and never on the
-// shared token (do, identityAlone): a publish the listener's authentication refused on two tries
-// fails here, naming the role and the post, as Send's does. A client that presents no identity
-// (neither WithAccountTokenFile nor WithGoogleIdentity) refuses it before any listener call
-// (ErrNoListenerIdentity, logged at Error). A listener of an earlier release ignores the post and
-// answers the publish its 404, which keeps nothing: the attempt fails with the listener's text.
-func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
-	payload := string(input.Payload)
-	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply)
-	if err != nil {
-		return RolePublishResult{}, fmt.Errorf("encode POST %s body: %w", publishRoute, err)
-	}
-	if !c.presentsIdentity() {
-		err := fmt.Errorf("%w (%s)", ErrNoListenerIdentity, input.described())
-		c.logger.Error("dispatch: a publish for a role is refused: this Dispatch presents no identity to the Envoy listener",
-			"role", input.Role, "post_kind", input.Post.Kind, "post_id", input.Post.ID, "error", err.Error())
-		return RolePublishResult{}, err
-	}
-	keep := true
-	post := input.Post
-	response, err := c.post(ctx, publishRoute, listenerwire.PublishRequest{
-		MessageBody:  body,
-		Topic:        contracts.RoleTopicPrefix + input.Role,
-		Keep:         &keep,
-		DispatchPost: &post,
-	})
-	if err != nil {
-		return RolePublishResult{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized {
-		return RolePublishResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and a role publish is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the post it delivers from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-			ErrUnavailable, publishRoute, input.described(), listenerResponseError(response))
-	}
-	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusAccepted {
-		err := listenerResponseError(response)
-		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) {
-			return RolePublishResult{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
-		}
-		return RolePublishResult{}, err
-	}
-	var answer listenerwire.PublishResponse
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return RolePublishResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, publishRoute, err)
-	}
-	result := RolePublishResult{EnvelopeID: answer.EventID, KeptUntil: answer.KeptUntil}
-	switch {
-	case response.StatusCode == http.StatusAccepted:
-		result.Kept = true
-	default:
-		result.Session = cmp.Or(answer.Recipient, answer.Holder)
-	}
-	return result, nil
-}
-
-// post makes one POST of body, encoded as JSON, to route: the one shape both delivery routes take
-// (Send, PublishToRole), each with its listenerwire request. It calls do with identityAlone set:
-// each carries the source dispatch, and a send's role mark or a role publish's post, which the
-// listener takes from Dispatch's identity alone, so a client that presents that identity makes the
-// call on it and never again on the shared token. post itself does not refuse a client that
-// presents no identity (neither WithAccountTokenFile nor WithGoogleIdentity): do then makes the
-// call on the shared token where the client holds one (authorize). Send and PublishToRole each
-// refuse such a client before they call post (presentsIdentity, ErrNoListenerIdentity, logged at
-// Error). A request that reached no answer is sendTransportError's. Both name the key-taken answer
-// as one Dispatch reads (listenerwire.ReadsHeader).
+// post makes one POST of body, encoded as JSON, to route: the shape the send route takes (Send),
+// with its listenerwire request. It calls do with identityAlone set: a send carries the source
+// dispatch, and a send for a role its role mark, which the listener takes from Dispatch's identity
+// alone, so a client that presents that identity makes the call on it and never again on the
+// shared token. post itself does not refuse a client that presents no identity (neither
+// WithAccountTokenFile nor WithGoogleIdentity): do then makes the call on the shared token where
+// the client holds one (authorize). Send refuses such a client before it calls post
+// (presentsIdentity, ErrNoListenerIdentity, logged at Error). A request that reached no answer is
+// sendTransportError's. It names the key-taken answer as one Dispatch reads
+// (listenerwire.ReadsHeader).
 func (c *Client) post(ctx context.Context, route string, body any) (*http.Response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -1377,11 +1240,10 @@ func (c *Client) post(ctx context.Context, route string, body any) (*http.Respon
 			return nil, fmt.Errorf("%w: build POST %s request: %v", ErrUnavailable, route, redact.Cause(err, c.baseURL))
 		}
 		request.Header.Set("Content-Type", "application/json")
-		// Dispatch reads the key-taken answer (SendResult, RolePublishResult): a duplicate's
-		// envelope id is never recorded, and a kept copy's 202 names that copy's event_id. Without
-		// the header the listener answers a copy Dispatch cannot prove its own, as every copy that
-		// names no session is, with the envelope it built for this request, whose id names no
-		// stored copy.
+		// Dispatch reads the key-taken answer (SendResult): a duplicate's envelope id is never
+		// recorded, and a kept copy's 202 names that copy's event_id. Without the header the
+		// listener answers a copy Dispatch cannot prove its own, as every copy that names no
+		// session is, with the envelope it built for this request, whose id names no stored copy.
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 		return request, nil
 	}, func(err error) error { return sendTransportError(route, err, written.Load()) })
@@ -1451,11 +1313,11 @@ func listenerResponseError(response *http.Response) error {
 	return listenerRefusal(response, body.Error)
 }
 
-// ErrStoreUnconfirmed reports a send, or a role publish (PublishToRole), the listener answered 503
-// with the code that says the message may be stored (listenerwire.CodeMaybeStored): it published
-// the envelope and the message bus never acknowledged the publish, so the session may already hold
-// it, as after ErrReceiptTimeout. It is a failure of its own rather than ErrReceiptTimeout because
-// the listener did answer; it is ErrUnavailable and ErrUnreachable too, as every 503 is.
+// ErrStoreUnconfirmed reports a send the listener answered 503 with the code that says the message
+// may be stored (listenerwire.CodeMaybeStored): it published the envelope and the message bus
+// never acknowledged the publish, so the session may already hold it, as after ErrReceiptTimeout.
+// It is a failure of its own rather than ErrReceiptTimeout because the listener did answer; it is
+// ErrUnavailable and ErrUnreachable too, as every 503 is.
 var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send was stored")
 
 // listenerRefusal is a refused answer as its caller reports it: the listener's own reason when

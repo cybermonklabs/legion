@@ -1325,7 +1325,6 @@ go_test(
         "item_row_owner_lock_test.go",
         "item_writer_census_test.go",
         "kept_delivery_expiry_test.go",
-        "kept_role_mention_order_test.go",
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",

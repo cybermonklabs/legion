@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch fails a person's mention of a role no live session holds, and a targeted message to
+  such a role, with the listener's no-holder answer, naming no session, whatever the listener's
+  role lookup says of the role token's project (`answering`), and publishes nothing for the role.
+  It no longer publishes such a delivery on the role's topic for the role's first holder
+  (`dispatch_post`) or records its attempt `queued` with no session. The release before this one
+  fails the same mention, describes such a queued attempt as waiting 72 hours for a stopped
+  session, and passes the listener's expiry notice of the kept copy over while it moves the cursor
+  both releases share, so an attempt kept for a role read `queued` for good once that release
+  read the notices, during a rollout or after a rollback. An attempt a release that kept such
+  deliveries already recorded is still answered by the role's live holder and still settled
+  `failed` when the listener's expiry notice of its copy arrives. The Dispatch Envoy client no
+  longer has `PublishToRole` or `RoleAnswers`, and `ErrNoListenerIdentity` names sends alone.
+time: 2026-12-15T06:03:58Z
+custom:
+    Issue: INFRA-9171
