@@ -36,6 +36,7 @@ go_test(
         "busy_reentry_hold_test.go",
         "no_dead_end_test.go",
         "resting_root_test.go",
+        "retro_busy_agent_test.go",
         "return_while_waiting_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",
