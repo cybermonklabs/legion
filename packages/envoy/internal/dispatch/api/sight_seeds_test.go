@@ -73,6 +73,9 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	// tour's GitHub serves, a Legion daemon, a controller session, an ask that waits on the
 	// control viewer, whom the issue is assigned to, a sub-issue on the issue's map, and the search
 	// coverage counts.
+	// The control viewer has signed in, so HIDDEN's issue may be assigned to it; sightFixtureOn
+	// names it on HIDDEN's list afterwards.
+	seedExec(t, tour.database, "sign "+sightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, sightControl)
 	for path, body := range map[string]map[string]any{
 		"/api/v1/projects/" + sightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + sightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
