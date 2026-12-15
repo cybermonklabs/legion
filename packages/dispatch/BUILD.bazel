@@ -188,12 +188,17 @@ bun_script_test(
     script = "check:programs",
 )
 
-# The web build and its checks do not read e2e/. Tailwind scans web/ including
-# its test files, and the bundled editor's license is included in the notices.
+# The web build and its checks read only e2e/tsconfig.json from e2e/: the
+# package tsconfig.json references it, and esbuild follows that reference.
+# Tailwind scans web/ including its test files, and the bundled editor's
+# license is included in the notices.
 _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
-]) + ["//packages/proof-editor:LICENSE"]
+]) + [
+    "e2e/tsconfig.json",
+    "//packages/proof-editor:LICENSE",
+]
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, its
 # CSS class check and its asset-size check, in that order (scripts/build-checks.sh).
