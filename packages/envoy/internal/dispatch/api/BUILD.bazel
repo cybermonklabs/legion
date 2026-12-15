@@ -1857,6 +1857,7 @@ go_test(
         "settings_delivery_test.go",
         "settings_legion_test.go",
         "sight_fixture_test.go",
+        "sight_followers_test.go",
         "sight_named_rows_test.go",
         "sight_org_reads_test.go",
         "sight_reads_test.go",
