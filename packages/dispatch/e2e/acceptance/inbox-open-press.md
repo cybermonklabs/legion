@@ -324,9 +324,9 @@ The cells follow these rules:
 
 - In candidate/base or candidate/candidate it fails the candidate for that kind, since matching the base's content is required, and content that varies between two copies of the candidate depends on timing.
 
-- In a control it leaves the count and counts toward that control's caps, as a pair with no usable answer does (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+- In the full-frame control, and in the seeded control's unchosen pairs, it leaves the count and counts toward that control's caps, as a pair with no usable answer does (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
 
-- A chosen seeded pair in any state that is not measured makes the run no pass: a chosen pair with no usable answer ends the run instead of counting as later (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461), and a control pair whose content differs is scored as a pair with no usable answer is (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+- A chosen seeded pair is the control's evidence of power, so a chosen pair that is not a clean frame measurement makes the run no pass and carries no cap, whether it has no usable answer or its content differs (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
 
 - A crash or error before the drawn state was read leaves no record of the pair, so it is scored as no record: the harness records a pair's content only once its drawn state was read (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
 
