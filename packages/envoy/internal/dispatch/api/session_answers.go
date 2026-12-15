@@ -63,7 +63,8 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // the cut less 72 hours, and a since older than the cut less 7 days is refused. A since later
 // than the cut answers no items, since nothing after the cut exists at it, so an agent host's own
 // poll under a token that carries a cut is answered and not refused. If publication evidence is
-// missing for an event that names this session, the answer leaves out items and total together.
+// missing for an event that names this session, of an item the caller may read, the answer leaves
+// out items and total together.
 // Otherwise the answer leaves out the question of each item's ask whose wording at the cut no
 // record gives (sessionAnswersAtTheCut), after max_chars has cut the list.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -97,9 +98,14 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
+		if items, err = s.heldSessionAnswers(r.Context(), viewer, held, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})
@@ -108,10 +114,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	if items, err = s.heldSessionAnswers(r, items); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items}
 	if limited {
@@ -124,16 +126,34 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// heldSessionAnswers is items as r's caller may read them: every one for a viewer that sees every
-// row, and otherwise those sessionAnswersReadable keeps. Both versions of the answers read hold
-// the whole window before they count, page or cut it at max_chars.
-func (s *server) heldSessionAnswers(r *http.Request, items []model.SessionAnswer) ([]model.SessionAnswer, error) {
-	viewer, held, err := s.heldViewer(r)
-	if err != nil || !held {
-		return items, err
+// heldSessionAnswers is session's answers since since as viewer may read them, the whole window,
+// which both versions of the answers read hold before they count, page or cut it at max_chars.
+// A viewer that sees every row (held false) reads sessionanswers.List. Any other reads nothing of
+// a session it may not see (sessionAnswersSessionSeen), not even its list, whose publication
+// evidence at a cut could tell that session from one nobody holds; of a session it sees, it reads
+// sessionanswers.ListHeld less each item it may not read (sessionAnswersReadable).
+func (s *server) heldSessionAnswers(ctx context.Context, viewer model.Viewer, held bool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	pool := s.deps.Store.Pool
+	if !held {
+		return sessionanswers.List(ctx, pool, session, since, commandOutcomes)
 	}
-	return sessionAnswersReadable(r.Context(), s.deps.Store.Pool, viewer, items)
+	var seen bool
+	if err := pool.QueryRow(asof.WithoutCut(ctx), sessionAnswersSessionSeen, session, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return nil, fmt.Errorf("read whether the caller sees session %q: %w", session, err)
+	}
+	if !seen {
+		return []model.SessionAnswer{}, nil
+	}
+	items, err := sessionanswers.ListHeld(ctx, pool, session, since, commandOutcomes, viewer)
+	if err != nil {
+		return nil, err
+	}
+	return sessionAnswersReadable(ctx, pool, viewer, items)
 }
+
+// sessionAnswersSessionSeen answers whether the viewer bound at $2 may see the session $1
+// (access.SessionClause), as it stands now whatever cut the read is at.
+var sessionAnswersSessionSeen = `select ` + access.SessionClause("$1::text", "$2")
 
 // sessionAnswersReadable is items less each one viewer may not read, as it stands now whatever cut
 // ctx reads at (sessionAnswersUnreadable).

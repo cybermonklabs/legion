@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -175,6 +176,36 @@ var cutPublicationQuery = `
 		select 1 from destination_events
 		where (type <> 'ask.resolved' or ` + declinedResolution + `)
 		  and (published_at <= $3::timestamptz) is not true
+	)`
+
+// heldCutPublicationQuery is cutPublicationQuery for a reader that does not see every row, the
+// viewer the visibility argument $4 binds (access.VisibilityArgument): an event whose item, an ask,
+// a comment or a message, is a row that viewer may not read leaves nothing unknown, as that reader
+// leaves the item itself out (api's sessionAnswersReadable judges the same rows), so whether the
+// items are unknown says nothing of a row the viewer may not see. List reads it at no cut, since
+// the clauses are to read who may see what as it stands now and not the shadows' rows at the cut;
+// created_at <= $3 is the bound the events shadow gives cutPublicationQuery.
+var heldCutPublicationQuery = `
+	with destination_events as materialized (
+		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at` + destinationPredicate("$1", "$2") + `
+		  and e.created_at <= $3::timestamptz
+	)
+	select exists (
+		select 1 from destination_events d
+		where (type <> 'ask.resolved' or ` + declinedResolution + `)
+		  and (published_at <= $3::timestamptz) is not true
+		  and not exists (
+			select from asks a
+			where d.type in ('ask.answered', 'ask.resolved') and a.id::text = d.id
+			  and not ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$4") + `)
+		  and not exists (
+			select from comments c
+			where d.type = 'comment.created' and c.id::text = d.id
+			  and not ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4") + `)
+		  and not exists (
+			select from messages m
+			where d.type in ('message.created', 'message.answered') and m.id::text = d.id
+			  and not ` + access.MessageClause("m", "$4") + `)
 	)`
 
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
@@ -442,12 +473,29 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	return list(ctx, pool, session, since, commandOutcomes, nil)
+}
+
+// ListHeld is List for viewer, a reader that does not see every row: at a cut it reads
+// heldCutPublicationQuery where List reads cutPublicationQuery, so it answers
+// ErrPublicationAtCutUnknown only for an event whose item viewer may read. It leaves no item out;
+// its caller holds the items to viewer.
+func ListHeld(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool, viewer model.Viewer) ([]model.SessionAnswer, error) {
+	return list(ctx, pool, session, since, commandOutcomes, &viewer)
+}
+
+func list(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool, viewer *model.Viewer) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
 	var rows pgx.Rows
 	var err error
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time())
+		var row pgx.Row
+		if viewer == nil {
+			row = pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time())
+		} else {
+			row = pool.QueryRow(asof.WithoutCut(ctx), heldCutPublicationQuery, since, topic, cut.Time(), access.VisibilityArgument(*viewer))
+		}
 		if err := row.Scan(&unknown); err != nil {
 			return nil, fmt.Errorf("read session %q answers: %w", session, err)
 		}
