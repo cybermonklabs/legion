@@ -2,4 +2,4 @@ kind: Removed
 body: '`legion gh` no longer keeps a REST budget for each agent session: it counts and refuses none of a session''s REST calls to api.github.com for their number, answers no local 429 or 503 for a budget, and keeps no budget state under `$XDG_STATE_HOME/legion-gh/budget/`, since Legion sets no limit on an agent''s GitHub calls. The daemon tells no role `LEGION_GH_SESSION_REST_BUDGET`, and the loader, `runtime.tmux.pane_env`, `runtime.kubernetes.pod.env`, a launch spec and `provider_keys` refuse that name no longer. The ETag cache still revalidates each eligible read, and `gh run watch` still polls at most once a minute. The `legion_gh_calls` line keeps its `refused` field, always 0, for its readers, and no `rest_paths` route carries a `refused` count. `github_session_rest_budget` in `legion.yaml` is accepted with a warning and changes nothing; the next release refuses it as an unknown key. Daemon API contract entry 20261215031312 records the change to each role''s environment.'
 time: 2026-12-15T03:18:50Z
 custom:
-    Issue: drop-session-rest-budget
+    Issue: pr9586
