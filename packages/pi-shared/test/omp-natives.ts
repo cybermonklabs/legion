@@ -41,12 +41,18 @@ const caches = new Map<string, Promise<string>>();
  * that directory exists.
  */
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
+  await linkTree(await nativesCache(binary), path.join(home, ".omp", "natives"));
+}
+
+/** The shared copy of `binary`'s natives (fillNativesCache), filled once in this process: the
+ *  directory named for the binary's content, which omp-parse-cache.ts keeps its file beside. */
+export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
     cache = fillNativesCache(nativesCacheRoot(), binary);
     caches.set(binary, cache);
   }
-  await linkTree(await cache, path.join(home, ".omp", "natives"));
+  return cache;
 }
 
 /** Where the Go tests' os.UserCacheDir puts the cache on Linux, with its refusals. */
