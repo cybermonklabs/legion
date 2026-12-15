@@ -9,7 +9,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
-import { mkdir, open, readFile, writeFile } from "node:fs/promises"
+import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { dirname, join } from "node:path"
 import type { DeliveryReplyAnswer, DeliveryReplyArgs } from "@legion/envoy-client/delivery"
@@ -19,6 +19,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   claudeTranscriptRowSync,
+  type NativeRowSync,
   type RowSyncFiles,
   readClaudeNativeUserRows,
 } from "../src/claude-transcript"
@@ -40,7 +41,6 @@ import {
   type UserTurnRouter,
 } from "../src/user-turn-router"
 import {
-  type NativeRowSync,
   NativeRowUnsyncedError,
   readUserTurnState,
   type UserTurnState,
@@ -80,6 +80,9 @@ const Z2 = `${Z}#2`
 /** Another person's message, whose restored Send no row of the transcript names. */
 const Y = "88888888-8888-4888-8888-888888888888"
 const Y1 = `${Y}#1`
+/** A third person's message, whose restored Send's row a transcript holds from the start. */
+const X = "66666666-6666-4666-8666-666666666666"
+const X1 = `${X}#1`
 
 /** The ids of the user rows `transcript` holds. */
 function rowIds(transcript: string): string[] {
@@ -225,6 +228,7 @@ function crashableDisk() {
   /** Bytes an fsync made durable of a file whose directory entry no fsync has yet. */
   const entryless = new Map<string, Buffer>()
   const files: RowSyncFiles = {
+    stat: (path) => stat(path),
     async open(path) {
       const handle = await open(path, "r")
       const directory = (await handle.stat()).isDirectory()
@@ -257,6 +261,7 @@ function crashableDisk() {
 function failingFsyncs(failures: number, directories = false): RowSyncFiles {
   let left = failures
   return {
+    stat: (path) => stat(path),
     async open(path) {
       const handle = await open(path, "r")
       const failing = !directories || (await handle.stat()).isDirectory()
@@ -1389,6 +1394,47 @@ test("after one failed fsync, a later Send gets its written receipt, and the Sen
     ])
     await router.recover()
     expect(fake.writes()).toEqual([`written ${Y1}`])
+  } finally {
+    await pane.close()
+  }
+})
+
+// The hold also covers a Send no sync had asked for when the fsync failed: here a restored Send,
+// whose row the transcript held from the start and whose recovery waits on Dispatch until after a
+// later Send's fsync succeeded. Its row lies in the pages the failure may have dropped, so it
+// gets no write receipt and recovery's cannot-tell reply coded `transcript_unread`: the later
+// success is no proof of the earlier pages.
+test("a restored Send whose row the transcript held at a failed fsync, confirmed by recovery only after a later Send's fsync succeeded, gets no written receipt and the coded cannot-tell reply", async () => {
+  const fake = dispatchFake({ accepted: [[X, 1]] })
+  const gate = Promise.withResolvers<void>()
+  fake.gate = gate.promise
+  const pane = await restoredPane({
+    restored: { handled: [X1], receipt_states: [[X1, "reserved"]] },
+    rows: [inboxAttemptUUID({ messageId: X, attempt: 1 })],
+    fake,
+    inboxRows: "attempt",
+    bridge: (path) => bridgeStandIn(path, true),
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsyncs(1)),
+  })
+  try {
+    const { state, router } = pane.routing()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toBeInstanceOf(
+      NativeRowUnsyncedError,
+    )
+    expect(await pane.channel.enqueue(personSend(Y, 1), openDelivery)).toBe(true)
+    await waitFor(async () => state.receiptConfirmed(Y1), "Y/1's write receipt")
+    gate.resolve()
+    await router.recover()
+    await router.recover()
+    expect(fake.writes()).toEqual([`written ${Y1}`])
+    expect(fake.replies.toSorted((a, b) => a.key.localeCompare(b.key))).toEqual(
+      [X1, Z1].map((key) => ({
+        key,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread",
+        followUp: false,
+      })),
+    )
   } finally {
     await pane.close()
   }

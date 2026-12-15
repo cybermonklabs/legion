@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
   claudeTranscriptRowSync,
+  type NativeRowSync,
   type RowSyncFile,
   type RowSyncFiles,
   type TranscriptClock,
@@ -18,6 +19,19 @@ import {
 } from "../src/user-turn-state"
 
 const scratch = temporaryDirectories("native-row-sync")
+
+/** The syncs a test made, each of which holds the transcript open until it is closed. */
+const opened: NativeRowSync[] = []
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map((sync) => sync.close()))
+})
+
+/** A row sync (`claudeTranscriptRowSync`) closed once the test ends. */
+function rowSync(...args: Parameters<typeof claudeTranscriptRowSync>): NativeRowSync {
+  const sync = claudeTranscriptRowSync(...args)
+  opened.push(sync)
+  return sync
+}
 
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const OTHER = "44444444-4444-4444-8444-444444444444"
@@ -72,6 +86,7 @@ function recordingFiles(
   } = {},
 ): RowSyncFiles {
   return {
+    stat: (path) => stat(path),
     async open(path) {
       const handle = await open(path, "r")
       const directory = (await handle.stat()).isDirectory()
@@ -92,7 +107,10 @@ function recordingFiles(
           }
           await handle.sync()
         },
-        close: () => handle.close(),
+        async close() {
+          events.push(`close ${name}`)
+          await handle.close()
+        },
       }
       return file
     },
@@ -114,7 +132,7 @@ test("a written receipt is posted only after the fsync of the handle that read t
   const transcript = await transcriptOf(MESSAGE)
   const file = join(scratch(), "turns.json")
   const events: string[] = []
-  const sync = claudeTranscriptRowSync(
+  const sync = rowSync(
     async () => transcript,
     recordingFiles(events, {
       syncing: async () => {
@@ -134,9 +152,44 @@ test("a written receipt is posted only after the fsync of the handle that read t
     "open project/",
     "saved before fsync: false",
     "fsync project/",
+    "close project/",
     "post, saved: true",
   ])
   expect(state.receiptConfirmed(keyOf(MESSAGE))).toBe(true)
+})
+
+// The sync holds one handle to the transcript's inode from its first sync until it is closed, so a
+// writeback error the kernel records after that first sync reaches the handle that fsyncs; it is
+// closed when the session ends, and a sync after that rejects.
+test("the sync keeps one handle to the transcript open from its first sync until it is closed, after which a sync rejects", async () => {
+  const transcript = await transcriptOf(MESSAGE)
+  const events: string[] = []
+  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events))
+  const state = userTurnState(
+    join(scratch(), "turns.json"),
+    reserved(MESSAGE, OTHER, THIRD),
+    undefined,
+    undefined,
+    sync,
+  )
+  await state.settleNativeWrite(keyOf(MESSAGE), async () => undefined)
+  await appendFile(transcript, userRow(OTHER))
+  await state.settleNativeWrite(keyOf(OTHER), async () => undefined)
+  await sync.close()
+  await expect(state.settleNativeWrite(keyOf(THIRD), async () => undefined)).rejects.toThrow(
+    "the session ended",
+  )
+  expect(events.filter((event) => event.startsWith("open") || event.startsWith("close"))).toEqual([
+    "open session.jsonl",
+    "open project/",
+    "close project/",
+    "close session.jsonl",
+  ])
+  expect(events.filter((event) => event.startsWith("fsync"))).toEqual([
+    "fsync session.jsonl",
+    "fsync project/",
+    "fsync session.jsonl",
+  ])
 })
 
 // A failed fsync, EIO or ENOSPC, holds the receipt: nothing is posted, the write is saved as
@@ -147,10 +200,7 @@ for (const code of ["EIO", "ENOSPC"] as const) {
     const transcript = await transcriptOf(MESSAGE)
     const file = join(scratch(), "turns.json")
     const events: string[] = []
-    const sync = claudeTranscriptRowSync(
-      async () => transcript,
-      recordingFiles(events, { fail: code }),
-    )
+    const sync = rowSync(async () => transcript, recordingFiles(events, { fail: code }))
     const state = userTurnState(file, reserved(MESSAGE), undefined, undefined, sync)
     const posts: string[] = []
     const post = async () => {
@@ -198,7 +248,7 @@ test("after a failed fsync, a Send written later gets its written receipt, and e
   const file = join(scratch(), "turns.json")
   const events: string[] = []
   const disk: { fail: string | undefined } = { fail: "EIO" }
-  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events, disk))
+  const sync = rowSync(async () => transcript, recordingFiles(events, disk))
   const all = [first, unasked, later, between, failing, last]
   const state = userTurnState(file, reserved(...all), undefined, undefined, sync)
   const posts: string[] = []
@@ -248,10 +298,7 @@ test("after a failed fsync and a restart, a Send whose row the file held at the 
   const later = messageOf(3)
   const transcript = await transcriptOf(first, unasked)
   const file = join(scratch(), "turns.json")
-  const failing = claudeTranscriptRowSync(
-    async () => transcript,
-    recordingFiles([], { fail: "EIO" }),
-  )
+  const failing = rowSync(async () => transcript, recordingFiles([], { fail: "EIO" }))
   const state = userTurnState(file, reserved(first, unasked, later), undefined, undefined, failing)
   await expect(state.settleNativeWrite(keyOf(first), async () => undefined)).rejects.toBeInstanceOf(
     NativeRowUnsyncedError,
@@ -263,7 +310,7 @@ test("after a failed fsync and a restart, a Send whose row the file held at the 
     await readUserTurnState(file),
     undefined,
     undefined,
-    claudeTranscriptRowSync(async () => transcript, recordingFiles(events)),
+    rowSync(async () => transcript, recordingFiles(events)),
   )
   await appendFile(transcript, userRow(later))
   const posts: string[] = []
@@ -297,10 +344,7 @@ test("after a failed directory fsync and a restart, a Send written later to the 
   const later = messageOf(2)
   const transcript = await transcriptOf(first)
   const file = join(scratch(), "turns.json")
-  const failing = claudeTranscriptRowSync(
-    async () => transcript,
-    recordingFiles([], { failDirectory: "EIO" }),
-  )
+  const failing = rowSync(async () => transcript, recordingFiles([], { failDirectory: "EIO" }))
   const state = userTurnState(file, reserved(first, later), undefined, undefined, failing)
   await expect(state.settleNativeWrite(keyOf(first), async () => undefined)).rejects.toBeInstanceOf(
     NativeRowUnsyncedError,
@@ -311,7 +355,7 @@ test("after a failed directory fsync and a restart, a Send written later to the 
     await readUserTurnState(file),
     undefined,
     undefined,
-    claudeTranscriptRowSync(async () => transcript, recordingFiles(events)),
+    rowSync(async () => transcript, recordingFiles(events)),
   )
   await appendFile(transcript, userRow(later))
   const posts: string[] = []
@@ -337,7 +381,7 @@ test("after a failed directory fsync and a restart, a Send written later to the 
 test("the transcript's directory is fsynced the first time its file's inode is seen, and only then", async () => {
   const transcript = await transcriptOf(MESSAGE, OTHER)
   const events: string[] = []
-  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events))
+  const sync = rowSync(async () => transcript, recordingFiles(events))
   const state = userTurnState(
     join(scratch(), "turns.json"),
     reserved(MESSAGE, OTHER, THIRD),
@@ -382,7 +426,7 @@ test("a Send's row written after the sync began is read on for, from where the l
   const transcript = await transcriptOf(OTHER)
   const events: string[] = []
   const clock = heldClock(events)
-  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events), clock)
+  const sync = rowSync(async () => transcript, recordingFiles(events), clock)
   const state = userTurnState(
     join(scratch(), "turns.json"),
     reserved(MESSAGE, OTHER),
@@ -401,9 +445,7 @@ test("a Send's row written after the sync began is read on for, from where the l
   wake()
   await settling
   expect(events.slice(before)).toEqual([
-    "open session.jsonl",
     "wait 20",
-    "open session.jsonl",
     `read session.jsonl@${size}`,
     "fsync session.jsonl",
     "post",
@@ -422,7 +464,7 @@ test("a Send taken into the running turn, which only a fold attachment names, is
     now: () => (time += 5_000),
     sleep: async () => undefined,
   }
-  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events), clock)
+  const sync = rowSync(async () => transcript, recordingFiles(events), clock)
   const state = userTurnState(
     join(scratch(), "turns.json"),
     reserved(MESSAGE),
@@ -452,7 +494,7 @@ test("a Send's row that has not come within the sync's wait leaves the receipt u
     now: () => (time += 5_000),
     sleep: async () => undefined,
   }
-  const sync = claudeTranscriptRowSync(async () => transcript, recordingFiles(events), clock)
+  const sync = rowSync(async () => transcript, recordingFiles(events), clock)
   const state = userTurnState(file, reserved(MESSAGE, OTHER), undefined, undefined, sync)
   const posts: string[] = []
   const post = async () => {
