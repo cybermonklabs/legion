@@ -19,9 +19,10 @@ import (
 //     holds unresolved or guarded, with no conclusion of it.
 //   - The bridge seeds a live guard of a run at its change's version, where the series holds no
 //     proof of the run (proven): for each run a record's marker names, and, where the build before
-//     wrote the record last and the head has no active evidence, for every run of the record
-//     (Option X). A series made again holds no guard, so each seeds again at that series' version,
-//     above the boundary of any read begun before it.
+//     wrote the record last, for every run of the record (Option X) where the head has no active
+//     evidence or the series first bridges the record after its first change, knowing it from no
+//     bridge or write of its own (knowsPull). A series made again holds no guard, so each seeds
+//     again at that series' version, above the boundary of any read begun before it.
 //   - A guarded run projects in progress with no conclusion (projectedCheck), and a completed
 //     observation of it makes it unresolved (observeRun).
 //   - Only a read answer that returns the run, with a boundary at or above the guard's version,
@@ -51,12 +52,10 @@ const askGuarded = "check run guarded until a read returns it"
 // askWholeRead is the read a head owes while its whole-read hold stands (askForHeldRuns).
 const askWholeRead = "skipped check held until a whole read after a bridge"
 
-// live reports whether g still guards its run: no read answer cleared it.
 func (g runGuard) live() bool {
 	return g.Covered == 0
 }
 
-// guarded reports whether value holds a live guard of the run id.
 func (value evidenceValue) guarded(id int64) bool {
 	guard, ok := value.Guards[id]
 	return ok && guard.live()

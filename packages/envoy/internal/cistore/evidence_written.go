@@ -27,10 +27,8 @@ import (
 // next legacy record is guarded.
 const maxWrittenBytes = 512
 
-// errWrittenBound is the refusal of a written key's write past maxWrittenBytes.
 var errWrittenBound = errors.New("cistore: the series' written key is full")
 
-// writtenKey is the key of series' written key under its head's prefix.
 func writtenKey(series string) string {
 	return writtenKeyPrefix + series
 }
@@ -50,14 +48,13 @@ func (value evidenceValue) knowsPull(number string) bool {
 	return slices.Contains(value.BridgedPulls, number) || slices.Contains(value.written, number)
 }
 
-// addPull adds number to pulls in pull request order, answering the set and whether it grew.
-func addPull(pulls []string, number string) ([]string, bool) {
+func addPull(pulls []string, number string) []string {
 	if slices.Contains(pulls, number) {
-		return pulls, false
+		return pulls
 	}
 	pulls = append(slices.Clone(pulls), number)
 	slices.SortFunc(pulls, comparePullNumbers)
-	return pulls, true
+	return pulls
 }
 
 // recordWritten adds pull request number to series' written key of head under the head fence, after
@@ -72,7 +69,7 @@ func (s *Store) recordWritten(ctx context.Context, head cievidence.Head, series,
 		if snap.receipt != nil || snap.source.Series != series || snap.source.knowsPull(number) {
 			return nil, nil
 		}
-		written, _ := addPull(snap.written, number)
+		written := addPull(snap.written, number)
 		data, err := json.Marshal(written)
 		if err != nil {
 			return nil, err

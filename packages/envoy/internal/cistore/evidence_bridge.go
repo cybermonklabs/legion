@@ -309,7 +309,7 @@ func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 		if value.bridgeRecord(st, seq) {
 			changed = true
 		}
-		value.BridgedPulls, _ = addPull(value.BridgedPulls, st.Number)
+		value.BridgedPulls = addPull(value.BridgedPulls, st.Number)
 	}
 	if changed {
 		value.askForHeldRuns()
