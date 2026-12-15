@@ -792,6 +792,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMet
 	// order needs the meta leader elsewhere.
 	if r.Cluster.MetaLeader() == host {
 		r.Cluster.MoveMetaLeader(t, (host+1)%len(r.Cluster.Servers))
+		t.Logf("moved the meta leader off %s, the member that stores %s", r.Cluster.Name(host), start.Name)
 	}
 	leader := r.Cluster.MetaLeader()
 	if leader < 0 || leader == host {
