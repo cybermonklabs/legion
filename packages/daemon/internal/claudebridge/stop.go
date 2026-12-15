@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,12 +169,13 @@ func (b *bridge) sendFirstInterrupt() {
 }
 
 // withdrawQueuedFirst takes out of the bridge's queue each person's Send p captured whose line
-// the journal holds saved behind undecided input (delivery.line), and answers p's withdrawal of
-// them, nil where there is none. Their withdrawn records join the records p makes durable before
-// its cancels and interrupt, so that no restart hands them over (restoreHeld reads withdrawals):
-// they are withdrawn, and p names them, once those records are durable (withdrawRecorded). Any
-// other queued line waits for the step's result, which decides whether p withdraws it at all
-// (withdrawForStop).
+// the journal holds saved behind undecided input (delivery.line), and each claude-envoy 7.3.0
+// card held while Dispatch's record of its Send is read (withdrawHeldCards), and answers p's
+// withdrawal of them, nil where there is none. Their withdrawn records join the records p makes
+// durable before its cancels and interrupt, so that no restart hands them over (restoreHeld and
+// answeredAsCard read withdrawals): they are withdrawn, and p names them, once those records are
+// durable (withdrawRecorded). Any other queued line waits for the step's result, which decides
+// whether p withdraws it at all (withdrawForStop).
 func (b *bridge) withdrawQueuedFirst(p *turnStop) *pendingWithdrawal {
 	n := len(b.captured(p))
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
@@ -185,11 +187,28 @@ func (b *bridge) withdrawQueuedFirst(p *turnStop) *pendingWithdrawal {
 		}
 		kept = append(kept, d)
 	}
+	b.withdrawHeldCards(w)
 	if len(w.lines) == 0 {
 		return nil
 	}
 	b.queue = append(kept, b.queue[n:]...)
 	return w
+}
+
+// withdrawHeldCards adds to w each claude-envoy 7.3.0 card held while Dispatch's record of its
+// Send is read (readCardWithdrawal), every one of which came before w's stop, and ends that wait:
+// the read under way, and any wait before the next, end in nothing (cardReadEnded). The bridge
+// holds nothing else of such a Send, and that plugin keeps no withdrawal record of its own, so the
+// stop withdraws the card as a saved line, once its withdrawn record is durable.
+func (b *bridge) withdrawHeldCards(w *pendingWithdrawal) {
+	for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
+		c := b.cardReads[id]
+		delete(b.cardReads, id)
+		send := delivery{id: id, uuid: c.cards[0].uuid, message: c.message}
+		for _, card := range c.cards {
+			w.lines = append(w.lines, withheldLine{d: card, send: send})
+		}
+	}
 }
 
 // pressBound is how long a stop waits for its records to be durable before it sends its cancels
@@ -627,7 +646,9 @@ type recordedFrame struct {
 // recorded, before it is written: that frame is never handed over, whatever its record does next,
 // so Claude Code has nothing of the step to interrupt. The frame is p's as the frame of a step
 // Claude Code never took is (settleStop): a person's Send is withdrawn, named in p's answer, and any
-// other delivery is answered not taken. The turn the frame was to be a step of then ends.
+// other delivery is answered not taken. A claude-envoy 7.3.0 card held while Dispatch's record of
+// its Send is read is withdrawn as a saved line (withdrawHeldCards). The turn the frame was to be
+// a step of then ends.
 func (b *bridge) stopRecording(p *turnStop) {
 	f := b.recordingFrame
 	b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
@@ -638,6 +659,11 @@ func (b *bridge) stopRecording(p *turnStop) {
 	b.pendingStop = nil
 	p.aborted, p.ended, p.taking = true, b.arrivals, []delivery{f.d}
 	b.log.Printf("stop %s withdraws Envoy delivery %s, whose handover record the journal has not made durable: it is never written", p.requests[0].id, f.d.id)
+	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
+	b.withdrawHeldCards(w)
+	if len(w.lines) > 0 {
+		b.recordFirst(w)
+	}
 	b.settleOrWait(p)
 	b.endTurnWithout(f.orElse)
 }
