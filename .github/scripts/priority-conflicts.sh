@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Fails a pull request, or a merge group, that would land a conflict with a pull request labelled
 # `priority`: a priority pull request merges first, and no other change makes it resolve a
-# conflict it did not make. `.github/workflows/ci.yaml#priority-conflicts` job runs this script on
-# every pull request and every merge group, and ci-ok needs that job, so its failure keeps the
-# change out of main.
+# conflict it did not make. It runs in ci.yaml's targets step "Check this change against every
+# approved or queued priority pull request". Its failure fails targets, then ci-ok; read that
+# step's log for the conflicting pull requests and files.
+# (.github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps).
 #
 # Which change a run is:
 #   * pull_request: the pull request the payload names. The run's commit, GITHUB_SHA, is GitHub's
@@ -19,7 +20,7 @@
 #     into one commit whose subject ends with ` (#<number>)`, and builds each group on the group in
 #     front of it, so the range holds the group's own pull request and every entry ahead of it that
 #     has not merged yet: the queue lands those with this group when this group passes, so each is
-#     checked here. That script
+#     checked here (.github/ci-notes/ci-job-targets.md#the-comparison-base). That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
 #   * a flagged staging dispatch: the commits from migration-base to GITHUB_SHA, judged like a
@@ -106,7 +107,8 @@
 # number, so no title can start a line of the log.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.sh
-# Its tests are in priority-conflicts.test.sh, which ci.yaml's test job runs.
+# Its harness is the graph target //.github/scripts:priority_conflicts_test. Find that label in
+# ordinary/bep.json across bazel-bep-* artifacts, then its test.log and test.xml beside its outputs.
 set -euo pipefail
 shopt -s inherit_errexit
 # sort compares the NUL-separated path lists byte for byte.

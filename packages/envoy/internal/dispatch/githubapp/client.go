@@ -382,6 +382,13 @@ func WithLimits(limits Limits) Option {
 	return func(c *Client) { c.limits = limits }
 }
 
+// WithAppIDScope holds and records every call the client signs with its App's JWT under
+// AppIDScope(id) rather than AppScope, for a client of an App other than the process's primary one,
+// so a limit either App meets holds that App's calls alone.
+func WithAppIDScope(id int64) Option {
+	return func(c *Client) { c.appScope = AppIDScope(id) }
+}
+
 // WithRateCounter makes the client count its calls to GitHub on counter, for the rate reading
 // (githubrate): every request it sends goes through counter's Transport, which New wraps around
 // the transport of a copy of the client's HTTP client, so the counter counts whichever HTTP client

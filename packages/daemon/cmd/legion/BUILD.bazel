@@ -19,6 +19,7 @@ go_library(
         "gh_reads.go",
         "gh_relay.go",
         "gh_relay_cache.go",
+        "gh_relay_keys.go",
         "gh_relay_roots_darwin.go",
         "gh_relay_roots_linux.go",
         "gh_state.go",
@@ -70,11 +71,13 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = ["//visibility:private"],
+    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
@@ -190,6 +193,8 @@ go_test(
         "gh_relay_counts_inventory_test.go",
         "gh_relay_fixture_test.go",
         "gh_relay_inventory_test.go",
+        "gh_relay_keys_lock_test.go",
+        "gh_relay_keys_test.go",
         "gh_relay_lifecycle_test.go",
         "gh_relay_publication_test.go",
         "gh_relay_test.go",
@@ -286,7 +291,9 @@ go_test(
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":legion_lib"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

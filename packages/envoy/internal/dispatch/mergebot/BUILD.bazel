@@ -158,6 +158,7 @@ go_test(
     ],
     data = ["//.github/scripts:workflow_paths.py"] + glob(["testdata/**"]),  # keep
     embed = [":mergebot"],
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",

@@ -651,7 +651,7 @@ check "an INT alone stops the wait, which exits 1" "$(is "$status" 1)"
 check "naming the harness still running" "$(contains "$out" '^::error title=hung::was still running after [0-9.]* s when the wait was stopped; ')"
 # A TERM alone ends the wait at once, with 143 and no report, as it ends the shell of a plain
 # step: the runner records no exit status for a step it stops itself, so only a TERM from outside
-# the runner that ends a step first leaves a status .github/scripts/runner-shutdown.sh can read,
+# the runner that ends a step first leaves a status that shows the shutdown,
 # and a report with an exit 1 would hide it. The TERM goes to the wait's pid alone, as the runner
 # signals a step, and the wait polls every 5 s, so a wait that trapped the TERM would still be
 # asleep in its poll a second later.

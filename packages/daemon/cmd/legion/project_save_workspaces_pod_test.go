@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -252,8 +253,7 @@ func swappedOpen(name, target string) string {
 }
 
 // redirectedOpen is followingOpen where the script's first open of name opens target and leaves
-// name as it was, as an open does whose name a role swapped for a link to target and back again
-// before the script's next look at name.
+// name as it was.
 func redirectedOpen(name, target string) string {
 	return raced(name, target, `    return _follow(_target, flags, mode)`)
 }
@@ -273,10 +273,12 @@ func linkedDir(name string) func(t *testing.T, legion, outside string) string {
 	}
 }
 
-// The listing refuses a link where gVisor's open would follow one (followingOpen): a repos or
-// workspaces directory that is a link, and a link a role swaps in for a clone's HEAD between the
-// listing's lstat of it and its open, each fail the listing, naming the path, and nothing off the
-// disk changes. With no link the listing reads the disk as under any open.
+// The listing refuses a link where the layout has a directory, under an open that follows a link
+// as gVisor's does with O_DIRECTORY (followingOpen): a repos or workspaces directory that is a link
+// fails the listing, naming the path, and nothing off the disk changes. A link a role swaps in for
+// a clone's HEAD between the listing's lstat of it and its open is refused by the file's own open,
+// which asks no O_DIRECTORY and so answers ELOOP under gVisor as under Linux. With no link the
+// listing reads the disk as under any open.
 func TestSavePodListingRefusesALinkItsOpenFollowed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -339,12 +341,13 @@ func TestSavePodListingRefusesALinkItsOpenFollowed(t *testing.T) {
 	}
 }
 
-// The comparison reads nothing through a link where gVisor's open would follow one
-// (followingOpen): with workspaces a link to a copy off the disk it fails, naming the link; a
-// tracked file whose directory is a link is deleted, as git reads it; and a file a role swaps for
-// a link between the comparison's lstat of it and its open, or renames another file over while it
-// is opened, is not read, with why, rather than compared as the file the open found. With no link
-// it compares the copy as under any open.
+// The comparison reads nothing through a link, under an open that follows a link as gVisor's does
+// with O_DIRECTORY (followingOpen): with workspaces a link to a copy off the disk it fails, naming
+// the link; a tracked file whose directory is a link is deleted, as git reads it; and another file
+// renamed over a file's name while it is opened is not read, with why. A link a role swaps in for
+// a file between the comparison's lstat of it and its open is refused by the file's own open,
+// which answers ELOOP under gVisor as under Linux. With no link it compares the copy as under any
+// open.
 func TestSavePodChangesRefusesALinkItsOpenFollowed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -470,8 +473,8 @@ func TestSavePodListingReadsAFileRemovedWhileItIsOpen(t *testing.T) {
 	}
 }
 
-// A working copy whose directory is gone, or whose place holds a file, answers gone: nothing of it
-// is left to compare.
+// A working copy whose directory is gone, or whose place holds a file, a FIFO or a socket, answers
+// gone: nothing of it is left to compare.
 func TestSavePodChangesAnswersGoneForAWorkingCopyThatIsNoDirectory(t *testing.T) {
 	t.Parallel()
 	for name, replace := range map[string]func(t *testing.T, dir string){
@@ -488,6 +491,22 @@ func TestSavePodChangesAnswersGoneForAWorkingCopyThatIsNoDirectory(t *testing.T)
 				t.Fatal(err)
 			}
 		},
+		"a FIFO in its place": func(t *testing.T, dir string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(dir, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a socket in its place": func(t *testing.T, dir string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mknod(dir, syscall.S_IFSOCK|0o600, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -497,6 +516,48 @@ func TestSavePodChangesAnswersGoneForAWorkingCopyThatIsNoDirectory(t *testing.T)
 			found, gone, err := readPodChanges(context.Background(), c.f.pods, c.pod.name, c.save.dir, c.save.head, [][]byte{tree}, c.save.index)
 			if err != nil || !gone || len(found) > 0 {
 				t.Fatalf("readPodChanges answered %v, gone %v, %v; want gone", changeLines(t, found), gone, err)
+			}
+		})
+	}
+}
+
+// A tracked directory whose name holds no directory reads as git reads it: its files are deleted.
+// A FIFO, a socket and a file the run cannot open are each no directory, and an open of one that
+// fails is not read as an unreadable directory.
+func TestSavePodChangesReadsANonDirectoryAtADirectorysNameAsDeleted(t *testing.T) {
+	t.Parallel()
+	for name, plant := range map[string]func(t *testing.T, docs string){
+		"a FIFO": func(t *testing.T, docs string) {
+			if err := syscall.Mkfifo(docs, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a socket": func(t *testing.T, docs string) {
+			if err := syscall.Mknod(docs, syscall.S_IFSOCK|0o600, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file the run cannot open": func(t *testing.T, docs string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root opens a file of mode 000, so under root this row cannot make the open fail")
+			}
+			if err := os.WriteFile(docs, []byte("no directory\n"), 0o000); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newPodCopy(t, nil)
+			tree := c.tree(c.save.head)
+			docs := filepath.Join(c.dir, "docs")
+			if err := os.RemoveAll(docs); err != nil {
+				t.Fatal(err)
+			}
+			plant(t, docs)
+			found, gone, err := readPodChanges(context.Background(), c.f.pods, c.pod.name, c.save.dir, c.save.head, [][]byte{tree}, c.save.index)
+			if got, want := changeLines(t, found), []string{"D docs/guide.md"}; err != nil || gone || !slices.Equal(got, want) {
+				t.Fatalf("readPodChanges answered %q, gone %v, %v; want %q", got, gone, err, want)
 			}
 		})
 	}
