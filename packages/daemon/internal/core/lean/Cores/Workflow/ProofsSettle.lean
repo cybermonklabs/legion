@@ -621,6 +621,8 @@ theorem passGate_frame (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bo
   have hM : Frame j st (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2 :=
     (frame_set _ _ _ ht).trans ((whole_mergeAttested _ j).frame j)
   rw [passGate_eq]
+  -- Named, the merge's result cannot be unfolded by the unifier in the `exact`s below.
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = R at hM ⊢
   split
   · split
     · exact hM.trans (frame_waitAttestation _ j)
@@ -675,13 +677,12 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (holdRetro st ti t hold n) := by
   unfold holdRetro
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | (refine Frame.same ?_ (same_emit _ _)
-       refine Frame.same ?_ (same_tellEnded _ _)
-       exact frame_set _ _ _ hid)
-    | (refine Frame.same ?_ (same_tellEnded _ _)
-       exact frame_set _ _ _ hid)
+  -- One branch per shape: trying the emit's step on the branch without it unfolds `tellEnded` and `emit`.
+  split
+  · refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+    exact frame_set _ _ _ hid
+  · refine Frame.same ?_ (same_tellEnded _ _)
+    exact frame_set _ _ _ hid
 
 theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
@@ -719,11 +720,12 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
+  -- `Same.refl` only at reducible transparency: where it fails, default transparency unfolds the step functions first.
   all_goals first
     | (frame_take
-       · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try exact Same.refl _
+       · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _
        · simpa only [mootOwed_tasks, mootAgentTask_tasks] using hti)
-    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try exact Same.refl _; done)
+    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
