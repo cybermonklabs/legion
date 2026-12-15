@@ -712,9 +712,11 @@ type verifyWait struct {
 
 // waitFor is the wait for the claim state carries, which this loop took or took over at now
 // (ClaimSettlement, TakeOverClaim): the claim's ID, generation, snapshot and ClaimedAt, with no
-// request yet (ask).
+// request yet (ask), and the hold the record carries (VerifyHeldAt), so only a hold Dispatch
+// writes after the wait began counts towards it: a listener that takes over a claim counts no
+// hold its predecessor already saw, or one Dispatch has since stopped writing.
 func waitFor(state State, now int64) verifyWait {
-	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimID: state.Claim.ID, claimedAt: state.Claim.ClaimedAt, since: now}
+	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimID: state.Claim.ID, claimedAt: state.Claim.ClaimedAt, since: now, heldAt: state.VerifyHeldAt}
 }
 
 // due reports whether the summary loop has to look at the wait at now with nothing changed: its

@@ -100,6 +100,60 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 	}
 }
 
+// A listener that takes a claim over (TakeOverClaim) starts from the hold the record already
+// carries (waitFor), so a hold Dispatch wrote before the takeover, and has not written again
+// since, counts for nothing: listener A claims and asks, Dispatch holds A's request once, a
+// minute on, and then holds it no more, and B, taking the claim over past A's window, logs its
+// first ERROR at its fifth unanswered look, 10 minutes after the takeover, as for a request
+// Dispatch never held. B passes every 30 seconds of the fake for 12 minutes.
+func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	a, b := openVerifyingStore(t, conn, fake), openVerifyingStore(t, conn, fake)
+	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	readyHead(t, a, b)
+	za, zb, pub := testSummarizer(a, 0), testSummarizer(b, 0), &recPub{}
+
+	za.pass(t.Context(), pub, logging.New("a"), fake.Now().UnixMilli())
+	requested := asked(t, za)
+	fake.Advance(time.Minute)
+	if marked, err := writer.MarkHeld(context.Background(), verifyHead, requested, streamOf(t, writer)); err != nil || !marked {
+		t.Fatalf("Dispatch's hold of A's request %d: marked %v, %v", requested, marked, err)
+	}
+	stamped := fake.Now().UnixMilli()
+	waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped && st.Claim != nil }, b)
+
+	claimed, _ := recordRunsStored(t, a)
+	takeover := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
+	fake.Set(takeover)
+	logs := &logtest.Buffer{}
+	logger := logging.NewWithWriter("b", logs)
+	zb.pass(t.Context(), pub, logger, takeover.UnixMilli())
+	if got := asked(t, zb); got != requested {
+		t.Fatalf("B waits at request %d, want A's request %d", got, requested)
+	}
+	var errorsAt []time.Duration
+	held := 0
+	for fake.Now().Sub(takeover) < 12*time.Minute {
+		fake.Advance(30 * time.Second)
+		logged := len(logtest.JSONLines(t, logs.String()))
+		zb.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+		for _, line := range logtest.JSONLines(t, logs.String())[logged:] {
+			switch line["msg"] {
+			case verifyStillUnanswered:
+				errorsAt = append(errorsAt, fake.Now().Sub(takeover))
+			case verifyHeld:
+				held++
+			}
+		}
+	}
+	if pub.count() != 0 || held != 0 || !slices.Equal(errorsAt, []time.Duration{10 * time.Minute}) {
+		t.Fatalf("after the takeover B published %d, logged %d held lines and its ERROR at %v; want none, none and 10m0s:\n%s",
+			pub.count(), held, errorsAt, logs.String())
+	}
+}
+
 // Dispatch's hold (Writer.MarkHeld) writes only a record the bucket holds, never moves the hold of
 // a newer request back to an earlier one, and is refused when read in a stream the bucket is no
 // longer held in.
