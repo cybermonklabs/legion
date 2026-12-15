@@ -463,6 +463,24 @@ the token make it. Plain gh, as release_publish runs no script but release-push.
 (check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns
 and the job goes on.
 
+## Why release_publish pushes release-pin/<tag>
+
+The cacheable two-build tests (//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test and
+its next-release rows) run beside the release that packages/envoy/scripts/dispatch-build-pins.txt
+pins as PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses their result
+while nothing they read changes. A release must move that pin, or the tests keep pairing the
+change with an older release. So once the tag is pushed, `release-push.sh push-pin <tag>` writes
+the one commit that moves the line to this release's commit, on that commit, and pushes it to the
+branch release-pin/<tag> with the same deploy key, in the same step: the only step that holds the
+key (check-release-credentials.sh rule 1). It opens no pull request. A workflow's GITHUB_TOKEN
+may not open one without the repository setting that also lets workflows approve pull requests;
+INFRA's controller opens the pull request from release-pin/<tag>, as INFRA-7803's spec ("Who
+moves the pins") says. Its merge reruns the tests once against the new release; the merge group
+keeps no guard that refuses a stale pin. Until it merges, the scheduled run's
+dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
+uncached, and the release dispatch below compares the release with the one before it. A refused
+pin push warns and leaves the release whole; the step's re-run pushes the same commit again.
+
 ## Why release_publish dispatches the release comparison at the tag it pushed
 
 The deployment repository moves Dispatch from the release its server runs to the next one only

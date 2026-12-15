@@ -6,7 +6,7 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
+# `release-section`, `restart`, `push-tag`, `push-pin`, `hand-over`, `plugin-pair` and
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -205,6 +205,20 @@
 #            the pinned ones; GitHub publishes them at `gh api meta --jq
 #            .ssh_keys`, which release-push.test.sh compares with these when
 #            it can reach GitHub.
+# push-pin:  for the release <tag> names, which must be the run's commit
+#            $GITHUB_SHA, write the commit that moves PREVIOUS_RELEASE_COMMIT
+#            of packages/envoy/scripts/dispatch-build-pins.txt to $GITHUB_SHA,
+#            on $GITHUB_SHA, with git's plumbing alone (no checkout, index or
+#            work tree of the clone is written), and push it to the branch
+#            release-pin/<tag> as push-tag pushes a tag, with the deploy key.
+#            It opens no pull request: a workflow's token may not, and INFRA's
+#            controller opens the pull request from release-pin/<tag>
+#            (INFRA-7803's spec, "Who moves the pins"). A file with no single
+#            PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks and a tag on
+#            another commit are each an ::error::, with nothing pushed. The
+#            commit's author is github-actions[bot], its dates the release
+#            commit's, so a re-run writes the same commit and its push changes
+#            nothing; its message names the release.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -425,7 +439,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1625,6 +1639,45 @@ case "$command" in
     leak_guard 'the tag push' -- "$tag"
     deploy_key_env
     git push "$remote" "refs/tags/$tag"
+    ;;
+  push-pin)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
+    tag=$2
+    run_commit_sha
+    pins=packages/envoy/scripts/dispatch-build-pins.txt
+    tagged_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
+      fail_error "this clone has no tag $(quote_all "$tag")"
+    [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+      fail_error "the tag $(quote_all "$tag") names $tagged_commit, not the run's commit $GITHUB_SHA"
+    listed=$(git ls-tree "$GITHUB_SHA" -- "$pins") || fail_error "reading $pins at $GITHUB_SHA failed"
+    [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
+      fail_error "$GITHUB_SHA holds no regular file $pins"
+    mode=${listed%% *}
+    text=$(git cat-file blob "$GITHUB_SHA:$pins") || fail_error "reading $pins at $GITHUB_SHA failed"
+    pinned=$(printf '%s\n' "$text" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p')
+    is_commit_sha "$pinned" ||
+      fail_error "$pins at $GITHUB_SHA gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
+    message="test(dispatch): the two-build tests' previous release is $tag"
+    # Before the deploy key is written at all, as push-tag: the branch's name and the commit's
+    # message are what this write puts on GitHub beside the moved line.
+    leak_guard 'the pin push' -- "release-pin/$tag" "$message"
+    blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$GITHUB_SHA/" |
+      git hash-object -w --stdin) || fail_error "writing the moved $pins failed"
+    index=$(mktemp -d)
+    on_exit_remove "$index"
+    index=$index/index
+    GIT_INDEX_FILE=$index git read-tree "$GITHUB_SHA" || fail_error "reading the tree of $GITHUB_SHA failed"
+    GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$blob,$pins" || fail_error "moving $pins in the index failed"
+    tree=$(GIT_INDEX_FILE=$index git write-tree) || fail_error "writing the tree failed"
+    # The release commit's own date for both dates: a re-run writes the same commit, which the
+    # branch already holds, so its push changes nothing rather than being refused.
+    date=$(git log -1 --format=%cI "$GITHUB_SHA") || fail_error "reading the date of $GITHUB_SHA failed"
+    commit=$(GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
+      git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+      commit-tree "$tree" -p "$GITHUB_SHA" -m "$message") || fail_error "writing the commit failed"
+    deploy_key_env
+    git push "$remote" "$commit:refs/heads/release-pin/$tag"
+    echo "pushed release-pin/$tag at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"
