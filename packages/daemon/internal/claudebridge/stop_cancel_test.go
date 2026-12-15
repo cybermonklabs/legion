@@ -2232,26 +2232,38 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 // A claude-envoy 7.3.0 line that names no message, a hook dropped from Claude Code's queue for
 // good, comes again from its relay. Whether it goes to Claude Code again under a row id no client
 // is told of turns on whether it is a person's Send:
-//   - a card whose envelope names a person's Send (a Dispatch message) is held, its client knowing
-//     no row id of the bridge's own, and the 7.3.0 Send G behind it waits;
+//   - a card whose envelope names a Dispatch message is held, its client knowing no row id of the
+//     bridge's own, and the 7.3.0 Send G behind it waits: a person's Send's card and an agent's
+//     Dispatch message's read alike, and so does a card past its bound, whose Dispatch event is one
+//     line of JSON;
 //   - a card whose envelope cannot be read is held the same way, since it may be one;
-//   - a relay's notice, and a card whose envelope carries no Dispatch event, an agent's message,
-//     run once under the new row id, answered taken, and then G runs.
+//   - a phase reminder, which has no envelope, a relay's notice, a gap notice, and a card whose
+//     envelope carries no Dispatch event, an agent's message, run once under the new row id,
+//     answered taken, and then G runs.
 //
-// A bridge that hands every line naming no message over again re-hands the person's card; one
-// that holds every card holds the notice and the agent's card.
+// Each line ends in the cancel script the fake plays. A bridge that hands every line naming no
+// message over again re-hands the Dispatch cards and the unreadable one; one that holds every
+// card holds the notices and the agent's card; one that holds a line with no envelope holds the
+// reminder; one that reads no Envoy notice but the relay's holds the gap notice.
 func TestALegacyLineIsHandedOverAgainOnlyWhereItIsNoPersonsSend(t *testing.T) {
 	const body = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
-	const agentEvent = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+	const agentEvent, agentDispatchEvent, oneLineEvent = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b", "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+	const header = "envoy:\n  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n"
 	for _, row := range []struct {
 		name, id, content string
 		rehands           bool
 	}{
 		{name: "a card of a person's Send", id: releasedCardEvent, content: releasedCard(releasedCardEvent, releasedCardMessage, body)},
+		{name: "a card of an agent's Dispatch message", id: agentDispatchEvent,
+			content: header + "  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + agentDispatchEvent + "\n  dispatch:\n    type: message.created\n    actor:\n      kind: session\n      id: 0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b\n    payload:\n      id: " + releasedCardMessage + "\n      body: " + body},
+		{name: "a card past its bound", id: oneLineEvent,
+			content: header + "  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + oneLineEvent + "\n  dispatch: \"{\\\"type\\\":\\\"message.created\\\",\\\"payload\\\":{\\\"id\\\":\\\"" + releasedCardMessage + "\\\"}}\"\n      body: " + body},
 		{name: "a card whose envelope cannot be read", id: "unreadable", content: "envoy:\n  this header cannot be read\n      body: " + body},
+		{name: "a phase reminder", id: "reminder", content: body, rehands: true},
 		{name: "a relay's notice", id: "notice", content: noticeHeader + "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0\n  summary: a frame\n      body: " + body, rehands: true},
+		{name: "a gap notice", id: "gap", content: "envoy:\n  notice: messages may be missing\n  detail: a retention gap\n      body: " + body, rehands: true},
 		{name: "a card of an agent's message", id: agentEvent, rehands: true,
-			content: "envoy:\n  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n  from: peer (8c8c8c8c-8c8c-4c8c-8c8c-8c8c8c8c8c8c)\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + agentEvent + "\n  expects_reply: optional\n  message:\n      body: " + body},
+			content: header + "  from: peer (8c8c8c8c-8c8c-4c8c-8c8c-8c8c8c8c8c8c)\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + agentEvent + "\n  expects_reply: optional\n  message:\n      body: " + body},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}

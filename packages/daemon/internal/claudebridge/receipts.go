@@ -922,10 +922,10 @@ func (b *bridge) awaitsRehand() bool {
 // notPersonsSend is whether d is a line that is no person's Send, which its client never marks
 // rehand_uuid and keeps no row id of the bridge's own for: a line of the current claude-envoy that
 // names no Dispatch message, an agent's message or a relay's notice, or a line of claude-envoy
-// 7.3.0, which carries no uuid of its own (derived), that is a relay's notice (noticeEvent) or a
-// card whose envelope names no person's Send (legacyAgentCard). That client writes a person's
-// Send's card with no message too (legacyCardMessage), so any other 7.3.0 line that names none, a
-// card whose envelope cannot be read among them, counts as a person's Send.
+// 7.3.0, which carries no uuid of its own (derived), that names none and that its content shows is
+// none (legacyNotPersonsSend). That client writes a person's Send's card with no message too
+// (legacyCardMessage), so a 7.3.0 card that may be one, a card whose envelope cannot be read among
+// them, counts as a person's Send.
 func notPersonsSend(d delivery) bool {
 	switch {
 	case d.message != "":
@@ -933,10 +933,7 @@ func notPersonsSend(d delivery) bool {
 	case !d.derived:
 		return true
 	}
-	if _, notice := noticeEvent(d); notice {
-		return true
-	}
-	return legacyAgentCard(d.id, d.content)
+	return legacyNotPersonsSend(d.id, d.content)
 }
 
 // rehandAcked takes a client's ack of the rehand line announced: the client holds the row, so the
