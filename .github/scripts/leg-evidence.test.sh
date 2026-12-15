@@ -184,11 +184,42 @@ check "exits 0" "$(is "$status" 0)"
 check "says the BEP is missing" "$(contains "$out" "the ordinary run left no $temp/leg/ordinary/bep.json")"
 check "writes nothing" "$(is "$(find "$temp" -type f | wc -l | tr -d ' ')" 0)"
 
+echo "case: the ledger before Bazel starts, and the rest of it the evidence adds"
+temp="$work/ledger"
+mkdir -p "$temp/leg"
+printf '%s\n' //pkg:wrapped_test //:pass_test > "$work/requested.txt"
+run_tool "$temp" ledger test-arm64 1 ordinary "$work/requested.txt"
+ledger="$temp/leg/ordinary/go-test-events/bazel"
+check "ledger exits 0" "$(is "$status" 0)"
+check "it names the one invocation" "$(is "$(cat "$ledger/invocations.jsonl")" '{"name":"test-arm64-1"}')"
+check "its targets.txt is the labels the run requests" "$(is "$(cat "$ledger/test-arm64-1/targets.txt")" "$(cat "$work/requested.txt")")"
+check "its executed.jsonl starts empty" "$(is "$(wc -c < "$ledger/test-arm64-1/executed.jsonl" | tr -d ' ')" 0)"
+check "it writes no bep.json and no go-targets.txt" \
+  "$(is "$(test -e "$ledger/test-arm64-1/bep.json" && echo bep)$(test -e "$ledger/test-arm64-1/go-targets.txt" && echo go)" "")"
+stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testResult.cachedLocally = true else . end | if .id.targetConfigured["label"] == "//:pass_test" then .id.targetConfigured["label"] = "//pkg:wrapped_test" else . end'
+run_copy "$temp" test-arm64 1 ordinary
+check "the evidence exits 0" "$(is "$status" 0)"
+check "it keeps the run's BEP beside the ledger" \
+  "$(cmp -s "$temp/leg/ordinary/bep.json" "$ledger/test-arm64-1/bep.json" && echo true || echo false)"
+check "go-targets.txt lists the configured Go test and no other target" \
+  "$(is "$(cat "$ledger/test-arm64-1/go-targets.txt")" //pkg:wrapped_test)"
+check "the reused result adds no line to executed.jsonl" "$(is "$(wc -c < "$ledger/test-arm64-1/executed.jsonl" | tr -d ' ')" 0)"
+
+echo "case: a run with no ledger gets none from the evidence"
+temp="$work/no-ledger"
+stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testResult.cachedLocally = true else . end'
+run_copy "$temp" test-arm64 1 ordinary
+check "exits 0" "$(is "$status" 0)"
+check "writes no ledger" "$(is "$(test -e "$temp/leg/ordinary/go-test-events/bazel" && echo yes || echo no)" no)"
+
 echo "case: a run it does not know, or a missing argument, is a usage error"
 run_tool "$temp" test-arm64 1 cached
 check "an unknown run exits 2" "$(is "$status" 2)"
 check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <ordinary|fresh>")"
 run_tool "$temp" test-arm64 1
 check "two arguments exit 2" "$(is "$status" 2)"
+run_tool "$temp" ledger test-arm64 1 ordinary
+check "a ledger with no labels file exits 2" "$(is "$status" 2)"
+check "names the ledger usage" "$(contains "$err" "leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>")"
 
 summary "leg-evidence.sh keeps each result's provenance, each target's testlogs and each executed Go test result's test2json events beside a run's BEP"
