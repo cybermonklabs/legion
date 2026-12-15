@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, test as bunTest, expect, jest, spyOn } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
@@ -19,6 +19,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { stateRow, statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
+import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
@@ -87,24 +88,6 @@ afterEach(() => {
   }
   window.localStorage.clear();
 });
-
-/**
- * A row of this file: `bun:test`'s own, but its body ends by unmounting the card inside act
- * (`cleanup`), not in `afterEach`. A card's composer reads its draft's pills once the typing rests
- * (`useDraftPills`' `useSettled`), a real timer of 150 ms from the last key, and Bun gives the event
- * loop a turn between a row's body and its `afterEach`: a timer due then fires with the act
- * environment on and no act scope open, and React reports its setState as an update outside act in
- * `MentionComposer` (run 45797205847, job 139830890038, where a loaded runner ended the body
- * before the timer). The unmount clears the timer before that turn.
- */
-const test = (name: string, body: () => Promise<void>): void =>
-  bunTest(name, async () => {
-    try {
-      await body();
-    } finally {
-      cleanup();
-    }
-  });
 
 function spy<K extends keyof typeof api>(name: K, value: unknown) {
   const mocked = spyOn(api, name).mockResolvedValue(value as never);
