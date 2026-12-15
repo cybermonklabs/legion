@@ -3,18 +3,34 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testnats",
     srcs = [
-        "container.go",
         "inprocess.go",
         "leakcheck.go",
         "loopback.go",
         "nats.go",
+        "release.go",
+        "release_linux.go",
+        "release_other.go",
         "serverlock.go",
         "serverlock_flock.go",
         "serverlock_linux.go",
         "serverlock_other.go",
     ],
+    # The nats-server releases the package starts (release.go): in the runfiles, and so in the
+    # cache key, of every test that links it. x_defs gives the package each one's runfiles path.
+    data = [
+        "//bazel/tools:nats_server_2_10_29",
+        "//bazel/tools:nats_server_2_15_1",
+        "//bazel/tools:nats_server_2_15_3",
+    ],  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/testnats",
     visibility = ["//packages/daemon:__subpackages__"],
+    x_defs = {
+        "releaseBinaries": " ".join([
+            "2.10.29=$(rlocationpath //bazel/tools:nats_server_2_10_29)",
+            "2.15.1=$(rlocationpath //bazel/tools:nats_server_2_15_1)",
+            "2.15.3=$(rlocationpath //bazel/tools:nats_server_2_15_3)",
+        ]),
+    },  # keep
     deps = [
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/testwait",
@@ -29,29 +45,25 @@ go_library(
 go_test(
     name = "testnats_test",
     srcs = [
-        "container_test.go",
         "inprocess_hooked_test.go",
         "inprocess_test.go",
         "loopback_test.go",
         "nats_test.go",
+        "release_test.go",
         "serverlock_test.go",
     ],
     deadline = 900,  # keep
     embed = [":testnats"],
-    # The package's own containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and the pool needs JetStream on 2.15.3 for one binary at a time.
-    env = {
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
-    },
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
-    # Its tests start NATS containers through the runner's Docker.
+    # Its tests read neither LEGION_E2E_PG_DSN nor LEGION_RUN_FUZZ_ITERS: no Go file of the
+    # repository reads the first, and only classify's fuzz tests read the second, which a pull
+    # request's run sets and a merge group's leaves empty. So its cache key is one for both.
+    env_inherit = [],
+    # Its tests start nats-server processes of the declared releases (release.go), each at a
+    # loopback address of its own, so it runs in a network namespace of its own and reaches no
+    # server a job runs.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "block-network",
+        "slow",
         "x86_64",
     ],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of

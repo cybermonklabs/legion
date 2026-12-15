@@ -546,20 +546,15 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
-    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
-    env = {
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
-    },
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
-    # Its tests start NATS containers through the runner's Docker (testnats).
+    # Its tests read neither LEGION_E2E_PG_DSN nor LEGION_RUN_FUZZ_ITERS: no Go file of the
+    # repository reads the first, and only classify's fuzz tests read the second, which a pull
+    # request's run sets and a merge group's leaves empty. So its cache key is one for both.
+    env_inherit = [],
+    # Its tests use a Postgres server of the target's own (services) and the nats-server processes
+    # testnats starts from the declared releases, and reach no server a job runs.
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "slow",
         "x86_64",
     ],  # keep
     deps = [

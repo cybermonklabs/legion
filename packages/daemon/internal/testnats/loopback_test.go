@@ -8,7 +8,7 @@ import (
 
 // LoopbackIP answers a loopback address and, on Linux, never 127.0.0.1 and not one address for
 // every listener, as packages/envoy/internal/testport's copy does (loopback.go): a fixed address
-// would be shared by every listener and container that asks, and a client left dialing one
+// would be shared by every listener and server that asks, and a client left dialing one
 // test's port could reach the next one given that port. ListenLoopback listens at such an address.
 func TestLoopbackIPIsALoopbackAddressOfItsOwn(t *testing.T) {
 	shared := net.IPv4(127, 0, 0, 1)
