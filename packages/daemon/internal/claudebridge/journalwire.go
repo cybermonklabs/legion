@@ -388,16 +388,13 @@ func (t *transcriptRows) syncAll() {
 func (t *transcriptRows) record(inode transcriptInode) {
 	s := t.files[inode]
 	failure, j := s.failure, t.journal
-	t.mu.Unlock()
-	if t.recording != nil {
-		t.recording()
-	}
-	err := j.Append(JournalRecord{Kind: JournalSyncFailed, Dev: inode.dev, Ino: inode.ino, Size: failure.size, DirectoryFailed: failure.directory})
-	t.mu.Lock()
-	if err != nil && t.log != nil {
-		t.log.Printf("the failed fsync of the native transcript at %s could not be recorded in the journal: %v; a restarted bridge may settle a take by a row of it this bridge never settles", s.path, err)
-	}
 	s.journaled = s.journaled.and(failure)
+	go func() {
+		if t.recording != nil {
+			t.recording()
+		}
+		_ = j.Append(JournalRecord{Kind: JournalSyncFailed, Dev: inode.dev, Ino: inode.ino, Size: failure.size, DirectoryFailed: failure.directory})
+	}()
 	t.settle()
 }
 
