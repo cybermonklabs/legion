@@ -4,14 +4,12 @@
 //
 // The check holds each pooled server, and each server a test starts for itself (either kind of
 // StartNkeyAuthorized or StartNkeyAuthorizedUsers) as well (armServerLeakCheck): such a server is
-// removed or shut down when that test ends, but a client left on it outlives the test all the
+// stopped or shut down when that test ends, but a client left on it outlives the test all the
 // same. One that connects with ReconnectForever, as the daemon's workflow does, keeps dialing the
 // server's address once it is gone, and a later server given its port would answer it. An
 // in-process server listens on a loopback address of its own (testnatsinprocess), and so does a
-// container where the Docker daemon is this machine (start, in container.go), so that stray
-// reaches none of them; where the Docker daemon is another machine (dockerDaemon.local), its
-// containers share that machine's interfaces, and the check is what makes the client's own test
-// fail for leaving it, either way.
+// release process (release.go), so that stray reaches none of them, and the check is what makes
+// the client's own test fail for leaving it.
 
 package testnats
 

@@ -12,7 +12,16 @@ one it never opened — a child process's, or a raw `nats.Connect` — it record
 `InProcessURL` and `InProcessJetStream` take a server of a second pool, of servers embedded in the test process, with the same reset and leak check.
 A test holds one pooled server of either pool: a second take, by the test or one of its subtests, fails at once.
 `StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess` start a test-owned embedded server, with each NKey user's permissions.
-`testnats.Main` stops the embedded servers when the binary ends.
+`testnats.Main` stops the pools' servers when the binary ends.
+
+Every server of `URL`'s pool, and every server a test starts for itself (`StartNkeyAuthorized`, `StartNkeyAuthorizedUsers`, `StartRelease`), is a process of an upstream nats-server release binary: 2.15.3 (`testnats.Release`), 2.15.1 (`VMHubRelease`) or 2.10.29 (`SkippingRelease`).
+`bazel/tools` declares each one (`//bazel/tools:nats_server_2_15_3` and its two siblings), and `testnats`'s own `data` puts all three in the runfiles, and so in the cache key, of every test that links the package (`packages/daemon/internal/testnats/release.go`).
+No test starts a container, and the package never looks for a nats-server outside its runfiles: a test binary built without Bazel has no release, so only an external server (`LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`) or the in-process pool serves it.
+Each server listens at a loopback address of its own, on ports the kernel picks there, so a target whose tests use these servers drops `no-sandbox` and `requires-network` and takes `block-network`: it then runs in a network namespace of its own and reaches no server a job runs.
+
+A test that needs a NATS server that it does not start itself, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`, `bazel/go/services.bzl`).
+The service is nats-server 2.15.1 with no JetStream and no users, as CI's jobs ran their NATS service, and gives the test both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
+`//bazel/nats:server_test` checks what a test that names it sees.
 
 The daemon's own production clients are named too: `natsauth.Connect` takes the name as a parameter rather than an option, so no call site can leave one empty, and an operator reading `/connz` on the Envoy NATS sees which process holds each connection.
 

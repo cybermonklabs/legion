@@ -32,6 +32,18 @@ SERVICES = {
         },
         data = [],
     ),
+    # nats-server 2.15.1 with no JetStream and no users, as CI's jobs ran their NATS service for the
+    # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
+    # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
+    # (JOB_URLS).
+    "nats": struct(
+        label = "//bazel/nats:server",
+        env = {
+            "LEGION_TEST_NATS_MONITOR_URL": "http://127.0.0.1:$${@@//bazel/nats:server.monitor}",
+            "LEGION_TEST_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server.client}",
+        },
+        data = [],
+    ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
     # <host>:<port>.<gRPC port>, which one-collection.sh takes; its log, in svcinit's socket

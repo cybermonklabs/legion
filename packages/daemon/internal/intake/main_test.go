@@ -18,7 +18,7 @@ import (
 // which run first, one at a time. Each parallel test clones a database and holds a NATS server of
 // testnats' pool, which starts one server for each test that holds one at the same moment, and go
 // test's default of GOMAXPROCS would run as many at once as the machine has cores: four on CI's
-// runner, hundreds on a dev box, where it would start as many NATS containers. Four is the
+// runner, hundreds on a dev box, where it would start as many NATS servers. Four is the
 // runner's own count, the one the race step's measurements were taken at.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.

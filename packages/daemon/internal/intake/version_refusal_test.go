@@ -23,7 +23,7 @@ func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 
-	url := testnats.StartImage(t, testnats.SkippingImage)
+	url := testnats.StartRelease(t, testnats.SkippingRelease)
 	conn, err := nats.Connect(url, nats.Name(t.Name()))
 	if err != nil {
 		t.Fatalf("connect to nats:2.10: %v", err)

@@ -1,0 +1,58 @@
+load("@rules_itest//:itest.bzl", "itest_service")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The NATS service a target names (bazel/go/services.bzl): nats-server 2.15.1, the VM hub's release
+# and the one CI's jobs ran as their NATS service, from bazel/tools' declared release for the
+# host's CPU type. packages/daemon/internal/testnats starts each declared release
+# (//bazel/tools:nats_server_2_15_3, :nats_server_2_15_1, :nats_server_2_10_29) as a process of
+# its own.
+sh_binary(
+    name = "nats_server",
+    srcs = ["nats_server.sh"],
+    data = ["//bazel/tools:nats_server_2_15_1"],
+)
+
+# The one server of a target that names bazel/go/services.bzl's nats service, which gives the test
+# its client URL (LEGION_TEST_NATS_URL) and its monitoring endpoint's base URL
+# (LEGION_TEST_NATS_MONITOR_URL), each on a port svcinit assigns on 127.0.0.1. The health check is
+# the server's own /healthz, which answers 200 once the server accepts clients. SIGTERM, which
+# svcinit sends after the test process ended, stops nats-server at once. No generated hygiene test:
+# a target that opts in starts the service itself.
+itest_service(
+    name = "server",
+    args = [
+        "-p",
+        "$${@@//bazel/nats:server.client}",
+        "-m",
+        "$${@@//bazel/nats:server.monitor}",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_1"],
+    env = {"NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_1)"},
+    exe = ":nats_server",
+    health_check_timeout = "60s",
+    http_health_check_address = "http://127.0.0.1:$${@@//bazel/nats:server.monitor}/healthz",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "monitor",
+    ],
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# The nats service as a test of a target that names it sees it: both of its variables, each
+# answering as the server they name, nats-server 2.15.1 with no JetStream, on the test's own
+# loopback.
+harness_test(
+    name = "server_test",
+    src = "server.test.sh",
+    services = ["nats"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

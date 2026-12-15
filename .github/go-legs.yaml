@@ -341,7 +341,6 @@ packages/envoy:
       - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
-      - testnatsimages
       - testnatsinprocess
       - testnatsstream
       - testnatscallout

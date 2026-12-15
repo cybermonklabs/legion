@@ -264,8 +264,9 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
-    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    # testnats's own nats-server processes, not the job's NATS: that is core-only nats 2.15.1,
+    # shared by every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary
+    # at a time.
     # The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES), named here.
     # The groups 1 to 5 and daemon_kept_property_test inherit this env.
     env = {
@@ -406,7 +407,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
-        "//packages/envoy/testnatsimages",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
