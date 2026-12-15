@@ -1168,8 +1168,11 @@ type cardRead struct {
 }
 
 // cardReadEnd is the end of a read of Dispatch's record for the held card of wire id id, or, with
-// retry, of the wait before it is read again.
+// retry, of the wait before it is read again; of is the hold it belongs to. A stop ends that hold
+// (withdrawCards), and the card may wait on a read again later, a new hold, which an end of the
+// earlier one does not reach: that hold has its own read under way.
 type cardReadEnd struct {
+	of    *cardRead
 	id    string
 	read  WithdrawalRead
 	retry bool
@@ -1198,14 +1201,15 @@ func (b *bridge) readCardWithdrawal(d delivery, message string) {
 		b.cardReads = make(map[string]*cardRead)
 	}
 	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, of which the bridge holds no attempt: it waits for Dispatch's record of whether a stop withdrew that Send", d.id, message)
-	b.cardReads[d.id] = &cardRead{message: message, cards: []delivery{d}}
-	b.startCardRead(d.id, message)
+	c := &cardRead{message: message, cards: []delivery{d}}
+	b.cardReads[d.id] = c
+	b.startCardRead(d.id, c)
 }
 
-// startCardRead reads Dispatch's record for the held card of wire id id, of message, apart from
-// the loop, which takes its end from withdrawals.
-func (b *bridge) startCardRead(id, message string) {
-	reading, ends, stop := b.cfg.Held.Withdrawal(message, id), b.withdrawals, b.stop
+// startCardRead reads Dispatch's record for c, the held card of wire id id, apart from the loop,
+// which takes its end from withdrawals.
+func (b *bridge) startCardRead(id string, c *cardRead) {
+	reading, ends, stop := b.cfg.Held.Withdrawal(c.message, id), b.withdrawals, b.stop
 	go func() {
 		var read WithdrawalRead
 		select {
@@ -1214,7 +1218,7 @@ func (b *bridge) startCardRead(id, message string) {
 			return
 		}
 		select {
-		case ends <- cardReadEnd{id: id, read: read}:
+		case ends <- cardReadEnd{of: c, id: id, read: read}:
 		case <-stop:
 		}
 	}()
@@ -1227,17 +1231,17 @@ func (b *bridge) startCardRead(id, message string) {
 // (recordWithdrawal); and one that does not hands the card over.
 func (b *bridge) cardReadEnded(end cardReadEnd) {
 	c := b.cardReads[end.id]
-	if c == nil {
+	if c == nil || c != end.of {
 		return
 	}
 	switch {
 	case end.retry:
-		b.startCardRead(end.id, c.message)
+		b.startCardRead(end.id, c)
 	case end.read.Err != nil:
 		c.failed++
 		wait := readBackoff(c.failed)
 		b.log.Printf("Envoy delivery %s is held: Dispatch's record of Dispatch message %s cannot be read, so whether a stop withdrew it is unknown: %v; it is read again in %v", end.id, c.message, end.read.Err, wait)
-		sendAfter(b.cfg.clock(), b.stop, wait, b.withdrawals, cardReadEnd{id: end.id, retry: true})
+		sendAfter(b.cfg.clock(), b.stop, wait, b.withdrawals, cardReadEnd{of: c, id: end.id, retry: true})
 	case end.read.Withdrawn:
 		delete(b.cardReads, end.id)
 		reason := "Dispatch records that a stop withdrew Dispatch message " + c.message

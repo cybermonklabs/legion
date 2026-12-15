@@ -1707,3 +1707,67 @@ func TestAStopWithNoResultByItsBoundGivesBackWhatItTookOut(t *testing.T) {
 		})
 	}
 }
+
+// pendingReads is a fakeHeld whose reads of Dispatch's record of a Send's withdrawal each answer
+// only once the test answers them, in the order the bridge starts them.
+type pendingReads struct {
+	fakeHeld
+	reads chan chan<- WithdrawalRead
+}
+
+func (p *pendingReads) Withdrawal(message, envelope string) <-chan WithdrawalRead {
+	p.add(heldCall{method: "Withdrawal", message: message, envelope: envelope})
+	answer := make(chan WithdrawalRead, 1)
+	p.reads <- answer
+	return answer
+}
+
+// A claude-envoy 7.3.0 card that waits for Dispatch's record of its Send when a stop comes goes
+// back to that wait where the stop did not take. The stop takes the card off its read and
+// withdraws it in the batch it makes durable before its interrupt; F's step has no result by the
+// bound, so the stop is answered not_taken, and once the card's released record is durable
+// Dispatch's record is read again, while F's turn still runs. The card waits on that read, not in
+// the queue: when F's turn ends, G, a person's Send queued behind the card, runs, and the card
+// runs once that read shows no withdrawal, once, with no withdrawal posted. A head that puts the
+// card back into the queue reads Dispatch's record again only once F's turn ends.
+func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
+	held, files, clock := &pendingReads{reads: make(chan chan<- WithdrawalRead, 4)}, &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600) })
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,echo,line:F-started,waitinterrupt,gate:no-result,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-started"))
+	cards := r.dialInbox()
+	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran")))
+	testwait.Receive(t, "the first read of Dispatch's record of the card's Send", held.reads)
+	g := r.dialInbox()
+	g.writeLine(marked("g", cancelG, "say G ran"))
+	r.logged("Envoy delivery g waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.waitFor("the card's withdrawn record", func() bool { return r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil })
+	clock.raise(turnStopTimeout)
+	stop.stopAnswer("stop", "not_taken")
+	r.waitFor("the card given back", func() bool { return r.journalHolds(JournalReleased, heldTag(releasedCardEvent)) != nil })
+	var again chan<- WithdrawalRead
+	select {
+	case again = <-held.reads:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Dispatch's record of the card's Send was not read again within 5 s of the card's release, F's turn still running; the bridge logged:\n%s", r.log)
+	}
+	r.release("no-result")
+	r.waitFor("Claude Code to read G", func() bool { return r.writes(cancelG) == 1 })
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(heldTag(releasedCardEvent)) != 0 }) {
+		t.Fatalf("Claude Code read the card before Dispatch's record was read again:\n%s", claudeRead(r.recorded()))
+	}
+	again <- WithdrawalRead{}
+	if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+		t.Fatalf("the card got %+v, want taken once Dispatch's record showed no withdrawal", got)
+	}
+	writtenInOrder(t, r, cancelG, heldTag(releasedCardEvent))
+	if slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
+		t.Fatalf("the bridge posted a withdrawal of a card a stop that did not take gave back: %+v", held.taken())
+	}
+}

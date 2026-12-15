@@ -246,7 +246,7 @@ func (b *bridge) withdrawCards(w *pendingWithdrawal) {
 		delete(b.cardReads, id)
 		send := delivery{id: id, uuid: c.cards[0].uuid, message: c.message}
 		for _, card := range c.cards {
-			w.lines = append(w.lines, withheldLine{d: card, send: send})
+			w.lines = append(w.lines, withheldLine{d: card, send: send, read: true})
 		}
 	}
 	n := len(b.captured(w.p))
@@ -829,11 +829,11 @@ func (b *bridge) stopResulted(p *turnStop) {
 
 // releaseStop gives back what p, a stop whose bound passed with no result, took out of the queue
 // or targeted: p did not take, and the bridge leaves its queue and the Sends p targeted as they
-// were. Each line of a withdrawal of p, its record durable or not, goes back to the queue in its
-// order, and no intent of p's decides any Send from now (giveBack): a card it meant to withdraw at
-// the transcript's first good read, and a Send a restart left owed, are decided by the next good
-// read as if no stop had come, and a frame Claude Code still holds by its own evidence. Nothing of
-// p is withdrawn late.
+// were. Each line of a withdrawal of p, its record durable or not, goes back to where it waited,
+// and no intent of p's decides any Send from now (giveBack): a card it meant to withdraw at the
+// transcript's first good read, and a Send a restart left owed, are decided by the next good read
+// as if no stop had come, and a frame Claude Code still holds by its own evidence. Nothing of p is
+// withdrawn late.
 func (b *bridge) releaseStop(p *turnStop) {
 	p.released = true
 	var lines []withheldLine
@@ -854,9 +854,11 @@ func (b *bridge) releaseStop(p *turnStop) {
 // giveBack ends p's withdrawal of lines and its intents for the attempts targets name, from now in
 // what the bridge holds and, once a released record of each is durable after the records it
 // undoes, in the journal, so that no restart withdraws them (indexJournal); then, after done, it
-// puts the lines back into the queue in their order, each before any delivery that came after it.
-// A crash before that record is durable leaves the withdrawal standing, so a restart withdraws
-// those lines late, with the withdrawal reply, and none runs twice.
+// puts each line back where it waited: a card p took while Dispatch's record of its Send was read
+// is read again (readCardWithdrawal), and handed over only once a read shows no withdrawal; any
+// other line goes back into the queue in its order, before any delivery that came after it. A
+// crash before that record is durable leaves the withdrawal standing, so a restart withdraws those
+// lines late, with the withdrawal reply, and none runs twice.
 func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) {
 	var records []JournalRecord
 	release := func(a JournalAttempt, message string) {
@@ -874,6 +876,10 @@ func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRe
 	b.record(&journalOp{records: records, unwritable: keepTrying, durable: func() {
 		done()
 		for _, l := range lines {
+			if l.read {
+				b.readCardWithdrawal(l.d, l.send.message)
+				continue
+			}
 			at := slices.IndexFunc(b.queue, func(q delivery) bool { return q.seq > l.d.seq })
 			if at < 0 {
 				at = len(b.queue)
@@ -1265,8 +1271,12 @@ type pendingWithdrawal struct {
 	recorded, refusals bool
 }
 
+// withheldLine is a line a withdrawal holds, d, with the Send it is a delivery of. read marks
+// claude-envoy 7.3.0's card that a stop took while Dispatch's record of its Send was read
+// (withdrawCards), which goes back to that read if the stop gives it back (giveBack).
 type withheldLine struct {
 	d, send delivery
+	read    bool
 }
 
 // recordFirst queues the records of w (withdrawalRecords), and keeps w until they are durable.
