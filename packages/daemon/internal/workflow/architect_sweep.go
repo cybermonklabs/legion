@@ -158,12 +158,11 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 // machine refuses the start's task behind each such task and sends it first, so it holds
 // the row back as owed answers. owed's other arms hold as they are: a start still queued, and a
 // claim still starting. A start still queued is any start row of the architect at the root's
-// generation that brings it work (startsWork), a wake's and the resume of a cancelled idle release
-// (the daemon's releaseResume) among them, though neither carries an entry: it holds the row back
-// until a lane has run it, and the passes after that read the claim it brought back by the arms
-// above. A start queued for news alone is no such row, and holds nothing back. owed itself answers
-// as it did for its other reader, the awaiting sweep (decideAwait), which asks whether the
-// architect has taken whatever it was last given.
+// generation that brings it work (startsWork), a wake's among them, though it carries no entry: it
+// holds the row back until a lane has run it, and the passes after that read the claim it brought
+// back by the arms above. A start queued for news alone is no such row, and holds nothing back.
+// owed itself answers as it did for its other reader, the awaiting sweep (decideAwait), which asks
+// whether the architect has taken whatever it was last given.
 func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (string, bool) {
 	if run.Claim == nil {
 		if queuedStart(run) {

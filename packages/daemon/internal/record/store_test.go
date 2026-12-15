@@ -2893,9 +2893,8 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 // A start of an issue's role waits while an older issue_release row of the issue is in the
 // outbox, so no role starts in the pod the release's teardown is about to take: a wake taken after
 // the release recorded its role starts that role in the pod that comes back. Nothing else waits
-// on the teardown: a start queued before it, the release's own role stop (a supervise row of op
-// `release`), a suspend of the same issue, a row of another kind and another issue's start are
-// each due.
+// on the teardown: a start queued before it, a suspend of the same issue, a row of another kind and
+// another issue's start are each due.
 func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -2909,7 +2908,6 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, "LEGION-208", start)
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "release", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1})
 		enqueue(tx, "LEGION-208", IssueRelease{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1})
 		enqueue(tx, "LEGION-208", start)
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
@@ -2936,7 +2934,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 		return keys
 	}
 
-	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "supervise:LEGION-208:release", "issue_release:LEGION-208",
+	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "issue_release:LEGION-208",
 		"supervise:LEGION-208:suspend", "dispatch_status:LEGION-208:testing", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claimed with the teardown in the outbox = %v, want %v", got, want)
 	}

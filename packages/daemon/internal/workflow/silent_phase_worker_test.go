@@ -174,10 +174,10 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			},
 		},
 		{
-			name: "the release of the issue's idle pod is queued and still acts",
+			name: "a suspend of the claim is queued and still acts",
 			change: func(s *silentRun) {
 				s.run.Queued = []record.QueuedSupervise{{ID: 9, Request: record.SuperviseRequest{
-					Op: "release", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,
+					Op: "suspend", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,
 				}}}
 			},
 		},

@@ -4023,10 +4023,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
-		// moved phase took over while the row waited — the pause holds a wake's row for as long as
-		// it stands — is that path's to start again, not the wake's: the row finishes here, above
-		// StartedBy, so it records no start against the claim (decision 10 of dispatch://INFRA-3759).
+		// A wake's start (WakeKind) of a role a park, a close or a moved phase took over while the
+		// row waited — the pause holds a wake's row for as long as it stands — is that path's to
+		// start again, not the wake's: the row finishes here, above StartedBy, so it records no start
+		// against the claim (decision 10 of dispatch://INFRA-3759).
 		// A wake of the retro after a close (afterCloseStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is
@@ -4905,9 +4905,9 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // childArchitectFirstStart says whether payload is the plain start of issue's own architect that a
 // child's first phase start queues (workflow's childArchitectStart, from gateOpened): the
 // architect's role, on an issue that is not its tree's root, naming no phase, carrying no task, and
-// queued for more than news. Other rows of that shape — a failed architect's revive (workflow's
-// reviveArchitect), a released one's resume (releaseResume) — start a claim that exists, so
-// supervise asks this only of a start that found none, which is the one that creates the claim.
+// queued for more than news. Another row of that shape, a failed architect's revive (workflow's
+// reviveArchitect), starts a claim that exists, so supervise asks this only of a start that found
+// none, which is the one that creates the claim.
 //
 // A start queued for news alone (record.SuperviseRequest.News) has the same shape, since the
 // reconcile queues an architect's with no phase (the daemon's settleNews), and it is no first

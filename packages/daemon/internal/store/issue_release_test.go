@@ -215,11 +215,6 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 				(30,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 		{
-			name: "a role stop of the release is still unrun", state: supervise.StateSuspended, wantWait: "role stop effects",
-			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
-				(9,'supervise','LEGION-208','{"op":"release","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
-		},
-		{
 			name: "a close's suspend of the same run is still unrun", state: supervise.StateSuspended, wantWait: "role stop effects",
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
 				(9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
@@ -367,29 +362,6 @@ func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
 				t.Fatalf("the teardown with %s queued after the release's rows = %s (%s), %v; want %s", tc.name, decision.Act, decision.Cause, err, tc.want)
 			}
 		})
-	}
-}
-
-// A close and a release order against each other: each waits on the other's role stops, which is
-// what adding 'release' to both op fences buys. A release row below a close's own row makes the
-// close wait, exactly as one of its own suspends would.
-func TestACloseWaitsForAReleasesRoleStops(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openLingeringTree(t, st)
-	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
-		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
-		(9,'supervise','LEGION-208','{"op":"release","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`); err != nil {
-		t.Fatal(err)
-	}
-	act, err := st.IssueSuspension(ctx, "legion", IssueClose{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}, record.OutOfWorkflow)
-	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "role stop effects") || act {
-		t.Fatalf("suspension = %t, %v; want it to wait for the release's role stop", act, err)
 	}
 }
 

@@ -4609,10 +4609,6 @@ type Store interface {
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
-	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
-	// admission slot while no slot of the issue stands, by the task/run fence admission reads
-	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
@@ -5484,9 +5480,7 @@ type RoleClaim struct {
 	//
 	// What they are for: a worker that waits on its own async job or subagent, and one whose own
 	// phase reminder is still ahead of it, take no step and are no workers nothing will prompt
-	// (workflow.SilentPhaseWorker). The idle release holds a pod on these same two readings
-	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder), the reminder only of
-	// the worker of the open phase that owes it, so not of the agent of a retro after a close.
+	// (workflow.SilentPhaseWorker).
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time
@@ -5695,19 +5689,7 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 //
 // It is the one rule the daemon holds a phase worker to wherever it asks whether that worker owes
 // its phase (dispatch://INFRA-2746 R1): the owed answer (api's owedBy), which tells the claim's
-// session whether it owes its phase; the idle release's reminder hold (workflow's IdleRelease,
-// IdleHoldReminder), which keeps a pod for a reminder only of a claim that owes its phase; and
-// the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop, read by
-// armBackstops, projectPause.stopTx, and the paused cancel and the paused decline of a release),
-// which arms no wake for a claim that owes nothing but for two kinds of claim. The other two read
-// the owed answer's rule because a claim that owes nothing is reminded of nothing and mostly waits
-// on nothing a backstop stands in for: the silence sweep does not nudge a role whose completion
-// stands, so a hold on such a claim's reported wake would never end, and a backstop would wake it
-// every backstop_minutes to do nothing where any work it gets later comes as a task or a message
-// of the daemon's, which wakes the pod once it is sent. The two kinds the backstop keeps each hold
-// a task of the issue's run and phase that no turn has confirmed and that nothing else would bring
-// the pod back for; getsBackstop is their one statement (with internal/daemon's
-// holdsUndeliveredEntryTask and holdsUndeliveredNewsTask).
+// session whether it owes its phase.
 func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mergeForwardHeld, merged bool) bool {
 	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !mergeForwardHeld && !merged
 }

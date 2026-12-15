@@ -238,9 +238,9 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
-	// idleTick is how often the daemon decides every pod of its project and fires the backstops
-	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
-	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
+	// idleTick is how often the daemon decides every pod of its project (workflowRuntime.idleTick);
+	// zero is the production minute. A test of the pod pass shortens it, so it waits out its own
+	// period rather than the daemon's.
 	idleTick time.Duration
 	// mergeStateRetry is how long the merge-state ladder, the merge-queue read and the second read
 	// of a conflicting head wait between two reads of GitHub, and the unit the reads after a

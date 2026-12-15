@@ -19,17 +19,16 @@ import (
 // close acts while its tree lingers at the root generation it names (record.Issue.LingersAt): never
 // once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or a
 // re-entered child's interrupted run — a step stop — the process of the step a stopped task ran
-// (stopTask) — a release — the idle pod's, which keeps the session and the phase — and an issue
-// close — a child's leave as done — act unless a newer start has already run: that start replaced
-// the run the stop was written for, so acting would stop the run it began and retire the task with
-// it, whatever the retry timing was. A row with no id is not older than anything: the store gives
-// every row one, and an unknown id must not silently drop a stop. Any other operation is not a
-// stop.
+// (stopTask) — and an issue close — a child's leave as done — act unless a newer start has already
+// run: that start replaced the run the stop was written for, so acting would stop the run it began
+// and retire the task with it, whatever the retry timing was. A row with no id is not older than
+// anything: the store gives every row one, and an unknown id must not silently drop a stop. Any
+// other operation is not a stop.
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *record.Issue) bool {
 	switch stop.Op {
 	case "tree_close":
 		return root != nil && root.LingersAt(stop.Linger)
-	case "suspend", "step_stop", "release", "issue_close":
+	case "suspend", "step_stop", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:
 		return false

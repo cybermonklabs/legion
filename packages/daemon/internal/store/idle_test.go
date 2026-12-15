@@ -327,7 +327,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
+			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`), Boundary: true},
 		}}, nil
 	}, nil)
 	if !errors.Is(err, claim.ErrKeyOfAnotherProject) || marked {
@@ -1036,11 +1036,10 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 }
 
 // The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view) repeats record's outboxInOrder, which holds such a start back until the slot comes,
-// and which record's WaitsForItsSlot reads. For a current start marked to wait: without a slot the
-// outbox lists no due start, the idle view reads nothing waiting, and the issue waits for its
-// slot. With a slot the start is due, the idle view reads it as waiting, and the issue no longer
-// waits. An ordinary start holds the pod and makes no slot wait, whether a slot stands or not.
+// idle view) repeats record's outboxInOrder, which holds such a start back until the slot comes.
+// For a current start marked to wait: without a slot the outbox lists no due start and the idle
+// view reads nothing waiting. With a slot the start is due, and the idle view reads it as waiting.
+// An ordinary start is due and holds the pod, whether a slot stands or not.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1069,23 +1068,22 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}
 			check := func(slot bool) {
 				t.Helper()
-				var due, waits bool
+				var due bool
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
 					if err != nil {
 						return err
 					}
 					due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
-					waits, err = record.NewStore().WaitsForItsSlot(ctx, tx, rootIssue)
-					return err
+					return nil
 				}); err != nil {
 					t.Fatalf("read the outbox: %v", err)
 				}
 				held := tc.needsSlot && !slot
 				view := idleViewOf(t, st, rootIssue)
-				if due == held || waits != held || view.Waiting == held {
-					t.Fatalf("with a slot %t: due %t, waits for its slot %t, the idle view waiting %t; want due %t, waits %t, waiting %t",
-						slot, due, waits, view.Waiting, !held, held, !held)
+				if due == held || view.Waiting == held {
+					t.Fatalf("with a slot %t: due %t, the idle view waiting %t; want due %t, waiting %t",
+						slot, due, view.Waiting, !held, !held)
 				}
 			}
 
@@ -1098,9 +1096,10 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	}
 }
 
-// A queued start of an earlier custom step must not silence a backstop merely because its phase
-// still reads step. Only the claim of the task's current open run can make the issue wait.
-func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
+// A queued start of an earlier custom step does not stand merely because its phase still reads
+// step: only the claim of the task's current open run makes an owed start stand
+// (record.OwedStart.Stands).
+func TestAnOwedStartOfTheCustomStepTheTaskHasLeftDoesNotStand(t *testing.T) {
 	t.Parallel()
 	const checker, linter = claim.Role("checker"), claim.Role("linter")
 	const token claim.Token = "legion-legion-legion-208-linter"
@@ -1118,12 +1117,16 @@ func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
 			if err := records.Enqueue(ctx, tx, row); err != nil {
 				return err
 			}
-			waits, err := records.WaitsForItsSlot(ctx, tx, rootIssue)
+			owed, err := records.OwedStarts(ctx, tx, "LEGION")
 			if err != nil {
 				return err
 			}
-			if want := role == linter; waits != want {
-				t.Fatalf("after queuing %s at the linter's open run, waits for its slot = %t, want %t", role, waits, want)
+			at := slices.IndexFunc(owed, func(o record.OwedStart) bool { return o.Role == role })
+			if at < 0 {
+				t.Fatalf("the owed starts %+v hold none of %s", owed, role)
+			}
+			if want := role == linter; owed[at].Stands != want {
+				t.Fatalf("the owed start of %s at the linter's open run stands %t, want %t", role, owed[at].Stands, want)
 			}
 			return nil
 		})
@@ -1261,8 +1264,8 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}
 }
 
-// A queued start waits for its selected task's open run, not the issue's aggregate phase.
-// The same projected fence must drive admission's owed-row repair and the backstop's slot wait.
+// A queued start waits for its selected task's open run, not the issue's aggregate phase, and
+// admission's owed-row repair reads that projected fence.
 func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 	t.Parallel()
 	const reviewer claim.Token = "legion-legion-legion-208-reviewer-2"
@@ -1369,16 +1372,12 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 				if err != nil || issue == nil || issue.Phase != phase.Implementing {
 					t.Fatalf("premise: the issue is %+v (%v), want its aggregate phase implementing", issue, err)
 				}
-				waits, err := records.WaitsForItsSlot(ctx, tx, rootIssue)
-				if err != nil {
-					return err
-				}
 				owed, err := records.OwedStarts(ctx, tx, "LEGION")
 				if err != nil {
 					return err
 				}
-				if len(owed) != 1 || owed[0].Stands != tc.want || waits != tc.want {
-					t.Fatalf("the projected owed rows %+v and slot wait %t disagree with b's task/run fence %t", owed, waits, tc.want)
+				if len(owed) != 1 || owed[0].Stands != tc.want {
+					t.Fatalf("the projected owed rows %+v disagree with b's task/run fence %t", owed, tc.want)
 				}
 				token, err := start.ClaimOf("legion", rootIssue)
 				if err != nil || owed[0].Claim != token || owed[0].WriteMark == 0 {

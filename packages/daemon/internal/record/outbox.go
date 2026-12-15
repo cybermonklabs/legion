@@ -1392,15 +1392,12 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "release" stops its process and keeps
-// its session too, as one role stop of an idle pod's release, and is its own op rather than a
-// second "suspend" because the open-issue invariant reads the op to say which act it is reading —
-// a suspend stops a role of an issue the workflow is taking out, a release stops a role whose
-// claim and session wait for its next wake; "step_stop" stops the process
+// claim; "suspend" stops its process and keeps its session; "step_stop" stops the process
 // of the step a stopped task ran and keeps its session, as a suspend does and from the same source
-// (the daemon), and is its own op for the same reason a release is: the stopped task's issue stays
-// in the workflow, held, until a later version of its plan starts the task again (workflow's
-// stopTask); "tree_close" is the tree's
+// (the daemon), and is its own op rather than a second "suspend" because the open-issue invariant
+// reads the op to say which act it is reading: a suspend stops a role of an issue the workflow is
+// taking out, and the stopped task's issue stays in the workflow, held, until a later version of
+// its plan starts the task again (workflow's stopTask); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -1552,12 +1549,6 @@ type SuperviseRequest struct {
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
-	// ReleaseResume marks the resume a cancelled idle release queues for each claim it suspended
-	// (the daemon's releaseResume): a start that brings a role back where it stands, naming no agent.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of 20261203131223_step_suspension_and_delivery_agent takes the key off each queued
-	// supervise row.
-	ReleaseResume bool `json:"releaseResume,omitempty"`
 	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
 	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
 	// started whose change is still to write, so what it must bound is the start of a phase that
@@ -1573,8 +1564,7 @@ type SuperviseRequest struct {
 	// either way; what the mark decides is when the worker comes back with it. While the hold
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
-	// the issue's pod for the start (idleWaitingRow). Whether such a start silences a backstop uses
-	// the same task/run fence as admission (Postgres.WaitsForItsSlot).
+	// the issue's pod for the start (idleWaitingRow).
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -1722,10 +1712,9 @@ type SuperviseRequest struct {
 	// refuses a row that carries it (DisallowUnknownFields); the rollback deletes every
 	// `pause_stop` row (migrations/20261115194357_project_pause.up.sql).
 	Issue string `json:"issue,omitempty"`
-	// WakeKind marks a start that brings a released role back for a wake: the wake's kind, one of
-	// the pods wake kinds (validWakeKind), as the resume the wake took records it. The start
-	// finishes without acting when its claim is suspended by the daemon, since a park, a close or
-	// a moved phase took the role over while the row waited (decision 10).
+	// WakeKind marks a wake's start: the wake's kind, one of the pods wake kinds (validWakeKind). The
+	// start finishes without acting when its claim is suspended by the daemon, since a park, a close
+	// or a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
 	// StartAt is where a phase worker's start of a next change starts the working copy before its
@@ -1741,17 +1730,10 @@ type SuperviseRequest struct {
 	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
-	// settlement came to, the role token or the session a message was sent to, or the backstop
-	// that came due. The task of the start is WakeTask of that kind and detail (workflow's
-	// wakeRow), so a cancel or a release's record that must tell the same wake in other words
-	// renders the task again from the two rather than cutting words out of it (workflow's
-	// retellWakeTask). Every wake the workflow takes names a detail that is not empty. A start
-	// that an earlier daemon queued carries no detail, and the payload of such a start still
-	// decodes, with WakeDetail empty: the store keeps the task of such a start as it is
-	// (store's retellStarts). A pause's owed launch carries no task and no detail. Every other
-	// request carries none. A release before this key refuses a row that carries it
-	// (DisallowUnknownFields), so a rollback strips it from each queued start first
-	// (docs/kubernetes.md, "Rolling back idle release").
+	// settlement came to, or the role token or the session a message was sent to. Every wake the
+	// workflow takes names a detail that is not empty. A start that an earlier daemon queued
+	// carries no detail, and the payload of such a start still decodes, with WakeDetail empty. Every
+	// other request carries none.
 	WakeDetail string `json:"wakeDetail,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
@@ -2028,19 +2010,17 @@ type IssueSuspend struct {
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-// IssueWorkspaceCheck is the first act of an idle pod's release: it asks the shim of Role — a role
-// whose process is still running in the pod, because this row runs before the `release` rows that
-// stop them — to read whether the workspace every role of the issue shares holds work that no
-// branch or tag on origin holds (runtime.WorkspaceWorkReader). Only a shim can read it: it runs the
+// IssueWorkspaceCheck is the first act of an idle pod's release: it asks the shim of Role to read
+// whether the workspace every role of the issue shares holds work that no branch or tag on origin
+// holds (runtime.WorkspaceWorkReader). Only a shim can read it: it runs the
 // `jj` of the workspace it already works in, and it dies with its role's process, so the read has
 // to happen while that process is there. A read that finds work, or that fails, declines the
 // release: the pod stays with the work, and Role is told once that the release waits for its push
 // (internal/daemon's checkIssueWorkspace). The daemon pushes nothing for a role.
 //
-// It stops nothing, so a release cancelled here costs only the read, and it sits before the
-// release's boundary (the first `release` row), so a delivery queued while it runs, save a start
-// that waits for its pod, still cancels the whole release (outbox.cancelRelease). The teardown
-// waits for it (store.IssueRelease).
+// It stops nothing, so a release cancelled here costs only the read, and a delivery queued while it
+// runs, save a start that waits for its pod, still cancels the whole release (outbox.cancelRelease).
+// The teardown waits for it (store.IssueRelease).
 //
 // CloseRoles, where it names any role, makes the row the first act of another act: the close of a
 // pod whose issue left the workflow while its tree runs on (workflow.LeftPodClose), which marks no
@@ -2102,10 +2082,9 @@ func (c IssueWorkspaceCheck) LeftPodClose() bool { return len(c.CloseRoles) > 0 
 func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
 
 // IssueRelease is the last act of an idle pod's release, queued behind the workspace check
-// (IssueWorkspaceCheck) and the per-role `release` supervise rows that stopped the pod's role
-// processes: it asks the runtime's release (runtime.IssueReleaser), which suspends the issue's
-// Sandbox and waits its pod out, keeps a Sandbox that owns the issue's kept volume and deletes
-// every other Sandbox with the role Secrets it owns, and records the release. Both workflow
+// (IssueWorkspaceCheck): it asks the runtime's release (runtime.IssueReleaser), which suspends the
+// issue's Sandbox and waits its pod out, keeps a Sandbox that owns the issue's kept volume and
+// deletes every other Sandbox with the role Secrets it owns, and records the release. Both workflow
 // generations and this row's ID fence a start or a re-admission that came after, as an
 // IssueSuspend's do.
 //
@@ -3289,11 +3268,9 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // It is the one rule the daemon holds a role to while a merge forward waits to land
 // (dispatch://INFRA-2746 R1): the hold of each worker a move, a retry, a launch's ready, the
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
-// the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
-// release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
-// mergedForwardRefusal), which tells a held role that completes to wait for the landed message
-// rather than to complete at the head pr stands at.
+// the owed route (api's owedBy), which tells a held role that it owes no completion; and the
+// completion fence of a merge forward (workflow's mergedForwardRefusal), which tells a held role
+// that completes to wait for the landed message rather than to complete at the head pr stands at.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
 	if pr == nil {
 		return false
@@ -4296,9 +4273,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
 			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
 		}
-		if value.ReleaseResume && (value.Op != "start" || value.Phase != "" || value.Entry != 0 || value.CheckLook != 0 || value.News) {
-			return fmt.Errorf("a supervise release resume names a start with no phase, no entry, no look and no news")
-		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {
 				return fmt.Errorf("only a supervise start with a task names the decisions it kept")
@@ -5247,18 +5221,18 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "suspend", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false
 	}
 }
 
-// validWakeKind says whether kind is one of the pods wake kinds a resume records, the one
-// vocabulary a start's WakeKind is held to.
+// validWakeKind says whether kind is one of the pods wake kinds, the one vocabulary a start's
+// WakeKind is held to.
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause,
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakePause,
 		pods.WakeWaitTime:
 		return true
 	default:

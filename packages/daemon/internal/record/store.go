@@ -1217,8 +1217,7 @@ var runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::b
 // issue carries in hand): the read of an issue whose task the caller has just changed (workflow's
 // moveTask), or whose hold for children it has just set or cleared in hand (workflow's
 // readRunning), before its write of the issue, each at the standing that move leaves (workflow's
-// runningAt), and a backstop's read at the phase the store read (internal/daemon's
-// outbox.getsBackstop).
+// runningAt).
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
@@ -6507,8 +6506,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // admission cap counts the issues the daemon has started, and this row is the delivery that puts one to work, so
 // it is where the cap is applied (startWaitsForSlot). The store repeats this last rule (its
 // slotWaitingStart, which TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this
-// one), so the idle release keeps no pod for such a start; whether it silences a backstop is
-// WaitsForItsSlot's, which reads this rule with the same task/run fence as admission. Supervise
+// one), so the idle release keeps no pod for such a start. Supervise
 // rows need no other such rule: a stop names the run it ends through the claim's own record of
 // the newest start run against it (claims.last_start_row), so ordering them here would buy nothing
 // that survives a retry the runtime delayed. And a state row ($7 is the state lane's kinds) waits
@@ -6518,9 +6516,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // order (OutboxLane's comment on LaneState says what a failed row holds).
 //
 // The teardown rule has two halves. Before the release commits, a start waits only for an older
-// teardown row. That is what makes a wake taken after a release recorded its role's claim as
-// `released` start that role once, in the pod that comes back (store.IssueRelease passes over that
-// wake's start). The lifecycle lane lists its rows by next_at and then by id, so without it a
+// teardown row. The lifecycle lane lists its rows by next_at and then by id, so without it a
 // teardown on its backoff would let a newer start run first: the start would launch the role in
 // the old pod, under the runtime's pod lock, and the teardown would then cancel the release. A
 // start older than the teardown row still runs when it comes due: it is work the pod was given,
@@ -6541,13 +6537,11 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // that, and its live lease holds the issue's other lifecycle rows until the row is gone
 // (outboxLaneFree).
 //
-// Neither half can deadlock. Only a `start` is held. The release's own role stops are supervise
-// rows of op `release`, below the teardown, and the teardown waits for no start: store's
+// Neither half can deadlock. Only a `start` is held, and the teardown waits for no start: store's
 // issueStopFences reads the stop ops and the claims that may hold a process, never a start row,
 // and a committed teardown reads not even those, since store.IssueRelease answers a committed mark
-// ReleaseActs first. A cancel's resumes are queued above the teardown row and run once it
-// finishes, the teardown of a release that is over finishes at once (store.ReleaseOver), and a
-// committed release is never cancelled (store.CancelIssueRelease refuses it).
+// ReleaseActs first. The teardown of a release that is over finishes at once (store.ReleaseOver),
+// and a committed release is never cancelled (store.CancelIssueRelease refuses it).
 //
 // None of the five holds back any row but the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
@@ -6578,7 +6572,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 
 // startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
 // marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
-// table names no slot of that issue. WaitsForItsSlot reads the same rule.
+// table names no slot of that issue.
 const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue)`
 

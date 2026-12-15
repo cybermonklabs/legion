@@ -5414,9 +5414,7 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // selected task and actual claim no longer have an open run at the row's phase and generation.
 // The outbox applies those fences when it runs a row, but a row waiting for a slot may never run,
 // and one that could never act would keep its issue in the waiting line for ever and take a slot from work
-// that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// record reads the same task/run fence where a waiting start silences a backstop
-// (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
+// that could use it. Finishing the row deletes it, exactly as the outbox's own fence would.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the

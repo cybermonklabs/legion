@@ -515,8 +515,7 @@ const (
 	// RuleWorkRevision is a work operation or completion that no longer matches the stored revision.
 	RuleWorkRevision = "work-revision"
 	// RulePauseStop is a project pause's stop whose records the store does not take
-	// (Deps.PauseStopped): a stop that names no claim, a backstop of another issue or role, a
-	// lock of no issue key, a pause no row holds.
+	// (Deps.PauseStopped): a stop that names no claim, a lock of no issue key, a pause no row holds.
 	RulePauseStop = "pause-stop"
 	// RuleOtherDelivery is a retirement the store refused because the claim's row holds another
 	// delivery than the one the retirement deletes (ErrOtherDelivery), which a repair's retirement

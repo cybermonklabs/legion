@@ -1,0 +1,11 @@
+-- 20261215144843_backstop_wakes_removed.up.sql — no queued start of a backstop's wake.
+--
+-- A backstop that came due queued a start of the role it woke, of wake kind `backstop`, and a
+-- project's pause held such a start until its resume. This release arms no backstop and refuses a
+-- start of that kind (record's validWakeKind), so each one still queued is deleted here, as
+-- 20261214120300_idle_release_removed deletes the idle release's role stops and resumes.
+--
+-- This migration carries no way back. The release before reads a database with no queued
+-- backstop wake as it reads one whose backstops have all run, and the deleted starts do not come
+-- back.
+delete from outbox where kind = 'supervise' and payload->>'wakeKind' = 'backstop';

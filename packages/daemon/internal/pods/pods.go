@@ -18,28 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Wake kinds, the vocabulary of a recorded resume's kind: the eight ways a released pod comes
-// back. WakeDelivery is a delivery the daemon already had for a role of the
-// pod — a phase start, a task, a backward move, a notice, a phase-ended message, a merge forward's
-// message, a production check's look, a slot resume; WakeChecks is a CI settlement on the head of
-// the issue's pull request; WakeRoleMessage, WakeAgentMessage and WakeFollowedTopic are what only
-// the Envoy listener sees, a message published to a role topic of the pod, one sent to the agent
-// subject of a released session and one published on a topic a released session follows;
-// WakeBackstop is the stored backstop a release armed; WakePause is the launch a project's pause
-// owed a role it stopped, held until the resume (store's PodRecords.TakePodWake); WakeWaitTime is
-// the time of a worker's declared wait coming due (workflow's waitDue), whose start carries the
-// wait's id (record.SuperviseRequest.WaitID).
-//
-// They are records rather than the rule's own, because the rule that names a wake (workflow) and
-// the store that files it under this word are different packages, and one vocabulary is what
-// keeps a wake's resume row and the task it writes saying the same thing.
+// Wake kinds, the vocabulary of a start's wake kind (record.SuperviseRequest.WakeKind). The wake of
+// a root architect for a retro's finding writes WakeRoleMessage (workflow's retroWake); a start the
+// release before queued may carry any of them, and still decodes.
 const (
 	WakeDelivery      = "delivery"
 	WakeChecks        = "checks"
 	WakeRoleMessage   = "role_message"
 	WakeAgentMessage  = "agent_message"
 	WakeFollowedTopic = "followed_topic"
-	WakeBackstop      = "backstop"
 	WakePause         = "pause"
 	WakeWaitTime      = "wait_time"
 )
@@ -396,9 +383,9 @@ type StepStanding struct {
 // another project's daemon keeps of the issue on a shared database is not this daemon's
 // (store.readIdleView).
 //
-// It is a record type rather than a store type because the rule that reads it is the workflow's
-// (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
-// for it.
+// It is a record type rather than a store type because the rules that read it are the workflow's
+// (workflow.LeftPodClose, workflow.UnownedPodRelease) and the store is what fills it, so neither of
+// the two imports the other for it.
 type IdleView struct {
 	Issue string
 	// Project is the project token the view was read under (claim.ProjectToken), which the claims
@@ -426,12 +413,12 @@ type IdleView struct {
 	// it. The rule reads only whether there is one, so the store reads only that.
 	Waiting bool
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
-	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
+	// the outbox: a close's suspend, issue_close or tree_close.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
 	// deletes its Sandbox, its pod and its disk. CheckLookOpen reads the open look from the
 	// production-check record, not a queued look-bound row: that row can outlive a pending
 	// report. An active look holds the pod of an issue that waits in verifying, and that of an
-	// issue out of the workflow or in a lingering tree (workflow.IdleRelease, LeftPodClose). It
+	// issue out of the workflow or in a lingering tree (workflow.LeftPodClose). It
 	// holds nothing of the pod of an issue that works a change again, whether a new run or its
 	// next change while the check stays open. Between looks an open check keeps the pod eligible
 	// for ordinary release, with its workspace and other-role safety checks.

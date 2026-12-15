@@ -709,7 +709,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a start naming a negative pause", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Pause: -7}, reason: "only a pause's stop and a start name one"},
 		{name: "a suspend naming a wake kind", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakeChecks}, reason: "only a start names one"},
 		{name: "a start fenced on a turn start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
-		{name: "a release's stop fenced on a turn start", payload: SuperviseRequest{Op: "release", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
+		{name: "a step stop fenced on a turn start", payload: SuperviseRequest{Op: "step_stop", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
 		{name: "a start naming no wake kind of the pods", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeKind: "listener_ready"}, reason: "only a start names one"},
 		{name: "a pause's launch naming no pause", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeKind: pods.WakePause}, reason: "names the pause that owed it"},
 		{name: "a start naming a wake detail and no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
@@ -846,11 +846,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a retro wake with no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding waits.", RetroWake: true}, reason: "a supervise retro wake names a start"},
 		{name: "a retro wake on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Phase: phase.Implementing, Task: "A finding waits.", WakeKind: pods.WakeRoleMessage, RetroWake: true}, reason: "a supervise retro wake names a start"},
 		{name: "a retro wake on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, RetroWake: true}, reason: "a supervise retro wake names a start"},
-		{name: "a release resume on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a start that carries an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue.", Entry: 4, ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a look's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check.", CheckLook: 2, ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a news start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true, ReleaseResume: true}, reason: "a supervise release resume names a start"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		// Keys the contract's PROJECT_KEY_PATTERN refuses: one letter alone, and eleven characters.
@@ -899,11 +894,10 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 	return StateChange{Project: project, Run: run, Issue: "LEGION-208", Changes: changes}
 }
 
-// A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail), so a
-// cancel or a release's record can render its task again. A start that an earlier daemon queued
-// carries no `wakeDetail` key, and the outbox still decodes it, with the detail empty: the
-// decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
-// spelled as the table holds them.
+// A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail). A start
+// that an earlier daemon queued carries no `wakeDetail` key, and the outbox still decodes it, with
+// the detail empty: the decoder refuses an unknown key (DisallowUnknownFields), never a missing one.
+// Both payloads are spelled as the table holds them.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload string
@@ -924,6 +918,40 @@ func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("DecodeOutboxPayload(%s) = %#v, want %#v", tc.payload, got, tc.want)
+			}
+		})
+	}
+}
+
+// This release runs no idle release and no backstop, so a stored row of either is refused: a pod's
+// role stop (op `release`), a cancelled release's resume (`releaseResume`) and the start a due
+// backstop queued (wake kind `backstop`). The upgrade leaves no such row (store's
+// TestTheUpgradeLeavesNoQueuedRowOfTheIdleReleaseOrItsBackstop). Each control is the same row
+// without what the release refuses, and decodes.
+func TestARowOfTheIdleReleaseOrItsBackstopIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, refused, control string
+	}{
+		{name: "a pod's role stop",
+			refused: `{"op":"release","tree":"LEGION-208","role":"implementer","generation":3}`,
+			control: `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":3}`},
+		{name: "a cancelled release's resume",
+			refused: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"Continue.","releaseResume":true}`,
+			control: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"Continue."}`},
+		{name: "a backstop's wake",
+			refused: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"The backstop came due.","wakeKind":"backstop","wakeDetail":"the backstop"}`,
+			control: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"CI settled.","wakeKind":"checks","wakeDetail":"head1 passed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decode := func(payload string) error {
+				_, err := DecodeOutboxPayload(OutboxRow{ID: 7, Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: []byte(payload)})
+				return err
+			}
+			if err := decode(tc.refused); err == nil {
+				t.Errorf("DecodeOutboxPayload(%s) decoded, want it refused", tc.refused)
+			}
+			if err := decode(tc.control); err != nil {
+				t.Errorf("control DecodeOutboxPayload(%s) = %v, want it decoded", tc.control, err)
 			}
 		})
 	}

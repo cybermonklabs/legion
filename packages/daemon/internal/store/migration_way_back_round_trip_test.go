@@ -13,7 +13,7 @@ import (
 )
 
 // sliceRoundTripVersions are the migrations the p-agents slice adds (20261214120100 to
-// 20261214120600) and, of the earlier migrations whose tests that slice's change moved, each whose
+// 20261215144843) and, of the earlier migrations whose tests that slice's change moved, each whose
 // header carries a way back that gives back the schema before it.
 // TestEachWayBackRestoresTheDatabaseBeforeItsMigration holds each of them to going up, back and up
 // again with nothing lost.
@@ -26,7 +26,7 @@ import (
 var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
-	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion,
+	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion,
 }
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
@@ -36,6 +36,7 @@ const (
 	suspensionRemovedVersion       = 20261214120400
 	deliveryShimRecordVersion      = 20261214120500
 	stoppedTaskHoldsNothingVersion = 20261214120600
+	backstopWakesRemovedVersion    = 20261215144843
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape
@@ -162,16 +163,17 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 
 // A rollback from this release runs the ways back of the p-agents slice's migrations newest first
 // (testrollback.Run), as an operator does, and leaves the database of the release before them, a
-// database migrated to just below 20261214120100, but for the recorded version of 20261214120600,
-// whose header carries no way back. Migrate then gives back this release's database. The control is
-// the release before's own database, which differs from this release's in more than the versions
-// recorded: the comparison sees the slice's tables, columns and constraints.
+// database migrated to just below 20261214120100, but for the recorded versions of 20261214120600
+// and 20261215144843, whose headers carry no way back. Migrate then gives back this release's
+// database. The control is the release before's own database, which differs from this release's in
+// more than the versions recorded: the comparison sees the slice's tables, columns and constraints.
 func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	releaseBefore := emptyStore(t)
 	migrateThrough(t, releaseBefore, heldCatchUpsDroppedVersion-1)
-	want := append(databaseState(t, releaseBefore), "version "+strconv.Itoa(stoppedTaskHoldsNothingVersion))
+	want := append(databaseState(t, releaseBefore), "version "+strconv.Itoa(stoppedTaskHoldsNothingVersion),
+		"version "+strconv.Itoa(backstopWakesRemovedVersion))
 	slices.Sort(want)
 
 	store := emptyStore(t)
