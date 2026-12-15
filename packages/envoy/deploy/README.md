@@ -388,6 +388,7 @@ The listener's other connections still use `_INBOX.`, except an edge listener's 
 The revision loop of the GitHub webhook listener logs these lines (`internal/cistore/revision_loop.go`, `internal/cistore/revision_accounting.go`, `internal/cistore/revision_setting.go`):
 
 - `ci revisions setting recorded` at INFO, with `setting`, `epoch` and `new_epoch`, at a start that writes the publishing state (the evidence bucket's `ci.publishing` key): the first start, and each start whose setting is not the one the state records; each start that turns the setting on starts a new publishing epoch.
+  A running loop whose read finds the bucket made again records its setting there again, as a first start does, and logs this line too.
 
 - `ci revision loop holds the lease` and `ci revision loop let the lease go` at INFO, with `holder`, the process's own id.
   One loop sends at a time: the holder of the evidence bucket's `ci.loop` key, which it renews every 10 seconds and another loop whose setting is on takes once 30 seconds have passed since the last renewal.

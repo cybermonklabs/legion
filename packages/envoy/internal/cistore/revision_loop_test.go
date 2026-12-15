@@ -996,3 +996,85 @@ func TestPublicationEligibilitySurvivesRestart(t *testing.T) {
 		}
 	})
 }
+
+// A bucket deleted and made again under a running loop holds no publishing state, and a head writer
+// that reads none decides as if the setting were off. The loop records its setting in the new bucket
+// once its watch begins to read it, as its start does, in a new epoch with no eligibility boundary:
+// the next change is stamped with the setting on in that epoch, its revision is published and
+// activates the head in it, its acknowledgement sets the boundary, and the hourly line says on, in
+// that epoch, from that boundary.
+func TestABucketMadeAgainUnderARunningLoopHoldsItsSettingAgain(t *testing.T) {
+	r := newRevisionRig(t, evidenceBucketConfig())
+	r.makeStream(t, nil)
+	durable := r.durable(t)
+	a := r.startAccounted(t, r.store, RevisionLoopConfig{Revisions: r.js, Send: true})
+	o := capturedRunAt(t, "queued")
+	head := evidenceHead(o)
+	observeEvidence(t, r.store, o)
+	r.receive(t, durable, 1)
+	r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+	// No send may be in flight when the bucket goes. Its write to the stream being deleted can go
+	// unanswered, and this store's waits end only at the test's give-up (openStore), where a
+	// listener's end at headPublishWait: that send would hold the head until the test ends.
+	testwait.Until(t, "the loop idle", func() (bool, bool) {
+		a.loop.mu.Lock()
+		defer a.loop.mu.Unlock()
+		return true, len(a.loop.sending) == 0 && len(a.loop.retries) == 0 && len(a.loop.queued) == 0
+	})
+	before := r.publishing(t)
+	a.loop.mu.Lock()
+	reads := a.loop.read
+	a.loop.mu.Unlock()
+	if err := r.js.DeleteKeyValue(testwait.Context(t), cievidence.EvidenceBucketName); err != nil {
+		t.Fatalf("delete the evidence bucket: %v", err)
+	}
+	if _, err := r.js.CreateKeyValue(testwait.Context(t), evidenceBucketConfig()); err != nil {
+		t.Fatalf("make the evidence bucket again: %v", err)
+	}
+	testwait.Until(t, "the loop's read of the bucket made again", func() (bool, bool) {
+		recreated := a.loop.watcher.Epoch() > 0
+		a.loop.mu.Lock()
+		defer a.loop.mu.Unlock()
+		return true, recreated && a.loop.read > reads && a.loop.acct.counting
+	})
+	state, err := r.store.readPublishing(testwait.Context(t))
+	if err != nil || state.Setting != settingOn || state.Epoch <= before.Epoch || !state.EligibleFrom.IsZero() {
+		t.Fatalf("the bucket made again holds the publishing state %+v (%v), want the setting on in an epoch above %d, with no eligibility boundary", state, err, before.Epoch)
+	}
+	// The lease went with the old bucket, and the loop marks no acknowledgement until its next
+	// renewal takes the lease again.
+	a.fake.AwaitArmedAt(t, "the lease's renewal", a.fake.Now().Add(revisionLeaseRenew))
+	a.fake.Advance(revisionLeaseRenew)
+	testwait.Until(t, "the lease taken again in the bucket made again", func() (bool, bool) {
+		entry, err := r.evidence.Get(testwait.Context(t), revisionLeaseKey)
+		var lease revisionLease
+		return true, err == nil && json.Unmarshal(entry.Value(), &lease) == nil && lease.Holder == a.loop.holder
+	})
+
+	observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+	changed := r.snapshot(t, head)
+	if l := changed.source.Ledger; l.Setting != settingOn || l.Epoch != state.Epoch || l.Changes != 1 {
+		t.Fatalf("the first change in the bucket made again is stamped %+v, want the setting on in epoch %d", l, state.Epoch)
+	}
+	if got := r.receive(t, durable, 1)[0].revision; got.Seq != changed.source.Seq || got.LowestSeq != changed.source.Seq {
+		t.Fatalf("the loop published %d to %d, want the change's own revision %d", got.LowestSeq, got.Seq, changed.source.Seq)
+	}
+	marked := r.awaitSnapshot(t, head, "the revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+	if !marked.activated() || marked.sent.Activated != state.Epoch {
+		t.Fatalf("the marked revision left %+v, want the head activated in epoch %d", marked.sent, state.Epoch)
+	}
+	eligible := testwait.Until(t, "the eligibility boundary in the bucket made again", func() (publishingState, bool) {
+		state := r.publishing(t)
+		return state, !state.EligibleFrom.IsZero()
+	})
+	testwait.Until(t, "the accounting to apply that boundary", func() (bool, bool) {
+		a.loop.mu.Lock()
+		defer a.loop.mu.Unlock()
+		return true, a.loop.acct.publishing.EligibleFrom.Equal(eligible.EligibleFrom)
+	})
+	line := a.endHour(t)[repoOf(o)]
+	if line["setting"] != settingOn || num(line, "epoch") != int64(state.Epoch) || line["eligible_from"] != eligible.EligibleFrom.UTC().Format(time.RFC3339Nano) ||
+		line["complete"] != true || num(line, "changes") != 1 || published(line) != 1 {
+		t.Fatalf("the hour after the bucket was made again is %v, want the setting on in epoch %d, eligible from %s, complete, with the one change published", line, state.Epoch, eligible.EligibleFrom)
+	}
+}

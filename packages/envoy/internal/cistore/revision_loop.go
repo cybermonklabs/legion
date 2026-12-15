@@ -88,10 +88,11 @@ type RevisionLoopConfig struct {
 	// its revisions, they stay owed.
 	Revisions jetstream.JetStream
 	// Send is the setting ENVOY_CI_REVISIONS (CIRevisionsSetting), which the loop records in the
-	// publishing state at its start (recordSetting): turning it on starts a new publishing epoch,
-	// and a start with it unchanged keeps the epoch. On, the loop takes the lease and sends each
-	// owed revision. Off, it keeps its index of the revisions owed, takes no lease, starts no send
-	// and probes no stream, and keeps the publishing state from the bucket's age.
+	// publishing state at its start and in a bucket made again under it (recordSetting): turning
+	// it on starts a new publishing epoch, and a start with it unchanged keeps the epoch. On, the
+	// loop takes the lease and sends each owed revision. Off, it keeps its index of the revisions
+	// owed, takes no lease, starts no send and probes no stream, and keeps the publishing state
+	// from the bucket's age.
 	Send bool
 	// Clock times the loop's own waits (a failed send's, the probe's, the rate's, the lease's and
 	// the stream's acknowledgement) and stamps its moments; the store's clock when nil.
@@ -895,9 +896,19 @@ type revisionIndex struct{ l *RevisionLoop }
 
 // BeginRead starts a read of the bucket. A recreated bucket's revisions number from 1 again, so
 // every row forgets its revisions and its series, and the accounting takes its baseline again
-// (beginReadLocked).
+// (beginReadLocked). A recreated bucket holds no publishing state either, and a head writer that
+// reads none decides as if the setting were off, so the loop records its setting in it again, as
+// its start does (recordSetting), and forgets that the old bucket held an eligibility boundary,
+// which its next acknowledgement sets in the new one (markPublishing).
 func (x revisionIndex) BeginRead(read kvwatch.Read) {
 	l := x.l
+	if read.Recreated {
+		ctx, cancel := l.store.clock.WithTimeout(context.Background(), RecordWait)
+		if _, err := l.store.recordSetting(ctx, l.send); err != nil {
+			l.log.Warn("ci publishing state not written", "error", err.Error())
+		}
+		cancel()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.read++
@@ -905,6 +916,7 @@ func (x revisionIndex) BeginRead(read kvwatch.Read) {
 		for _, row := range l.rows {
 			row.sourceRev, row.sentRev, row.series, row.transition = 0, 0, "", 0
 		}
+		l.accepting = false
 	}
 	l.beginReadLocked(read)
 }
