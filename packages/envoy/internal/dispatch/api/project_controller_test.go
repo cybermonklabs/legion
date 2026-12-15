@@ -455,8 +455,8 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 				return
 			}
 			ran = true
-			cleared := bearerRequest(t, rig.handler, http.MethodPut, path, map[string]any{"session": nil, "actor": sessionActor()})
-			requireTaken(t, "clear with the shared credential", cleared, http.StatusOK)
+			cleared := rig.asPerson(t, http.MethodPut, path, map[string]any{"session": nil})
+			requireTaken(t, "clear by a person", cleared, http.StatusOK)
 			record := decodeBody[controllerAPIRecord](t, cleared)
 			if record.Session != nil || record.WrittenAt == nil {
 				t.Fatalf("clear returned %+v, want no session and a write time", record)
@@ -520,4 +520,109 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 			requireControllerRecord(t, restored, new("other-controller-session"), restored.WrittenAt, new(int64(1)))
 		}
 	})
+}
+
+// TestProjectControllerClearIsTheDaemonsOrAPersons holds a clear of the binding, a null session,
+// to the two callers that have a reason to make one: the project's daemon, which revokes its own
+// publication at a revision, and a person, whose credential holds the person scope. Each other
+// credential that may write the project is refused with the publication's refusal, 403
+// ROLE_HOLDER_FORBIDDEN, and the binding the daemon set keeps its session, write time and
+// revision, with no event appended.
+func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	const project = brokerTestProject
+	path := controllerAPIPath(project)
+	rig.saySession("controller", project, brokerTestSession)
+	rig.saySession("phase", project, "phase-worker-session")
+	rig.saySession("without-legion-status", project, "legion-daemon:"+project)
+	rig.broker.Says("person-scoped", personScopedTokenAnswer(rig.caller.jkt))
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+	scopeless := personalTokenHolding(t, rig.database)
+	changes := func() int64 {
+		return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
+	}
+	type sender func(*testing.T, map[string]any) *httptest.ResponseRecorder
+	brokerTokenOn := func(token, target string) sender {
+		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.send(t, token, http.MethodPut, target, body)
+		}
+	}
+	brokerToken := func(token string) sender { return brokerTokenOn(token, path) }
+	// bearer sends a credential that proves no session, so the body names the session it acts for.
+	bearer := func(token string, actor map[string]any) sender {
+		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			body["actor"] = actor
+			return rig.serve(brokerRequest(t, http.MethodPut, path, body, "Bearer "+token, ""))
+		}
+	}
+	var revision int64
+	bind := func(t *testing.T) controllerAPIRecord {
+		t.Helper()
+		revision++
+		return rig.publishRevision(t, project, new(brokerTestSession), revision)
+	}
+
+	bound := bind(t)
+	for _, refused := range []struct {
+		name string
+		send sender
+	}{
+		{"a worker of the project", brokerToken("phase")},
+		{"a worker of the project on /api/v2", brokerTokenOn("phase", "/api/v2/projects/"+project+"/controller")},
+		{"the project's controller", brokerToken("controller")},
+		{"another project's daemon", brokerToken("daemon-" + otherControllerProject)},
+		{"the daemon's session without legion-status", brokerToken("without-legion-status")},
+		{"the shared agent token naming the daemon's session", bearer("agent-token", daemonSessionOf(project))},
+		{"a person's token without the person scope", bearer(scopeless, sessionActor())},
+	} {
+		t.Run("refused/"+refused.name, func(t *testing.T) {
+			before := changes()
+			answer := refused.send(t, map[string]any{"session": nil, "revision": revision + 1})
+			requireRefused(t, answer, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+			requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), bound.WrittenAt, new(revision))
+			if after := changes(); after != before {
+				t.Errorf("a refused clear appended %d controller change events", after-before)
+			}
+		})
+	}
+
+	for _, cleared := range []struct {
+		name string
+		send sender
+		// revised is whether the clear is the daemon's own, which advances the revision.
+		revised bool
+	}{
+		{name: "the project's daemon", revised: true, send: func(t *testing.T, _ map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.publish(t, project, nil, revision+1)
+		}},
+		{name: "a person at a browser", send: func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.asPerson(t, http.MethodPut, path, body)
+		}},
+		{name: "a person's token holding the person scope", send: bearer(personal, sessionActor())},
+		{name: "a person's broker token", send: brokerToken("person-scoped")},
+	} {
+		t.Run("cleared/"+cleared.name, func(t *testing.T) {
+			restored := bind(t)
+			before := changes()
+			answer := cleared.send(t, map[string]any{"session": nil})
+			requireTaken(t, "clear by "+cleared.name, answer, http.StatusOK)
+			if cleared.revised {
+				revision++
+			}
+			record := decodeBody[controllerAPIRecord](t, answer)
+			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
+				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
+			}
+			requireControllerRecord(t, record, nil, record.WrittenAt, new(revision))
+			requireControllerRecord(t, rig.readController(t, project), nil, record.WrittenAt, new(revision))
+			if after := changes(); after != before+1 {
+				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)
+			}
+		})
+	}
 }

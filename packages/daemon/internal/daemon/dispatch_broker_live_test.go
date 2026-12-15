@@ -1828,15 +1828,16 @@ func daemonPlan() dispatch.PlanWrite {
 // PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
 // PutPlan writes a fresh default plan of the run. PutProjectController publishes P's controller
 // as the daemon's boot with none registered publishes it, no session at revision 0
-// (TestBrokerDaemonPublishesProjectController); a credential that is no daemon's sends the same
-// clear, whose revision Dispatch ignores. SetAcceptanceStatus is sign_off's acceptance of the
-// issue, retro under a key of its own at the sequence of the read just before it, the script's
-// last write of the issue; retro is no close, so the next run moves the issue's status as this
-// one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
-// slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
-// has none of; ProjectDefaultRepo reads P's default repository from Dispatch's project list, as a
-// repository role file's read does; IssueResults and IssueResultsAt read the checks of its
-// Verification document, which it has none of either, the second compared with rigCommit alone.
+// (TestBrokerDaemonPublishesProjectController); Dispatch refuses the same clear from a credential
+// that is neither its project's daemon's nor a person's. SetAcceptanceStatus is sign_off's
+// acceptance of the issue, retro under a key of its own at the sequence of the read just before
+// it, the script's last write of the issue; retro is no close, so the next run moves the issue's
+// status as this one did. DeliveryRank asks the rank of the issue as the one key starting and
+// waiting for a slot, which writes no row; ListChildren and IssueChildren read the issue's
+// children, which it has none of; ProjectDefaultRepo reads P's default repository from Dispatch's
+// project list, as a repository role file's read does; IssueResults and IssueResultsAt read the
+// checks of its Verification document, which it has none of either, the second compared with
+// rigCommit alone.
 // ForwardMerges reads a repository with no conflict worker configured, which answers not read
 // with a reason.
 // IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
@@ -2011,10 +2012,12 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
 // experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
-// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session. The table names
-// each request that names no issue, which this control cannot tell apart: the conversation file's
-// upload to the caller's own session among them. Its upload to the role of P's session, another
-// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
+// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; and its clear of
+// P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears
+// it. The table names each request that names no issue, which this control cannot tell apart: the
+// conversation file's upload to the caller's own session among them. Its upload to the role of P's
+// session, another session's conversation, is refused 403 SESSION_SCOPE, which the control shows
+// too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -2112,7 +2115,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the six records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the six records only a Legion daemon's session writes and the clear of %s's controller, which only %s's daemon or a person makes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
@@ -2150,9 +2153,10 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
 		}
 	}
-	// The control's six records rows, and the code each is refused with: only a Legion daemon's
-	// session writes them, and other-project-worker is none.
-	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutStepCommits": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN"}
+	// The control's seven refused rows, and the code each is refused with: only a Legion daemon's
+	// session writes the six records, only P's daemon or a person clears P's controller, and
+	// other-project-worker is none of them.
+	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutStepCommits": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN", "PutProjectController": "ROLE_HOLDER_FORBIDDEN"}
 	for _, write := range withQ {
 		if write.read {
 			continue

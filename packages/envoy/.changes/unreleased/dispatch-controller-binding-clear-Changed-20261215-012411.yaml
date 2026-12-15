@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Only a project's Legion daemon and a person can clear the project's controller binding, a
+  null `session` sent to `PUT /api/v1/projects/{key}/controller` or its `/api/v2` route. The
+  daemon clears it with its own broker credential holding `legion-status`; a person clears it
+  from a signed-in browser or with a token that holds the `person` scope. Every other
+  credential that may write the project, a worker or the controller of the project, another
+  project's daemon and the shared agent token among them, is refused 403
+  `ROLE_HOLDER_FORBIDDEN`, and the binding stays as it was. Before, any credential that may
+  write a public project could clear its binding, which took the controller's P0 writes away
+  until the daemon published again.
+time: 2026-12-15T01:24:11Z
+custom:
+  Issue: dispatch-controller-binding-clear

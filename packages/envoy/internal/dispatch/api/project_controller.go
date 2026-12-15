@@ -122,6 +122,14 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
 		return
 	}
+	// A clear takes away the controller's P0 writes until the daemon publishes again, so only the
+	// daemon, which revokes its own publication, and a person may make one.
+	if session == nil && !daemon && !writer.credential.Holds(model.ScopePerson) {
+		writeError(w, r, apicode.RoleHolderForbidden,
+			"only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the "+
+				model.ScopePerson+" scope, can clear its controller")
+		return
+	}
 	// Only the project's daemon can advance the revision. A manual clear ignores it.
 	var revision *int64
 	if daemon {
