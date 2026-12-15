@@ -83,7 +83,7 @@ var (
 	identifierItemWindowWrites = []string{"embedding_window_states"}
 	// The owner repair meaning_vectors_owner_changed queues in the delete's own transaction as the
 	// delete takes a comment or a message out of its project (migration 20261212052520:415-449, the
-	// triggers of 20261212052524 and 20261212052525, at B d6f876b1 and H; W has no such table). The
+	// triggers of 20261212052524 and 20261212052525, at B 8a83649a and H; W has no such table). The
 	// inventory effects of the routes' entries name it too, for the requests built from those alone
 	// (actRowExtraTables).
 	identifierOwnerRepairWrites = []string{"meaning_vectors_owner_repairs"}

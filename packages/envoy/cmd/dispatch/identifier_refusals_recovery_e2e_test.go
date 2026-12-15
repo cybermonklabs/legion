@@ -2365,7 +2365,7 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 // decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
 // create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
 // and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
-// (rank_revision, from 666b4d3746, an ancestor of B d6f876b1, H and R and not of W); W has neither
+// (rank_revision, from 666b4d3746, an ancestor of B 8a83649a, H and R and not of W); W has neither
 // member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()

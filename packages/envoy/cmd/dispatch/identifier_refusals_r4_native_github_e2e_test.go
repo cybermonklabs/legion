@@ -1551,7 +1551,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			hasLoneCR: true,
 			// The limit answers pr-checks.yml, the last listing whose failure reaches last_error
 			// (delivery/reconcile.go runOnce): a request the client holds behind the limit fails with
-			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:153).
+			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:177).
 			// Retry-After in seconds gives the text's wait without a clock (serverwait.Read).
 			setup: func(gh *r4NativeGitHubStandIn, body string) {
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
@@ -2486,20 +2486,20 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 }
 
 // r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
-// run (W 6cece6d2, B e8f2b35d and H, the tree under test, with paths under
+// run (W 6cece6d2, B 8a83649a and H, the tree under test, with paths under
 // packages/envoy/internal/dispatch), why none of the values they compare derives from a reconcile
 // window, so that they need no pass witness. r4NativeRequireNoPassValue checks it against the
 // values each case captures.
 var r4NativePerRunReadFinding = []string{
 	"delivery_runs.jobs_unfetchable_reason: reconcileRun marks a run whose jobs listing GitHub answers 404 with that listing's error " +
 		"(delivery/reconcile.go MarkRunJobsUnfetchable, H :981 through githubapp.PreparedError, W and B :991), which readRunPages writes as " +
-		`"list %s (page %d): %w" (delivery/github_runs.go H :498, B :460, W :405) with what "jobs of %s/%s run %d" (H :453, B :415, W :360) ` +
-		`over checkActionsAnswer's not-found error (H :408, B :370, W :317) and StatusError's "status <n>: <body>" (githubapp/deliveries.go:469 and :671 at W, B and H): ` +
+		`"list %s (page %d): %w" (delivery/github_runs.go H :501, B :463, W :405) with what "jobs of %s/%s run %d" (H :456, B :418, W :360) ` +
+		`over checkActionsAnswer's not-found error (H :411, B :373, W :317) and StatusError's "status <n>: <body>" (githubapp/deliveries.go:469 and :671 at W, :493 and :695 at B and H): ` +
 		"a repository, a run id, a page, a status and GitHub's body, no window and no clock value",
 	"nil_return.last_error and .cause: reconcileRun returns nil after the mark (delivery/reconcile.go H :984, W and B :994), so the jobs failure reaches neither; " +
 		"H must hold neither, and B and W compare to H exactly",
 	`unlisted_default_renderer.error: the GitHub proxy route's "GitHub installation token: " + err.Error() (githubapi/proxy.go:275 at W, B and H) over the token mint's ` +
-		`"POST %s: %s" (githubapp/client.go:1227 at W, :1236 at B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
+		`"POST %s: %s" (githubapp/client.go:1227 at W, :1243 at B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
 	"jobs_requests: a count of the jobs requests the stand-in received",
 }
 
