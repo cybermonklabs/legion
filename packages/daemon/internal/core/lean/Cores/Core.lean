@@ -58,7 +58,6 @@ def Woken : Outcome := "woken"
 def Task : Outcome := "task"
 def News : Outcome := "news"
 def NewWait : Outcome := "new_wait"
-def Saved : Outcome := "saved"
 
 /-- `core.ValidOutcome`: notice and unknown kinds have no Close outcome. -/
 def validOutcome (kind : String) (outcome : Outcome) : Bool :=
@@ -66,7 +65,6 @@ def validOutcome (kind : String) (outcome : Outcome) : Bool :=
   else if kind == "step" then outcome == Delivered || outcome == Advanced
   else if kind == "wait" then
     outcome == Woken || outcome == Task || outcome == News || outcome == NewWait
-  else if kind == "save" then outcome == Saved
   else false
 
 /-- `core.Close`: ends the obligation (kind, subject, episode) at its work outcome. -/
