@@ -379,6 +379,7 @@ func (b *bridge) recoverJournal() {
 	}
 	b.recovered = true
 	restored := b.restoreHeld()
+	b.confirmStanding()
 	if len(open) > 0 {
 		read, err := b.cfg.readForRecovery()
 		if err == nil {
@@ -477,6 +478,38 @@ func (b *bridge) rereadOwed() {
 	wait := readBackoff(b.owedReads)
 	b.log.Printf("an owed mark waits, so the transcript is read again in %v", wait)
 	b.recoverRetry = b.cfg.clock().After(wait)
+}
+
+// standingWithdrawals is each provisional withdrawal of records, the journal's at its open, that
+// still stands once records are indexed (indexJournal): no released record of its stop gave it
+// back, and no withdrawn record that is not provisional confirms its Send's withdrawal.
+func (b *bridge) standingWithdrawals(records []JournalRecord) []JournalRecord {
+	confirmed := make(map[string]bool)
+	for i := range records {
+		if r := &records[i]; r.Kind == JournalWithdrawn && !r.Provisional {
+			confirmed[r.Message] = true
+		}
+	}
+	var standing []JournalRecord
+	for i := range records {
+		r := &records[i]
+		if reason, withdrawn := b.withdrawnSends[r.Message]; r.Kind == JournalWithdrawn && r.Provisional && withdrawn && reason == r.Reason && !confirmed[r.Message] {
+			confirmed[r.Message] = true
+			standing = append(standing, JournalRecord{Kind: JournalWithdrawn, ID: r.ID, UUID: r.UUID, Message: r.Message, Reason: r.Reason})
+		}
+	}
+	return standing
+}
+
+// confirmStanding records the confirmation of each withdrawal standing since the journal's open
+// (standing), after the refusal of each saved line it withdraws (restoreHeld): a crash before its
+// stop's outcome leaves it standing for good, and once confirmed a rewrite drops the records its
+// Send no longer needs (keptJournal), so the journal stays bounded across restarts.
+func (b *bridge) confirmStanding() {
+	if len(b.standing) > 0 {
+		b.record(&journalOp{records: b.standing, durable: func() {}, unwritable: keepTrying})
+		b.standing = nil
+	}
 }
 
 // restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
@@ -1284,10 +1317,15 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 		reason := "Dispatch records that a stop withdrew Dispatch message " + c.message
 		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch records withdrawn: it is answered withdrawn, and never handed to Claude Code", end.id, c.message)
 		b.recordWithdrawal(delivery{id: end.id, uuid: c.cards[0].uuid, message: c.message}, reason)
-		for _, card := range c.cards {
+		withdrawn := func(card delivery) {
 			b.refusedLine(delivery{id: card.id, uuid: card.uuid, message: c.message}, false)
 			card.refuse("withdrawn", reason)
 		}
+		for _, card := range c.cards {
+			withdrawn(card)
+		}
+		// A line of the card offered while a stop held the card (withholds) waits on it.
+		b.settleWaiting(c.cards[0].uuid, withdrawn)
 	default:
 		delete(b.cardReads, end.id)
 		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch records no stop withdrew: it is handed over as any card is", end.id, c.message)

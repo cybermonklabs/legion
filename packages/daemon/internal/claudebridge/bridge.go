@@ -246,6 +246,10 @@ type bridge struct {
 	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
 	// and never handed over (answeredWithdrawn, answeredAsCard).
 	withdrawnSends map[string]string
+	// standing is each provisional withdrawal the journal held at its open that no record
+	// confirmed or released (standingWithdrawals): a crash cut its stop's wait, so it stands, and
+	// the restart confirms it (confirmStanding).
+	standing []JournalRecord
 	// refused is each person's Send whose line or claude-envoy 7.3.0 card the bridge refused or
 	// answered withdrawn, by that line's wire id, which a relay's notice of the frame names
 	// (answeredNotice); after a restart, each the journal's withdrawn records name (indexJournal).
