@@ -14,8 +14,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -302,6 +305,45 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 
 	wantStale(register())
 	h.wantState(StateFailed)
+}
+
+// A stale registration's refusal goes out to a caller that waits for an answer settled early, and
+// the relaunch stops the process that registered only once that caller has written the refusal
+// out (answerEarly, Machine.HandleAnswering), so the agent in that process is sent why it is
+// replaced before it is stopped. The wait's own bound runs on the machine's clock, which this
+// harness does not move, so here only the write lets the stop go. That the stop does not come
+// first is read over 300 ms of real time, long past the few milliseconds after its answer at which
+// a relaunch that did not wait for the write asks for it on an in-memory store and the fake
+// runtime.
+func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {
+	h := newHarness(t)
+	h.launch()
+	h.m.deps.PluginContract = 24
+	h.m.deps.PluginRelaunchable = true
+	registered := h.locator()
+	stops := make(chan runtime.Locator, 1)
+	h.rt.HoldSuspend(func(loc runtime.Locator) { stops <- loc })
+
+	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
+		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: 1,
+	})
+
+	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
+		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
+	}
+	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
+		t.Fatalf("the relaunch stopped %+v before the refusal was written out", <-stops)
+	}
+	written()
+	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
+		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
+	}
+	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginContract(1, 24)) {
+		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
 }
 
 // A registration whose plugin declares no contract at all is the same refusal, worded for it.

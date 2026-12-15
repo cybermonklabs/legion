@@ -466,13 +466,14 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	ended, err := s.registration(ctx, decided, m, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
 	})
-	if ended {
-		defer decided()
+	if !ended {
+		return
 	}
+	defer decided()
 	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return

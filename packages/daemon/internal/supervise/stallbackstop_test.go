@@ -1029,7 +1029,7 @@ func TestTheBackstopReportsAnUnconfirmedStopWhenItsOwnStopCutTheLaunchShort(t *t
 	}
 	want := StallBackstopStop{Step: swept, LastStep: last, Bound: backstopBound, End: EndRelaunchPending, StopUnconfirmed: true}
 	if len(*stops) != 1 || (*stops)[0] != want {
-		t.Fatalf("the backstop reported %+v, want the end it made with the stop never attempted, %+v", *stops, want)
+		t.Fatalf("the backstop reported %+v, want the end it made with its stop cut short before it was made, %+v", *stops, want)
 	}
 }
 
