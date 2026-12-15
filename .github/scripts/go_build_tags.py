@@ -290,10 +290,11 @@ def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: li
 def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs: list, cache: dict,
            **env) -> tuple:
     """(the first set, the files it compiles): every tag, less each tag the files name only as
-    `!tag` whose absence still compiles every file every tag compiles. Such a tag only takes files
+    `!tag` whose absence still compiles every file every tag compiles. Such a tag mostly takes files
     out, and each file it takes out would need a later set, which compiles again every package that
-    imports that file's package. Leaving them all out is tried first, with one listing, then each
-    alone."""
+    imports that file's package. The listing decides, not the text: a nested negation such as
+    `!(!t || u)` names t only after a `!` and still needs it. Leaving them all out is tried first,
+    with one listing, then each alone."""
     listed = compiled(module, goos, goarch, every, dirs, cache=cache, **env)
     out = sorted(negated_only(files) & set(every))
     for drop in ([out] if out else []) + ([[tag] for tag in out] if len(out) > 1 else []):
