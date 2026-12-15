@@ -218,7 +218,7 @@ func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 	}
 }
 
-func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
+func TestDispatchWorkflowSendsTheStagingIntentAndMigrationBase(t *testing.T) {
 	var body map[string]any
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -232,7 +232,7 @@ func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
 	if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/workflows/ci.yaml/dispatches" {
 		t.Fatalf("dispatch %+v", sent)
 	}
-	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent-id"}}
+	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true", "merge-bot-intent": "intent-id"}}
 	if !reflect.DeepEqual(body, want) {
 		t.Fatalf("dispatch body=%v, want %v", body, want)
 	}

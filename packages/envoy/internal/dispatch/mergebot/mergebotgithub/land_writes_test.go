@@ -88,7 +88,7 @@ func TestLandWritesDispatchesWithTheScopedTokenAndIntent(t *testing.T) {
 	if err := mergebotgithub.NewLandWrites(client, nil).StartCI(t.Context(), repo, "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent"); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent"}}
+	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true", "merge-bot-intent": "intent"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("body=%v want=%v", got, want)
 	}
