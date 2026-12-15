@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -115,7 +116,10 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // watcher's Rewatch opens the bucket again with the same waits (startWatch). The caller's context
 // and loss of the connection the write went out on also bound a write (RecordWithin,
 // bus.BoundedOn). The open's shorter wait is for the attempt a start waits on, not the work that
-// follows.
+// follows. An error names the request that failed: the first lookup ("look up the known-session
+// bucket") or the open of the serving handle ("open the known-session bucket's serving handle"),
+// which the store's "bucket is not open" WARN carries; the errors they wrap stay matchable
+// (errors.Is), a missing bucket's and a refused grant's among them.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
@@ -137,11 +141,15 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 			return bus.KeyValue{}, err
 		}
 	} else if err != nil {
-		return bus.KeyValue{}, err
+		return bus.KeyValue{}, fmt.Errorf("look up the known-session bucket: %w", err)
 	}
 	serving, err := bus.JetStreamOn(conn, nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	return bus.OpenKeyValueWaiting(ctx, conn, serving, bus.KnownSessionBucket, serveWait)
+	kv, err := bus.OpenKeyValueWaiting(ctx, conn, serving, bus.KnownSessionBucket, serveWait)
+	if err != nil {
+		return bus.KeyValue{}, fmt.Errorf("open the known-session bucket's serving handle: %w", err)
+	}
+	return kv, nil
 }
