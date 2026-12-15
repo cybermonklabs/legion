@@ -21,7 +21,7 @@
 -- It has no foreign key, no trigger and no backfill, and the migration alters no existing table,
 -- so it takes no lock on issues. A row of an issue key that nothing holds vouches for nothing: the
 -- normal operations take no issue key twice, and the browser suite's reset, which takes keys
--- again, empties the table (packages/dispatch/e2e/seed.ts). The release before reads and writes
+-- again, empties the table (packages/dispatch/e2e/reset.ts). The release before reads and writes
 -- none of it and boots and writes over the schema this leaves, so an image rollback needs no down
 -- migration. It reads, refuses and rewrites no existing row.
 create table issue_task_progress_rules (
