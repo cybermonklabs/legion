@@ -85,11 +85,7 @@ func (s *Postgres) PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id Stat
 			id.Issue, id.WriteID, id.OutboxRow, id.ReadSeq, err)
 	}
 	// Nothing was written: the lease does not hold the row, or the row keeps another UUID. Which
-	// one is read from status_write_ids by its outbox row, which no key column binds, so under a
-	// tree scope the fact runs again exclusive (treelock.ProjectRead).
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
+	// one is read from status_write_ids by its outbox row, which keys the read to that row.
 	var other string
 	err = tx.QueryRow(ctx, `select write_id::text from status_write_ids
 		where outbox_row = $1::bigint and write_id <> $2::uuid and `+leaseHolds("$1", "$3"),
