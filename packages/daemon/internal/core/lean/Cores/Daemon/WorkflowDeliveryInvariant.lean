@@ -298,6 +298,20 @@ theorem NoticeFrame.dispatchN : ∀ n st, NoticeFrame st (Delivery.dispatchN n s
 theorem NoticeFrame.dispatch (st : Delivery.St) : NoticeFrame st st.dispatch :=
   NoticeFrame.dispatchN _ _
 
+section
+attribute [local irreducible] Delivery.St.expire Delivery.St.apply Delivery.St.dispatch
+  Delivery.St.tellWork Delivery.St.updateAlarm
+
+theorem NoticeFrame.step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (happly : ∀ st, NoticeFrame st (st.apply e)) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey := by
+  let initial : Delivery.St := ⟨dl, { s with now := max s.now e.«at» }, []⟩
+  change NoticeFrame initial (((initial.expire.apply e).dispatch.tellWork).updateAlarm)
+  exact (NoticeFrame.expire initial).trans
+    ((happly initial.expire).trans
+      ((NoticeFrame.dispatch _).trans ((NoticeFrame.tellWork _).trans (NoticeFrame.updateAlarm _))))
+end
+
 theorem NoticeFrame.up (st : Delivery.St) (ev : Delivery.Up) : NoticeFrame st (st.up ev) := by
   unfold Delivery.St.up Delivery.St.ensureSession
   repeat' (first | dsimp only | split)
@@ -452,6 +466,8 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.dispatchN
 /-- info: 'Daemon.NoticeFrame.dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.dispatch
+/-- info: 'Daemon.NoticeFrame.step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.step
 /-- info: 'Daemon.NoticeFrame.up' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.up
 /-- info: 'Daemon.NoticeFrame.published' depends on axioms: [propext, Classical.choice, Quot.sound] -/
