@@ -19,6 +19,7 @@ import {
   type ReplyPairKind,
   type ReplyUpdate,
   type ReplyUpdatePair,
+  type RowResult,
   replyPairDifferences,
   type Surface,
   summarizeCalibration,
@@ -1310,7 +1311,9 @@ async function seedWithWriter(browser: Browser, stages: PaintStages): Promise<Pa
 /** Opens `kind`'s thread as alice on the pair's two pages, each of its build and in its seat's
  *  browser, pages opened together so neither side's first reads start later, and runs `run` on
  *  the pair, closing it afterwards. A candidate page opens the thread itself and a base page the
- *  base's control for it, which is the same thread but for a retired decision. */
+ *  base's control for it, which is the same thread but for a retired decision. A read mark that
+ *  left a page and a failed cleanup are the row's own checks: `onRow` gets them before the row
+ *  fails, so its records keep them. */
 async function withReplyFixture<T>(
   native: readonly [Browser, Browser],
   stages: PaintStages,
@@ -1318,7 +1321,8 @@ async function withReplyFixture<T>(
   seed: ParitySeed,
   kind: ReplyPairKind,
   fixture: number,
-  run: (opened: ReplyFixture) => Promise<T>
+  run: (opened: ReplyFixture) => Promise<T>,
+  onRow?: (row: RowResult) => void
 ): Promise<T> {
   const thread = seed.threads[kind];
   const name = `${kind}/${fixture}`;
@@ -1339,6 +1343,7 @@ async function withReplyFixture<T>(
   ] as const;
   const contexts: BrowserContext[] = [];
   const cleanupErrors: string[] = [];
+  const sentMarks: string[][] = [[], []];
   let pair: ControlledPaintPair | null = null;
   let outcome: { value: T } | { error: unknown } = {
     error: new Error("the reply fixture did not run"),
@@ -1374,7 +1379,6 @@ async function withReplyFixture<T>(
       await stages.run(`${name}/0/event-hold`, () => holdConversationEvents(pages[0])),
       await stages.run(`${name}/1/event-hold`, () => holdConversationEvents(pages[1])),
     ] as const;
-    const sentMarks: string[][] = [[], []];
     for (const [side, page] of pages.entries()) {
       page.on("request", (request) => {
         if (isReadMarkWrite(request.method(), request.url()))
@@ -1428,7 +1432,6 @@ async function withReplyFixture<T>(
         `${name}/${side}/held-read-marks`,
         await page.evaluate(() => Reflect.get(window, "__heldReadMarks") ?? null)
       );
-    expect(sentMarks, "a read mark left a reply-pair page").toEqual([[], []]);
   } catch (error) {
     outcome = { error };
   } finally {
@@ -1448,6 +1451,9 @@ async function withReplyFixture<T>(
     cleanupErrors.push(
       ...closed.flatMap((result) => (result.status === "rejected" ? [String(result.reason)] : []))
     );
+    if (sentMarks.some((side) => side.length > 0))
+      cleanupErrors.unshift(`a read mark left a reply-pair page: ${JSON.stringify(sentMarks)}`);
+    if (cleanupErrors.length > 0) onRow?.({ content: [], checks: cleanupErrors });
   }
   if ("error" in outcome) throw outcome.error;
   if (cleanupErrors.length > 0) throw new Error(cleanupErrors.join("\n"));
@@ -1470,19 +1476,30 @@ export async function recordReplyPairs(
   try {
     await withPaintBrowsers(stages, async (native) => {
       const seed = await seedWithWriter(browser, stages);
-      await withReplyFixture(native, stages, seats, seed, kind, 1, async (opened) => {
-        let reply: readonly [string | null, string | null] = [null, null];
-        for (const update of updates) {
-          const measured = await measureReplyUpdate(info, opened, update, reply, "scheduled");
-          reply = measured.ids;
-          records.push({
-            key: `reply-pair/${kind}/${update}`,
-            replyPair: measured.replyPair,
-            evidence: measured.evidence,
-          });
-          if (measured.failure !== undefined) throw measured.failure.error;
+      await withReplyFixture(
+        native,
+        stages,
+        seats,
+        seed,
+        kind,
+        1,
+        async (opened) => {
+          let reply: readonly [string | null, string | null] = [null, null];
+          for (const update of updates) {
+            const measured = await measureReplyUpdate(info, opened, update, reply, "scheduled");
+            reply = measured.ids;
+            records.push({
+              key: `reply-pair/${kind}/${update}`,
+              replyPair: measured.replyPair,
+              evidence: measured.evidence,
+            });
+            if (measured.failure !== undefined) throw measured.failure.error;
+          }
+        },
+        (row) => {
+          for (const record of records) record.row = row;
         }
-      });
+      );
     });
   } finally {
     if (records.length > 0) await writeParity(info, records);

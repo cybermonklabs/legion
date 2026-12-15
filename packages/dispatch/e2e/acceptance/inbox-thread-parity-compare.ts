@@ -11,7 +11,7 @@ import {
 } from "./inbox-thread-parity-stages";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export const FROZEN_THREAD_BASE = "aa8dc2d493a6bf87db13eeed418ff02ef512e217";
+export const FROZEN_THREAD_BASE = "8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a";
 
 export function conversationNameSelector(session: string): string {
   return `[data-agent-name="${session}"] > a[href="/agents/${session}/live"]`;
@@ -286,6 +286,9 @@ export interface RelativeConversationUpdate extends PaintedPair {
    *  oracle's read holds nothing to compare the page with: refused, not admitted, failed, or for
    *  another reader or conversation. The pair has no content result, and no usable answer. */
   oracleFailure?: string[];
+  /** Where the control page's conversation, as its own stage after this update read it, differs
+   *  from the frozen oracle: the control page's half of the pair's content result. */
+  controlMismatch?: string[];
 }
 
 export type ReplyUpdate = "add" | "edit" | "delete";
@@ -449,6 +452,12 @@ export interface SelectedConversationProof {
   stale?: StaleConversationResponse;
   updates?: RelativeConversationUpdate[];
 }
+/** A row's own failures after its pairs were measured, recorded on each of its records:
+ *  `content` where a drawn state the row read differs, `checks` where the instrument failed. */
+export interface RowResult {
+  content: string[];
+  checks: string[];
+}
 export interface ParityRecord {
   key: string;
   surface?: Surface;
@@ -458,6 +467,7 @@ export interface ParityRecord {
   selectedProof?: SelectedConversationProof;
   replyPair?: ReplyUpdatePair;
   anchoredOpen?: AnchoredOpenGeometry;
+  row?: RowResult;
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -1096,7 +1106,10 @@ export function replyPairContentDifferences(pair: ReplyUpdatePair, at: string): 
   const out: string[] = [];
   pairTurnDifferences(pair, at, out);
   const proof = pair.retired;
-  if (pair.thread === "retired-decision" && proof?.kind === "retired-versus-live")
+  if (
+    pair.thread === "retired-decision" &&
+    (proof?.kind === "retired-versus-live" || proof?.kind === "retired-calibration")
+  )
     for (const key of ["before", "after"] as const) {
       const stage = proof[key];
       if (stage !== undefined) retiredDrawnDifferences(stage, `${at}.retired.${key}`, out);
@@ -1327,23 +1340,59 @@ export function relativeUpdateDifferences(
       differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
     }
   }
-  out.push(...(update.mismatch ?? []), ...(update.oracleFailure ?? []));
+  out.push(
+    ...(update.mismatch ?? []),
+    ...(update.controlMismatch ?? []),
+    ...(update.oracleFailure ?? [])
+  );
   return out;
 }
 
-/** Where a selected-conversation update's pages drew different content: what the selected page
- *  drew after the update against the frozen oracle, as the retention proof's stage recorded it
- *  (`mismatch`), and the name each page drew for the renamed session, where both pages' names
- *  were read. This is the pair's content result, which no frame count judges
- *  (`inbox-thread-parity-judge.ts`). */
+/** Where a selected-conversation update's pages drew different content: what each page drew
+ *  after the update against the frozen oracle, as each page's stage recorded it (`mismatch` and
+ *  `controlMismatch`), and the name each page drew for the renamed session. A page that drew no
+ *  name records an empty name, which differs from a drawn one. This is the pair's content
+ *  result, which no frame count judges (`inbox-thread-parity-judge.ts`). */
 export function relativeUpdateContentDifferences(
   update: RelativeConversationUpdate,
   at: string
 ): string[] {
-  const out = [...(update.mismatch ?? [])];
-  if (update.titles !== undefined && update.titles.selected !== "" && update.titles.control !== "")
+  const out = [...(update.mismatch ?? []), ...(update.controlMismatch ?? [])];
+  if (update.titles !== undefined)
     differences(update.titles.control, update.titles.selected, `${at}.title`, out);
   return out;
+}
+
+const RETENTION_UPDATE_PATHS = [
+  "selected-proof:retention.refresh",
+  "selected-proof:retention.withdrawal",
+  "selected-proof:retention.registry-rename",
+  "selected-agent-current:refresh",
+  "selected-agent-current:withdrawn",
+  "selected-agent-current:registry-updated",
+];
+
+/** The retention proof's failures that belong to its row, not to one update's pair: each
+ *  update's stage and checks are its pair's own result. */
+export function retentionRowFailures(proof: SelectedConversationProof): string[] {
+  return selectedProofPartDifferences(proof).filter(
+    (failure) =>
+      !RETENTION_UPDATE_PATHS.some(
+        (path) => failure.startsWith(`${path}.`) || failure.startsWith(`${path}:`)
+      )
+  );
+}
+
+/** Splits a row's failures by rule 1: a difference in what a page drew is content, and any
+ *  other failure, the oracle's own included, is a check. */
+export function splitRowFailures(failures: readonly string[]): RowResult {
+  const drawn = (failure: string) =>
+    /^selected-agent-current:[\w-]+\.drawn\.(?!reader)/.test(failure) &&
+    !failure.endsWith("the authoritative message has no rendered words");
+  return {
+    content: failures.filter(drawn),
+    checks: failures.filter((failure) => !drawn(failure)),
+  };
 }
 
 function selectedProofChecks(proofs: SelectedConversationProof[], complete: boolean): string[] {

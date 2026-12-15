@@ -145,7 +145,7 @@ The hook forwards the app's original name and context unchanged, including its o
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
 
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
-In `ReadingPane.tsx` at both `aa8dc2d493a6bf87db13eeed418ff02ef512e217` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+In `ReadingPane.tsx` at both `8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
 The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
@@ -291,9 +291,9 @@ The states:
 
 - **no record:** the run recorded no pair: a crash or error before the drawn state was read, or a run or block that never ran.
 
-- **hook count wrong:** the hook's own count on the selected page disagrees with the build and the seed.
+- **hook count wrong:** the hook's own count on either page disagrees with the build and the seed.
 
-- **content differs:** both pages painted, and their drawn states, read after the change, differ.
+- **content differs:** both pages painted, and their drawn states, read after the change, differ, or a drawn state the pair's row read after its pairs differs.
 
 - **unpainted, content differs:** a page never painted the change, and the drawn states read after it differ, the expected change being absent.
 
@@ -303,7 +303,7 @@ The states:
 
 - **paint not captured:** the drawn states are equal, but a page's first paint of the change fell outside the capture.
 
-- **check failed:** both pages painted the same content, but a delivery, setup or paint-evidence check failed, so the frames are no answer.
+- **check failed:** both pages painted the same content, but a delivery, setup or paint-evidence check, or a check of the pair's row after its pairs, failed, so the frames are no answer.
 
 - **later by one frame**, **later by two or more frames** and **not later:** both pages painted the same content with every check passing, and the selected page painted that many frames after its partner, or in the same or an earlier frame.
 
@@ -316,7 +316,7 @@ The cells follow these rules:
 
 - In both controls it also leaves the count, so a control fails only on frames it drew later.
 
-- It counts toward the caps in every pairing, candidate/candidate included.
+- It counts toward the caps in every pairing, candidate/candidate included; a chosen seeded pair carries no cap, since it ends the run instead.
 
 - Content is judged wherever the drawn state was read, whether or not each page painted the change.
 
@@ -332,9 +332,9 @@ The cells follow these rules:
 
 - The hook's own count makes the delayed pairs exactly the posted list (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
 
-- The judge reads it where it is the pair's own: none in the candidate's pairings, a held draw in each delay-control pair of its kind and each chosen pair, and none in an unchosen pair of the seeded kind.
+- The judge reads it on both pages: a held draw on the selected page in each delay-control pair of its kind and each chosen pair, and none anywhere else, the partner page included.
 
-- The count runs over a whole run of refresh, withdrawal and rename, so a control's other kinds carry its earlier draws and their count is not read.
+- The harness sets each page's count to 0 before each update, so each count is that update's own.
 
 - A count the build and the seed do not explain is a build fault in the candidate's pairings, as a candidate bundle holding the hook's markers is, and a control that does not do what it claims in the controls' pairings.
 
@@ -346,7 +346,7 @@ The verdict is that of the first of these steps that finds anything, and the rep
 
 2. **Content, fail:** a candidate/base or candidate/candidate pair whose content differs.
 
-3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, or a cap exceeded.
+3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, a cap exceeded, a block whose records the summary refused, a block that exited non-zero with no failure recorded in its pairs, or a pair of a kind its arm does not run.
 
 4. **Frames, fail:** a kind the candidate paints later than base/base beyond Holm's correction.
 
@@ -356,12 +356,14 @@ The launch's own rules are these steps, not pair states, since none of them belo
 
 ### Recording each pair
 
-A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle, and the name drawn for a renamed session.
-For refresh, withdrawal and rename, the retention proof's stage after each update writes where the selected page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle in candidate/base and candidate/candidate, and the name drawn for a renamed session.
+For refresh, withdrawal and rename, the retention proof's stage after each update, read on both pages, writes where a page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` for the selected page and `controlMismatch` for its partner (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
 A stage that disagrees with no drawn difference records the oracle's failure as `oracleFailure` instead, and the row goes on.
-A retention pair enters the record only once that stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
+A retention pair enters the record only once both stages were read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
 A reply pair whose step after the drawn read fails, such as the retired oracle after the change or the stored reply's check, keeps its content result and records the error as `crashedAfterRead`.
-A renamed session's name is compared only where both pages' names were read.
+A page that drew no name for a renamed session records an empty name, which differs from its partner's name.
+A row's own checks after its pairs are recorded on each of its records as `row`, and the judge reads them on each pair: a drawn state that differs (the selected page's draft, caret and fold, the proof's own stages, the other reader's stage) is content, and any other failure (a reload, a scoped read, the oracle's own read, a read mark that left a page, a failed cleanup) is a check.
+A block whose records the summary cannot read or summarize writes them as refused, so the judge tells it apart from a block that never ran.
 
 ### Fixed inputs and controls
 
@@ -445,7 +447,7 @@ SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
 Build and run in CI or a build Job, never in an issue pod.
-Run the same spec and fixture at the frozen base, `aa8dc2d493a6bf87db13eeed418ff02ef512e217` plus only this harness and test-only hooks, and at the candidate.
+Run the same spec and fixture at the frozen base, `8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a` plus only this harness and test-only hooks, and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
@@ -515,7 +517,7 @@ A checkout without that tag fetches it from the GitHub remote before the build: 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit aa8dc2d493a6bf87db13eeed418ff02ef512e217 --out /work/base-dispatch
+  --commit 8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a --out /work/base-dispatch
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \

@@ -19,13 +19,16 @@ import {
   REPLY_PAIR_UPDATES,
   type RelativeConversationUpdate,
   type ReversePinStage,
+  type RowResult,
   relativeUpdateDeliveryDifferences,
   relativeUpdateDifferences,
   relativeUpdatePaintDifferences,
   replyPairDifferences,
+  retentionRowFailures,
   reversePinDifferences,
   type SelectedConversationProof,
   selectedProofPartDifferences,
+  splitRowFailures,
   stageContentDifferences,
   summarizeCalibration,
   threadRegistryHasTitle,
@@ -1095,7 +1098,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     };
     // The row's record from the stages and updates so far. An update that cannot be measured
     // ends the row, but must not take the earlier pairs' records, and their content results,
-    // with it (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+    // with it (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). `row` holds
+    // the row's own failures after its pairs, which the judge reads on each pair.
+    const row: RowResult = { content: [], checks: [] };
     const writeRetention = async (): Promise<SelectedConversationProof> => {
       const members = [
         ...new Set(stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id))),
@@ -1120,6 +1125,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         {
           key: "agent/selected-proof/retention",
           selectedProof: proof,
+          row,
           evidence: {
             initial,
             marks: normalizedJson(selectedPayload, seed.aliases),
@@ -1283,23 +1289,50 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           BASE
         );
         stages.push(after.stage);
-        // What the selected page drew after the update, where it is not the frozen oracle's, is
-        // the pair's content result: the row records it and goes on, so the judge reads it apart
+        const controlAfter = await recordConversationStage(
+          after.stage.key,
+          control.page,
+          control.context,
+          "alice",
+          shown[1],
+          seed.aliases,
+          BASE
+        );
+        // What each page drew after the update, where it is not the frozen oracle's, is the
+        // pair's content result: the row records it and goes on, so the judge reads it apart
         // from a crash (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). A
         // disagreement with no drawn difference is the oracle's read holding nothing to compare,
         // which the pair records as its oracle failure, and the row goes on. The pair enters the
-        // record only once its stage was read: a crash before then leaves it out.
-        if (!after.agreed) {
-          const root = seed.aliases[view.thread.id] ?? view.thread.id;
-          const drawn = stageContentDifferences(after.stage, "alice", root);
-          if (drawn.length > 0) update.mismatch = drawn;
-          else update.oracleFailure = conversationStageDifferences(after.stage, "alice", root);
+        // record only once both stages were read: a crash before then leaves it out.
+        for (const [side, read, shownThread] of [
+          ["selected", after, view.thread],
+          ["control", controlAfter, shown[1]],
+        ] as const) {
+          if (read.agreed) continue;
+          const root = seed.aliases[shownThread.id] ?? shownThread.id;
+          const prefix = side === "selected" ? "" : "control: ";
+          const drawn = stageContentDifferences(read.stage, "alice", root).map(
+            (failure) => prefix + failure
+          );
+          if (drawn.length === 0)
+            update.oracleFailure = [
+              ...(update.oracleFailure ?? []),
+              ...conversationStageDifferences(read.stage, "alice", root).map(
+                (failure) => prefix + failure
+              ),
+            ];
+          else if (side === "selected") update.mismatch = drawn;
+          else update.controlMismatch = drawn;
         }
         updates.push(update);
         windows.push(await frozenConversationWindow(context, seed.aliases));
       }
-      expect(await conversationInteraction(page)).toEqual(before);
-      expect(reloads).toBe(0);
+      const interaction = await conversationInteraction(page);
+      if (JSON.stringify(interaction) !== JSON.stringify(before))
+        row.content.push(
+          `row: the selected page's draft, caret or fold changed: ${JSON.stringify(before)} -> ${JSON.stringify(interaction)}`
+        );
+      if (reloads !== 0) row.checks.push(`row: the pages reloaded ${reloads} times`);
       const bob = await browser.newContext();
       fixture.contexts.push(bob);
       await bob.addCookies([
@@ -1319,21 +1352,34 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         seed.aliases,
         BASE
       );
-      expect(otherStage.agreed).toBe(true);
       stages.push(otherStage.stage);
+      // Where the selected page is the candidate's, the proof's own stages and scoped reads are
+      // the row's failures; elsewhere only the other reader's stage is read against the oracle.
+      const split = splitRowFailures(
+        seats.selected === "a"
+          ? retentionRowFailures(await writeRetention())
+          : conversationStageDifferences(
+              otherStage.stage,
+              "alice",
+              seed.aliases[thread.id] ?? thread.id
+            )
+      );
+      row.content.push(...split.content);
+      row.checks.push(...split.checks);
     } catch (error) {
       // The row fails with its own error; a failure to write the partial record must not hide it.
       await writeRetention().catch(() => undefined);
       throw error;
     }
     const proof = await writeRetention();
-    if (seats.selected === "a") expect(selectedProofPartDifferences(proof)).toEqual([]);
-    else
-      expect(
-        updates.flatMap((update) =>
-          relativeUpdateDifferences(update, "alice", `selected-proof:retention.${update.kind}`)
-        )
-      ).toEqual([]);
+    expect(row).toEqual({ content: [], checks: [] });
+    expect(
+      seats.selected === "a"
+        ? selectedProofPartDifferences(proof)
+        : updates.flatMap((update) =>
+            relativeUpdateDifferences(update, "alice", `selected-proof:retention.${update.kind}`)
+          )
+    ).toEqual([]);
   });
 });
 

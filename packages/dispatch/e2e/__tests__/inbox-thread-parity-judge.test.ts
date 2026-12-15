@@ -11,6 +11,7 @@ import {
   type BlockPairs,
   type BlockRecord,
   binomialTwoSided,
+  blockPairsOf,
   COLUMN_NAMES,
   COLUMNS,
   type Column,
@@ -408,6 +409,7 @@ function launchOf(
                     : arm === "delay-control" && kind === fixed.delayControl.kind
                       ? 1
                       : 0,
+                partnerHookDelays: kind.startsWith(SELECTED) ? 0 : null,
                 frames: {
                   selected: late
                     ? 3
@@ -677,27 +679,37 @@ describe("the scoring table", () => {
     expect(baseline.states["seeded chosen"]).toEqual({ "later by one frame": chosen.length });
   });
 
+  /** The state a row moves its pair from: its state in the healthy launch, or, where that is the
+   *  state under test, a state with another cell, so every row moves its pair between two cells
+   *  and turns red on its own cell. */
+  const startOf = (state: PairState, place: (typeof PLACES)[Column]): PairState =>
+    state === place.was ? "check failed" : place.was;
+  const placed = (column: Column, state: PairState | null) => {
+    const place = PLACES[column];
+    const { launch, blocks } = launchOf(healthy);
+    const pair = blocks
+      .filter(({ block }) => block.arm === place.arm && block.pairing === place.pairing)
+      .flatMap(({ pairs }) => pairs)
+      .find((entry) => entry.kind === place.kind && entry.index === place.index);
+    if (pair === undefined) throw new Error(`no ${column} pair ${place.index}`);
+    if (state !== null) PUT_IN[state](pair, column);
+    return { pair, report: judgeLaunch(launch, blocks, BUILDS) };
+  };
+
   for (const state of PAIR_STATES)
     for (const [at, column] of COLUMNS.entries())
       test(`scores a pair that is ${state} in ${column} as ${EXPECTED[state][at]}`, () => {
         const place = PLACES[column];
+        const from = startOf(state, place);
         const code = EXPECTED[state][at];
         const expected = parse(code);
-        const { launch, blocks } = launchOf(healthy);
-        const pair = blocks
-          .filter(({ block }) => block.arm === place.arm && block.pairing === place.pairing)
-          .flatMap(({ pairs }) => pairs)
-          .find((entry) => entry.kind === place.kind && entry.index === place.index);
-        if (pair === undefined) throw new Error(`no ${column} pair ${place.index}`);
-        PUT_IN[state](pair, column);
+        const start = from === place.was ? baseline : placed(column, from).report;
+        const { pair, report } = placed(column, state === place.was ? null : state);
         expect(pairState(pair, expectedHook(UNIFORM, column, place.kind))).toBe(state);
-        const report = judgeLaunch(launch, blocks, BUILDS);
-        expect((report.states[column][state] ?? 0) - (baseline.states[column][state] ?? 0)).toBe(
-          state === place.was ? 0 : 1
-        );
-        const was = contribution(EXPECTED[place.was][at]);
+        expect((report.states[column][state] ?? 0) - (start.states[column][state] ?? 0)).toBe(1);
+        const was = contribution(EXPECTED[from][at]);
         const now = contribution(code);
-        const before = countsOf(baseline, place);
+        const before = countsOf(start, place);
         const after = countsOf(report, place);
         for (const field of [
           "later",
@@ -719,11 +731,11 @@ describe("the scoring table", () => {
         expect(report.verdict).toBe(
           expected.outcome === "fail" ? "fail" : expected.outcome === "no pass" ? "no pass" : "pass"
         );
-        const lagWas = column === "seeded chosen" ? parse(EXPECTED[place.was][at]).lag : undefined;
-        expect(report.seeded.exactLag - baseline.seeded.exactLag).toBe(
+        const lagWas = column === "seeded chosen" ? parse(EXPECTED[from][at]).lag : undefined;
+        expect(report.seeded.exactLag - start.seeded.exactLag).toBe(
           (expected.lag === "exact" ? 1 : 0) - (lagWas === "exact" ? 1 : 0)
         );
-        expect(report.seeded.laterByTwoOrMore - baseline.seeded.laterByTwoOrMore).toBe(
+        expect(report.seeded.laterByTwoOrMore - start.seeded.laterByTwoOrMore).toBe(
           (expected.lag === "two or more" ? 1 : 0) - (lagWas === "two or more" ? 1 : 0)
         );
       });
@@ -736,6 +748,7 @@ describe("the scoring table", () => {
       recorded: false,
       frames: null,
       hookDelays: 1,
+      partnerHookDelays: 1,
       content: ["after: other turns"],
       oracle: ["authoritative.admitted: true -> false"],
       crashedAfterRead: "Error: a later step failed",
@@ -744,6 +757,7 @@ describe("the scoring table", () => {
     const steps: [PairState, Partial<PairSummary>][] = [
       ["no record", { recorded: true }],
       ["hook count wrong", { hookDelays: 0 }],
+      ["hook count wrong", { partnerHookDelays: 0 }],
       ["unpainted, content differs", { frames: { selected: 4, control: 2 } }],
       ["content differs", { content: [], frames: null }],
       ["oracle unread", { oracle: [] }],
@@ -760,14 +774,23 @@ describe("the scoring table", () => {
     }
   });
 
-  test("reads the hook's count where it is the pair's own: none in the candidate's pairings, a draw in the delay control's kind and each chosen pair, none in an unchosen pair of the seeded kind", () => {
+  test("reads the hook's count on both pages, each update's own: a draw on the selected page in the delay control's kind and each chosen pair, none anywhere else", () => {
     for (const column of ["candidate/base", "base/base", "candidate/candidate"] as const)
       expect(expectedHook(UNIFORM, column, REFRESH)).toBe("none");
     expect(expectedHook(UNIFORM, "delay control", WITHDRAWAL)).toBe("some");
-    expect(expectedHook(UNIFORM, "delay control", REFRESH)).toBe("unread");
+    expect(expectedHook(UNIFORM, "delay control", REFRESH)).toBe("none");
     expect(expectedHook(UNIFORM, "seeded chosen", REFRESH)).toBe("some");
     expect(expectedHook(UNIFORM, "seeded unchosen", REFRESH)).toBe("none");
-    expect(expectedHook(UNIFORM, "seeded unchosen", WITHDRAWAL)).toBe("unread");
+    expect(expectedHook(UNIFORM, "seeded unchosen", WITHDRAWAL)).toBe("none");
+    const { launch, blocks } = launchOf(healthy);
+    const [delayRefresh] = lastPairs(blocks, "delay-control", "ab", REFRESH);
+    delayRefresh.hookDelays = 1;
+    const [partner] = lastPairs(blocks, "candidate", "aa", REFRESH);
+    partner.partnerHookDelays = 1;
+    const report = judgeLaunch(launch, blocks, BUILDS);
+    expect(report.states["delay control"]["hook count wrong"]).toBe(1);
+    expect(report.states["candidate/candidate"]["hook count wrong"]).toBe(1);
+    expect(report.verdict).toBe("no pass");
   });
 
   test("puts each pairing's pairs in its column, a positive-control pair in the chosen column only for the seeded kind and a chosen index", () => {
@@ -1396,6 +1419,7 @@ describe("the two-build judge", () => {
       index: null,
       recorded: true,
       hookDelays: null,
+      partnerHookDelays: null,
       frames: { selected: 9, control: 2 },
       content: [],
       oracle: [],
@@ -1405,6 +1429,58 @@ describe("the two-build judge", () => {
     const report = judgeLaunch(launch, blocks, BUILDS);
     expect(report.outsideKinds).toEqual(["agent/edit"]);
     expect(report.verdict).toBe("pass");
+  });
+
+  test("reports no pass for a pair of a listed kind its arm does not run, never dropping it", () => {
+    const { launch, blocks } = launchOf(healthy);
+    const delay = blocks.find(({ block }) => block.arm === "delay-control");
+    if (delay === undefined) throw new Error("no delay-control block");
+    delay.pairs.push({ ...delay.pairs[0], kind: "agent/add", run: "stray" });
+    const report = judgeLaunch(launch, blocks, BUILDS);
+    expect(report.verdict).toBe("no pass");
+    expect(report.findings).toEqual([
+      {
+        step: "instrument",
+        reason:
+          "delay/base agent/add: job 1 round 1: stray is a pair of a kind its arm does not run",
+      },
+    ]);
+  });
+
+  test("reports no pass for a block whose records the summary refused, naming the refusal", () => {
+    const { launch, blocks } = launchOf(healthy);
+    blocks[0].pairs = [];
+    blocks[0].refused = "run/parity.json: x records seats {}, not its block's {}";
+    const report = judgeLaunch(launch, blocks, BUILDS);
+    expect(report.verdict).toBe("no pass");
+    expect(report.findings).toEqual([
+      {
+        step: "instrument",
+        reason:
+          "Job 1's candidate ab selected-first round 1 block: the summary refused its records, so its pairs were read but not scored: run/parity.json: x records seats {}, not its block's {}",
+      },
+    ]);
+  });
+
+  test("reports no pass for a block that exited non-zero with every pair measured, and leaves a block whose pairs record its failure to the table", () => {
+    const failed = launchOf(healthy);
+    failed.blocks[0].block.exit = 1;
+    const unexplained = judgeLaunch(failed.launch, failed.blocks, BUILDS);
+    expect(unexplained.verdict).toBe("no pass");
+    expect(unexplained.findings).toEqual([
+      {
+        step: "instrument",
+        reason:
+          "Job 1's candidate ab selected-first round 1 block exited 1 with no failure recorded in its pairs",
+      },
+    ]);
+    const recorded = launchOf(healthy);
+    recorded.blocks[0].block.exit = 1;
+    recorded.blocks[0].pairs[0].checks = ["row: the pages reloaded 1 times"];
+    const explained = judgeLaunch(recorded.launch, recorded.blocks, BUILDS);
+    expect(explained.findings).toEqual([]);
+    expect(explained.states["candidate/base"]["check failed"]).toBe(1);
+    expect(explained.verdict).toBe("pass");
   });
 });
 
@@ -1448,5 +1524,19 @@ describe("a block's pairs", () => {
     expect(() => summarizeBlock(config, block, [{ path: "run/parity.json", snapshot }])).toThrow(
       "not its block's"
     );
+  });
+
+  test("write a block whose records cannot be read or summarized as refused, with the reason", async () => {
+    const refused = await blockPairsOf(config, block, async () => {
+      throw new Error("run/parity.json: unexpected end of JSON input");
+    });
+    expect(refused).toEqual({
+      block,
+      pairs: [],
+      refused: "run/parity.json: unexpected end of JSON input",
+    });
+    const read = await blockPairsOf(config, block, async () => []);
+    expect(read.refused).toBeUndefined();
+    expect(read.pairs).toHaveLength(6);
   });
 });

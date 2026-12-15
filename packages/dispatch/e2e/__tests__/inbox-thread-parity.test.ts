@@ -44,10 +44,12 @@ import {
   replyPairContentDifferences,
   replyPairDifferences,
   replyPairKeys,
+  retentionRowFailures,
   reversePinDifferences,
   type SelectedAgentCorrection,
   type SelectedConversationProof,
   selectedProofDifferences,
+  splitRowFailures,
   stageContentDifferences,
   summarizeCalibration,
   threadRegistryHasTitle,
@@ -1088,7 +1090,15 @@ describe("the frozen selected-conversation proof", () => {
       'rename.title: "Old name" -> "Renamed"',
     ]);
     named.titles = { expected: "Renamed", selected: "", control: "Renamed" };
-    expect(relativeUpdateContentDifferences(named, "rename")).toEqual([]);
+    expect(relativeUpdateContentDifferences(named, "rename")).toEqual([
+      'rename.title: "Renamed" -> ""',
+    ]);
+    const control = structuredClone(rename);
+    control.controlMismatch = ["control: selected-agent-current:refresh.drawn.turns.1.body: x"];
+    expect(relativeUpdateContentDifferences(control, "rename")).toEqual(control.controlMismatch);
+    expect(relativeUpdateDifferences(control, "alice", "rename")).toEqual(
+      expect.arrayContaining(control.controlMismatch)
+    );
     stage.drawn.turns[1].body = "A reply body only the candidate drew.";
     const drawn = stageContentDifferences(stage, "alice", "agent/root");
     expect(drawn).toEqual([
@@ -1419,10 +1429,15 @@ describe("equal-delivery reply pairs", () => {
       configSha256: "",
       exit: 1,
     };
-    const records = [differing, undelivered, unpainted, late, crashed].map((replyPair) => ({
+    const rowed = replyPair("open-ask/add");
+    const records = [differing, undelivered, unpainted, late, crashed, rowed].map((replyPair) => ({
       key: `reply-pair/${replyPair.thread}/${replyPair.update}`,
       replyPair,
+      ...(replyPair === rowed
+        ? { row: { content: ["row: a drawn difference"], checks: ["row: a failed check"] } }
+        : {}),
     }));
+    rowed.hookDelays = [0, 2];
     const pairs = summarizeBlock(fixed, block, [
       { path: "run/parity.json", snapshot: { records } as unknown as ParitySnapshot },
     ]);
@@ -1449,6 +1464,50 @@ describe("equal-delivery reply pairs", () => {
       content: [],
       run: "pair 0",
     });
+    expect(summary("open-ask/add")?.content).toContain("row: a drawn difference");
+    expect(summary("open-ask/add")?.checks).toContain("row: a failed check");
+    expect(summary("open-ask/add")).toMatchObject({ hookDelays: 0, partnerHookDelays: 2 });
+  });
+
+  test("judge the retired document candidate/candidate captures, as candidate/base's is judged", () => {
+    const calibration = replyPair("retired-decision/edit");
+    const proof = calibration.retired;
+    if (proof === undefined || proof.after === undefined)
+      throw new Error("missing retired fixture");
+    proof.kind = "retired-calibration";
+    calibration.seats = { selected: "a", control: "a", first: "selected" };
+    expect(replyPairContentDifferences(calibration, "retired-decision/edit")).toEqual([]);
+    proof.after.drawn.retiredNotice = false;
+    expect(replyPairContentDifferences(calibration, "retired-decision/edit")).toEqual([
+      "retired-decision/edit.retired.after: the real retired context was not drawn",
+    ]);
+  });
+
+  test("split a retention row's own failures into drawn differences and checks, leaving each update's to its pair", () => {
+    expect(
+      splitRowFailures([
+        'selected-agent-current:selected.drawn.turns.1.body: "x" -> expected "y"',
+        'selected-agent-current:selected.drawn.reader: "bob" -> "alice"',
+        "selected-agent-current:read.drawn.turns.2: the authoritative message has no rendered words",
+        "selected-proof:retention: eligible read marks did not clear the selected unread set",
+      ])
+    ).toEqual({
+      content: ['selected-agent-current:selected.drawn.turns.1.body: "x" -> expected "y"'],
+      checks: [
+        'selected-agent-current:selected.drawn.reader: "bob" -> "alice"',
+        "selected-agent-current:read.drawn.turns.2: the authoritative message has no rendered words",
+        "selected-proof:retention: eligible read marks did not clear the selected unread set",
+      ],
+    });
+    const [retention] = frozenProofs();
+    expect(retentionRowFailures(retention)).toEqual([]);
+    const changed = structuredClone(retention);
+    for (const stage of changed.stages)
+      if (stage.key === "refresh" || stage.key === "selected")
+        stage.drawn.turns[1].body = "A reply body only the candidate drew.";
+    expect(retentionRowFailures(changed)).toEqual([
+      'selected-agent-current:selected.drawn.turns.1.body: "A reply body only the candidate drew." -> expected "Reply current"',
+    ]);
   });
 
   test("reject a pair whose base control does not show the change", () => {

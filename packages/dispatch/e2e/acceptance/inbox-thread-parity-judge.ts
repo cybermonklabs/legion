@@ -112,10 +112,11 @@ export interface BlockRecord extends PlannedBlock {
 
 /** One pair as its run recorded it, or one run that recorded no pair of its kind: its pairing's
  *  index where known, its first paint frames from the release (null where a page's paint was not
- *  captured), the hook's own count of the draws it held on the selected page, where the pages'
- *  drawn states read after the change differ (`content`, from `*ContentDifferences` in
- *  `inbox-thread-parity-compare.ts`), why the frozen oracle's read holds nothing to compare
- *  (`oracle`), the error of a step after the drawn state was read, and the pair's failed checks. */
+ *  captured), the hook's own count of the draws it held on the selected page and on its partner,
+ *  where the pages' drawn states read after the change differ (`content`, from
+ *  `*ContentDifferences` in `inbox-thread-parity-compare.ts`, with its row's own drawn
+ *  differences), why the frozen oracle's read holds nothing to compare (`oracle`), the error of a
+ *  step after the drawn state was read, and the pair's failed checks, with its row's own. */
 export interface PairSummary {
   kind: string;
   run: string;
@@ -123,15 +124,19 @@ export interface PairSummary {
   recorded: boolean;
   frames: { selected: number; control: number } | null;
   hookDelays: number | null;
+  partnerHookDelays: number | null;
   content: string[];
   oracle: string[];
   crashedAfterRead: string | null;
   checks: string[];
 }
 
+/** A block's pairs, or why its records could not be summarized (`refused`): a block whose drawn
+ *  states were read but whose records the summary refused is no block that never ran. */
 export interface BlockPairs {
   block: BlockRecord;
   pairs: PairSummary[];
+  refused?: string;
 }
 
 /** The pairings a pair can run in: the scoring table's columns. The seeded positive control's
@@ -452,10 +457,11 @@ export function summarizeBlock(
           recorded: true,
           frames: paintFramesFromRelease(pair),
           hookDelays: pair.hookDelays?.[0] ?? null,
-          content: content(),
+          partnerHookDelays: pair.hookDelays?.[1] ?? null,
+          content: [...content(), ...(record.row?.content ?? [])],
           oracle,
           crashedAfterRead,
-          checks: check(),
+          checks: [...check(), ...(record.row?.checks ?? [])],
         });
       }
     }
@@ -480,6 +486,7 @@ export function summarizeBlock(
         recorded: false,
         frames: null,
         hookDelays: null,
+        partnerHookDelays: null,
         content: [],
         oracle: [],
         crashedAfterRead: null,
@@ -487,6 +494,20 @@ export function summarizeBlock(
       });
   }
   return pairs;
+}
+
+/** A block's `pairs.json`: its pairs, or, where its records cannot be read or summarized, why,
+ *  so the judge tells a block whose drawn states were read apart from one that never ran. */
+export async function blockPairsOf(
+  config: ParityLaunchConfig,
+  block: BlockRecord,
+  read: () => Promise<readonly { path: string; snapshot: ParitySnapshot }[]>
+): Promise<BlockPairs> {
+  try {
+    return { block, pairs: summarizeBlock(config, block, await read()) };
+  } catch (error) {
+    return { block, pairs: [], refused: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 const logFactorials = [0];
@@ -678,34 +699,35 @@ export const COLUMN_NAMES: Record<Column, string> = {
 };
 
 /** What the hook's own count on the selected page must show for a pair of `kind` in `column`: a
- *  held draw (`some`), none (`none`), or nothing the judge reads (`unread`). The candidate and
- *  the base hold no hook; the delay control's hook holds each draw its event brings, and the
- *  seeded control's the chosen pairs' draws of its kind. The count runs over a whole run of
- *  refresh, withdrawal and rename, so a control's other kinds carry its earlier draws. */
+ *  held draw (`some`) or none (`none`). The candidate and the base hold no hook; the delay
+ *  control's hook holds each draw its event brings, and the seeded control's the chosen pairs'
+ *  draws of its kind. The harness sets each page's count to 0 before each update, so the count
+ *  is that update's own, and the partner page, the base's or the candidate's, holds none. */
 export function expectedHook(
   config: ParityLaunchConfig,
   column: Column,
   kind: string
-): "some" | "none" | "unread" {
+): "some" | "none" {
   switch (column) {
     case "candidate/base":
     case "base/base":
     case "candidate/candidate":
       return "none";
     case "delay control":
-      return kind === config.delayControl.kind ? "some" : "unread";
+      return kind === config.delayControl.kind ? "some" : "none";
     case "seeded chosen":
       return "some";
     case "seeded unchosen":
-      return kind === config.positiveControl.kind ? "none" : "unread";
+      return "none";
   }
 }
 
 /** The state a pair's record shows: the first of `PAIR_STATES` that holds. */
-export function pairState(pair: PairSummary, hook: "some" | "none" | "unread"): PairState {
+export function pairState(pair: PairSummary, hook: "some" | "none"): PairState {
   if (!pair.recorded) return "no record";
   const held = pair.hookDelays ?? 0;
-  if ((hook === "some" && held < 1) || (hook === "none" && held > 0)) return "hook count wrong";
+  if ((hook === "some" ? held < 1 : held > 0) || (pair.partnerHookDelays ?? 0) > 0)
+    return "hook count wrong";
   if (pair.content.length > 0)
     return pair.frames === null ? "unpainted, content differs" : "content differs";
   if (pair.oracle.length > 0) return "oracle unread";
@@ -746,7 +768,9 @@ const MEASURED_STATES: readonly PairState[] = [
 function stateReasons(pair: PairSummary, state: PairState): string[] {
   switch (state) {
     case "hook count wrong":
-      return [`the hook's own count: ${pair.hookDelays ?? "not recorded"}`];
+      return [
+        `the hook's own count: ${pair.hookDelays ?? "not recorded"} on the selected page, ${pair.partnerHookDelays ?? "not recorded"} on its partner`,
+      ];
     case "content differs":
     case "unpainted, content differs":
       return pair.content;
@@ -819,6 +843,7 @@ export function judgeLaunch(
   const seededPairs = new Map<number, { pair: PairSummary; state: PairState; cell: Cell }>();
   const delayedUnchosen: number[] = [];
   const outsideKinds = new Set<string>();
+  const blockFindings: Finding[] = [];
   const score = (
     arm: Arm,
     pairing: Pairing,
@@ -828,8 +853,13 @@ export function judgeLaunch(
   ) => {
     const counted = counts.get(key(arm, pairing, pair.kind));
     if (counted === undefined) {
-      if (!kinds.has(pair.kind)) outsideKinds.add(pair.kind);
-      return;
+      if (kinds.has(pair.kind))
+        blockFindings.push({
+          step: "instrument",
+          reason: `${PAIRING_NAMES[arm][pairing]} ${pair.kind}: ${run} is a pair of a kind its arm does not run`,
+        });
+      else outsideKinds.add(pair.kind);
+      return undefined;
     }
     const column = columnOf(config, chosenSet, arm, pairing, pair.kind, pair.index);
     const state = pairState(pair, expectedHook(config, column, pair.kind));
@@ -890,9 +920,10 @@ export function judgeLaunch(
         outcome: cell.outcome,
         reasons: stateReasons(pair, state),
       });
+    return state;
   };
   const covered = new Map<string, Set<number>>();
-  for (const { block, pairs } of blocks) {
+  for (const { block, pairs, refused } of blocks) {
     if (block.configSha256 !== configSha256)
       throw new Error(
         `Job ${block.job}'s ${block.arm} ${block.pairing} block ran with another fixed input file`
@@ -908,14 +939,31 @@ export function judgeLaunch(
       indices.add(block.offset + run);
     }
     covered.set(`${block.arm} ${block.pairing}`, indices);
-    for (const pair of pairs)
+    const name = `Job ${block.job}'s ${block.arm} ${block.pairing} ${block.first}-first round ${block.round} block`;
+    if (refused !== undefined)
+      blockFindings.push({
+        step: "instrument",
+        reason: `${name}: the summary refused its records, so its pairs were read but not scored: ${refused}`,
+      });
+    const scored = pairs.map((pair) =>
       score(
         block.arm,
         block.pairing,
         block.first,
         `job ${block.job} round ${block.round}: ${pair.run}`,
         pair
-      );
+      )
+    );
+    // A failed block whose pairs all measured has a failure no pair records, so no cell judged it.
+    if (
+      refused === undefined &&
+      block.exit !== 0 &&
+      scored.every((state) => state === undefined || MEASURED_STATES.includes(state))
+    )
+      blockFindings.push({
+        step: "instrument",
+        reason: `${name} exited ${block.exit} with no failure recorded in its pairs`,
+      });
   }
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
@@ -934,6 +982,7 @@ export function judgeLaunch(
               recorded: false,
               frames: null,
               hookDelays: null,
+              partnerHookDelays: null,
               content: [],
               oracle: [],
               crashedAfterRead: null,
@@ -1002,7 +1051,7 @@ export function judgeLaunch(
       balanced: deciding.every((counted) => counted.selectedFirst === counted.controlFirst),
     };
   });
-  const findings: Finding[] = [];
+  const findings: Finding[] = [...blockFindings];
   for (const entry of decided.values())
     findings.push({
       step: entry.step,
@@ -1390,19 +1439,20 @@ if (import.meta.main) {
       )
         throw new Error(`no launch runs the block ${line.join(" ")} of Job ${block.job}`);
       await writeFile(join(directory, "block.json"), `${JSON.stringify(block, null, 2)}\n`);
-      const measured = await Promise.all(
-        (await filesNamed(directory, "parity.json")).map(async (path) => ({
-          path: relative(directory, path),
-          snapshot: await readJson<ParitySnapshot>(path),
-        }))
+      const summary = await blockPairsOf(config, block, async () =>
+        Promise.all(
+          (await filesNamed(directory, "parity.json")).map(async (path) => ({
+            path: relative(directory, path),
+            snapshot: await readJson<ParitySnapshot>(path),
+          }))
+        )
       );
-      const pairs = summarizeBlock(config, block, measured);
-      await writeFile(
-        join(directory, "pairs.json"),
-        `${JSON.stringify({ block, pairs } satisfies BlockPairs, null, 2)}\n`
-      );
+      await writeFile(join(directory, "pairs.json"), `${JSON.stringify(summary, null, 2)}\n`);
+      const { pairs } = summary;
       console.log(
-        `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => !pair.recorded).length} with no record, ${pairs.filter((pair) => pair.content.length > 0).length} with different content, ${pairs.filter((pair) => pair.oracle.length > 0 || pair.crashedAfterRead !== null).length} with an unread oracle or a crash after the read, ${pairs.filter((pair) => pair.frames === null).length} without a captured paint`
+        summary.refused !== undefined
+          ? `${block.arm} ${block.pairing} ${block.first} round ${block.round}: records refused: ${summary.refused}`
+          : `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => !pair.recorded).length} with no record, ${pairs.filter((pair) => pair.content.length > 0).length} with different content, ${pairs.filter((pair) => pair.oracle.length > 0 || pair.crashedAfterRead !== null).length} with an unread oracle or a crash after the read, ${pairs.filter((pair) => pair.frames === null).length} without a captured paint`
       );
     } else {
       const directory = args[0];
