@@ -62,8 +62,14 @@ type seedRun struct {
 	// reference_excerpt_owed records them with the statement of the releases between the two
 	// migrations (writeDocument, recordExcerptsBeforeOwed), which writes the freshness and deletes
 	// no owed row, and counts its stale mentions by the rule of a schema with the freshness table
-	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
-	searchItems, excerptFreshness, excerptOwed bool
+	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row. taskProgressRules is whether
+	// it carries issue_task_progress_rules (20261209152803), read the same way: one with the table
+	// records each primary document's count with the server's own writer, which stamps it with the
+	// version it read and this build's rule (docs.TaskProgressRule), so the server's reconciliation
+	// counts no seeded issue again (docs.RecordTaskProgressMarkdown), and one without it with the
+	// statement of the releases before it, which writes the three count columns alone, at the
+	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
+	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
 
 	// issueOwed is whether the schema carries embeddings_issue_owed (20261209213003), read with the
 	// three above: on such a schema a version of an issue's spec can owe the issue its embedding
@@ -97,16 +103,16 @@ const (
 	batchItems     = 250
 )
 
-// do writes the whole data set and reports it. The order is the order the foreign keys demand:
-// projects, then their architecture and issues, then the priorities the issues of every project
-// advance, then the documents the issues own, then the asks, comments and messages over both,
-// then the events, then the deliveries of a person's words to agent sessions, whose ids follow
-// every event's and whose seqs follow their owners', then the Legion history of the big project,
-// and last the state a server would otherwise have to settle for itself. The priorities answer
-// to no foreign key — a priority belongs to no project — and are written after the issues
-// because the relations they take are stated on issue keys. The Legion history's sessions write
-// their events in the filler log (writeEvents), and its own tables follow the log, whose filing
-// events its stored filings record.
+// do writes the whole data set and reports it. It creates projects and their meaning-vector
+// partitions first, before the rows they own and their embeddings. It then writes architecture
+// and issues, then the priorities the issues of every project advance, then the documents they
+// own, then asks, comments and messages over both, the events and deliveries to agent sessions,
+// whose ids follow every event's and whose seqs follow their owners', then the Legion
+// history of the big project, and last the state a server would otherwise have to settle for
+// itself. The priorities answer to no foreign key — a priority belongs to no project — and are
+// written after the issues because the relations they take are stated on issue keys. The Legion
+// history's sessions write their events in the filler log (writeEvents), and its own tables follow
+// the log, whose filing events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
@@ -122,6 +128,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.issueOwed, err = schemaCarriesTable(ctx, r.database, "embeddings_issue_owed"); err != nil {
+		return err
+	}
+	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
 		return err
 	}
 
@@ -147,6 +156,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{"projects", r.writeProjects},
+		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
 		{"architecture", r.writeArchitecture},
 		{"issues", r.writeIssues},
 		{"issue links", r.writeIssueLinks},
@@ -174,6 +184,17 @@ func (r *seedRun) do(ctx context.Context) error {
 		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
 	}
 	return r.report(ctx)
+}
+
+// ensureMeaningVectorPartitions creates each seeded project's partition before vectors are
+// written, so the first server pass has no seeded default rows to move or owners to repair.
+// An older schema seeded with --no-migrate may not have the table.
+func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
+	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
+	if err != nil || !present {
+		return err
+	}
+	return r.database.EnsureMeaningVectorPartitions(ctx)
 }
 
 // inBatches runs write over [0, total) in transactions of at most size rows, reporting progress

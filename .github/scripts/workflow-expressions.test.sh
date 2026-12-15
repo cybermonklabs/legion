@@ -180,6 +180,91 @@ class Expressions(unittest.TestCase):
         self.assertEqual(evaluated_env(step, evaluator),
                          {"LEG": "2", "OUT": "/runner/temp/bazel-test/daemon-go-legs-2", "UNIT": "legs"})
 
+    def test_go_event_collector_handles_service_wrappers_and_cache(self):
+        action = yaml.safe_load((REPO / ".github/actions/bazel-test/action.yml").read_text())
+        step = next(step for step in action["runs"]["steps"]
+                    if step.get("name") == "Keep each Go test target's test2json events")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            package = workspace / "packages/example"
+            package.mkdir(parents=True)
+            (package / "go.mod").write_text("module example.org/example\n")
+            out = root / "bazel-test/job-unit-1"
+            out.mkdir(parents=True)
+            index = root / "go-test-events/bazel/job-unit-1"
+            index.mkdir(parents=True)
+            (index / "executed.jsonl").write_text("")
+            log = root / "test.log"
+            log.write_text('{"Action":"pass","Test":"TestRuns"}\n'
+                           '{"Action":"skip","Test":"TestSkipped"}\n'
+                           '{"Action":"pass"}\n')
+            labels = {
+                "plain": "go_test rule",
+                "wrapped": "service_test rule",
+                "shell": "service_test rule",
+                "cached": "service_test rule",
+                "local": "service_test rule",
+            }
+            bep = []
+            for name, kind in labels.items():
+                label = f"//packages/example:{name}"
+                bep.append({"id": {"targetConfigured": {"label": label}},
+                            "configured": {"targetKind": kind}})
+                result = {"testActionOutput": [{"name": "test.log", "uri": log.as_uri()}],
+                          "testAttemptDurationMillis": "1200"}
+                if name == "cached":
+                    result["executionInfo"] = {"cachedRemotely": True}
+                if name == "local":
+                    result["cachedLocally"] = True
+                bep.append({"id": {"testResult": {"label": label}}, "testResult": result})
+            (out / "bep.json").write_text("\n".join(map(json.dumps, bep)) + "\n")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            bazel = bin_dir / "bazel"
+            query_log = root / "bazel-args.txt"
+            bazel.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$BAZEL_ARGS\"\n"
+                             "printf '%s\\n' "
+                             "'@@//packages/example:wrapped_inner' "
+                             "'//packages/example:cached_inner' "
+                             "'//packages/example:local_inner'\n")
+            bazel.chmod(0o755)
+            go = bin_dir / "go"
+            go.write_text("#!/bin/sh\ncat\n")
+            go.chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+                       RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(workspace),
+                       OUT=str(out), UNIT="unit", LEG="1", BAZEL_ARGS=str(query_log))
+            run = subprocess.run(["bash", "-c", step["run"]], cwd=workspace,
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = [json.loads(line) for line in (index / "executed.jsonl").read_text().splitlines()]
+            self.assertEqual({row["id"]["label"] for row in rows},
+                             {"//packages/example:plain", "//packages/example:wrapped"})
+            for row in rows:
+                events = [json.loads(line) for line in
+                          (root / "go-test-events" / row["events"]).read_text().splitlines()]
+                self.assertIn({"Action": "skip", "Test": "TestSkipped"}, events)
+                self.assertIn({"Action": "pass", "Elapsed": 1.2}, events)
+            self.assertEqual((index / "go-targets.txt").read_text().splitlines(),
+                             ["//packages/example:cached", "//packages/example:local",
+                              "//packages/example:plain", "//packages/example:wrapped"])
+            query = query_log.read_text()
+            self.assertIn("query --output=label kind('go_test rule', deps(set(", query)
+            for name in ("wrapped", "shell", "cached", "local"):
+                self.assertIn(f"//packages/example:{name}", query)
+            self.assertNotIn("//packages/example:plain", query)
+
+            build = root / "bazel-test/job-build-1"
+            build.mkdir()
+            (build / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in bep
+                                                    if "targetConfigured" in event["id"]))
+            build_env = dict(env, OUT=str(build), UNIT="build")
+            built = subprocess.run(["bash", "-c", step["run"]], cwd=workspace,
+                                   env=build_env, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertFalse((root / "go-test-events/bazel/job-build-1").exists())
+
     def test_interpolation_preserves_native_types(self):
         evaluator = Evaluator({})
         for expression, expected in [("${{ false }}", False), ("${{ 2.5 }}", 2.5),
@@ -790,17 +875,19 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("pull-request", "shard", {"shard", "merge"}),
             ("full", "visual", {"visual"}),
             ("full", "multiprocess", {"multiprocess"}),
+            ("full", "multiprocess-witness", {"multiprocess-witness"}),
             ("full", "alone", {"alone", "merge"}),
             ("full", "shard", {"shard", "merge"}),
             ("full", "embedder", {"embedder"}),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
+            ("pull-request", "multiprocess-witness", set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
             ("pull-request", {"shard", "embedder", "ask-card", "merge"}),
-            ("full", {"shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("full", {"shard", "alone", "multiprocess", "multiprocess-witness", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 

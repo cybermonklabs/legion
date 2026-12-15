@@ -132,13 +132,13 @@ var transactionWays = map[string]transactionWay{
 		opener: "beginUnderTheMigrationRunner",
 		bound:  transactionBound{text: "none", why: "the migration runner is excluded; migrations may take longer than 5 s and bound their own statements and lock waits"},
 	},
-	"a concurrent index build (the search index build's), left out": {
+	"a concurrent index build (the search index build's and the meaning-vector index build's), left out": {
 		opener: "buildIndexConcurrently",
 		bound: transactionBound{text: "none", why: "a concurrent index build is outside the transactions the log covers, as autovacuum and " +
-			"the migration runner are: the search index build's CREATE INDEX CONCURRENTLY and its leftover's DROP INDEX " +
-			"CONCURRENTLY run under withoutTransactionWatch (buildOutlivingContext) and take minutes at production's volume, " +
-			"with lock_timeout at pgmigrate.IndexBuildLockTimeout, which bounds each lock wait, and statement_timeout and " +
-			"transaction_timeout at 0 (pgmigrate's indexBuildSettings), so nothing bounds the whole build"},
+			"the migration runner are: the search index build's and the meaning-vector index build's CREATE INDEX CONCURRENTLY " +
+			"and their leftovers' DROP INDEX CONCURRENTLY run under withoutTransactionWatch (buildOutlivingContext) and take " +
+			"minutes at production's volume, with lock_timeout at pgmigrate.IndexBuildLockTimeout, which bounds each lock wait, " +
+			"and statement_timeout and transaction_timeout at 0 (pgmigrate's indexBuildSettings), so nothing bounds the whole build"},
 	},
 	"the transaction observer's own read": {
 		opener: "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
@@ -188,6 +188,42 @@ var transactionWatchCases = []string{
 // transactionWatchCases.
 var transactionTests = []string{"internal/dispatch/store/transaction_watch_test.go", "internal/dispatch/store/transaction_observer_test.go"}
 
+// concurrentIndexSender is one entry of concurrentIndexSenders: a function of Dispatch's server
+// program, outside the migration runner's package, that sends a CREATE INDEX CONCURRENTLY or a
+// DROP INDEX CONCURRENTLY.
+type concurrentIndexSender struct {
+	// what names what it builds or drops.
+	what string
+	// markedBy is the function whose body holds marked, the text that puts withoutTransactionWatch's
+	// mark on the context the statements are sent on: the sender itself, or the function it sends
+	// through or runs under.
+	markedBy, marked string
+}
+
+// concurrentIndexSenders is every function of the server program, outside internal/pgmigrate,
+// whose body sends a concurrent index statement (sendsConcurrentIndex), keyed as
+// transactionSources keys a function: the senders of the way "a concurrent index build", left out,
+// and the migration runner's. The migration runner's own package sends for its callers, so its
+// callers are listed rather than it.
+var concurrentIndexSenders = map[string]concurrentIndexSender{
+	"internal/dispatch/store.(*Store).applyNonTransactionalMigration": {
+		what:     "a marked migration's statement, which the migration runner applies",
+		markedBy: "internal/dispatch/store.(*Store).migrateSet", marked: "ctx = withoutTransactionWatch(ctx)",
+	},
+	"internal/dispatch/store.(*Store).buildSearchIndexes": {
+		what:     "the search index build's indexes on search_items and their INVALID leftovers",
+		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
+	},
+	"internal/dispatch/store.(*Store).createMeaningVectorIndex": {
+		what:     "the meaning-vector index build's graph on each project's partition and its INVALID leftover",
+		markedBy: "internal/dispatch/store.(*Store).buildOutlivingContext", marked: "exec(unwatched,",
+	},
+	"internal/dispatch/store.fixtureBuildIndexConcurrently": {
+		what:     "the transaction fixture's index, which POST /api/v1/transactions/_test/fixture builds under the test hooks",
+		markedBy: "internal/dispatch/store.fixtureBuildIndexConcurrently", marked: "withoutTransactionWatch(ctx)",
+	},
+}
+
 // transactionBound records a bound on a whole transaction, not just a statement or a lock wait.
 // text is either the source text that installs the bound or the literal "none". A bound names
 // the function that holds that text. Every entry explains why it bounds the whole transaction,
@@ -216,6 +252,9 @@ type serverProgram struct {
 	functions map[string][]string
 	// opening is the source text of each function that opens a connection to Postgres.
 	opening map[string][]string
+	// concurrent is the source text of each function, outside internal/pgmigrate, that sends a
+	// concurrent index statement (sendsConcurrentIndex).
+	concurrent map[string][]string
 }
 
 // readServerProgram reads the server program's non-test Go files (serverProgram).
@@ -238,7 +277,7 @@ func readServerProgram(t *testing.T) serverProgram {
 		}
 		t.Fatalf("go list -deps ./cmd/dispatch: %v", err)
 	}
-	program := serverProgram{functions: map[string][]string{}, opening: map[string][]string{}}
+	program := serverProgram{functions: map[string][]string{}, opening: map[string][]string{}, concurrent: map[string][]string{}}
 	for line := range strings.Lines(string(out)) {
 		fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
 		if len(fields) < 2 {
@@ -256,6 +295,12 @@ func readServerProgram(t *testing.T) serverProgram {
 			for key, body := range file.opening {
 				program.opening[key] = append(program.opening[key], body)
 			}
+			if pkg == "internal/pgmigrate" {
+				continue
+			}
+			for key, body := range file.concurrent {
+				program.concurrent[key] = append(program.concurrent[key], body)
+			}
 		}
 	}
 	return program
@@ -271,7 +316,9 @@ func readServerProgram(t *testing.T) serverProgram {
 // states its whole-transaction bound, or none with why. A missing entry or bound text no longer
 // held by its function fails; none does not fail. A pool or a connection added without an entry
 // fails here, naming its function, and so does an entry whose function no longer opens one or no
-// longer holds the watch.
+// longer holds the watch. So does a function that sends a CREATE INDEX CONCURRENTLY or a DROP
+// INDEX CONCURRENTLY and is not in concurrentIndexSenders with the text that marks its statements
+// withoutTransactionWatch (concurrentIndexFaults).
 func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *testing.T) {
 	t.Parallel()
 	program := readServerProgram(t)
@@ -319,6 +366,7 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 			faults = append(faults, fmt.Sprintf("no file of %v declares %s", transactionTests, test))
 		}
 	}
+	faults = append(faults, concurrentIndexFaults(program, concurrentIndexSenders)...)
 	if len(faults) > 0 {
 		slices.Sort(faults)
 		t.Fatalf("%d faults in the inventory of the transaction log:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
@@ -371,6 +419,72 @@ func TestTransactionInventoryChecksBoundEntries(t *testing.T) {
 	}
 }
 
+// concurrentIndexFaults is each fault of senders against program: a function that sends a
+// concurrent index statement and is not listed, a listed function that sends none, and a listed
+// mark its function no longer holds.
+func concurrentIndexFaults(program serverProgram, senders map[string]concurrentIndexSender) []string {
+	var faults []string
+	for key := range program.concurrent {
+		if _, listed := senders[key]; !listed {
+			faults = append(faults, fmt.Sprintf("%s sends a CREATE INDEX CONCURRENTLY or a DROP INDEX CONCURRENTLY and is not in concurrentIndexSenders: name what it builds and the text that marks its statements withoutTransactionWatch", key))
+		}
+	}
+	for key, sender := range senders {
+		if _, ok := program.concurrent[key]; !ok {
+			faults = append(faults, fmt.Sprintf("%s is in concurrentIndexSenders and sends no concurrent index statement in the server program: remove it", key))
+		}
+		if !slices.ContainsFunc(program.functions[sender.markedBy], func(body string) bool { return strings.Contains(body, sender.marked) }) {
+			faults = append(faults, fmt.Sprintf("%s (%s): %s does not hold %q, which marks its statements withoutTransactionWatch", key, sender.what, sender.markedBy, sender.marked))
+		}
+	}
+	return faults
+}
+
+// The inventory names each sender of a concurrent index statement that concurrentIndexSenders
+// leaves out, in a file of the test's own with one sender listed under its mark: a function that
+// sends a CREATE INDEX CONCURRENTLY by its literal, one that sends a DROP INDEX CONCURRENTLY that a
+// constant holds across lines, and one that builds through the migration runner are each named,
+// and neither the listed sender nor a function that only returns such a statement is.
+func TestTheInventoryNamesEveryUnlistedConcurrentIndexSender(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "senders.go")
+	source := "package store\n\n" +
+		"const dropLeftover = `DROP INDEX\n\tCONCURRENTLY IF EXISTS leftover`\n\n" +
+		"func literal(ctx context.Context, p *Pool) { p.Exec(ctx, \"create index concurrently built on t (a)\") }\n" +
+		"func constant(ctx context.Context, p *Pool) { p.Exec(ctx, dropLeftover) }\n" +
+		"func runner(ctx context.Context, l pgmigrate.Locking) { l.ExecIndexBuildOutlivingCancel(ctx, nil, pgmigrate.IndexBuild{}, nil, nil) }\n" +
+		"func listed(ctx context.Context, p *Pool) { p.Exec(withoutTransactionWatch(ctx), \"CREATE UNIQUE INDEX CONCURRENTLY listed ON t (a)\") }\n" +
+		"func printed() string { return \"create index concurrently shown on t (a)\" }\n"
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := fileFunctions(path, "internal/dispatch/store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := serverProgram{functions: map[string][]string{}, concurrent: map[string][]string{}}
+	for key, body := range file.functions {
+		program.functions[key] = []string{body}
+	}
+	for key, body := range file.concurrent {
+		program.concurrent[key] = []string{body}
+	}
+	listed := map[string]concurrentIndexSender{"internal/dispatch/store.listed": {
+		what: "a listed build", markedBy: "internal/dispatch/store.listed", marked: "withoutTransactionWatch(ctx)",
+	}}
+	faults := strings.Join(concurrentIndexFaults(program, listed), "\n")
+	for _, sender := range []string{"literal", "constant", "runner"} {
+		if !strings.Contains(faults, "internal/dispatch/store."+sender+" sends") {
+			t.Errorf("concurrentIndexFaults does not name the unlisted sender %s:\n%s", sender, faults)
+		}
+	}
+	for _, other := range []string{"listed", "printed"} {
+		if strings.Contains(faults, "internal/dispatch/store."+other+" ") {
+			t.Errorf("concurrentIndexFaults names %s, which is listed under its mark or sends nothing:\n%s", other, faults)
+		}
+	}
+}
+
 // connectionConstructors names, by the import path of their package, the functions that open a
 // connection to Postgres.
 var connectionConstructors = map[string][]string{
@@ -387,6 +501,9 @@ type parsedFile struct {
 	// opening is the source text of each function, or declaration outside one, that calls a
 	// function of connectionConstructors.
 	opening map[string]string
+	// concurrent is the source text of each function that sends a concurrent index statement
+	// (sendsConcurrentIndex).
+	concurrent map[string]string
 }
 
 // fileFunctions reads the Go file path of package pkg (parsedFile).
@@ -437,7 +554,27 @@ func fileFunctions(path, pkg string) (parsedFile, error) {
 		})
 		return opened
 	}
-	parsed := parsedFile{functions: map[string]string{}, opening: map[string]string{}}
+	// statements is each constant or variable the file declares whose value holds a concurrent
+	// index statement's text, so a send that names one is seen as a send of its literal.
+	statements := map[string]bool{}
+	for _, decl := range file.Decls {
+		general, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range general.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range value.Names {
+				if i < len(value.Values) && holdsConcurrentIndexText(value.Values[i]) {
+					statements[name.Name] = true
+				}
+			}
+		}
+	}
+	parsed := parsedFile{functions: map[string]string{}, opening: map[string]string{}, concurrent: map[string]string{}}
 	for _, decl := range file.Decls {
 		body := string(text[files.Position(decl.Pos()).Offset:files.Position(decl.End()).Offset])
 		key := pkg + "." + filepath.Base(path)
@@ -445,12 +582,79 @@ func fileFunctions(path, pkg string) (parsedFile, error) {
 		if isFunction {
 			key = pkg + "." + functionName(function)
 			parsed.functions[key] = body
+			if sendsConcurrentIndex(function, statements) {
+				parsed.concurrent[key] = body
+			}
 		}
 		if len(constructors) > 0 && opens(decl) {
 			parsed.opening[key] = body
 		}
 	}
 	return parsed, nil
+}
+
+// concurrentIndexWords open a concurrent index statement's text, in lower case and with single
+// spaces.
+var concurrentIndexWords = []string{"create index concurrently", "create unique index concurrently", "drop index concurrently"}
+
+// concurrentIndexRunners are the migration runner's calls that send a concurrent index statement
+// (internal/pgmigrate's nontransactional.go).
+var concurrentIndexRunners = []string{"ExecNonTransactional", "ExecNonTransactionalOutlivingCancel", "ExecIndexBuildOutlivingCancel"}
+
+// statementSenders are the calls of pgx that send a statement given among their arguments.
+var statementSenders = []string{"Exec", "Query", "QueryRow", "Queue"}
+
+// holdsConcurrentIndexText is whether node holds a string literal that opens with one of
+// concurrentIndexWords, in any case and spacing.
+func holdsConcurrentIndexText(node ast.Node) bool {
+	held := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		literal, ok := n.(*ast.BasicLit)
+		if held || !ok || literal.Kind != token.STRING {
+			return !held
+		}
+		text, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			return true
+		}
+		words := strings.Join(strings.Fields(strings.ToLower(text)), " ")
+		held = slices.ContainsFunc(concurrentIndexWords, func(opening string) bool { return strings.HasPrefix(words, opening) })
+		return !held
+	})
+	return held
+}
+
+// sendsConcurrentIndex is whether function calls one of concurrentIndexRunners, or calls one of
+// statementSenders with an argument that holds a concurrent index statement's text or names one of
+// statements. A function that only builds or returns such a text, to print it, sends none.
+func sendsConcurrentIndex(function *ast.FuncDecl, statements map[string]bool) bool {
+	sends := false
+	ast.Inspect(function, func(n ast.Node) bool {
+		if sends {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		switch {
+		case slices.Contains(concurrentIndexRunners, selector.Sel.Name):
+			sends = true
+		case slices.Contains(statementSenders, selector.Sel.Name):
+			sends = slices.ContainsFunc(call.Args, func(argument ast.Expr) bool {
+				if ident, named := argument.(*ast.Ident); named && statements[ident.Name] {
+					return true
+				}
+				return holdsConcurrentIndexText(argument)
+			})
+		}
+		return !sends
+	})
+	return sends
 }
 
 // functionName is function's name, a method's as (Receiver).Name or (*Receiver).Name.

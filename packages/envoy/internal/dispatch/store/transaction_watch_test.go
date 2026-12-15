@@ -347,13 +347,13 @@ func beginUnderTheMigrationRunner(ctx context.Context, pool *Pool, hold time.Dur
 	return beginOnPool(withoutTransactionWatch(ctx), pool, hold, fail)
 }
 
-// buildIndexConcurrently sends its statements as the search index build sends its concurrent ones
-// (buildOutlivingContext), under the mark whose statements the log leaves out: a CREATE INDEX
-// CONCURRENTLY of an index over transaction_watch_build's one row, whose expression sleeps hold
-// and then, where fail is set, raises, so the build fails and leaves its index INVALID
-// (watchedDatabase); then a DROP INDEX CONCURRENTLY of that index, built or left, so the next build
-// starts from none. The update that sets the row's hold and failure is no part of the build and
-// runs unmarked, a short statement the log watches.
+// buildIndexConcurrently sends its statements as the search index build and the meaning-vector
+// index build send their concurrent ones (buildOutlivingContext), under the mark whose statements
+// the log leaves out: a CREATE INDEX CONCURRENTLY of an index over transaction_watch_build's one
+// row, whose expression sleeps hold and then, where fail is set, raises, so the build fails and
+// leaves its index INVALID (watchedDatabase); then a DROP INDEX CONCURRENTLY of that index, built
+// or left, so the next build starts from none. The update that sets the row's hold and failure is
+// no part of the build and runs unmarked, a short statement the log watches.
 func buildIndexConcurrently(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	if _, err := pool.Exec(ctx, `update transaction_watch_build set seconds = $1, fail = $2`, hold.Seconds(), fail); err != nil {
 		return err

@@ -422,6 +422,10 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
+	// A move between two unfinished statuses advances no rank revision, so the child's priority
+	// changes after the cut too: the child's rank_revision differs at the cut and now, and a read at
+	// the cut must answer the one it held then (deliveryRankIssueRevisionsShadow).
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfKeptPriority, asOfAddedPriority}}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfAddedPriority}}, "alice")

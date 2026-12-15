@@ -45,6 +45,7 @@ go_test(
         "active_test.go",
         "call_bound_test.go",
         "claim_test.go",
+        "commit_chunks_test.go",
         "counts_pass_test.go",
         "coverage_counts_test.go",
         "coverage_foreign_rows_test.go",
@@ -84,15 +85,18 @@ go_test(
     embed = [":embedqueue"],
     embedsrcs = [
         "testdata/main_coverage_query.sql",
-        "testdata/main_document_version_recount_statement.sql",
-        "testdata/main_fold_statement.sql",
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
+        "testdata/main_document_version_recount_statement.sql",
+        "testdata/main_fold_statement.sql",
         "testdata/main_window_recount_statement.sql",
     ],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -131,6 +135,7 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )
 

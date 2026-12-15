@@ -204,13 +204,13 @@ type unwatchedKey struct{}
 //   - The migration runner's (Store.migrateSet), its lock watch's included: each migration bounds
 //     its own statements and lock waits.
 //   - A concurrent index build, outside the transactions the log covers as autovacuum and the
-//     migration runner are: the search index build's call that sends its CREATE INDEX
-//     CONCURRENTLY and the DROP INDEX CONCURRENTLY of its leftover (buildOutlivingContext), its
-//     lock watch's readings included. It bounds each lock wait by pgmigrate.IndexBuildLockTimeout
-//     and runs for minutes at production's volume.
+//     migration runner are: the search index build's and the meaning-vector index build's call
+//     that sends its CREATE INDEX CONCURRENTLY and the DROP INDEX CONCURRENTLY of its leftover
+//     (buildOutlivingContext), its lock watch's readings included. It bounds each lock wait by
+//     pgmigrate.IndexBuildLockTimeout and runs for minutes at production's volume.
 //
 // traced reads the mark at each call, so a later call on an unmarked context, on the same
-// connection, is watched again, as the rest of the search index build is.
+// connection, is watched again, as the rest of each index build is.
 func withoutTransactionWatch(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unwatchedKey{}, true)
 }

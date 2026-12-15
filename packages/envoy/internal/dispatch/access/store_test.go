@@ -58,8 +58,8 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			event := appended[0]
 			payload, ok := event.Payload.(model.ProjectAccessEventPayload)
 			want := model.ProjectAccessEventPayload{Project: project, Change: change}
-			if event.Type != "project.access_changed" || event.ProjectKey == nil || *event.ProjectKey != project || !ok || payload != want {
-				t.Fatalf("appended %s on %v payload %+v, want project.access_changed on %s carrying %+v alone", event.Type, event.ProjectKey, event.Payload, project, want)
+			if event.Type != "project.access_changed" || event.ProjectKey == nil || *event.ProjectKey != project || !ok || withoutRankRevision(t, database, payload) != want {
+				t.Fatalf("appended %s on %v payload %+v, want project.access_changed on %s carrying %+v and its rank revision alone", event.Type, event.ProjectKey, event.Payload, project, want)
 			}
 			access, err := ReadProject(ctx, database.Pool, project, viewerArg(t, *model.ServerViewer))
 			if err != nil || !holds(access) {
@@ -144,6 +144,22 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withoutRankRevision is payload with its delivery-rank revision taken out, after it checks that
+// the payload carries the revision the project holds: a number, so no reader learns an email, a
+// group or a channel from it.
+func withoutRankRevision(t *testing.T, database *store.Store, payload model.ProjectAccessEventPayload) model.ProjectAccessEventPayload {
+	t.Helper()
+	var stored int64
+	if err := database.Pool.QueryRow(context.Background(), `select `+store.ProjectRankRevisionOf("$1"), payload.Project).Scan(&stored); err != nil {
+		t.Fatalf("read %s's rank revision: %v", payload.Project, err)
+	}
+	if payload.RankRevision == nil || *payload.RankRevision != stored {
+		t.Fatalf("%s's access event carries rank revision %v, want the %d the project holds", payload.Project, payload.RankRevision, stored)
+	}
+	payload.RankRevision = nil
+	return payload
 }
 
 func groupChange(t *testing.T, appended []model.Event, name, change string) {

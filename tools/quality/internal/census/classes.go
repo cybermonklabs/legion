@@ -36,7 +36,7 @@ var table = []Class{
 	{Name: "go", Tools: []string{Golangci}},
 	// A change to a module file reads the whole module.
 	{Name: "go-module", Tools: []string{Golangci}},
-	{Name: "go-script", Reason: "A Go file under packages/pi-legion/scripts/ or scripts/e2e/lib/, which `go run` runs alone or which runs inside another module through an overlay or a copy, outside any module of its own. golangci-lint reads Go by package inside a module, and the lint job's gofmt step holds these files."},
+	{Name: "go-script", Reason: "A Go file under packages/pi-legion/scripts/ or scripts/e2e/lib/, or scripts/check-comment-citations.go, which `go run` runs alone or which runs inside another module through an overlay or a copy, outside any module of its own. golangci-lint reads Go by package inside a module, and the lint job's gofmt step holds these files."},
 	{Name: "typescript", Tools: jsTools},
 	{Name: "javascript", Tools: jsTools},
 	{Name: "json", Reason: "Biome checks it in the lint job, at zero findings."},

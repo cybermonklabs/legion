@@ -46,7 +46,8 @@
 #                              it.
 #   every-test-target-in-a-unit each test target is held by a modelled unit, or its tests run
 #                              through an actual native fallback command, or ALWAYS_RUN_STEPS
-#                              names the always-run step that runs it.
+#                              names the always-run step that runs it. A rig_binaries collector
+#                              holds its test executables as inputs, not as whole test runs.
 #                              Prepared native step targets remain declarations, not execution.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
@@ -80,7 +81,12 @@
 #                              plugin-pack part; and each test only a plain build runs (a
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race unit runs is run by a plain unit, the populations read
-#                              from .github/ci/configurations.json.
+#                              from .github/ci/configurations.json. Controlled rows and
+#                              configurations first hold its manual-target selection to the
+#                              planner's: wildcards omit manual targets, explicit positives from
+#                              any pattern set of the configuration keep them, and a subtraction
+#                              in the evaluated set removes them; Bazel-query fallback output keeps
+#                              the same manual-target filter.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -290,17 +296,19 @@ def prepared_native_target(label, rule, coverage, checkout, rows, native):
     command = coverage.checkout_command(rule)
     if command is not None and ("native-command", command) in rows:
         return True
-    if rule["kind"] == "go_test":
+    go_rule = rule if rule["kind"] == "go_test" else rule.get("wrapped")
+    if go_rule and go_rule["kind"] == "go_test":
         import go_legs
 
         package = label[2:].partition(":")[0] or "."
         names = set()
-        for source in rule["srcs"]:
+        for source in go_rule["srcs"]:
             path = path_of(source)
             if path and path.endswith("_test.go"):
                 names.update(coverage.GO_TEST_DECL.findall(checkout.text(path)))
-        run_pattern = bazel_patterns.flag_value(rule["args"], "-test.run")
-        skip_pattern = bazel_patterns.flag_value(rule["args"], "-test.skip")
+        selectors = go_rule["args"] if rule["srcs"] == [coverage.SERVICE_TEST_RUN] else rule["args"]
+        run_pattern = bazel_patterns.flag_value(selectors, "-test.run")
+        skip_pattern = bazel_patterns.flag_value(selectors, "-test.skip")
         names = {name for name in names
                  if name != "TestMain" and not name.startswith("Benchmark")
                  and (run_pattern is None or re.search(run_pattern, name))
@@ -821,22 +829,79 @@ ALWAYS_RUN_STEPS = {
 }
 
 
+def unheld_test_expression(held, universe="tests(//...)"):
+    """Tests outside the held targets and the specific tests their wrappers execute. A held
+    rig_binaries collector supplies its test executables to the skill-scenario rig, which selects
+    individual cases itself: they are accounted for without saying a full test run took place.
+    Other data tests do not count."""
+    wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
+    service_runners = r'attr(srcs, "^\[//bazel/go:service-test-run\.sh\]$", $service_tests)'
+    rig_parts = r'labels(binaries, kind("^rig_binaries rule$", deps($held)))'
+    return (
+        f'let held = {held} in let service_tests = tests(labels(test, kind("service_test rule", $held))) in '
+        f'{universe} except ($held + tests(labels(data, {wrappers})) + $service_tests + '
+        f'kind("^go_test rule$", labels(data, {service_runners})) + {rig_parts})'
+    )
+
+
+def service_ownership_control():
+    """A held service owns its internals, but not an unrelated manual Go test."""
+    owner = "//packages/envoy/internal/dispatch/store:store_test"
+    runner = owner + "_run"
+    inner = owner + "_inner"
+    unrelated = "//packages/envoy/internal/dispatch/api:api_group2_test_inner"
+    found, error = query(unheld_test_expression(owner, f"set({owner} {runner} {inner} {unrelated})"))
+    if found is None:
+        problems.append(f"service ownership control query fails: {error}")
+    elif set(found) != {unrelated}:
+        problems.append(f"service ownership control: expected only {unrelated} unheld, got {found}")
+
+
+def native_service_control(coverage):
+    """The native Go lister reads inner sources and public selectors, not shell services."""
+    class FixtureCheckout:
+        def text(self, path):
+            if path != "packages/envoy/internal/dispatch/docs/example_test.go":
+                raise AssertionError(path)
+            return "func TestKeep(t *testing.T) {}\nfunc TestSkip(t *testing.T) {}\n"
+
+        def expand(self, flags):
+            return flags
+
+    inner = {"kind": "go_test", "srcs": ["//packages/envoy/internal/dispatch/docs:example_test.go"],
+             "args": [], "data": []}
+    wrapped = {"kind": "service_test", "srcs": [], "data": [], "args": ["-test.run=^TestKeep$"],
+               "wrapped": inner, "wrapped_label": "//packages/envoy/internal/dispatch/docs:owner_inner"}
+    shell = {"kind": "service_test", "srcs": [], "data": [], "args": ["shell/example.test.sh"],
+             "wrapped": {"kind": "sh_test", "srcs": [coverage.HARNESS_RUNNER], "data": [], "args": []},
+             "wrapped_label": "//packages/envoy/internal/dispatch/docs:shell_inner"}
+    rows = {("go-lister", ("packages/envoy", "envoy-go-race-docs", ("^TestSkip$",)))}
+    label = "//packages/envoy/internal/dispatch/docs:owner"
+    def is_native(rule):
+        return prepared_native_target(label, rule, coverage, FixtureCheckout(), rows, {"native": "output"})
+
+    plain = {**inner, "args": wrapped["args"]}
+    runner = {"kind": "sh_test", "srcs": [coverage.SERVICE_TEST_RUN], "args": [], "data": [],
+              "wrapped": plain}
+    unfiltered = {**wrapped, "args": []}
+    if not is_native(plain) or not is_native(wrapped) or not is_native(runner) or is_native(unfiltered) or is_native(shell):
+        problems.append("native service control: plain or wrapped Go, selectors, or shell classification is wrong")
+
+
 def every_test_target_in_a_unit():
     units = ci_units()
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    # A with_tools_test (bazel/tools/defs.bzl), an sh_test whose one src is with-tools.sh, runs the
-    # test in its data, which is tagged manual so that no wildcard runs it alone: a unit that holds
-    # the wrapper holds that test. No other test in a held test's data counts as held.
+    service_ownership_control()
     held = " + ".join(expressions)
-    wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
-    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})))")
+    unheld, error = query(unheld_test_expression(held))
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
     coverage, checkout, native_rows, native = native_declarations()
+    native_service_control(coverage)
     rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
     for label in sorted(unheld):
         if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
@@ -969,6 +1034,183 @@ with tempfile.TemporaryDirectory() as root:
 sys.exit(1 if failed else 0)
 PY
 
+# go_name_lists.py's Go rule JSON reader and unit reader over controlled rows and configurations:
+# a wildcard leaves a manual go_test out, an explicit positive anywhere in its configuration keeps
+# it, and a subtraction in the evaluated pattern set still removes it.
+read -r -d '' GO_NAME_LISTS_TEST <<'PY' || true
+import json
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path[:0] = [".github/scripts", "bazel"]
+with patch("bazel_patterns.query", side_effect=AssertionError("module import ran a Bazel query")):
+    import go_name_lists as reader  # noqa: E402
+
+MANUAL = "//packages/example:manual_test"
+NORMAL = "//packages/example:normal_test"
+failed = False
+
+
+def check(what, got, want):
+    global failed
+    if got != want:
+        print(f"go_name_lists.py: {what} is {got!r}, not {want!r}")
+        failed = True
+
+
+rows = [
+    json.dumps({"rule": {"name": MANUAL, "ruleClass": "go_test", "attribute": [
+        {"name": "tags", "stringListValue": ["manual", "other"]},
+        {"name": "args", "stringListValue": ["-test.run=TestManual"]},
+    ]}}),
+    json.dumps({"rule": {"name": NORMAL, "ruleClass": "go_test", "attribute": [
+        {"name": "tags", "stringListValue": ["other"]},
+    ]}}),
+]
+with patch.object(reader, "bazel_query", return_value=rows):
+    rules, manual = reader.go_tests()
+check("the manual rule", rules[MANUAL], ("packages/example", "manual_test", ["-test.run=TestManual"]))
+check("the plain rule", rules[NORMAL], ("packages/example", "normal_test", []))
+check("the manual labels", manual, {MANUAL})
+graph = reader.Graph(rules, manual=manual)
+for what, patterns, want in [
+    ("a wildcard", ["//packages/..."], {NORMAL}),
+    ("an explicit positive", ["//packages/...", MANUAL], {MANUAL, NORMAL}),
+    ("an explicit positive then its subtraction", ["//packages/...", MANUAL, "-" + MANUAL], {NORMAL}),
+]:
+    check(what, reader.reached(patterns, graph, patterns), want)
+
+
+def configuration(name, *pattern_sets):
+    return {
+        "name": name,
+        "execution": "bazel",
+        "command": "test",
+        "flags": [],
+        "executor": {"workflow": ".github/workflows/ci.yaml", "job": name, "matrix": [{}], "deadline_minutes": 1},
+        "pattern_sets": [{"from": f"{name}/{index}", "patterns": patterns} for index, patterns in enumerate(pattern_sets)],
+    }
+
+
+with tempfile.TemporaryDirectory() as root:
+    path = Path(root, ".github/ci/configurations.json")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"configurations": [
+        configuration("cross-set", ["//packages/..."], [MANUAL]),
+        configuration("cross-set-subtraction", ["//packages/...", "-" + MANUAL], [MANUAL]),
+    ]}))
+    with patch.object(reader, "REPO_ROOT", Path(root)):
+        units = reader.units()
+check("the problems the configurations left", reader.problems, [])
+check("the configured units", [(patterns, named) for patterns, _, named in units], [
+    (["//packages/..."], ["//packages/...", MANUAL]),
+    ([MANUAL], ["//packages/...", MANUAL]),
+    (["//packages/...", "-" + MANUAL], ["//packages/...", "-" + MANUAL, MANUAL]),
+    ([MANUAL], ["//packages/...", "-" + MANUAL, MANUAL]),
+])
+check("a wildcard with a cross-set explicit positive", reader.reached(units[0][0], graph, units[0][2]), {MANUAL, NORMAL})
+check("a wildcard subtraction with a cross-set explicit positive", reader.reached(units[2][0], graph, units[2][2]), {NORMAL})
+
+# A pattern Graph does not read takes the Bazel-query fallback, which keeps the same rule.
+with patch.object(reader, "bazel_query", return_value=[MANUAL, NORMAL]):
+    check("a fallback wildcard", reader.reached(["@external//..."], graph, ["@external//..."]), {NORMAL})
+    check("a fallback with a configuration's explicit positive",
+          reader.reached(["@external//..."], graph, ["@external//...", MANUAL]), {MANUAL, NORMAL})
+sys.exit(1 if failed else 0)
+PY
+
+# The wrapper's arguments are intentionally different from its inner's: only the former run.
+read -r -d '' GO_NAME_LIST_CONTROLS <<'PY' || true
+import json
+import re
+import sys
+
+sys.path.insert(0, ".github/scripts")
+import go_name_lists as reader
+
+def rule(name, kind, **attributes):
+    attrs = [{"name": key, **({"stringListValue": value} if isinstance(value, list)
+                              else {"stringValue": value})}
+             for key, value in attributes.items()]
+    return json.dumps({"type": "RULE", "rule": {"name": f"//packages/example:{name}",
+                       "ruleClass": kind, "attribute": attrs}})
+
+rows = [
+    rule("plain_test", "go_test", args=["-test.run", "^TestPlain$$"]),
+    rule("store_test_inner", "go_test", args=["-test.run", "^TestWrong$$"], tags=["manual"]),
+    rule("store_test_run", "sh_test", srcs=["//bazel/go:service-test-run.sh"],
+         data=["//packages/example:store_test_inner"]),
+    rule("store_test", "service_test", test="//packages/example:store_test_run",
+         args=["-test.skip=^TestSkipped$$", "-test.run", "^TestStore$$"]),
+    rule("shell_test_inner", "sh_test", srcs=["//bazel/sh:harness.sh"],
+         data=["//packages/example:plain_test"]),
+    rule("shell_test", "service_test", test="//packages/example:shell_test_inner"),
+    rule("tool_test_inner", "go_test", args=["-test.run", "^TestWrong$$"], tags=["manual"]),
+    rule("tool_test", "sh_test", srcs=["//bazel/tools:with-tools.sh"],
+         data=["//packages/example:tool_test_inner"], args=["-test.run=^TestTool$$"]),
+]
+
+def query(text, output="label"):
+    kind = re.search(r'kind\("([^"]+)"', text)
+    if output == "streamed_jsonproto":
+        return [row for row in rows if not kind or
+                re.search(kind.group(1), json.loads(row)["rule"]["ruleClass"] + " rule")]
+    return ["//packages/example:plain_test", "//packages/example:store_test",
+            "//packages/example:store_test_inner", "//packages/example:shell_test"]
+
+reader.bazel_query = query
+rules, manual = reader.go_tests()
+want = {
+    "//packages/example:plain_test": ("packages/example", "plain_test", ["-test.run", "^TestPlain$$"]),
+    "//packages/example:store_test": ("packages/example", "store_test",
+                                       ["-test.skip=^TestSkipped$$", "-test.run", "^TestStore$$"]),
+    "//packages/example:tool_test": ("packages/example", "tool_test", ["-test.run=^TestTool$$"]),
+}
+assert rules == want, (rules, want)
+# The manual inners are the wrappers' own: the public labels that stand for them are not manual.
+assert manual == set(), manual
+assert reader.flag_value(rules["//packages/example:store_test"][2], "-test.run") == "^TestStore$"
+assert reader.flag_value(rules["//packages/example:store_test"][2], "-test.skip") == "^TestSkipped$"
+graph = reader.Graph(rules, manual=manual)
+for patterns, expected in [
+    (["//packages/example/..."], set(want)),
+    (["//packages/example:store_test"], {"//packages/example:store_test"}),
+    (["//packages/example/...", "-//packages/example:store_test"],
+     {"//packages/example:plain_test", "//packages/example:tool_test"}),
+    (["//packages/example:store_test_inner"], set()),
+    (["//packages/example:shell_test"], set()),
+    (["@@//packages/example:all"], {"//packages/example:plain_test", "//packages/example:store_test"}),
+]:
+    actual = reader.reached(patterns, graph, patterns)
+    assert actual == expected, (patterns, actual, expected)
+
+# A target which both runs and skips a name cannot cover another target's skip.
+from types import SimpleNamespace
+reader.go_tests = lambda: ({
+    "//packages/example:whole": ("packages/example", "whole", ["-test.skip=^TestStore$$"]),
+    "//packages/example:part": ("packages/example", "part",
+                                ["-test.run=^TestStore$$", "-test.skip=^TestStore$$"]),
+}, set())
+reader.Path = lambda _: SimpleNamespace(glob=lambda _: [])
+reader.PLUGIN_PACK_FILE = SimpleNamespace(is_file=lambda: True, read_text=lambda: "")
+reader.declared_by_package = lambda _: {"packages/example": {"TestStore"}}
+reader.units = lambda: []
+reader.problems.clear()
+reader.main()
+assert any("//packages/example:whole: its -test.skip takes TestStore" in p
+           for p in reader.problems), reader.problems
+PY
+
+go_name_lists_complete() {
+  local status=0
+  env PYTHONDONTWRITEBYTECODE=1 python3 -c "$GO_NAME_LISTS_TEST" || status=1
+  env PYTHONDONTWRITEBYTECODE=1 python3 -c "$GO_NAME_LIST_CONTROLS" || status=1
+  env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py || status=1
+  return "$status"
+}
+
 # tree_aggregates_complete: NESTED's rows, then bazel/tree-aggregates.sh --check; fails when either
 # fails.
 tree_aggregates_complete() {
@@ -1077,7 +1319,7 @@ for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
-    go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
+    go-name-lists) run_case "$name" go_name_lists_complete ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then

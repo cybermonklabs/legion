@@ -88,8 +88,6 @@ type DecisionStep struct {
 	// documents is the document service phase 2 writes the documents through (UseDocuments); nil
 	// until a caller gives it one, and phase 2 does not run while it is.
 	documents *Service
-	// interval is the wait between two ticks of Run: BlockIndexReconcileInterval.
-	interval time.Duration
 	// horizon marks the event log for the count (writerFloor), and marks are the marks its passes
 	// took, newest first and at most decisionStepMarksKept of them.
 	horizon *events.Horizon
@@ -191,7 +189,7 @@ func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOw
 // kept for one release: decisions-step
 func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) *DecisionStep {
 	return &DecisionStep{
-		database: database, commit: commit, logger: logger, interval: BlockIndexReconcileInterval,
+		database: database, commit: commit, logger: logger,
 		backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
 	}
 }
@@ -410,16 +408,19 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 	s.documents = documents
 }
 
-// Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
-// stops for want of work: a process of another build can go live after a tick found none, and the
-// next tick reads what it writes. A tick that fails is logged and tried again at the next one.
+// Run ticks at once, then waits interval between ticks until ctx ends. It panics if interval is
+// not positive. It never stops for want of work: a process of another build can go live after a
+// tick found none, and the next tick reads what it writes. A failed tick is logged and retried.
 // kept for one release: decisions-step
-func (s *DecisionStep) Run(ctx context.Context) {
+func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		panic("decisions step interval must be positive")
+	}
 	for {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
-		if clock.Real().Sleep(ctx, s.interval) != nil {
+		if clock.Real().Sleep(ctx, interval) != nil {
 			return
 		}
 	}
