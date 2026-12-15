@@ -672,10 +672,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		long503Err        string
 		prcloseWarnLine   string
 		prcloseWindow     identifierTimeWindow
-		// prcloseEventAt is the event_at the fixture gave the idle pull request's head inside the
-		// prclose window, ten days before that side's own clock.
-		prcloseEventAt time.Time
-		native         r4NativeLogs
+		native            r4NativeLogs
 		// windows holds the R4 window of each request whose outcome the case compares by its
 		// stored text, each through the state the case waits for.
 		windows r4Observation
@@ -1090,16 +1087,19 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		`, prIssue); err != nil {
 			t.Fatalf("%s seed working claim for prclose: %v", role, err)
 		}
+		// The head is seeded before the window: on B and H its insert marks the issue's check states
+		// owed (check_states_owe_head), and the settle that appends the issue's check.state_changed
+		// event and writes its check_state_sets and check_state_serials rows is then setup the
+		// window's opening waits out (r4AwaitDuePasses), not an effect of the pass the window holds.
+		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
+			INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url, event_at)
+			VALUES ('acme/d27-prclose', 42, '0123456789abcdef0123456789abcdef01234567', 'open', $1, 'https://github.com/acme/d27-prclose/pull/42', now() - interval '10 days')
+		`, prIssue); err != nil {
+			t.Fatalf("%s seed idle pull_request_heads for prclose: %v", role, err)
+		}
 		passMark := len(prCloseEph.Stack.Process.Output.String())
 		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose pass")
 		prcloseStart := time.Now().UTC().Add(-identifierWindowMargin)
-		if err := prCloseEph.Stack.Pool.QueryRow(context.Background(), `
-			INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url, event_at)
-			VALUES ('acme/d27-prclose', 42, '0123456789abcdef0123456789abcdef01234567', 'open', $1, 'https://github.com/acme/d27-prclose/pull/42', now() - interval '10 days')
-			RETURNING event_at
-		`, prIssue).Scan(&out.prcloseEventAt); err != nil {
-			t.Fatalf("%s seed idle pull_request_heads for prclose: %v", role, err)
-		}
 		onePass.drive(t, role+" prclose")
 		// The window's one pass logs this line as it reads the idle head.
 		r4NativeWaitUntil(t, 20*time.Second, role+" prclose Envoy unavailable WARN logged", func() bool {
@@ -1365,9 +1365,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	r4OutputsLogControls(t, "r4/listener-reason/role-not-kept/aged-retry", agedLogs(left), agedLogs(hOut), bh.IDBinder)
 
 	// windowsConfig compares r's windows with l's: what each window needs bound from each side's
-	// own capture (r4BindWindows); the created_at the fixture ages each role_not_kept attempt to and
-	// the event_at it gives the idle head, each inside its window; and from B to H (toHead) each
-	// copy of a role_not_kept reason as the whole-identifier words, from W to B list v1's WB-1.
+	// own capture (r4BindWindows); the created_at the fixture ages each role_not_kept attempt to,
+	// inside its window; and from B to H (toHead) each copy of a role_not_kept reason as the
+	// whole-identifier words, from W to B list v1's WB-1. The prclose pass stamps the idle head the
+	// fixture seeded before its window (checked_at, attribution_rule), and that row binds as any row
+	// does: checked_at to each side's capture window, each time the pass left unchanged as the pass
+	// found it, and every other value exactly.
 	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
 		var cfg r4ComparisonConfig
 		r4BindWindows(&cfg, l.windows, r.windows)
@@ -1375,7 +1378,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		for name, bind := range map[string]identifierTimestampBinding{
 			"window:d27-rnk-pref": pref,
 			"window:d27-rnk-bare": bare,
-			"window:prclose":      {SourceColumn: "pull_request_heads.event_at", LeftExpected: l.prcloseEventAt, RightExpected: r.prcloseEventAt, Preexisting: true},
 		} {
 			answer := cfg.AnswerConfigs[name]
 			answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
