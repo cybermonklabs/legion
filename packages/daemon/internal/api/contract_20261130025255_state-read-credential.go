@@ -26,12 +26,8 @@ package api
 // `pod_update_rounds_per_minute` set. The round replaces the pod with one of the configured worker
 // image once its roles have answered, no turn runs and no reported background work runs, or at the
 // round's bound whatever they did. A caller's address and the contract it states choose the shape
-// it is served, as before, and never whether it is served. `POST /legion/v1/claims/owed` no longer
-// answers a claim the daemon has failed without the claim's secret: a failed claim holds none, so
-// the route refuses it claim.InvalidSecret, as every caller that cannot prove its claim (owed.go's
-// claimOwed); its answer of nothing owed stood on the unauthenticated state read this entry
-// closes, and the reminder reads the refusal as a read that failed, which reminds no one. No key
-// or value of any answer moves, so the entry adds no row to any table.
+// it is served, as before, and never whether it is served. No key or value of any answer moves,
+// so the entry adds no row to any table.
 const stateReadCredentialContract = 20261130025255
 
 func init() {
