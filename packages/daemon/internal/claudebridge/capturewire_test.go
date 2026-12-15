@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -248,6 +249,12 @@ func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testin
 // the capture is writing to Claude Code. Claude Code reads that answer only after it has written
 // its stdout, so while a hand-over waits on the gate the bridge reads Claude Code's stdout on: a
 // bridge that stopped reading would hold Claude Code, the answer and the hand-over all for good.
+//
+// The first Send's take waits for a sync of its row, so the bridge reads the transcript again on
+// its own (rereadOwed) while the later Send waits in the queue. Claude Code holds its turn after
+// the first Send's echo until that read has found the first Send's row, so the read always comes
+// before the later Send's hand-over. The later Send is another Dispatch message, whose UUID is of
+// no family of the first's (uuidFamily): the row of the first does not supersede it.
 func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T) {
 	// The capture records an answer that is not an event stream in batches of its hold, 8 MiB,
 	// writes each before it records the next, and holds no more than that hold that Claude Code
@@ -267,9 +274,16 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	defer upstream.Close()
 	r := journalRig(t, &journalFiles{}, nil, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), nil,
 		"-p", "--resume", sessionID)
+	// A failure while Claude Code waits at its reread gate leaves the model answer unread, which
+	// the upstream's Close waits for: the gate opens first.
+	defer func() {
+		if t.Failed() {
+			_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "reread"), nil, 0o600)
+		}
+	}()
 	first := r.dialInbox()
 	first.writeLine(marked("first", dispatchUUID,
-		"script queued,started,init,model:hold,gate:queued,echo,assistant,completed,result:self:1,flood:400,readmodel"))
+		"script queued,started,init,model:hold,gate:queued,echo,gate:reread,assistant,completed,result:self:1,flood:400,readmodel"))
 	r.waitFor("the model call's answer to start", func() bool { return strings.Contains(r.recorded(), "model 200 held") })
 	journal := claudelaunch.JournalPath(filepath.Dir(r.record), sessionID)
 	var size int64
@@ -286,15 +300,21 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 		// One batch takes more than 8 MiB of the journal, which holds its bytes base64-encoded.
 		return size > 8<<20 && time.Since(grew) > time.Second
 	})
+	const laterUUID = settledUUID
 	later := r.dialInbox()
-	later.writeLine(marked("later", exactUUID, "script queued,started,init,echo,assistant,completed,result:self:1"))
+	later.writeLine(marked("later", laterUUID, "script queued,started,init,echo,assistant,completed,result:self:1"))
 	r.logged("Envoy delivery later waits for the next step")
 	r.release("queued")
-	r.waitFor("the later frame to reach Claude Code", func() bool { return r.writes(exactUUID) == 1 })
+	r.waitFor("a read of the transcript that finds the first Send's row", func() bool {
+		return regexp.MustCompile(`read [1-9][0-9]* bytes of the native transcript`).MatchString(r.log.String())
+	})
+	later.noAnswer()
+	r.release("reread")
+	r.waitFor("the later frame to reach Claude Code", func() bool { return r.writes(laterUUID) == 1 })
 	// Claude Code reads the answer only once its 400 KiB of output, past any pipe's buffer, is
 	// written: the frame reaches it after that, once the capture's write ends.
 	recorded := r.recorded()
-	flooded, written := strings.Index(recorded, "flooded 400"), strings.Index(recorded, `"uuid":"`+exactUUID+`"`)
+	flooded, written := strings.Index(recorded, "flooded 400"), strings.Index(recorded, `"uuid":"`+laterUUID+`"`)
 	if flooded < 0 || written < flooded {
 		t.Fatalf("want Claude Code's output read before the later frame was written:\n%s", recorded)
 	}
