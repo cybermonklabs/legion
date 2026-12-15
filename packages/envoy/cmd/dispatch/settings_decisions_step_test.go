@@ -17,11 +17,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DECISIONS_STEP_INTERVAL"
 		if boot := resolveWith(t, map[string]string{}); boot.DecisionsStepInterval != 0 {
-			t.Errorf("%s unset: interval = %v, want the production default", name, boot.DecisionsStepInterval)
+			t.Errorf("%s unset: setting = %v, want the production default 0", name, boot.DecisionsStepInterval)
+		} else if got := decisionsStepInterval(boot); got != 30*time.Second {
+			t.Errorf("%s unset: startStoreLoops would tick every %v, want 30s", name, got)
 		}
 		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "100ms"})
 		if boot.DecisionsStepInterval != 100*time.Millisecond {
-			t.Errorf("%s: interval = %v, want 100ms", name, boot.DecisionsStepInterval)
+			t.Errorf("%s: setting = %v, want 100ms", name, boot.DecisionsStepInterval)
+		}
+		if got := decisionsStepInterval(boot); got != 100*time.Millisecond {
+			t.Errorf("%s: startStoreLoops would tick every %v, want 100ms", name, got)
 		}
 		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
