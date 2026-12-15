@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -30,8 +31,10 @@ func sightTourRig(tour *routeTour) *brokerTokenRig {
 // document, a reference to that document, a review of its spec, a handoff, an issue's and a
 // document's subscriber, a document's ask and comment, a session's waiting ask, a decision, a plan
 // and its tasks, the role holders and their sessions, a finished issue with its plan, an
-// architecture source, and a correction of the fixture's comment and message. EMPTY holds none of
-// them, so a row that reads them answers HIDDEN's values otherwise than EMPTY's.
+// architecture source, a spec source, a Legion daemon and its observation, a controller, a check
+// of the spec files, a live and a proposed constraint, and a correction of the fixture's comment
+// and message. EMPTY holds none of them, so a row that reads them answers HIDDEN's values
+// otherwise than EMPTY's.
 func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	issue := tourIssue{Key: f.hidden.issue,
@@ -105,6 +108,29 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 		"project": sightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
 		t.Fatalf("file HIDDEN's sub-issue: %d %s", sub.Code, sub.Body.String())
+	}
+	// A daemon's observation of the issue, and a check of the spec files at headCommit, each
+	// stored as the daemon and a CI job's results token leave them.
+	seedExec(t, tour.database, "observe HIDDEN's issue", `insert into legion_observations (project, issue_key, field, value)
+		values ($1, $2, 'status', '"implementing"')`, sightHidden, issue.Key)
+	seedExec(t, tour.database, "record HIDDEN's spec check", `insert into spec_check_results
+		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
+		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{}', $3)`, sightHidden, headCommit, sightHiddenSession)
+	// Two constraints under the issue, the second proposed.
+	for _, proposed := range []bool{false, true} {
+		written := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
+			map[string]any{"standard": "HIDDEN's rule", "reference": "HIDDEN's notes"}, "alice")
+		if written.Code != http.StatusCreated {
+			t.Fatalf("write HIDDEN's constraint: %d %s", written.Code, written.Body.String())
+		}
+		if !proposed {
+			continue
+		}
+		address := strings.TrimPrefix(decodeBody[constraintRead](t, written).Address, "dispatch://")
+		if state := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+nodePath(address, "state"),
+			map[string]any{"state": graphstore.StateProposed}, "alice"); state.Code != http.StatusOK {
+			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
+		}
 	}
 	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{

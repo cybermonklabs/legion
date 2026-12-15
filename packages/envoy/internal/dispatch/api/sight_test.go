@@ -446,6 +446,52 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	}
 }
 
+// TestACascadeOfASeenIssueLeavesItsHiddenChildAlone: a dry run that moves SEEN's issue and its
+// children names HIDDEN's child to sightControl, who sees HIDDEN, and not to sightOutsider; and
+// sightOutsider's cascade itself leaves that child as it was.
+func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	handler, path := fixture.rig.handler, "/api/v1/issues/"+fixture.seen.issue+"/status-change"
+	status := func() string { return fixture.lookup(`select status from issues where key = $1`, fixture.hiddenChild) }
+	dryRun := map[string]any{"status": "todo", "include_children": true, "dry_run": true}
+	if seen := dispatchRequest(t, handler, http.MethodPost, path, dryRun, sightControl); !strings.Contains(seen.Body.String(), fixture.hiddenChild) {
+		t.Fatalf("POST %s as %s, who sees HIDDEN: %d %s, want a plan naming %s", path, sightControl, seen.Code, seen.Body.String(), fixture.hiddenChild)
+	}
+	before := status()
+	for _, body := range []map[string]any{dryRun, {"status": "todo", "include_children": true}} {
+		answered := dispatchRequest(t, handler, http.MethodPost, path, body, sightOutsider)
+		if strings.Contains(answered.Body.String(), sightHidden) {
+			t.Errorf("POST %s %v as %s: %d %s names HIDDEN", path, body, sightOutsider, answered.Code, answered.Body.String())
+		}
+	}
+	if after := status(); after != before {
+		t.Fatalf("%s's cascade moved %s from %s to %s", sightOutsider, fixture.hiddenChild, before, after)
+	}
+}
+
+// TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck: a result recorded on a SEEN issue whose
+// parent is HIDDEN's issue, naming the check k1 of HIDDEN's Verification document, is refused to a
+// credential that does not see HIDDEN and records nothing on HIDDEN's issue.
+func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	handler := fixture.rig.handler
+	child := createdIssue(t, "file SEEN's child of HIDDEN's issue", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Under a hidden parent", "parent": fixture.hidden.issue}, "alice")).Key
+	results := func() string {
+		return fixture.lookup(`select count(*)::text from check_results where issue_key = $1 or check_issue_key = $1`, fixture.hidden.issue)
+	}
+	before := results()
+	recorded := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil))
+	if recorded.Code == http.StatusCreated || strings.Contains(recorded.Body.String(), sightHidden) {
+		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want the refusal of a check no row holds", child, recorded.Code, recorded.Body.String())
+	}
+	if after := results(); after != before {
+		t.Fatalf("HIDDEN's issue holds %s results, %s before", after, before)
+	}
+}
+
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
 // that sees every row, one hash for two viewers that see the same projects, and another for a
 // viewer that sees others, and keys a request that carries no viewer apart from all of them.
