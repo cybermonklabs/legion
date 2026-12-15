@@ -16,12 +16,17 @@ type vectorLocks struct {
 	Total, Vectors, OtherPartitions int
 }
 
-// readVectorLocks reads tx's own relation locks (vectorLocks).
+// readVectorLocks reads tx's own relation locks (vectorLocks). It lists the partitions from
+// pg_inherits: pg_partition_tree takes a lock on every partition it lists, which the reading
+// would then count whenever the plan ran it before reading pg_locks.
 func readVectorLocks(t *testing.T, tx pgx.Tx) vectorLocks {
 	t.Helper()
 	var locks vectorLocks
 	if err := tx.QueryRow(testwait.Context(t), `
-		with tree as (select relid from pg_partition_tree('public.meaning_vectors')),
+		with tree as (
+			select 'public.meaning_vectors'::regclass::oid as relid
+			union all
+			select inhrelid from pg_inherits where inhparent = 'public.meaning_vectors'::regclass),
 		locked as (
 			select coalesce(i.indrelid, l.relation) as owner
 			  from pg_locks l left join pg_index i on i.indexrelid = l.relation
@@ -38,13 +43,13 @@ func readVectorLocks(t *testing.T, tx pgx.Tx) vectorLocks {
 }
 
 // A text edit takes no lock on meaning_vectors, and a vector write, a source delete or a vector
-// clear locks only the partition of the source's own project, with 31 named partitions and the
-// default in the table. Each write runs eight times on one connection, past the fifth run after
-// which PostgreSQL prices a generic plan for a statement. The controls show the reading sees the
-// locks it is meant to: the trigger without its WHEN clause, whose text edit locks the table
-// again; the delete the sync ran before, which reads every partition; and the sync and the
-// statement-level triggers under the default plan cache mode, whose generic plans lock every
-// partition once.
+// clear locks only the partition of the source's own project, and also the one its project_key
+// names where that differs, with 31 named partitions and the default in the table. Each write runs
+// eight times on one connection, past the fifth run after which PostgreSQL prices a generic plan
+// for a statement. The controls show the reading sees the locks it is meant to: the trigger
+// without its WHEN clause, whose text edit locks the table again; the delete the sync ran before,
+// which reads every partition; and the sync and the statement-level triggers under the default
+// plan cache mode, whose generic plans lock every partition once.
 func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -146,6 +151,53 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 			}
 		}
 	}
+	// A source whose project_key names another project than its owner's (LOCK1, with a stale copy
+	// there): a delete or a clear also deletes from LOCK1's partition, and locks that partition
+	// and LABL's, no other. The partitions are read before the copies are, since that read locks
+	// the partitions it names.
+	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
+	exec(`update embeddings set project_key = 'LOCK1' where kind = 'issue' and id = 'LABL-1'`)
+	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
+	exec(`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select 'LOCK1', kind, id, owner_id, author_kind, model, embedding from meaning_vectors_p_labl where kind = 'issue' and id = 'LABL-1'`)
+	labelRemoval := func(write string) func(tx pgx.Tx, _ int) {
+		return func(tx pgx.Tx, _ int) {
+			txExec(tx, write)
+			var others []string
+			if err := tx.QueryRow(ctx, `
+				with tree as (select inhrelid as relid from pg_inherits where inhparent = 'public.meaning_vectors'::regclass)
+				select coalesce(array_agg(distinct coalesce(i.indrelid, l.relation)::regclass::text), '{}')
+				  from pg_locks l left join pg_index i on i.indexrelid = l.relation
+				 where l.pid = pg_backend_pid() and l.locktype = 'relation'
+				   and l.database = (select oid from pg_database where datname = current_database())
+				   and coalesce(i.indrelid, l.relation) in (select relid from tree)
+				   and coalesce(i.indrelid, l.relation) not in ('public.meaning_vectors'::regclass, 'public.meaning_vectors_p_labl'::regclass)`).Scan(&others); err != nil {
+				t.Fatal(err)
+			}
+			if len(others) != 1 || others[0] != "meaning_vectors_p_lock1" {
+				t.Fatalf("%q locked the partitions %v beside LABL's, want meaning_vectors_p_lock1 alone", write, others)
+			}
+			var left int
+			if err := tx.QueryRow(ctx, `select (select count(*) from meaning_vectors_p_labl where kind = 'issue' and id = 'LABL-1')
+				+ (select count(*) from meaning_vectors_p_lock1 where kind = 'issue' and id = 'LABL-1')`).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("%q left %d copies in LABL's and LOCK1's partitions (%v), want none", write, left, err)
+			}
+		}
+	}
+	for what, write := range map[string]string{
+		"a source delete under another project_key": `delete from embeddings where kind = 'issue' and id = 'LABL-1'`,
+		"a vector clear under another project_key":  `update embeddings set embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
+	} {
+		for _, reading := range measure(what, labelRemoval(write)) {
+			if reading.Vectors == 0 || reading.OtherPartitions >= 31 {
+				t.Errorf("%s held %d locks on meaning_vectors, %d of them on other partitions; want some, on LOCK1's alone", what, reading.Vectors, reading.OtherPartitions)
+			}
+		}
+	}
+	exec(`delete from meaning_vectors where project_key = 'LOCK1' and kind = 'issue' and id = 'LABL-1'`)
+	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
+	exec(`update embeddings set project_key = 'LABL' where kind = 'issue' and id = 'LABL-1'`)
+	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
 
 	// Control: the delete the sync ran before reads every partition but the project's own.
 	for _, reading := range measure("control: the former cross-partition delete", func(tx pgx.Tx, _ int) {

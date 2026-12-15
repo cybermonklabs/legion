@@ -342,8 +342,9 @@ after older transactions end, but a backlog or busy source can delay it. No sear
 yet.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index
-pass removes it; deleting or replacing the table row does not. The sync's delete of a deleted
-source (a soft-deleted comment or message removes its windows' source rows), an owner repair's
+pass removes it; deleting or replacing the table row does not. The delete trigger's removal of a
+deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the
+trigger takes their copies from the partition the rows' `project_key` names), an owner repair's
 move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
 INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an
 entry then stays until the next rebuild of its graph. PostgreSQL returns no dead row from the
@@ -430,15 +431,19 @@ the vector, so a text edit runs no sync. The per-row sync's deletes read only th
 name: the owner's current project and the project the source's `project_key` named before the
 write, and every partition only when neither is known. A statement-level trigger takes one
 advisory lock, in shared mode, for each distinct owner of the rows it removes, then makes one owner
-lookup to list their projects and one delete, with its own owner lookup, per project; a bulk
-delete or clear of N windows of one document costs one lock and two owner lookups rather than N
-per-row syncs. It removes copies from each owner's current partition only: a copy in any other
-partition belongs to an owner whose project changed, earlier in the same transaction or before,
-and the owner repair that change queued removes it. A source delete or vector clear planned before
-an attach can miss a copy moved by that attach; the attach's queued owner repair removes it after
-the older writer ends. The sync and the statement-level triggers plan their statements with their
-values (`plan_cache_mode = force_custom_plan`), so PostgreSQL prunes the other partitions at plan
-time and locks none of them; a generic plan would lock every partition.
+lookup to list the partitions to visit and one delete, with its own owner lookup, per partition.
+It visits each owner's current project and each project a removed row's `project_key` names, where
+an older copy sits when the owner is hidden or has moved: a post soft-deleted and stripped of its
+windows in one transaction (`api/post_history.go`) loses their copies when that transaction commits.
+A bulk delete or clear of N windows of one document costs one lock and two owner lookups rather
+than N per-row syncs. A copy in any other partition belongs to an owner whose project changed
+after its row's `project_key` was written, and the owner repair that change queued removes it; a
+source with no visible owner and no `project_key` leaves its copy to that repair too. A source
+delete or vector clear planned before an attach can miss a copy moved by that attach; the
+attach's queued owner repair removes it after the older writer ends. The sync and the
+statement-level triggers plan their statements with their values (`plan_cache_mode =
+force_custom_plan`), so PostgreSQL prunes the other partitions at plan time and locks none of
+them; a generic plan would lock every partition.
 
 Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation. At
 `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the

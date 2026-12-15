@@ -154,13 +154,14 @@ begin
 end;
 $$;
 -- meaning_vectors_embedding_delete_stmt handles all deleted rows in one pass rather than calling
--- meaning_vectors_sync once per row. It looks up each deleted source's owner in one set-based
--- query over the transition table (the same joins meaning_vectors_owner makes), takes each
--- distinct owner's advisory key in shared mode, then deletes copies per project so the planner
--- prunes to one partition per project. force_custom_plan makes each per-project delete plan with
--- its literal project key, so the planner prunes to that partition and locks no other. A
--- statement that deletes no embedded row of the five kinds returns at once, whatever its
--- isolation level.
+-- meaning_vectors_sync once per row. It takes each distinct owner's advisory key in shared mode,
+-- then deletes copies one partition at a time: each owner's current project (the same joins
+-- meaning_vectors_owner makes, set-based over the transition table), and each project a deleted
+-- row's project_key names, where an older copy sits when its owner is hidden or moved, as the
+-- sync's label delete does (a soft-deleted comment or message whose windows the same transaction
+-- then deletes). force_custom_plan plans each delete with its literal project key, so PostgreSQL
+-- prunes to that partition and locks no other. A statement that deletes no embedded row of the
+-- five kinds returns at once, whatever its isolation level.
 create function public.meaning_vectors_embedding_delete_stmt() returns trigger
 language plpgsql set plan_cache_mode = force_custom_plan as $$
 declare
@@ -186,23 +187,27 @@ begin
   loop
     perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || v_owner.kind || '/' || v_owner.owner, 0));
   end loop;
-  -- Delete copies per project: one DELETE per distinct owner project, so force_custom_plan
-  -- plans each with a literal project_key and PostgreSQL prunes to that one partition.
+  -- One delete per partition named by an owner's current project or a deleted row's project_key.
   for v_project in
-    select distinct o.project_key
+    select o.project_key
       from deleted d
      cross join lateral public.meaning_vectors_owner(d.kind, d.id) o
      where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
        and d.embedding is not null
+    union
+    select d.project_key
+      from deleted d
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null and d.project_key is not null
   loop
     delete from public.meaning_vectors v
      using (
        select d.kind, d.id
          from deleted d
-        cross join lateral public.meaning_vectors_owner(d.kind, d.id) o
+         left join lateral public.meaning_vectors_owner(d.kind, d.id) o on true
         where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
           and d.embedding is not null
-          and o.project_key = v_project
+          and (o.project_key = v_project or d.project_key = v_project)
      ) s
      where v.kind = s.kind and v.id = s.id and v.project_key = v_project;
   end loop;
@@ -226,8 +231,9 @@ end;
 $$;
 -- meaning_vectors_embedding_clear_stmt removes the copies of every row an UPDATE statement left
 -- without a vector (embedded before: embedding and model set; after: either one null), in one
--- pass, as meaning_vectors_embedding_delete_stmt does for deletes. PostgreSQL allows no column
--- list on a trigger with transition tables, so it runs after every UPDATE of embeddings and
+-- pass, as meaning_vectors_embedding_delete_stmt does for deletes: from each owner's current
+-- project and from each project a cleared row's previous project_key names. PostgreSQL allows no
+-- column list on a trigger with transition tables, so it runs after every UPDATE of embeddings and
 -- returns at once when the statement cleared no vector of the five kinds; the per-row update
 -- trigger handles writes that set or change a vector. The cleared rows still hold their row locks
 -- when this runs, so no other writer can set a vector on them before the statement commits.
@@ -238,9 +244,9 @@ declare
   v_project text;
 begin
   if not exists (
-    select 1 from old_rows o join new_rows n on n.kind = o.kind and n.id = o.id
-     where o.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-       and o.embedding is not null and o.model is not null
+    select 1 from old_rows d join new_rows n on n.kind = d.kind and n.id = d.id
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null and d.model is not null
        and (n.embedding is null or n.model is null)
   ) then
     return null;
@@ -249,31 +255,40 @@ begin
     raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
   end if;
   for v_owner in
-    select distinct o.kind, split_part(o.id, '#', 1) as owner
-      from old_rows o join new_rows n on n.kind = o.kind and n.id = o.id
-     where o.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-       and o.embedding is not null and o.model is not null
+    select distinct d.kind, split_part(d.id, '#', 1) as owner
+      from old_rows d join new_rows n on n.kind = d.kind and n.id = d.id
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null and d.model is not null
        and (n.embedding is null or n.model is null)
   loop
     perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || v_owner.kind || '/' || v_owner.owner, 0));
   end loop;
+  -- One delete per partition named by an owner's current project or a cleared row's previous
+  -- project_key.
   for v_project in
-    select distinct w.project_key
-      from old_rows o join new_rows n on n.kind = o.kind and n.id = o.id
-     cross join lateral public.meaning_vectors_owner(o.kind, o.id) w
-     where o.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-       and o.embedding is not null and o.model is not null
+    select o.project_key
+      from old_rows d join new_rows n on n.kind = d.kind and n.id = d.id
+     cross join lateral public.meaning_vectors_owner(d.kind, d.id) o
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null and d.model is not null
        and (n.embedding is null or n.model is null)
+    union
+    select d.project_key
+      from old_rows d join new_rows n on n.kind = d.kind and n.id = d.id
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null and d.model is not null
+       and (n.embedding is null or n.model is null)
+       and d.project_key is not null
   loop
     delete from public.meaning_vectors v
      using (
-       select o.kind, o.id
-         from old_rows o join new_rows n on n.kind = o.kind and n.id = o.id
-        cross join lateral public.meaning_vectors_owner(o.kind, o.id) w
-        where o.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-          and o.embedding is not null and o.model is not null
+       select d.kind, d.id
+         from old_rows d join new_rows n on n.kind = d.kind and n.id = d.id
+         left join lateral public.meaning_vectors_owner(d.kind, d.id) o on true
+        where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+          and d.embedding is not null and d.model is not null
           and (n.embedding is null or n.model is null)
-          and w.project_key = v_project
+          and (o.project_key = v_project or d.project_key = v_project)
      ) s
      where v.kind = s.kind and v.id = s.id and v.project_key = v_project;
   end loop;
