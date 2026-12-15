@@ -107,14 +107,16 @@ func startLiveWebhookListener(t *testing.T, binary, image string, grant core.Per
 	clientSeed, clientKey := testnats.User(t)
 	client := core.HostPermissions(webhookClientUser)
 	topologySeed, topologyUser := liveTopologyUser(t)
+	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{Users: []core.User{
 		{Name: webhookMachineID, NKey: key, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: webhookClientUser, NKey: clientKey, Publish: &client.Publish, Subscribe: &client.Subscribe, HasSeed: true},
-		topologyUser,
+		topologyUser, operator,
 	}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
 	applyLiveTopology(t, uri, topologySeed)
+	provisionAsOperator(t, uri, operatorSeed)
 
 	held := cmdtest.HoldPort(t)
 	env, err := core.ListenerConfig{MachineID: webhookMachineID, Port: held.Port}.Env([]string{uri})

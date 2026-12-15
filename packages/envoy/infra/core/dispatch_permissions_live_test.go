@@ -204,12 +204,14 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-// The topology service makes the declared stores, while the listener still owns notification
-// provisioning and the CI-state bucket. Neither fixture lends its grant to Dispatch.
+// The topology service makes the declared stores, and the operator the buckets a listener copies,
+// the CI-state bucket among them (provisionAsOperator), while the listener still owns notification
+// provisioning. No fixture lends its grant to Dispatch.
 func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	seeds, server, uri := startDispatchServer(t, image, grant)
 	applyLiveTopology(t, uri, seeds.topology)
+	provisionAsOperator(t, uri, seeds.operator)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
 		Environment: testnats.SeedOnly(seeds.listener),
 	})
@@ -229,7 +231,7 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
 
-type dispatchSeeds struct{ dispatch, client, session, listener, topology string }
+type dispatchSeeds struct{ dispatch, client, session, listener, topology, operator string }
 
 func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
@@ -241,16 +243,18 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 	listenerSeed, listenerKey := testnats.User(t)
 	listener := core.ListenerPermissions(listenerMachineID)
 	topologySeed, topologyUser := liveTopologyUser(t)
+	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{Users: []core.User{
 		{Name: dispatchMachineID, NKey: dispatchKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: testClientMachineID, NKey: clientKey, Publish: &client.Publish, Subscribe: &client.Subscribe, HasSeed: true},
 		{Name: dispatchSessionUser, NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe, HasSeed: true},
 		{Name: listenerMachineID, NKey: listenerKey, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
-		topologyUser,
+		topologyUser, operator,
 	}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed, topology: topologySeed}, server, uri
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed,
+		topology: topologySeed, operator: operatorSeed}, server, uri
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a
