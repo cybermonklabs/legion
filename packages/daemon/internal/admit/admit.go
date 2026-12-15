@@ -2938,7 +2938,7 @@ func (r retroHeldRead) same(other retroHeldRead) bool {
 // hold still holds it, so no release can start its retro. The movement keeps the run apart: the
 // move that enters a hold and the release that ends it each write it, so a parent held again is
 // read again. A change beneath it is a write of its tree, whose settle reads it already
-// (workflow's releaseHeldParents).
+// (workflow's settleBeside, the workflow core's releaseHeldRetro).
 func (a *Admission) readsHeldRetro(key string, read retroHeldRead) bool {
 	if read.holds.None() {
 		return true

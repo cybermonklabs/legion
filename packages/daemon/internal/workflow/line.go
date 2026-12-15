@@ -89,7 +89,7 @@ type Walk struct {
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
 	// start was delivered, the join of the task's needs for the step of a task that starts
 	// (Engine.moveTask, Engine.start), and its agent for a step whose agent does a step of another
-	// task (Engine.start, waitForAgent). A step that waits stands in no step (standingStep): nothing
+	// task (Engine.start, agentBusyFor, the core's wait). A step that waits stands in no step (standingStep): nothing
 	// of it started. None where the run has no plan rows.
 	Wait      record.StepWait
 	WaitSince *time.Time

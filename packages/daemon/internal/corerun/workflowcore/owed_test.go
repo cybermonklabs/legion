@@ -26,7 +26,7 @@ func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {
 		t.Fatalf("with the obligation open the issue owes %+v, want %+v", owed, want)
 	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update core_obligation_tables set state = jsonb_set(state, '{Workflow,Table,Entries}', '[]'::jsonb)
+		_, err := tx.Exec(ctx, `update core_obligation_tables set state = jsonb_set(state, '{Table,Entries}', '[]'::jsonb)
 			where core = 'workflow' and project = 'LEGION'`)
 		return err
 	})

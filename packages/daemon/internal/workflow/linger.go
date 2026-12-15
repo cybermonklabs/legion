@@ -339,7 +339,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// taken from the snapshot above, because closing the nearest one leaves (closeOnChecks's own
 	// leave) and may close the ones above it on the way. The same departure may be the last one an
 	// ancestor held before its retro waited for, a parent whose last step is not the owner's
-	// acceptance (record.HoldForChildren): the fact's settle starts its retro (releaseHeldParents),
+	// acceptance (record.HoldForChildren): the fact's settle starts its retro (settleBeside's
+	// StartHeldRetro, or the workflow core's releaseHeldRetro where the fact wrote the ancestor),
 	// as it does for every other change of what stands beneath it. An ancestor whose merge a pull
 	// request of its set holds in merging waits for that pull request, which no departure moves
 	// (closeMerged).

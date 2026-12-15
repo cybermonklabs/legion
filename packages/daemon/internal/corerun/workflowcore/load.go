@@ -24,10 +24,13 @@ import (
 // attestation and pull request, its phases rows, the runs whose start raised each place's latest
 // entry, the evidence and the marks of what the attestation told, the open children, the work
 // beneath and the resting roots that hold its retro, and, for the task the event names, its pull
-// request, the issue's linked pull requests, its implementer and a merger's receipt; and, from what
-// the runner keeps, the tasks still owed and the last effect id minted. Applied is left empty: the
-// runner answers every spent key before the step, so the key of the event it loads for is never one
-// the issue applied.
+// request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
+// open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
+// than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
+// agent (AgentWaiters), and, for a settle, the pull request of its task held before its retro; and,
+// from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
+// empty: the runner answers every spent key before the step, so the key of the event it loads for is
+// never one the issue applied.
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -78,7 +81,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, l)
+		task, err := c.task(ctx, tx, *issue, stored, l)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -117,6 +120,18 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+		return workflow.State{}, err
+	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
@@ -125,6 +140,10 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+	case workflow.EventSettle:
+		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)
+		}
 	}
 	if err != nil {
 		return workflow.State{}, err
@@ -163,9 +182,10 @@ func reportTask(s workflow.State, r workflow.Report) string {
 
 // task is l's task as the core reads it: its line, each step's reason it is lost to the deployment
 // (Engine.LostSteps), place and standing, its counts of returns, the owner's retro and the holds of
-// its retro already told, its needs, heads and joins, what its step waits for, and the state and
-// head of its own pull request.
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
+// its retro already told, its needs, heads and joins, what its step waits for, whether a running
+// task's join wait has no task_branch row of the issue's generation and the task's attempt to make it
+// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request.
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
@@ -177,10 +197,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if !l.planned {
 		return t, nil
 	}
-	lost, err := c.flow.LostSteps(ctx, tx, issue, l.task.Task)
-	if err != nil {
-		return workflow.Task{}, err
-	}
+	lost := c.flow.LostSteps(issue, stored, l.task.Task)
 	for i := range t.Line {
 		t.Line[i].Lost = lost[l.taskPlace(int64(i+1))]
 	}
@@ -189,6 +206,13 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
+	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
+		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		t.JoinUnqueued = !queued
+	}
 	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
 	if err != nil {
 		return workflow.Task{}, err
@@ -196,7 +220,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 	}
-	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l); err != nil {
+	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
 	}
 	return t, nil
@@ -225,22 +249,36 @@ func (c Core) retroRun(ctx context.Context, tx pgx.Tx, issue record.Issue, l lin
 }
 
 // retroHeldTold is each hold of l's retro its owner was told for the retro's latest run, sorted.
-func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) ([]string, error) {
+// Where the task already stands held before its retro (held) and no release of this kind entered
+// that run's hold (no retro-held-entered mark), the hold of the issues beneath it counts as told:
+// a release before this one held the parent for them alone and told its owner then, so a later read
+// tells it nothing again, as the engine's tellRetroHeld reads the mark.
+func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) ([]string, error) {
 	run, err := c.retroRun(ctx, tx, issue, l)
 	if err != nil || run == "" {
 		return nil, err
 	}
-	var held []string
+	var told []string
 	for _, code := range retroHeldCodes {
 		marked, err := c.store.Processed(ctx, tx, "retro-held-told", run+":"+code)
 		if err != nil {
 			return nil, err
 		}
 		if marked {
-			held = append(held, code)
+			told = append(told, code)
 		}
 	}
-	return held, nil
+	if held && !slices.Contains(told, retroHeldCodes[0]) {
+		entered, err := c.store.Processed(ctx, tx, "retro-held-entered", run)
+		if err != nil {
+			return nil, err
+		}
+		if !entered {
+			told = append(told, retroHeldCodes[0])
+		}
+	}
+	slices.Sort(told)
+	return told, nil
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the

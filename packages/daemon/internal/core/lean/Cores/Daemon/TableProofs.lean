@@ -1653,8 +1653,363 @@ theorem owner_told_at_check : OwnerToldAtCheck stepTable := by
 @[simp] theorem nextOutage_lastEffect (t : Table) : (nextOutage t).lastEffect = t.lastEffect := by
   unfold nextOutage; split <;> rfl
 
+/-- Entry `x` carries the mark of act `k`: its work point came, its owner or controller was told, or
+it is in an outage item. -/
+def ActDone (k : String) (x : Entry) : Prop :=
+  (k = "work_point" ∧ x.workDue = true) ∨ (k = "owner_notice" ∧ x.ownerTold = true) ∨
+    (k = "controller_notice" ∧ x.controllerTold = true) ∨ (k = "outage_join" ∧ x.outage ≠ 0)
+
+/-- The effect a point event answers: an act on the entry it names, at or after the point, of an
+entry not yet marked, which the step marks. -/
+theorem stepPoint_effect (t : Table) (at_ : Time) (r : ID) (p : String) :
+    ∀ a ∈ (stepPoint t at_ r p).2, a.ref = r ∧ ∃ x x', find? r t.entries = some x ∧
+      find? r (stepPoint t at_ r p).1.entries = some x' ∧ ActDone a.kind x' ∧
+      ((a.kind = "work_point" ∧ p = pointWork ∧ x.workDue = false ∧ x.workPoint ≤ at_) ∨
+        (a.kind = "controller_notice" ∧ p = pointController ∧ x.controllerTold = false ∧
+          x.controllerPoint ≤ at_) ∨
+        (a.kind = "outage_join" ∧ p = pointOutage ∧ x.outage = 0 ∧ x.outagePoint ≤ at_ ∧
+          a.item ≠ 0 ∧ a.item = (stepPoint t at_ r p).1.outage)) := by
+  unfold stepPoint
+  split
+  · rename_i x hx
+    have hxid := find?_id hx
+    split
+    · rename_i h
+      intro a ha
+      simp only [emit, List.nil_append, List.mem_singleton] at ha
+      subst ha
+      exact ⟨rfl, x, { x with workDue := true }, hx,
+        find?_put_same (x' := { x with workDue := true }) hxid hx, Or.inl ⟨rfl, rfl⟩,
+        Or.inl ⟨rfl, h.1, h.2.2, h.2.1⟩⟩
+    · split
+      · rename_i h
+        intro a ha
+        simp only [emit, List.nil_append, List.mem_singleton] at ha
+        subst ha
+        exact ⟨rfl, x, { x with controllerTold := true }, hx,
+          find?_put_same (x' := { x with controllerTold := true }) hxid hx,
+          Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)), Or.inr (Or.inl ⟨rfl, h.1, h.2.2, h.2.1⟩)⟩
+      · split
+        · rename_i h
+          intro a ha
+          simp only [emit, List.nil_append, List.mem_singleton] at ha
+          subst ha
+          have hx2 : find? r (nextOutage t).entries = some x := by rw [nextOutage_entries]; exact hx
+          exact ⟨rfl, x, { x with outage := (nextOutage t).outage }, hx,
+            find?_put_same (x' := { x with outage := (nextOutage t).outage }) hxid hx2,
+            Or.inr (Or.inr (Or.inr ⟨rfl, nextOutage_ne_zero t⟩)),
+            Or.inr (Or.inr ⟨rfl, h.1, h.2.2, h.2.1, nextOutage_ne_zero t, rfl⟩)⟩
+        · simp
+  · simp
+
+/-- The effect an owner check answers: the owner notice of an entry whose work point came and whose
+owner was not told, to its owner, which the step marks told. -/
+theorem stepOwnerCheck_effect (t : Table) (r : ID) :
+    ∀ a ∈ (stepOwnerCheck t r).2, a.kind = "owner_notice" ∧ a.ref = r ∧ ∃ x x',
+      find? r t.entries = some x ∧ find? r (stepOwnerCheck t r).1.entries = some x' ∧
+      ActDone a.kind x' ∧ x.workDue = true ∧ x.ownerTold = false ∧ a.to = x.owner := by
+  unfold stepOwnerCheck
+  split
+  · rename_i x hx
+    split
+    · rename_i h
+      intro a ha
+      simp only [emit, List.nil_append, List.mem_singleton] at ha
+      subst ha
+      exact ⟨rfl, rfl, x, { x with ownerTold := true }, hx,
+        find?_put_same (x' := { x with ownerTold := true }) (find?_id hx : x.id = r) hx,
+        Or.inr (Or.inl ⟨rfl, rfl⟩), h.1, h.2, rfl⟩
+    · simp
+  · simp
+
+/-- The only-if direction: each effect of a step is one its rules give. -/
+theorem effect_justified (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect)
+    (ha : a ∈ (stepTable l t e).2) : EffectJustified l t (stepTable l t e).1 e a := by
+  unfold EffectJustified
+  rcases step_cases l t e with h | ⟨hk, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, hn, he, h⟩ | ⟨hk, h⟩ |
+      ⟨hk, h⟩ | ⟨hk, hw, h⟩ | ⟨hk, hv, h⟩ <;>
+    rw [h] at ha ⊢
+  · simp at ha
+  · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨habove, hinv, h'⟩ |
+        ⟨habove, hvalid, -, -, -, heff⟩
+    · rw [h'] at ha; simp at ha
+    · rw [h'] at ha
+      simp only [emit, List.nil_append, List.mem_singleton] at ha
+      subst ha
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hk, habove, hinv, rfl⟩))))))
+    · rw [heff] at ha
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+      rcases ha with rfl | rfl | rfl <;> exact Or.inl ⟨rfl, hk, habove, hvalid, rfl⟩
+  · obtain ⟨hi, h0, ho, hany⟩ := prune_end t id a ha
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨prune_effects t id a ha, hi,
+      by rw [hi]; exact h0, by rw [ho, hi]; exact fun h' => h0 h'.symm, ?_⟩)))))
+    rw [prune_entries, hi]
+    exact anyIn_false hany
+  · rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨habove, h'⟩ <;> rw [h'] at ha
+    · simp at ha
+    · simp only [emit, List.nil_append, List.mem_singleton] at ha
+      subst ha
+      refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+        ⟨rfl, ?_, hn, habove⟩))))))))
+      rcases he with ⟨hk, hc, hv⟩ | ⟨hk, hm, hw⟩
+      · have hkind : e.close.kind = id.kind := congrArg ID.kind hc
+        exact Or.inl ⟨hk, hc.symm, fun ho => (validOutcome_iff_r7 _ _ ho).mp (by rw [hkind]; exact hv)⟩
+      · exact Or.inr ⟨hk, hm.symm, (withdrawing_iff_leaf _).mp hw⟩
+  · obtain ⟨href, x, -, hx, -, -, hc⟩ := stepPoint_effect t e.at_ e.ref e.point a ha
+    rcases hc with ⟨hak, hp, h1, h2⟩ | ⟨hak, hp, h1, h2⟩ | ⟨hak, hp, h1, h2, h3, h4⟩
+    · exact Or.inr (Or.inl ⟨hak, hk, hp, href, x, hx, h1, h2⟩)
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hak, hk, hp, href, x, hx, h1, h2⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hak, hk, hp, href, h3, h4, x, hx, h1, h2⟩))))
+  · obtain ⟨hak, href, x, -, hx, -, -, h1, h2, h3⟩ := stepOwnerCheck_effect t e.ref a ha
+    exact Or.inr (Or.inr (Or.inl ⟨hak, hk, href, x, hx, h1, h2, h3⟩))
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    subst ha
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨rfl, hk, fun hl => ?_, rfl⟩))))))))
+    rw [(withdrawing_iff_leaf _).mpr hl] at hw
+    cases hw
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    subst ha
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨rfl, hk, fun ho => ?_, rfl⟩)))))))
+    rw [r7Outcome_valid ho] at hv
+    cases hv
+
+/-- A step answers at most one effect, or only the requests for an Open's points. -/
+theorem effects_one_or_asks (l : Limits) (t : Table) (e : TableEvent) :
+    (stepTable l t e).2.length ≤ 1 ∨ ∀ a ∈ (stepTable l t e).2, a.kind = "ask_point" := by
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
+    rw [h]
+  · simp
+  · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, -, -, -, heff⟩
+    · rw [h']; simp
+    · rw [h']; simp [emit]
+    · rw [heff]
+      right
+      intro a ha
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+      rcases ha with rfl | rfl | rfl <;> rfl
+  · left
+    unfold prune
+    dsimp only
+    split <;> simp [emit]
+  · rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] <;> simp [emit]
+  · left
+    unfold stepPoint
+    split
+    · split
+      · simp [emit]
+      · split
+        · simp [emit]
+        · split
+          · simp [emit]
+          · simp
+    · simp
+  · rcases stepOwnerCheck_shape t e.ref with h' | ⟨x, _, _, h'⟩ <;> rw [h'] <;> simp [emit]
+  · simp [emit]
+  · simp [emit]
+
+theorem act_count (l : Limits) (t : Table) (e : TableEvent) (k : String) (hk : ActKind k) :
+    (stepTable l t e).2.countP (fun a => a.kind == k) ≤ 1 := by
+  rcases effects_one_or_asks l t e with h | h
+  · exact Nat.le_trans (List.countP_le_length) h
+  · rw [List.countP_eq_zero.mpr]
+    · exact Nat.zero_le 1
+    · intro a ha
+      rw [h a ha]
+      rcases hk with rfl | rfl | rfl | rfl <;> decide
+
+/-- An act answers an entry not yet marked by it, and marks it. -/
+theorem act_step (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect)
+    (ha : a ∈ (stepTable l t e).2) (hk : ActKind a.kind) :
+    ∃ x x', find? a.ref t.entries = some x ∧ find? a.ref (stepTable l t e).1.entries = some x' ∧
+      ¬ ActDone a.kind x ∧ ActDone a.kind x' := by
+  have notDone : ∀ x : Entry, ((a.kind = "work_point" ∧ x.workDue = false) ∨
+      (a.kind = "owner_notice" ∧ x.ownerTold = false) ∨
+      (a.kind = "controller_notice" ∧ x.controllerTold = false) ∨
+      (a.kind = "outage_join" ∧ x.outage = 0)) → ¬ ActDone a.kind x := by
+    intro x hx hd
+    unfold ActDone at hd
+    rcases hx with ⟨hak, hf⟩ | ⟨hak, hf⟩ | ⟨hak, hf⟩ | ⟨hak, hf⟩ <;> rw [hak] at hd <;>
+      simp_all
+  rcases effect_justified l t e a ha with ⟨hak, -⟩ | ⟨hak, hek, -, href, -⟩ | ⟨hak, hek, href, -⟩ |
+      ⟨hak, hek, -, href, -⟩ | ⟨hak, hek, -, href, -⟩ | ⟨hak, -⟩ | ⟨hak, -⟩ | ⟨hak, -⟩ |
+      ⟨hak, -⟩ | ⟨hak, -⟩
+  · rw [hak] at hk; simp [ActKind] at hk
+  all_goals first
+    | (rw [hak] at hk; simp [ActKind] at hk; done)
+    | skip
+  · rw [stepTable_point l t e hek] at ha ⊢
+    obtain ⟨-, x, x', hx, hx', hd, hc⟩ := stepPoint_effect t e.at_ e.ref e.point a ha
+    rw [href]
+    refine ⟨x, x', hx, hx', notDone x ?_, hd⟩
+    rcases hc with ⟨h1, -, h2, -⟩ | ⟨h1, -, h2, -⟩ | ⟨h1, -, h2, -⟩
+    · exact Or.inl ⟨h1, h2⟩
+    · exact Or.inr (Or.inr (Or.inl ⟨h1, h2⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨h1, h2⟩))
+  · have hs : stepTable l t e = stepOwnerCheck t e.ref := by simp [stepTable, hek]
+    rw [hs] at ha ⊢
+    obtain ⟨-, -, x, x', hx, hx', hd, -, h2, -⟩ := stepOwnerCheck_effect t e.ref a ha
+    rw [href]
+    exact ⟨x, x', hx, hx', notDone x (Or.inr (Or.inl ⟨hak, h2⟩)), hd⟩
+  · rw [stepTable_point l t e hek] at ha ⊢
+    obtain ⟨-, x, x', hx, hx', hd, hc⟩ := stepPoint_effect t e.at_ e.ref e.point a ha
+    rw [href]
+    refine ⟨x, x', hx, hx', notDone x ?_, hd⟩
+    rcases hc with ⟨h1, -, h2, -⟩ | ⟨h1, -, h2, -⟩ | ⟨h1, -, h2, -⟩
+    · exact Or.inl ⟨h1, h2⟩
+    · exact Or.inr (Or.inr (Or.inl ⟨h1, h2⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨h1, h2⟩))
+  · rw [stepTable_point l t e hek] at ha ⊢
+    obtain ⟨-, x, x', hx, hx', hd, hc⟩ := stepPoint_effect t e.at_ e.ref e.point a ha
+    rw [href]
+    refine ⟨x, x', hx, hx', notDone x ?_, hd⟩
+    rcases hc with ⟨h1, -, h2, -⟩ | ⟨h1, -, h2, -⟩ | ⟨h1, -, h2, -⟩
+    · exact Or.inl ⟨h1, h2⟩
+    · exact Or.inr (Or.inr (Or.inl ⟨h1, h2⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨h1, h2⟩))
+
+/-- What one step makes of an entry that stays: itself, or itself marked by one act. -/
+theorem entry_step_cases (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x x' : Entry)
+    (hx : find? id t.entries = some x) (hx' : find? id (stepTable l t e).1.entries = some x') :
+    x' = x ∨ x' = { x with workDue := true } ∨ x' = { x with controllerTold := true } ∨
+      (x.outage = 0 ∧ x' = { x with outage := (nextOutage t).outage }) ∨
+      x' = { x with ownerTold := true } := by
+  have same : ∀ es : List Entry, find? id es = find? id t.entries → find? id es = some x' →
+      x' = x := by
+    intro es hes h
+    rw [hes, hx] at h
+    cases h
+    rfl
+  have put_case : ∀ (r : ID) (z z' : Entry), find? r t.entries = some z → z'.id = r →
+      find? id (put r z' t.entries) = some x' → x' = x ∨ (z = x ∧ x' = z') := by
+    intro r z z' hz hid h
+    by_cases hr : r = id
+    · subst hr
+      rw [find?_put_same hid hz] at h
+      cases h
+      rw [hz] at hx
+      cases hx
+      exact Or.inr ⟨rfl, rfl⟩
+    · rw [find?_put_other hid hr] at h
+      exact Or.inl (same _ rfl h)
+  rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id0, _, _, _, h⟩ | ⟨id0, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
+    rw [h] at hx'
+  · exact Or.inl (same _ rfl hx')
+  · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _⟩
+    · rw [h'] at hx'; exact Or.inl (same _ rfl hx')
+    · rw [h'] at hx'; exact Or.inl (same _ rfl hx')
+    · rw [hent] at hx'
+      exact Or.inl (same _ ((find?_append_some _ hx).trans hx.symm) hx')
+  · rw [prune_entries] at hx'
+    by_cases hid : id0 = id
+    · subst hid
+      rw [find?_removeAll_same] at hx'
+      cases hx'
+    · exact Or.inl (same _ (find?_removeAll_other hid _) hx')
+  · rw [(stepUnheld_fst t id0).1] at hx'
+    exact Or.inl (same _ rfl hx')
+  · rcases stepPoint_cases t e.at_ e.ref e.point with h' | ⟨z, hz, h'⟩ | ⟨z, hz, h'⟩ |
+        ⟨z, hz, hz0, h', -⟩
+    · rw [h'] at hx'; exact Or.inl (same _ rfl hx')
+    · have hzid : z.id = e.ref := find?_id hz
+      rw [h'] at hx'
+      rcases put_case _ z { z with workDue := true } hz hzid hx' with h1 | ⟨rfl, h1⟩
+      · exact Or.inl h1
+      · exact Or.inr (Or.inl h1)
+    · have hzid : z.id = e.ref := find?_id hz
+      rw [h'] at hx'
+      rcases put_case _ z { z with controllerTold := true } hz hzid hx' with h1 | ⟨rfl, h1⟩
+      · exact Or.inl h1
+      · exact Or.inr (Or.inr (Or.inl h1))
+    · have hzid : z.id = e.ref := find?_id hz
+      rw [h'] at hx'
+      rcases put_case _ z { z with outage := (nextOutage t).outage } hz hzid hx' with h1 | ⟨rfl, h1⟩
+      · exact Or.inl h1
+      · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hz0, h1⟩)))
+  · rcases stepOwnerCheck_shape t e.ref with h' | ⟨z, hz, _, h'⟩ <;> rw [h'] at hx'
+    · exact Or.inl (same _ rfl hx')
+    · have hzid : z.id = e.ref := find?_id hz
+      simp only [emit_entries] at hx'
+      rcases put_case _ z { z with ownerTold := true } hz hzid hx' with h1 | ⟨rfl, h1⟩
+      · exact Or.inl h1
+      · exact Or.inr (Or.inr (Or.inr (Or.inr h1)))
+  · exact Or.inl (same _ rfl hx')
+  · exact Or.inl (same _ rfl hx')
+
+/-- No step takes an act's mark off an entry that stays. -/
+theorem actDone_step (l : Limits) (t : Table) (e : TableEvent) (id : ID) (k : String) (x x' : Entry)
+    (hx : find? id t.entries = some x) (hx' : find? id (stepTable l t e).1.entries = some x')
+    (hd : ActDone k x) : ActDone k x' := by
+  have hmono : (x.workDue = true → x'.workDue = true) ∧ (x.ownerTold = true → x'.ownerTold = true) ∧
+      (x.controllerTold = true → x'.controllerTold = true) ∧ (x.outage ≠ 0 → x'.outage ≠ 0) := by
+    rcases entry_step_cases l t e id x x' hx hx' with rfl | rfl | rfl | ⟨h0, rfl⟩ | rfl
+    · exact ⟨fun h => h, fun h => h, fun h => h, fun h => h⟩
+    · exact ⟨fun _ => rfl, fun h => h, fun h => h, fun h => h⟩
+    · exact ⟨fun h => h, fun h => h, fun _ => rfl, fun h => h⟩
+    · exact ⟨fun h => h, fun h => h, fun h => h, fun h => absurd h0 h⟩
+    · exact ⟨fun h => h, fun _ => rfl, fun h => h, fun h => h⟩
+  rcases hd with ⟨hk, h⟩ | ⟨hk, h⟩ | ⟨hk, h⟩ | ⟨hk, h⟩
+  · exact Or.inl ⟨hk, hmono.1 h⟩
+  · exact Or.inr (Or.inl ⟨hk, hmono.2.1 h⟩)
+  · exact Or.inr (Or.inr (Or.inl ⟨hk, hmono.2.2.1 h⟩))
+  · exact Or.inr (Or.inr (Or.inr ⟨hk, hmono.2.2.2 h⟩))
+
+/-- From the empty table, an entry marked by an act keeps the mark at every later state that
+holds it. -/
+theorem actDone_persist (l : Limits) (evs : List TableEvent) (id : ID) (k : String) (x : Entry)
+    (m : Nat) (hx : find? id (stateAt stepTable l evs m).entries = some x) (hd : ActDone k x) :
+    ∀ n y, find? id (stateAt stepTable l evs (m + n)).entries = some y → ActDone k y
+  | 0, y, hy => by
+    rw [Nat.add_zero, hx] at hy
+    cases hy
+    exact hd
+  | n + 1, y, hy => by
+    rw [← Nat.add_assoc] at hy
+    cases hk : evs[m + n]? with
+    | none =>
+      rw [stateAt_none _ _ _ _ hk] at hy
+      exact actDone_persist l evs id k x m hx hd n y hy
+    | some e =>
+      rw [stateAt_succ _ _ _ _ e hk] at hy
+      cases hz : find? id (stateAt stepTable l evs (m + n)).entries with
+      | some z => exact actDone_step l _ e id k z y hz hy (actDone_persist l evs id k x m hx hd n z hz)
+      | none =>
+        exfalso
+        obtain ⟨-, -, habove, -⟩ := created_step l _ e id hz (by rw [hy]; simp)
+        obtain ⟨h, hh, hle⟩ := (inv_state l evs m).2 x (find?_mem hx)
+        rw [find?_id hx] at hh hle
+        obtain ⟨h', hh', hle'⟩ := highest_from l evs m n _ _ _ hh
+        simp only [above, hh', decide_eq_true_eq] at habove
+        exact Int64.not_lt.mpr (Int64.le_trans hle hle') habove
+
+/-- From the empty table, no two steps answer the same act of the same entry. -/
+theorem act_once (l : Limits) (evs : List TableEvent) (i j : Nat) (a b : TableEffect)
+    (hij : i < j) (ha : a ∈ effectsAt stepTable l evs i) (hb : b ∈ effectsAt stepTable l evs j)
+    (hka : ActKind a.kind) (hkb : b.kind = a.kind) : b.ref ≠ a.ref := by
+  intro href
+  unfold effectsAt at ha hb
+  split at ha
+  · rename_i ei hei
+    split at hb
+    · rename_i ej hej
+      obtain ⟨-, x', -, hx', -, hdone⟩ := act_step l _ ei a ha hka
+      rw [← stateAt_succ _ _ _ _ ei hei] at hx'
+      have hkb' : ActKind b.kind := by rw [hkb]; exact hka
+      obtain ⟨z, -, hz, -, hnot, -⟩ := act_step l _ ej b hb hkb'
+      rw [href] at hz
+      rw [hkb] at hnot
+      have hzj : find? a.ref (stateAt stepTable l evs (i + 1 + (j - (i + 1)))).entries = some z := by
+        rw [show i + 1 + (j - (i + 1)) = j by omega]
+        exact hz
+      exact hnot (actDone_persist l evs a.ref a.kind x' (i + 1) hx' hdone (j - (i + 1)) z hzj)
+    · simp at hb
+  · simp at ha
+
 theorem effects_emitted : EffectsEmitted stepTable := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, effect_justified, act_count, act_once⟩
   · intro l t e x hk hp hx hdue hat
     rw [stepTable_point l t e hk, hp]
     simp [stepPoint, hx, hdue, hat, emit]

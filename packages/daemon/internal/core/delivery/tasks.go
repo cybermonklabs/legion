@@ -457,9 +457,13 @@ func (st *stepping) down(ev Down) {
 			st.requeued(ti)
 		}
 	}
-	if ev.Cause != "" {
-		st.s.Sessions[si].EndToTell, st.s.Sessions[si].EndOOM = ev.Cause, ev.OOM
+	// The record a relaunch is sent depends on this launch having ended, never on its cause: an
+	// idle stop's down carries no cause, and is told as "stopped".
+	cause := ev.Cause
+	if cause == "" {
+		cause = "stopped"
 	}
+	st.s.Sessions[si].EndToTell, st.s.Sessions[si].EndOOM = cause, ev.OOM
 	st.downNotices(ev.Agent, ev.Launch)
 }
 

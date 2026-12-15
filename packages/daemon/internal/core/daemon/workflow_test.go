@@ -201,7 +201,10 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("a fail with no step to return to stops its task, withdraws its obligation and opens its notice", func(t *testing.T) {
+	// A stop's notice is told by today's notice path, not by the table, in this slice (INFRA-6532,
+	// decided with LEGION on 2026-12-15): its Open makes no entry, so no work point, owner check,
+	// controller point or outage point ever names it.
+	t.Run("a fail with no step to return to stops its task and withdraws its obligation, and its notice escalates nowhere", func(t *testing.T) {
 		t.Parallel()
 		line := []workflow.LineStep{{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")},
 			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer),
@@ -210,19 +213,31 @@ func TestStepWorkflow(t *testing.T) {
 		s := wfOpened(l, issue)
 		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport("auditor", workflow.VerdictFail, ""))))
-		if got, want := wfKinds(effects), []string{"workflow stop", "table ask_point", "table ask_point",
-			"table ask_point", "workflow end_step"}; !slices.Equal(got, want) {
-			t.Fatalf("the fail answered %v, want %v", got, want)
+		if got, want := wfKinds(effects), []string{"workflow stop", "workflow end_step"}; !slices.Equal(got, want) {
+			t.Fatalf("the fail answered %v, want %v: the stop passes on and its notice asks for no point", got, want)
+		}
+		if slices.ContainsFunc(next.Table.Entries, func(e daemon.Entry) bool { return e.ID.Kind == workflow.ObligationNotice }) {
+			t.Fatalf("the table holds a notice entry after the stop: %+v", next.Table.Entries)
 		}
 		if _, held := wfFind(next.Table, wfOwedID(issue)); held {
 			t.Fatalf("the auditor's obligation is still in the table after the core withdrew it as stopped")
 		}
-		stop := effects[0].Workflow
-		notice, held := wfFind(next.Table, daemon.ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject(wfIssue, "a"),
-			Episode: int64(stop.ID)})
-		if !held || notice.WorkPoint != 5_000+l.WorkNotice {
-			t.Fatalf("the stop's notice in the table is %+v (held %v), want its work point at 5000 plus the notice limit",
-				notice, held)
+		notice := daemon.ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject(wfIssue, "a"),
+			Episode: int64(effects[0].Workflow.ID)}
+		work := core.Time(5_000) + l.WorkNotice
+		deadline := work + l.Budget()
+		for _, p := range []struct {
+			point daemon.Point
+			at    core.Time
+		}{
+			{daemon.PointWork, work},
+			{daemon.PointController, deadline - (l.Start/2 + l.Turn + 3*l.Runner)},
+			{daemon.PointOutage, deadline - l.Runner},
+		} {
+			after, told := daemon.StepWorkflow(l, next, daemon.WorkflowTableEvent(daemon.PointEvent(p.at+l.Runner, notice, p.point)))
+			if told != nil || !reflect.DeepEqual(after, next) {
+				t.Fatalf("the %s point of the stop's notice answered %v and changed the state; want nothing", p.point, wfKinds(told))
+			}
 		}
 	})
 

@@ -101,7 +101,7 @@ func TestEndingAnObligationClearsOnlyItsOwnStartFailure(t *testing.T) {
 }
 
 // limits are the allowances the production composed step runs under (workflowcore's
-// stepWorkflowDelivery): the runner allowance r is limits.Runner, send to turn n is limits.Turn.
+// stepWorkflow): the runner allowance r is limits.Runner, send to turn n is limits.Turn.
 var limits = composed.DefaultLimits()
 
 // outboxLease is the lease the outbox's lanes claim a row under (internal/daemon/outbox.go,
@@ -117,7 +117,7 @@ var (
 	errPointMissed     = errors.New("a point that passed while the runner was down was not delivered at the restart")
 )
 
-type workflowRunner = corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect]
+type workflowRunner = corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect]
 
 // runnerFault is a test-local runner changed to lose what the real runner keeps.
 type runnerFault struct {
@@ -478,11 +478,11 @@ func (r *rig) pointApplied(p obligationPoint, at core.Time, act composed.TableEf
 	if len(applied) != 1 || applied[0].At != at {
 		return fmt.Errorf("the %s point's event applied %d times under %s, at %+v; want once, at %d", p.Point, len(applied), p.key(), applied, at)
 	}
-	var effects []composed.WorkflowDeliveryEffect
+	var effects []composed.WorkflowEffect
 	if err := json.Unmarshal(applied[0].Effects, &effects); err != nil {
 		r.t.Fatal(err)
 	}
-	if len(effects) != 1 || effects[0].Part != composed.PartTable || effects[0].Workflow.Table.Kind != act {
+	if len(effects) != 1 || effects[0].Part != composed.PartTable || effects[0].Table.Kind != act {
 		return fmt.Errorf("the %s point's apply emitted %+v; want its %s alone", p.Point, effects, act)
 	}
 	return nil
@@ -566,7 +566,7 @@ func (r *rig) holding(id composed.ID) holding {
 		starts: collect[queuedStart](r, `select id, payload::text from outbox
 			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issueKey),
 	}
-	for _, entry := range r.projectState().Workflow.Table.Entries {
+	for _, entry := range r.projectState().Table.Entries {
 		if entry.ID == id {
 			h.entry, h.open = entry, true
 		}

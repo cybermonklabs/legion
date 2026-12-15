@@ -198,18 +198,23 @@ func runnerOf(pool store.TxPool, core workflowcore.Core, engine *Engine) workflo
 }
 
 // coreEventsSet orders the one setting of each test engine's door to the runner (withCoreEvents)
-// before every apply that reads it.
-var coreEventsSet sync.Mutex
+// before every apply that reads it, and coreEventsOf holds each engine it was set for.
+var (
+	coreEventsSet sync.Mutex
+	coreEventsOf  = map[*Engine]bool{}
+)
 
 // withCoreEvents has engine raise the workflow core's events through a runner over it on pool, as
-// the daemon's wiring has its own engine, once for each engine: the engine's pull request handlers
-// raise the held implementation's event through it.
+// the daemon's wiring has its own engine, once for each engine: the runner's adapter reads the
+// engine's store less a test's counter of the engine's own reads (adapterStore), so that count is
+// of the engine's start path alone.
 func withCoreEvents(pool store.TxPool, engine *Engine) {
 	coreEventsSet.Lock()
 	defer coreEventsSet.Unlock()
-	if engine.coreEvents == nil {
+	if !coreEventsOf[engine] {
+		coreEventsOf[engine] = true
 		core := workflowcore.New(adapterStore(engine), engine)
-		engine.UseCoreEvents(workflowcore.NewEvents(pool, runnerOf(pool, core, engine), core))
+		engine.UseCoreEvents(workflowcore.NewEvents(workflowcore.Runner(pool, core).WithClock(engine), core))
 	}
 }
 

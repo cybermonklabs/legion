@@ -16,15 +16,15 @@ import (
 // production (bindOwedIdentities), so a scripted owe is carried only once its Open opened its
 // obligation.
 func ScriptedRunner(pool store.TxPool, c Core, script func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect),
-) *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
-	adapter := composedCore{Core: c, step: func(s composed.WorkflowDeliveryState, e composed.WorkflowDeliveryEvent) (composed.WorkflowDeliveryState, []composed.WorkflowDeliveryEffect) {
-		if e.Part != composed.PartWorkflow || len(s.Workflow.Issues) != 1 || s.Workflow.Issues[0].Issue != e.Workflow.Issue {
-			return stepWorkflowDelivery(s, e)
+) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
+	adapter := composedCore{Core: c, step: func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
+		if e.Part != composed.PartWorkflow || len(s.Issues) != 1 || s.Issues[0].Issue != e.Issue {
+			return stepWorkflow(s, e)
 		}
-		at := e.Workflow.Workflow.At
-		issue, effects := script(s.Workflow.Issues[0], e.Workflow.Workflow)
-		s.Workflow.Issues = []workflow.State{issue}
-		var out []composed.WorkflowDeliveryEffect
+		at := e.Workflow.At
+		issue, effects := script(s.Issues[0], e.Workflow)
+		s.Issues = []workflow.State{issue}
+		var out []composed.WorkflowEffect
 		for _, f := range effects {
 			var given composed.TableEvent
 			switch f.Kind {
@@ -35,18 +35,16 @@ func ScriptedRunner(pool store.TxPool, c Core, script func(workflow.State, workf
 			case workflow.EffectMoot:
 				given = composed.MootEvent(at, f.Moot)
 			default:
-				out = append(out, composed.WorkflowDeliveryEffect{Part: composed.PartWorkflow,
-					Workflow: composed.WorkflowEffect{Part: composed.PartWorkflow, Issue: issue.Issue, Workflow: f}})
+				out = append(out, composed.WorkflowEffect{Part: composed.PartWorkflow, Issue: issue.Issue, Workflow: f})
 				continue
 			}
-			table, answered := composed.StepTable(composed.DefaultLimits(), s.Workflow.Table, given)
-			s.Workflow.Table = table
+			table, answered := composed.StepTable(composed.DefaultLimits(), s.Table, given)
+			s.Table = table
 			for _, t := range answered {
-				out = append(out, composed.WorkflowDeliveryEffect{Part: composed.PartTable,
-					Workflow: composed.WorkflowEffect{Part: composed.PartTable, Table: t}})
+				out = append(out, composed.WorkflowEffect{Part: composed.PartTable, Table: t})
 			}
 		}
 		return s, out
 	}}
-	return corerun.NewComposed[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect](pool, adapter, adapter)
+	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter, adapter)
 }

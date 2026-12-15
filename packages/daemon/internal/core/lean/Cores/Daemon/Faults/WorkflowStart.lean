@@ -1,4 +1,4 @@
-import Cores.Daemon.Workflow
+import Cores.Daemon.WorkflowProofs
 
 /-!
 # The start's work point through the composed step, and two faulted routes
@@ -11,7 +11,10 @@ check: a busy agent leaves the start open and its architect told, a free one clo
 owes the step from the wait and opens its obligation, and nobody is told.
 
 `ownerFirst` asks the owner check of a start's point before the core, and `dropOwe` answers the
-point without the owe: `startCases` holds of `stepWorkflow` and of neither fault.
+point without the owe: `startCases` holds of `stepWorkflow` and of neither fault. On the free run's
+work point, `owner_first_refuted` refutes `workflow_owner_told_at_check` (`ownerFirst` tells the
+architect of a start the core closed), and `close_without_owe_refuted` refutes `workflow_forwards`
+(`dropOwe` drops the core's owe).
 -/
 
 namespace Daemon.Faults.WorkflowStart
@@ -101,10 +104,8 @@ abbrev startCases (route : Route) : Prop := startChecks route = true
 
 def ownerFirstWorkPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (id : ID) : WorkflowRouting :=
   let st := give l st (ownerCheckEvent at_ id)
-  if id.kind = ObligationStep ∨ id.kind = ObligationNotice ∨ id.kind = "start" then
-    let subject := if id.kind = ObligationNotice then
-      (id.subject.dropPrefix ("workflow:" : String)).toString else id.subject
-    let (issue, found) := cut subject
+  if id.kind = ObligationStep ∨ id.kind = "start" then
+    let (issue, found) := cut id.subject
     if found then core l st issue (NewWorkPoint at_ id.kind id.subject id.episode) else st
   else st
 
@@ -132,9 +133,53 @@ theorem free_core_closes_started_then_owes_and_opens :
       [(EffectClose, Started, false, ""), (EffectOweTask, default, true, ""),
        (EffectOpen, default, false, ObligationStep)] := by decide +kernel
 
-theorem owner_first_refuted : ¬ startCases ownerFirst := by decide +kernel
+/-- The free run's state when the start's work point comes: `b`'s tester passed, so the agent is
+free. -/
+def freeSt : WorkflowState :=
+  (stepWorkflow defaultLimits (stepWorkflow defaultLimits initial implemented).1 testedB).1
 
-theorem close_without_owe_refuted : ¬ startCases dropOwe := by decide +kernel
+theorem free_inv : Inv freeSt.table :=
+  workflow_keeps_inv _ _ _ (workflow_keeps_inv _ _ _ (inv_step _ _ _ (inv_step _ _ _ inv_empty)))
+
+/-- The free run reaches the branch of R7's work point where the core's step ends the obligation:
+the start is open, due and its owner not told; the core closes it as started; and the step tells
+no one. -/
+theorem free_point_ends_start_tells_no_one :
+    (find? ref freeSt.table.entries).map
+        (fun x => (decide (x.workPoint ≤ point.table.at_), x.workDue, x.ownerTold)) =
+      some (true, false, false) ∧
+    EndedByCore freeSt point ref ∧
+    (stepWorkflow defaultLimits freeSt point).2.any ownerNotice = false := by
+  decide +kernel
+
+theorem owner_first_refuted : ¬ WorkflowOwnerTold ownerFirst := by
+  intro h
+  have hf : ∃ f ∈ (ownerFirst defaultLimits freeSt point).2, f.part = partTable ∧
+      f.table.kind = "owner_notice" ∧ f.table.ref = ref := by decide +kernel
+  obtain ⟨f, hf, hp, hk, hr⟩ := hf
+  obtain ⟨-, -, -, -, hnot, -⟩ := (h defaultLimits freeSt point free_inv).2 f hf hp hk
+  exact hnot (by rw [hr]; exact free_point_ends_start_tells_no_one.2.1)
+
+/-- Control: on the free run's work point the copy tells no one and `ownerFirst` tells the
+architect. -/
+theorem owner_first_control :
+    (stepWorkflow defaultLimits freeSt point).2.any ownerNotice = false ∧
+    (ownerFirst defaultLimits freeSt point).2.any ownerNotice = true := by
+  decide +kernel
+
+theorem close_without_owe_refuted : ¬ WorkflowForwards dropOwe := by
+  intro h
+  have hne : (dropOwe defaultLimits freeSt point).2.filter (·.part == partWorkflow) ≠
+      ((answer freeSt point).filter (fun g => !isC5 g)).map (forwarded (answeredIssue point)) := by
+    decide +kernel
+  exact hne (h defaultLimits freeSt point)
+
+/-- Control: on the free run's work point the copy passes on the core's owe and `dropOwe` does
+not. -/
+theorem close_without_owe_control :
+    (stepWorkflow defaultLimits freeSt point).2.any startOwe = true ∧
+    (dropOwe defaultLimits freeSt point).2.any startOwe = false := by
+  decide +kernel
 
 /-- info: 'Daemon.Faults.WorkflowStart.start_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_cases
@@ -148,5 +193,19 @@ info: 'Daemon.Faults.WorkflowStart.free_core_closes_started_then_owes_and_opens'
 #guard_msgs in #print axioms owner_first_refuted
 /-- info: 'Daemon.Faults.WorkflowStart.close_without_owe_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_without_owe_refuted
+/--
+info: 'Daemon.Faults.WorkflowStart.free_point_ends_start_tells_no_one' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms free_point_ends_start_tells_no_one
+/-- info: 'Daemon.Faults.WorkflowStart.owner_first_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owner_first_control
+/--
+info: 'Daemon.Faults.WorkflowStart.close_without_owe_control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms close_without_owe_control
+/-- info: 'Daemon.Faults.WorkflowStart.free_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms free_inv
 
 end Daemon.Faults.WorkflowStart

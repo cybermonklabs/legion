@@ -402,6 +402,7 @@ func obligations() []sequence {
 		s.Now, s.LastEffect, s.Alarm = 4000, 6, 0
 		a := &s.Sessions[0]
 		a.Up, a.Activity = false, ActivityUnknown
+		a.EndToTell = "stopped" // the down names no cause: its launch ended, told as stopped
 		u := &s.Tasks[0]
 		u.Closed, u.Inv = 1, Invocation{}
 	})

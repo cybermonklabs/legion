@@ -187,7 +187,7 @@ func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 // issue as an orphan root, which carries the run to a new generation in the same branches, lands
 // while the row joins, so the end of the row's join, of the generation the issue left, changes
 // nothing, and the row of the join the settle of the re-admission queues at the new generation
-// (workflow's joinAgain) writes what its join found onto the carried task. The controls: a
+// (the workflow core's joinCarried) writes what its join found onto the carried task. The controls: a
 // re-admission after the row carries the conflicts the row wrote, and a re-admission that starts
 // the plan from its start gets none, since its task's first start there joins its needs itself.
 func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {

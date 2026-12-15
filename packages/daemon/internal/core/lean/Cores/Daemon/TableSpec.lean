@@ -298,14 +298,84 @@ def OwnerToldAtCheck (step : StepFn) : Prop :=
           (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ LeafWithdrawal ei.moot.by_)) →
         find? a.ref (stateAt step l evs i).entries = none
 
-/-- `effects_emitted`: the step that acts on an entry emits the effect of its act. At or after its
-work point, an entry whose work point had not come answers `work_point`, for the core that opened it;
-an owner check of an entry whose work point came and whose owner was not told answers
-`owner_notice` to its owner; at or after its controller point, an entry whose controller was not told
-answers `controller_notice`; at or after its outage point, an entry in no outage item answers
-`outage_join` with the item it joins, which is never 0 and is the item open after the step. An entry
-whose notice a turn carried has left the table (`obligation_kept`), so each act is of an open entry.
-The requests for the three points, when an entry is made, are `obligation_created`'s. -/
+/-- The table's four acts on an entry, each at one of its points (R7, "Escalation points"): the
+work point given to the core, the owner told, the controller told, the join to the outage item. -/
+def ActKind (k : String) : Prop :=
+  k = "work_point" ∨ k = "owner_notice" ∨ k = "controller_notice" ∨ k = "outage_join"
+
+instance (k : String) : Decidable (ActKind k) := by unfold ActKind; infer_instance
+
+/-- The cases in which a step from `t` to `t'` at event `e` may answer effect `a`, each the rule of
+its effect:
+
+- `ask_point` only at an Open that makes an entry: above its Highest and naming a work limit, for
+  that Open's identity (R7, "Escalation points": the points are fixed at creation; `table.go:17-18`).
+- `work_point` only at a point event of an open entry's work point, at or after it, whose work
+  point had not come (`table.go:20-21`: "A point event at or after its point, of an entry, acts
+  once").
+- `owner_notice` only at an owner check of an open entry whose work point came and whose owner was
+  not told, to its owner (R7: "only then, if the obligation is still open, it tells its owner";
+  `table.go:23-25`: "tells its owner, once").
+- `controller_notice` only at a point event of an open entry's controller point, at or after it,
+  whose controller was not told (R7: "the step tells the project's controller in the same way").
+- `outage_join` only at a point event of an open entry's outage point, at or after it, of an entry
+  in no item, naming the item it joins, which is not 0 and is open after the step (R7: "If the
+  obligation is open, it joins the project's outage item"; R14).
+- `outage_end` only as `outage_item_holds` (e) says: of the item open before, which is not 0, is
+  closed after, and holds no entry after (R14: "The outage ends when no obligation of it is open").
+- `refuse_open` only at an Open above its Highest that names no work limit (`table.go:18-19`).
+- `refuse_close` only at a Close whose outcome is none of its kind's work outcomes (`R7Outcome`;
+  `table.go:27`).
+- `refuse_moot` only at a Moot by none of the leaf's withdrawals (`LeafWithdrawal`; `table.go:31`).
+- `refuse_end` only at a Close, or a Moot by a withdrawal, of an identity with no entry above its
+  Highest (`table.go:30-31`); per the ruling on kinds, a Close of a kind a core opens names one of
+  its work outcomes.
+
+Tests: `TestStepTable` (`table_test.go:89`), whose cases compare every effect, among them "the work
+point goes to the core first, and its owner check tells the owner once" (`table_test.go:184`), "the
+controller point tells the controller once" (`:210`) and "a point of an entry that ended does
+nothing" (`:241`). -/
+def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffect) : Prop :=
+  (a.kind = "ask_point" ∧ e.kind = "open" ∧ above t.highest (openID e.open_) = true ∧
+    OpenValid l e.open_ ∧ a.ref = openID e.open_) ∨
+  (a.kind = "work_point" ∧ e.kind = "point" ∧ e.point = pointWork ∧ a.ref = e.ref ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.workDue = false ∧ x.workPoint ≤ e.at_) ∨
+  (a.kind = "owner_notice" ∧ e.kind = "owner_check" ∧ a.ref = e.ref ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.workDue = true ∧ x.ownerTold = false ∧ a.to = x.owner) ∨
+  (a.kind = "controller_notice" ∧ e.kind = "point" ∧ e.point = pointController ∧ a.ref = e.ref ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.controllerTold = false ∧ x.controllerPoint ≤ e.at_) ∨
+  (a.kind = "outage_join" ∧ e.kind = "point" ∧ e.point = pointOutage ∧ a.ref = e.ref ∧
+    a.item ≠ 0 ∧ a.item = t'.outage ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.outage = 0 ∧ x.outagePoint ≤ e.at_) ∨
+  (a.kind = "outage_end" ∧ a.item = t.outage ∧ a.item ≠ 0 ∧ t'.outage ≠ a.item ∧
+    ∀ y ∈ t'.entries, y.outage ≠ a.item) ∨
+  (a.kind = "refuse_open" ∧ e.kind = "open" ∧ above t.highest (openID e.open_) = true ∧
+    ¬ OpenValid l e.open_ ∧ a.ref = openID e.open_) ∨
+  (a.kind = "refuse_close" ∧ e.kind = "close" ∧ ¬ R7Outcome e.close.kind e.close.outcome ∧
+    a.ref = closeID e.close) ∨
+  (a.kind = "refuse_moot" ∧ e.kind = "moot" ∧ ¬ LeafWithdrawal e.moot.by_ ∧
+    a.ref = mootID e.moot) ∨
+  (a.kind = "refuse_end" ∧
+    ((e.kind = "close" ∧ a.ref = closeID e.close ∧
+        (OpenedKind e.close.kind → R7Outcome e.close.kind e.close.outcome)) ∨
+      (e.kind = "moot" ∧ a.ref = mootID e.moot ∧ LeafWithdrawal e.moot.by_)) ∧
+    find? a.ref t.entries = none ∧ above t.highest a.ref = true)
+
+/-- `effects_emitted`: the step that acts on an entry emits the effect of its act, and emits no
+effect but those its rules give, each act once.
+
+1-4. The if direction. At or after its work point, an entry whose work point had not come answers
+   `work_point`, for the core that opened it; an owner check of an entry whose work point came and
+   whose owner was not told answers `owner_notice` to its owner; at or after its controller point,
+   an entry whose controller was not told answers `controller_notice`; at or after its outage point,
+   an entry in no outage item answers `outage_join` with the item it joins, which is never 0 and is
+   the item open after the step. The requests for the three points, when an entry is made, are
+   `obligation_created`'s.
+5. The only-if direction: every effect a step answers is one `EffectJustified` gives.
+6. A step answers each act at most once (`table.go:20-21`: "A point event at or after its point, of
+   an entry, acts once"; `table.go:25`: "tells its owner, once").
+7. From the empty table, no two steps answer the same act of the same entry (the same lines; test
+   `TestStepTable` "the controller point tells the controller once", `table_test.go:210`). -/
 def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
     x.workDue = false → x.workPoint ≤ e.at_ →
@@ -320,6 +390,10 @@ def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
     x.outage = 0 → x.outagePoint ≤ e.at_ →
     ∃ k, k ≠ 0 ∧ (step l t e).1.outage = k ∧
-      (step l t e).2 = [{ id := t.lastEffect + 1, kind := "outage_join", ref := e.ref, item := k }])
+      (step l t e).2 = [{ id := t.lastEffect + 1, kind := "outage_join", ref := e.ref, item := k }]) ∧
+  (∀ l t e a, a ∈ (step l t e).2 → EffectJustified l t (step l t e).1 e a) ∧
+  (∀ l t e k, ActKind k → (step l t e).2.countP (fun a => a.kind == k) ≤ 1) ∧
+  (∀ l evs i j a b, i < j → a ∈ effectsAt step l evs i → b ∈ effectsAt step l evs j →
+    ActKind a.kind → b.kind = a.kind → b.ref ≠ a.ref)
 
 end Daemon

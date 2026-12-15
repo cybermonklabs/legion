@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "corerun_test",
     srcs = [
+        "apply_in_test.go",
         "choice_test.go",
         "fact_turn_test.go",
         "points_test.go",

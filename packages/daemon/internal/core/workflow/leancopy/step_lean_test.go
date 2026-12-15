@@ -458,6 +458,17 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 			row.Completed, row.Decision = 0, workflow.ReviewDecision{}
 			s.Rows = append(s.Rows, row)
 		}
+		// Task d waits for attestation at its acceptance step, whose work stands by the owner's
+		// sign-off: the loader presents that sign-off as the step's completed row, so the settle
+		// moves d on rather than leaving it waiting (attest.go:850-855).
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "d", At: 1, State: workflow.TaskRunning,
+			Wait: workflow.WaitAttestation, Line: []workflow.LineStep{
+				{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true, Attests: true},
+				{Phase: workflow.Retro, Role: workflow.Implementer, Claim: claim},
+			}})
+		s.Runs = append(s.Runs, caseRun("d", 1, workflow.Architect, 1))
+		s.Rows = append(s.Rows, workflow.Row{Task: "d", Place: 1, Role: workflow.Architect, Claim: genOwner,
+			Commit: "h2", Record: "rec-d-signoff", Version: 1, Session: "s-architect", Completed: 160})
 	}
 	runAt := func(gen, place int64, role string, entry int64) workflow.OpenRun {
 		return workflow.OpenRun{Generation: gen, Task: "a", Place: place, Role: role, Claim: line[place-1].Claim, Entry: entry}
@@ -1382,11 +1393,17 @@ func (g *stepGen) owe(u workflow.Run) {
 }
 
 // complete writes the row a taken report of place left, and what its run proves it reviewed. The
-// owner's acceptance is its sign-off, which keeps no row here.
+// owner's acceptance is its sign-off: the loader presents that sign-off as the acceptance step's
+// completed row, read from the sign-off record at each load, so the settle of the attestations sees
+// the step's work stand (attest.go:850-855).
 func (g *stepGen) complete(t *workflow.Task, place int64, failed bool) {
 	r := g.r
 	step := t.Line[place-1]
 	if step.Phase == workflow.Accepting {
+		row := g.row(t.ID, place, step.Role)
+		row.Claim, row.Completed, row.Commit = g.claimAt(t, place), g.tick(), g.head()
+		g.putRow(row)
+		g.s.MovedAt = row.Completed
 		return
 	}
 	row := g.row(t.ID, place, step.Role)
@@ -2127,6 +2144,7 @@ var stepRules = []string{
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
+	"an accepting task moves on after its sign-off",
 	"return to the step the fail names", "stale entry owed again", "stale entry refused while owed",
 	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
 	"work point of no owed task",
@@ -2275,6 +2293,18 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 					} else {
 						seen["one run-end pass ends two runs of one place at a nonzero generation"] = true
 					}
+				}
+			}
+			// The sign-off stands as the acceptance step's completed row, so the settle moves the task
+			// on rather than leaving it waiting for a work that never stands (attest.go:850-855).
+			for i, t := range before.Tasks {
+				if i >= len(after.Tasks) || t.At < 1 || t.Line[t.At-1].Phase != workflow.Accepting ||
+					after.Tasks[i].At == t.At {
+					continue
+				}
+				if row, ok := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role}); ok &&
+					row.Completed != 0 {
+					seen["an accepting task moves on after its sign-off"] = true
 				}
 			}
 		}
@@ -2552,6 +2582,13 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 			if u := after.Tasks[i]; u.At != t.At && u.At >= 1 && u.Line[u.At-1].Phase == workflow.Accepting {
 				seen["taken, task moved into accepting"] = true
+			}
+			// The sign-off stands as the acceptance step's completed row, so the task moves on from
+			// accepting rather than waiting for a work that never stands.
+			if u := after.Tasks[i]; t.At >= 1 && t.Line[t.At-1].Phase == workflow.Accepting && u.At != t.At {
+				if row, ok := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role}); ok && row.Completed != 0 {
+					seen["an accepting task moves on after its sign-off"] = true
+				}
 			}
 			if before.MergerOwed && !after.MergerOwed {
 				seen["taken, merger no longer owed"] = true

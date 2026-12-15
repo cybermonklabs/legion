@@ -319,7 +319,7 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // run and writes its record whole (recordMadeMerge).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry, pull taskPull) error {
 	issue := s.issue
-	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
+	if err := e.settleStart(ctx, tx, issue.Key, s.taskID.String(), step.place.TaskPlace()); err != nil {
 		return err
 	}
 	var err error
@@ -664,7 +664,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return err
 	}
 	if agent == "" {
-		if err := e.settleStart(ctx, tx, s.issue.Key, step.place); err != nil {
+		if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace()); err != nil {
 			return err
 		}
 		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)

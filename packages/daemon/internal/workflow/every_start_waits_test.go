@@ -16,7 +16,7 @@ import (
 )
 
 // Every place a step starts waits when another task's running step holds its agent (Engine.start,
-// waitForAgent): in each row two tasks share agent k, x's step runs for k and the row's place
+// agentBusyFor, the workflow core's wait): in each row two tasks share agent k, x's step runs for k and the row's place
 // starts y's step of k, leaving one start of the row's role, the role of k's steps (x's), and y
 // waiting for k (plan_tasks.step_wait = 'agent' with its moment, no start counted and no step
 // record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
@@ -28,7 +28,8 @@ import (
 //     ("move back"), and a retry of a held review whose round settles ("retry");
 //   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
 //     ("restart");
-//   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
+//   - Engine.StartWaitedStep (core_doors.go): the start the workflow core makes once a freed agent
+//     takes a waiting step ("settle's hand-on");
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
 //     ("return from children"): y, held for its open child at its reviewer's step, comes back to
 //     its tester's step of agent k while x's tester's step runs k, and that start waits;
@@ -48,8 +49,8 @@ import (
 // no record the daemon writes stands such a parent held for its children with x running on k,
 // and StartHeldRetro, which starts only a parent that stands so, has no row.
 //
-// The fault it catches is any start of a step that bypasses waitForAgent (its controls:
-// Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start without waitForAgent,
+// The fault it catches is any start of a step that bypasses agentBusyFor (its controls:
+// Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start without agentBusyFor,
 // failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()

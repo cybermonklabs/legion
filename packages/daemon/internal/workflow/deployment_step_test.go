@@ -564,7 +564,9 @@ func lostChecker() *Engine {
 // A step whose role neither the deployment nor the plan in force defines stops its task where the
 // task would start it: in `implementer checker`, the implementer's completion starts no checker,
 // the task stops naming step 2 and the checker, the issue is held from implementing for the
-// stopped task, and the owner is told once, in a task-stopped notice that names the checker.
+// stopped task, and the owner is told once, in a task-stopped notice that names the checker. The
+// completion applies through the workflow core (its stopLost), whose stop notice the core's own
+// carrier queues in the outbox (Core.Carry's notice), where every notice of the core's waits.
 func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

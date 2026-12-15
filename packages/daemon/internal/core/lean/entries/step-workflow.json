@@ -436,6 +436,36 @@
       "test": "TestLean_settle_moves_frame"
     },
     {
+      "name": "Workflow.RoundRules.reviewRound_rule",
+      "module": "Cores.Workflow.RoundRules",
+      "test": "TestLean_RoundRules_reviewRound_rule"
+    },
+    {
+      "name": "Workflow.RoundRules.pullRound_rule",
+      "module": "Cores.Workflow.RoundRules",
+      "test": "TestLean_RoundRules_pullRound_rule"
+    },
+    {
+      "name": "Workflow.RoundRules.mergeOutcomeOf_eq",
+      "module": "Cores.Workflow.RoundRules",
+      "test": "TestLean_RoundRules_mergeOutcomeOf_eq"
+    },
+    {
+      "name": "Workflow.AttestRules.attestationOf_code",
+      "module": "Cores.Workflow.AttestRules",
+      "test": "TestLean_AttestRules_attestationOf_code"
+    },
+    {
+      "name": "Workflow.AttestRules.report_rule",
+      "module": "Cores.Workflow.AttestRules",
+      "test": "TestLean_AttestRules_report_rule"
+    },
+    {
+      "name": "Workflow.attestationRefused_copy",
+      "module": "Cores.Workflow.ProofsBase",
+      "test": "TestLean_attestationRefused_copy"
+    },
+    {
       "name": "Workflow.Faults.SettleGateFaults.holdsOpen_refuted",
       "module": "Cores.Workflow.Faults.SettleGateFaults",
       "test": "TestLean_Faults_SettleGateFaults_holdsOpen_refuted"
@@ -1524,6 +1554,26 @@
       "test": "TestLean_Faults_StartPointClosesOther_refutes",
       "valid": "Workflow.Faults.StartPointClosesOther.unchanged",
       "valid_test": "TestLean_Faults_StartPointClosesOther_unchanged"
+    },
+    {
+      "id": "attest-names-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestNamesOnly",
+      "refutes": "Workflow.AttestRules.attestationOf_code",
+      "witness": "Workflow.Faults.AttestNamesOnly.refutes",
+      "test": "TestLean_Faults_AttestNamesOnly_refutes",
+      "valid": "Workflow.Faults.AttestNamesOnly.controls",
+      "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
+    },
+    {
+      "id": "round-stuck-opened",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RoundStuckOpened",
+      "refutes": "Workflow.RoundRules.reviewRound_rule",
+      "witness": "Workflow.Faults.RoundStuckOpened.refutes",
+      "test": "TestLean_Faults_RoundStuckOpened_refutes",
+      "valid": "Workflow.Faults.RoundStuckOpened.controls",
+      "valid_test": "TestLean_Faults_RoundStuckOpened_controls"
     },
     {
       "id": "c5-owe-again",

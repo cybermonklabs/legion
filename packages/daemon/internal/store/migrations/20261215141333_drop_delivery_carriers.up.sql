@@ -1,0 +1,46 @@
+-- The composed workflow step no longer routes a stop through the delivery core: a stop's notice is
+-- queued in the outbox as every notice of the workflow core's is, and the outbox publishes it. So
+-- nothing writes or reads the three tables the route's carriers kept: core_notice_payloads, a
+-- stop's words kept for delivery to publish (20261214221811), and core_delivery_pending and
+-- core_delivery_alarms, the delivery effects and the delivery alarm (20261215022149). This drops
+-- them. Each project boots this engine on a fresh database at its cutover (plan p-cutover step 3),
+-- so a production database of this engine holds no row of them.
+--
+-- The way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with the daemon stopped. It creates the three tables again, empty, as
+-- 20261214221811 and 20261215022149 created them, so the release before finds each table it writes,
+-- and deletes the row schema_version records for this migration.
+--
+-- begin;
+-- create table if not exists core_notice_payloads (
+--   core text not null,
+--   project text not null,
+--   notice text not null,
+--   issue text not null,
+--   payload jsonb not null,
+--   primary key (core, project, notice),
+--   foreign key (core, project) references core_obligation_tables (core, project)
+-- );
+-- create table if not exists core_delivery_pending (
+--   core text not null,
+--   project text not null,
+--   effect bigint not null check (effect > 0),
+--   kind text not null check (kind in ('need', 'no_need', 'work')),
+--   payload jsonb not null,
+--   primary key (core, project, effect),
+--   foreign key (core, project) references core_obligation_tables (core, project)
+-- );
+-- create table if not exists core_delivery_alarms (
+--   core text not null,
+--   project text not null,
+--   effect bigint not null check (effect > 0),
+--   due bigint not null check (due > 0),
+--   primary key (core, project),
+--   foreign key (core, project) references core_obligation_tables (core, project)
+-- );
+-- create index if not exists core_delivery_alarms_due on core_delivery_alarms (core, due);
+-- delete from schema_version where version = 20261215141333;
+-- commit;
+drop table core_notice_payloads;
+drop table core_delivery_alarms;
+drop table core_delivery_pending;

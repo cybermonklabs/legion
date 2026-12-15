@@ -14,7 +14,7 @@ func TestWorkflowWorkPointRoutesToIssue(t *testing.T) {
 		ref    ID
 		routed bool
 	}{
-		{"qualified notice", "LEG-7", ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject("LEG-7", "a"), Episode: 1}, true},
+		{"qualified notice, which the workflow core no longer opens", "LEG-7", ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject("LEG-7", "a"), Episode: 1}, false},
 		{"step", "LEG-7", ID{Kind: workflow.ObligationStep, Subject: "LEG-7/a/1/planner/1", Episode: 1}, true},
 		{"step issue with prefix", "workflow:LEG-7", ID{Kind: workflow.ObligationStep, Subject: "workflow:LEG-7/a/1/planner/1", Episode: 1}, true},
 		{"start", "LEG-7", ID{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1}, true},
