@@ -38,6 +38,7 @@ go_test(
         "capture_test.go",
         "failover_test.go",
         "fakes_test.go",
+        "forced_order_test.go",  # keep: selected only with the odatrace Go build tag
         "gaps_test.go",
         "grant_test.go",
         "harness_test.go",
