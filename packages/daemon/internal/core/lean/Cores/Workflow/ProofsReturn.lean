@@ -398,9 +398,8 @@ theorem mootAgentTask_s_tasks (q : Stepping) (task : String) (by_ : Core.Withdra
   rw [h]
 
 theorem WriteShape.waitAgent {st q : Stepping} {t : Task}
-    (h : WriteShape st q (taskIndex st.s.tasks t.id).1 t) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) :
-    WriteShape st (Workflow.waitAgent q t step claim mb c reason) (taskIndex st.s.tasks t.id).1 t := by
+    (h : WriteShape st q (taskIndex st.s.tasks t.id).1 t) (step : LineStep) (start : Owe) (since : Core.Time) :
+    WriteShape st (Workflow.waitAgent q t step start since) (taskIndex st.s.tasks t.id).1 t := by
   have hi := EnterShape.index (t := t) h
   have hm := WriteShape.mootAgentTask t.id Core.EntrySuperseded h
   have hi' : (taskIndex (Workflow.mootAgentTask q t.id Core.EntrySuperseded).s.tasks t.id).1 =
@@ -569,8 +568,8 @@ theorem mootAgentTask_attests (q : Stepping) (task : String) (by_ : Core.Withdra
   obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq q task by_
   rw [h]
 
-theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) : (waitAgent q t step claim mb c reason).s.attests = q.s.attests := by
+theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    (waitAgent q t step start since).s.attests = q.s.attests := by
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, emit_attests, mootAgentTask_attests]
 
