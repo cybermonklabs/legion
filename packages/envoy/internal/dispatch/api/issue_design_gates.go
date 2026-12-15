@@ -171,12 +171,9 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeDesignGates(r.Context(), tx, issue, gates, publication); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var stored issueDesignGates
-	if err := tx.QueryRow(r.Context(), `select published_at, open from design_gate_publications where issue=$1`, issue).Scan(&stored.PublishedAt, &stored.Open); err != nil {
+	stored.PublishedAt, stored.Open, err = writeDesignGates(r.Context(), tx, issue, gates, publication)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -241,9 +238,12 @@ type designGatePublication struct {
 // writeDesignGates stores gates, a set validDesignGates holds, as the issue's whole set: the
 // rows the set does not name are deleted and the ones it does upserted, so the stored set is
 // what was published and nothing older survives beside it. It records the publication too, with
-// its writer. Both versions' writes of the set call it, PUT /api/v1/issues/{key}/design-gates and
-// PATCH /api/v2/issues/{key}, whose body carries no open.
-func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, publication designGatePublication) error {
+// its writer, and answers the stored publication's time and open. Both versions' writes of the
+// set call it, PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}, whose body
+// carries no open. It runs two statements, the delete and one that upserts the named gates and
+// the publication and reads the publication back, so the transaction holds its id for the
+// delete, that statement and the commit alone (TestXidWindowRouteTable).
+func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, publication designGatePublication) (*time.Time, *bool, error) {
 	steps := make([]string, len(gates))
 	documents := make([]string, len(gates))
 	holds := make([]*bool, len(gates))
@@ -255,41 +255,62 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 	if _, err := tx.Exec(ctx, `
 		delete from design_gates where issue = $1 and not (step = any($2::text[]))
 	`, issue, steps); err != nil {
-		return err
+		return nil, nil, err
 	}
+	by, err := encodeJSON(publication.by)
+	if err != nil {
+		return nil, nil, err
+	}
+	args := []any{issue}
+	upsert := ""
 	// The delete above stands for the publish that names no gate — the one that clears a record,
-	// and the one the daemon sends for every issue a generation clear empties — so the insert is
-	// run only when there is a row to write: an insert selecting from empty arrays writes nothing
-	// and asks the database for it anyway.
+	// and the one the daemon sends for every issue a generation clear empties — so the gates'
+	// insert is in the statement only when there is a row to write: an insert selecting from
+	// empty arrays writes nothing and asks the database for it anyway. holds is written whatever
+	// it was, null included: the publish is the whole of what the row says, so an entry that
+	// carries no answer replaces the one an earlier publish gave rather than leaving it standing
+	// beside a document it may not have been given for.
 	if len(gates) > 0 {
-		// holds is written whatever it was, null included: the publish is the whole of what the
-		// row says, so an entry that carries no answer replaces the one an earlier publish gave
-		// rather than leaving it standing beside a document it may not have been given for.
-		if _, err := tx.Exec(ctx, `
+		upsert = `gates as (
 			insert into design_gates (issue, step, artifact_id, holds)
 			select $1::text, published.step, published.artifact_id, published.holds
 			from unnest($2::text[], $3::text[], $4::boolean[]) as published(step, artifact_id, holds)
 			on conflict (issue, step) do update set artifact_id = excluded.artifact_id, holds = excluded.holds
-		`, issue, steps, documents, holds); err != nil {
-			return err
-		}
+		), `
+		args = append(args, steps, documents, holds)
 	}
+	at := func(offset int) string { return fmt.Sprintf("$%d", len(args)+offset) }
 	// The merge bot admits a head by the stored open (mergebotstore.DesignGate), and the verdict is
 	// the daemon's gate's, so only the daemon's own broker token (provesIssueDaemon) writes it.
 	// Anyone else's publication records one that carried no open where the issue has none, and
-	// leaves a stored one, the daemon's closed verdict included, as it was.
-	by, err := encodeJSON(publication.by)
-	if err != nil {
-		return err
+	// leaves a stored one, the daemon's closed verdict included, as it was: its insert writes no
+	// row then, so the statement reads the stored one, which its snapshot holds.
+	var statement string
+	if publication.daemon {
+		statement = `with ` + upsert + `publication as (
+			insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+			values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
+			on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by
+			returning published_at, open
+		)
+		select published_at, open from publication`
+		args = append(args, publication.open, publication.carried, by)
+	} else {
+		statement = `with ` + upsert + `publication as (
+			insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+			values($1,clock_timestamp(),null,false,` + at(1) + `)
+			on conflict(issue) do nothing
+			returning published_at, open
+		)
+		select published_at, open from publication
+		union all
+		select published_at, open from design_gate_publications where issue = $1 and not exists (select from publication)`
+		args = append(args, by)
 	}
-	if !publication.daemon {
-		_, err = tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present,published_by) values($1,clock_timestamp(),null,false,$2)
-			on conflict(issue) do nothing`, issue, by)
-		return err
+	var publishedAt time.Time
+	var open *bool
+	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {
+		return nil, nil, err
 	}
-	if _, err := tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present,published_by) values($1,clock_timestamp(),$2,$3,$4)
-		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`, issue, publication.open, publication.carried, by); err != nil {
-		return err
-	}
-	return nil
+	return &publishedAt, open, nil
 }
