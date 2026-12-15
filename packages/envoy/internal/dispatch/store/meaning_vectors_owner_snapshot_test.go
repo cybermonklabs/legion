@@ -22,6 +22,12 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
+			// Attaching the seeded vector queues a repair. Clear that setup entry before
+			// staging the move, so this test measures the move's own repair.
+			tag, err := db.Pool.Exec(ctx, `delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("remove the attach's setup repair: rows=%d error=%v", tag.RowsAffected(), err)
+			}
 			blocker, err := db.Pool.Acquire(ctx)
 			if err != nil {
 				t.Fatal(err)

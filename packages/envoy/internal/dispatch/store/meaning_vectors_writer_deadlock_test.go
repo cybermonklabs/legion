@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A document rewrite inserts a window before it updates another window which the embed commit
-// already locked. The commit's AFTER trigger must not wait on the rewrite's owner key. The
-// control restores exclusive writer locks and reproduces the deadlock, SQLSTATE 40P01.
+// A transaction embeds a new window before it updates another window which a
+// concurrent embed commit already locked. Shared writer keys avoid deadlock;
+// the exclusive-key control reproduces SQLSTATE 40P01.
 func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
@@ -62,6 +62,9 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b3','three',array[]::text[])`, doc); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rewrite.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test' where kind='document_block' and id=$1 || '#b3'`, doc); err != nil {
 				t.Fatal(err)
 			}
 			committed := make(chan error, 1)

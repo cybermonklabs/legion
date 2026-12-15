@@ -353,9 +353,11 @@ document, comment, message or ask whose window it is;
 `hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`). The source
 triggers' sync takes the same key in shared mode before it reads. A writer that deletes or
 re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or
-replaces the copy; a batch that meets a key a writer holds leaves its cursor unchanged and retries
-at once, without waiting (`TestMeaningVectorFillRaceLeavesNoStaleCopy`,
-`TestMeaningVectorFillLeavesEmbeddingsFrozen`). Writers do not wait on one another through this
+replaces the copy. A batch that meets a key a writer holds yields without waiting and leaves its
+cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer;
+retrying` and retries after a jittered 60–66 seconds
+(`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
+Writers do not wait on one another through this
 key: shared locks avoid a deadlock between a document rewrite and an embedding commit that already
 holds a window's row lock (`TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock`). One key per
 owner keeps the server's shared lock table small: a transaction that rewrites a document of 200
@@ -366,11 +368,18 @@ windows holds one advisory lock, where a key per window would hold 400
 whole cluster, including other writers. A fresh database without existing vectors starts done. A
 database with existing vectors starts paused.
 
+A fill batch planned against the old partition map can meet an attach of its destination
+partition and fail with SQLSTATE `23514`, naming the default partition's constraint. The batch
+rolls back without advancing its cursor; the fill logs `dispatch: meaning vector fill failed`
+and retries after a jittered 60–66 seconds. A recurring `23514` can have another cause and needs
+investigation.
+
 Project and effective parent-link moves, and owner deletions whose source rows remain, enqueue
-repair entries in the same transaction. Normal owner inserts and text or author edits do not
-enqueue. An embedded source without a visible owner, or an owner arriving after such a source, is
-an exceptional enqueue. The expected queue rate follows rare moves and deletions, not the ordinary
-issue, comment or message write rate. Enqueue triggers take no owner-row locks and write no vectors.
+repair entries in the same transaction. A partition attach also queues one repair for each
+distinct owner whose vectors it moves from the default partition. Normal owner inserts and text or
+author edits do not enqueue. An embedded source without a visible owner, or an owner arriving
+after such a source, is an exceptional enqueue. Enqueue triggers take no owner-row locks and write
+no vectors.
 The maintenance pass records when it first sees each committed entry. It repairs that owner only
 after earlier transactions of the Dispatch login in this database end and no prepared transactions
 remain. Repair takes source embedding locks without waiting and leaves a busy owner queued. It
@@ -381,20 +390,22 @@ produce this warning.
 This relies on the convention that the Dispatch login writes vectors; an operator's manual vector
 write under another login is not waited for.
 
-The source triggers fire only on writes that can change a copy: an insert or delete of one of the
-five kinds, a write of its `embedding` or `model`, and a change of its key or `project_key` value.
-The enqueue functions list `project_key` on every text change, so a text edit fires nothing. The
-sync's deletes read only the partitions they name: the owner's current project and the project the
-source's `project_key` named before the write, and every partition only when neither is known. A
-copy in any other partition belongs to an owner whose project changed, and the owner repair
-removes it. The sync plans its statements with their values (`plan_cache_mode =
+The source triggers fire only on writes that can change a copy: an insert or delete of a row of one
+of the five kinds whose `embedding` is non-null, a write of its `embedding` or `model`, and a
+change of its key or `project_key` value. The enqueue functions list `project_key` on every text
+change, so a text edit fires nothing. The sync's deletes read only the partitions they name: the
+owner's current project and the project the source's `project_key` named before the write, and
+every partition only when neither is known. A copy in any other partition belongs to an owner
+whose project changed, and the owner repair removes it. A source delete or vector clear planned
+before an attach can miss a copy moved by that attach; the attach's queued owner repair removes it
+after the older writer ends. The sync plans its statements with their values (`plan_cache_mode =
 force_custom_plan`), so PostgreSQL prunes the other partitions at plan time and locks none of
 them; a generic plan would lock every partition. With 31 named partitions, a text edit takes no
 relation lock on `meaning_vectors` or its partitions, and a vector write takes 10, all on the
 table and its own partition (`TestMeaningVectorWritesLockOnlyTheirOwnPartition`).
 
-Vector synchronization, the fill and the search arm's owner check require PostgreSQL
-`READ COMMITTED` isolation. The sync refuses writes that fire it at `REPEATABLE READ` or
+Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation. The sync
+refuses writes that fire it at `REPEATABLE READ` or
 `SERIALIZABLE` even when the source vector is null or the source is being deleted: a fixed
 snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 

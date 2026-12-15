@@ -1,0 +1,88 @@
+package store
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Restore the old unconditional trigger predicates as a mutation control. The
+// instrumented sync still performs its real work, while the counter exposes calls
+// that produce no vector and would otherwise be invisible in the result.
+func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
+	t.Parallel()
+	for _, control := range []bool{false, true} {
+		name := "filtered"
+		if control {
+			name = "control with unfiltered triggers"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			exec := func(sql string) {
+				t.Helper()
+				if _, err := db.Pool.Exec(ctx, sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`create table public.test_vector_sync_calls (n integer)`)
+			var definition string
+			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			const entry = "begin\n  if p_kind"
+			if !strings.Contains(definition, entry) {
+				t.Fatal("cannot instrument meaning_vectors_sync at its entry")
+			}
+			exec(strings.Replace(definition, entry, "begin\n  insert into public.test_vector_sync_calls values (1);\n  if p_kind", 1))
+			if control {
+				exec(`drop trigger meaning_vectors_insert on public.embeddings;
+					create trigger meaning_vectors_insert after insert on public.embeddings for each row
+					when (new.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+					execute function public.meaning_vectors_embedding_insert();
+					drop trigger meaning_vectors_delete on public.embeddings;
+					create trigger meaning_vectors_delete after delete on public.embeddings for each row
+					when (old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+					execute function public.meaning_vectors_embedding_delete()`)
+			}
+			calls := func() int { return repairCount(t, db, `select count(*) from test_vector_sync_calls`) }
+			copies := func() int {
+				return repairCount(t, db, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`)
+			}
+			wantNullCalls := 0
+			if control {
+				wantNullCalls = 1
+			}
+			exec(`insert into embeddings(kind,id,text_snapshot,content_hash) values ('issue','LABL-1','test','hash')`)
+			if got := calls(); got != wantNullCalls || copies() != 0 {
+				t.Fatalf("null insert: sync calls=%d copies=%d, want %d and 0", got, copies(), wantNullCalls)
+			}
+			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
+			if got := calls(); got != 2*wantNullCalls || copies() != 0 {
+				t.Fatalf("null delete: sync calls=%d copies=%d, want %d and 0", got, copies(), 2*wantNullCalls)
+			}
+			exec(`truncate test_vector_sync_calls`)
+			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
+				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
+			if calls() != 1 || copies() != 1 {
+				t.Fatalf("vector insert: sync calls=%d copies=%d, want 1 and 1", calls(), copies())
+			}
+			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
+			if calls() != 2 || copies() != 0 {
+				t.Fatalf("vector delete: sync calls=%d copies=%d, want 2 and 0", calls(), copies())
+			}
+			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
+				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
+			exec(`update embeddings set embedding=null where kind='issue' and id='LABL-1'`)
+			if calls() != 4 || copies() != 0 {
+				t.Fatalf("vector clear: sync calls=%d copies=%d, want 4 and 0", calls(), copies())
+			}
+			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
+			if calls() != 4+wantNullCalls || copies() != 0 {
+				t.Fatalf("delete after clear: sync calls=%d copies=%d, want %d and 0", calls(), copies(), 4+wantNullCalls)
+			}
+		})
+	}
+}

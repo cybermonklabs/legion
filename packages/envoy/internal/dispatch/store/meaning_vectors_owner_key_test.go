@@ -7,11 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction that rewrites a document deletes its old windows and writes its new ones, and each
-// row's sync takes the key of the row's owner, so the transaction holds one advisory lock for the
-// document however many windows it has: the lock table that every session on the server shares
-// does not fill with one entry per window. The control keys the lock by the window instead, and the
-// same rewrite of 200 old and 200 new windows holds 400 advisory locks.
+// A rewrite deletes old vectors and embeds new windows for the same document.
+// Each sync holds its owner's key, so the transaction holds one advisory lock.
+// The control keys by window instead and holds 400 locks.
 func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -34,8 +32,8 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1`, document).Scan(&copies); err != nil || copies != windows {
 		t.Fatalf("the document has %d copies (%v), want %d", copies, err, windows)
 	}
-	// rewrite deletes the old windows and writes the new ones through the windows' enqueue
-	// function in one transaction, and answers how many advisory locks the transaction holds.
+	// Rewrite the old windows, then embed the new ones in the same transaction;
+	// answer how many advisory locks that transaction holds.
 	rewrite := func() int {
 		t.Helper()
 		tx, err := db.Pool.Begin(ctx)
@@ -50,13 +48,19 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 			from generate_series(1, $2::int) g`, document, windows); err != nil {
 			t.Fatal(err)
 		}
-		var left, locks int
-		if err := tx.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1),
-			(select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory')`, document).Scan(&left, &locks); err != nil {
+		if _, err := tx.Exec(ctx, `update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test'
+			where kind = 'document_block' and id like $1 || '#new%'`, document); err != nil {
 			t.Fatal(err)
 		}
-		if left != 0 {
-			t.Fatalf("the rewrite left %d copies of the deleted windows, want none", left)
+		var oldCopies, newCopies, locks int
+		if err := tx.QueryRow(ctx, `select
+			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1 and id like $1 || '#old%'),
+			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1 and id like $1 || '#new%'),
+			(select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory')`, document).Scan(&oldCopies, &newCopies, &locks); err != nil {
+			t.Fatal(err)
+		}
+		if oldCopies != 0 || newCopies != windows {
+			t.Fatalf("the rewrite left %d old copies and %d new copies, want 0 and %d", oldCopies, newCopies, windows)
 		}
 		return locks
 	}

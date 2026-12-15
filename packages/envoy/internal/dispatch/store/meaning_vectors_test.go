@@ -41,47 +41,6 @@ func TestMeaningVectorsTrackIssueEmbedding(t *testing.T) {
 	}
 }
 
-func TestMeaningVectorsTrackIssueMove(t *testing.T) {
-	t.Parallel()
-	db := openLabelTestStore(t)
-	ctx := context.Background()
-	exec := func(sql string) {
-		t.Helper()
-		if _, err := db.Pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	readProject := func() string {
-		t.Helper()
-		var project string
-		if err := db.Pool.QueryRow(ctx, `select project_key from meaning_vectors where kind = 'issue' and id = 'LABL-1'`).Scan(&project); err != nil {
-			t.Fatal(err)
-		}
-		return project
-	}
-	exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-	      values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
-	exec(`update issues set project_key = 'MVTO' where key = 'LABL-1'`)
-	if got := readProject(); got != "LABL" {
-		t.Fatalf("before repair vector belongs to %q, want LABL", got)
-	}
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
-		t.Fatal(err)
-	}
-	if got := readProject(); got != "MVTO" {
-		t.Fatalf("after move vector belongs to %q, want MVTO", got)
-	}
-	exec(`alter table issues disable trigger meaning_vectors_issue_changed`)
-	exec(`update issues set project_key = 'LABL' where key = 'LABL-1'`)
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
-		t.Fatal(err)
-	}
-	if got := readProject(); got != "MVTO" {
-		t.Fatalf("control: vector moved to %q with its owner trigger disabled", got)
-	}
-}
-
 func TestMeaningVectorsFillRequiresBackup(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

@@ -223,8 +223,8 @@ var itemRowWriters = map[string]map[string]string{
 		"batch": cursorFillException,
 	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
-		"attachMeaningVectorPartition": "none, and none to take: it moves vector rows from the " +
-			"default partition into a newly created meaning_vectors partition, not item rows",
+		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
+			"default partition and queues repairs, not item rows",
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -625,7 +625,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
-	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartition": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each
