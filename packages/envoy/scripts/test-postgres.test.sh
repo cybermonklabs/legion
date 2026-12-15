@@ -38,6 +38,10 @@ case $1 in
   run)
     printf '%s\n' "$@" >"$state/run"
     printf '%s\n' "$PPID" >"$state/reaper"
+    # The reaper's parent: the launcher, unless a program between them forks. Its session, which
+    # the child that removes the scratch directory shares.
+    sed -n 's/.*) [A-Za-z] \([0-9]*\) .*/\1/p' "/proc/$PPID/stat" >"$state/reaper-parent" 2>/dev/null || true
+    sed -n 's/.*) [A-Za-z] [0-9]* [0-9]* \([0-9]*\) .*/\1/p' "/proc/$PPID/stat" >"$state/reaper-session" 2>/dev/null || true
     readlink "/proc/$PPID/fd/0" "/proc/$PPID/fd/1" >"$state/reaper-pipes" 2>/dev/null || true
     # The launcher's TMPDIR as the reaper starts the container, where a case runs with one.
     [ -z "${TMPDIR:-}" ] || ls -A "$TMPDIR" >"$state/tmpdir-at-run" 2>/dev/null || true
@@ -86,6 +90,10 @@ case $1 in
       *'{{.State.Status}}'*) printf '%s\n' "${FAKE_HEALTH:-running healthy}" ;;
       *'{{.HostConfig.ShmSize}}'*)
         if grep -qxF -- --shm-size=1g "$state/run"; then echo 1073741824; else echo 67108864; fi
+        ;;
+      *'{{json .HostConfig.Tmpfs}}'*)
+        tmpfs=$(sed -n '/^--tmpfs$/{n;p;q;}' "$state/run")
+        if [ -n "$tmpfs" ]; then printf '{"%s":"%s"}\n' "${tmpfs%%:*}" "${tmpfs#*:}"; else echo null; fi
         ;;
       *) echo "fake docker: unexpected inspect: $*" >&2; exit 2 ;;
     esac
@@ -330,6 +338,7 @@ fi
 tree="${temporary_dir}/tree"
 mkdir -p "$tree/packages/envoy/scripts" "$tree/.github/scripts" "$tree/.github/workflows"
 cp "$script" "$tree/packages/envoy/scripts/test-postgres.sh"
+cp "${project_root}/packages/envoy/scripts/test-postgres-reaper.py" "$tree/packages/envoy/scripts/"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
 readonly tree_workflow="$tree/.github/workflows/ci-job-envoy-go-race-api.yaml"
 fixture_image="example.invalid/fixture@sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
@@ -344,22 +353,32 @@ jobs:
         image: $fixture_image
         env:
           POSTGRES_PASSWORD: fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
         command: $fixture_command
         options: >-
           --shm-size=1g
+          --tmpfs /fixture/data:rw,size=1g
           --health-cmd "fixture health check"
           --health-retries 7
     env:
       DISPATCH_TEST_DATABASE_URL: postgres://fixture@localhost:5432/dispatch?fixture=one
       BROKER_TEST_DATABASE_URL: postgres://fixture@localhost:5432/broker?fixture=two
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+        env:
+          WORKFLOW_SHA: fixture
+          DATA_TMPFS: /fixture/data
 EOF
 run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
 if [ "$status" -ne 0 ] || ! grep -qxF "$fixture_image" "$state/run" \
   || [ "$(after_flag -e)" != POSTGRES_PASSWORD=fixture ] \
+  || ! grep -qxF POSTGRES_HOST_AUTH_METHOD=trust "$state/run" \
   || [ "$(cat "$state/client-password")" != unset ] \
   || [ "$(after_flag --health-cmd)" != "fixture health check" ] \
   || [ "$(after_flag --health-retries)" != 7 ] \
+  || [ "$(after_flag --tmpfs)" != /fixture/data:rw,size=1g ] \
+  || ! grep -qF " data_tmpfs=/fixture/data " "$err" \
   || ! grep -qxF max_connections=400 "$state/run" \
   || [ "$(cat "$seen" 2>/dev/null)" != "$(printf '%s\n%s' 'postgres://fixture@127.0.0.1:54321/dispatch?fixture=one' 'postgres://fixture@127.0.0.1:54321/broker?fixture=two')" ] \
   || ! removed_after_command; then
@@ -367,10 +386,21 @@ if [ "$status" -ne 0 ] || ! grep -qxF "$fixture_image" "$state/run" \
 else
   pass "fixture workflow values reach Docker and both command URLs"
 fi
-if [ "$(after_flag --cpus)" != 4 ] || [ -z "$(after_flag --memory)" ]; then
-  fail "the server has CI-sized CPU and a memory limit"
+# A tmpfs's pages count against the container's memory: 7 GiB, and the fixture's 1 GiB tmpfs.
+if [ "$(after_flag --cpus)" != 4 ] || [ "$(after_flag --memory)" != $(((7 + 1) << 30)) ]; then
+  fail "the server has CI-sized CPU and a memory limit that holds its tmpfs"
 else
-  pass "the server has CI-sized CPU and a memory limit"
+  pass "the server has CI-sized CPU and a memory limit that holds its tmpfs"
+fi
+# The read-back step's DATA_TMPFS reaches CI's read-back: a directory the service mounts no tmpfs
+# on fails it before the command runs.
+sed -i 's|^\( *DATA_TMPFS: \).*|\1/elsewhere|' "$tree_workflow"
+run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+if [ "$status" -ne 1 ] || [ -n "$(call_at "command ran")" ] || ! removed \
+  || ! grep -qF "has no tmpfs at /elsewhere" "$err"; then
+  fail "a read-back step that names another tmpfs: the command never runs, the container is removed"
+else
+  pass "a read-back step that names another tmpfs: the command never runs, the container is removed"
 fi
 
 
@@ -405,7 +435,7 @@ else
 fi
 cp "$workflow" "$tree_workflow"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
-for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote; do
+for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote tmpfs_size tmpfs_zero step_env; do
   cp "$workflow" "$tree_workflow"
   python3 - "$tree_workflow" "$drift" <<'PY'
 import sys
@@ -432,6 +462,13 @@ elif drift == "ports":
     service["ports"] = ["5544:5544"]
 elif drift == "bad_quote":
     service["options"] += ' --health-cmd "unterminated'
+elif drift == "tmpfs_size":
+    service["options"] += " --tmpfs /var/run/postgresql:rw"
+elif drift == "tmpfs_zero":
+    service["options"] += " --tmpfs /var/run/postgresql:rw,size=0"
+elif drift == "step_env":
+    step = next(s for s in job["steps"] if "postgres-service-settings.sh" in s.get("run", ""))
+    step["env"]["PGHOST"] = "/fixture"
 else:
     service[drift] = ["fixture"] if drift == "volumes" else {"username": "fixture"}
 with open(path, "w", encoding="utf-8") as f:
@@ -446,6 +483,8 @@ PY
     path) needle=PATH ;;
     extra_service) needle=other ;;
     bad_quote) needle=services.postgres.options ;;
+    tmpfs_size | tmpfs_zero) needle="a --tmpfs that is not <directory>:<options> with a size= above 0" ;;
+    step_env) needle="read-back step's env has unsupported name 'PGHOST'" ;;
     *) needle=$drift ;;
   esac
   run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
@@ -455,7 +494,70 @@ PY
     pass "unsafe or unsupported workflow change $drift: refused before docker runs"
   fi
 done
+# The service's command: is compared word by word, as CI's check compares it: two spaces between
+# its words change nothing.
+python3 - "$workflow" "$tree_workflow" <<'PY'
+import sys
+import yaml
+source, path = sys.argv[1:]
+with open(source, encoding="utf-8") as f:
+    workflow = yaml.safe_load(f)
+service = workflow["jobs"]["envoy-go-race-api-legs"]["services"]["postgres"]
+service["command"] = "  ".join(service["command"].split())
+with open(path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(workflow, f)
+PY
+run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+if [ "$status" -ne 0 ] || ! grep -q '^run ' "$calls" || ! removed_after_command; then
+  fail "a command: with the same words, two spaces apart: the run starts the server"
+else
+  pass "a command: with the same words, two spaces apart: the run starts the server"
+fi
 cp "$workflow" "$tree_workflow"
+
+# A path the reaper did not make is never removed. A stand-in od fixes the random parts, so the
+# scratch path is known, and a directory already there with a file in it makes the reaper's mkdir
+# fail: the run stops before docker runs, and the directory keeps its file.
+mkdir -p "${temporary_dir}/fixed-od" "${temporary_dir}/taken"
+cat >"${temporary_dir}/fixed-od/od" <<'EOF'
+#!/usr/bin/env bash
+# As od -An -N<count> -tx1 prints <count> bytes: 00, 11, 22 and so on.
+count=8
+for argument; do case $argument in -N*) count=${argument#-N} ;; esac; done
+for ((i = 0; i < count; i++)); do printf ' %02x' $((i * 17 % 256)); done
+echo
+EOF
+chmod +x "${temporary_dir}/fixed-od/od"
+taken="${temporary_dir}/taken/test-postgres-0011223344556677.0011223344556677"
+mkdir "$taken"
+: >"$taken/kept"
+run_case "$script" PATH="${temporary_dir}/fixed-od:${temporary_dir}/bin:${PATH}" TMPDIR="${temporary_dir}/taken" \
+  -- bash -c "$record"
+if [ "$status" -ne 1 ] || [ -e "$state/run" ] || [ ! -f "$taken/kept" ] \
+  || ! grep -qF "cannot make the scratch directory $taken: File exists" "$err"; then
+  fail "a scratch path that is already there: the run stops before docker runs and removes nothing"
+else
+  pass "a scratch path that is already there: the run stops before docker runs and removes nothing"
+fi
+
+# A python3 first on PATH that starts the program as its child instead of replacing itself: the
+# reaper's parent is then not the launcher, and the reaper still keeps the scratch directory until
+# the launcher has ended.
+mkdir -p "${temporary_dir}/forking-python" "${temporary_dir}/forking-tmp"
+# The interpreter itself: a version manager's shim would find this wrapper on PATH again.
+printf '#!/bin/sh\n"%s" "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" \
+  >"${temporary_dir}/forking-python/python3"
+chmod +x "${temporary_dir}/forking-python/python3"
+run_case "$script" PATH="${temporary_dir}/forking-python:${temporary_dir}/bin:${PATH}" \
+  TMPDIR="${temporary_dir}/forking-tmp" -- bash -c "$record"
+if [ "$status" -ne 0 ] || ! removed_after_command \
+  || [ ! -s "$state/reaper-parent" ] || [ "$(cat "$state/reaper-parent")" = "$(cat "$state/launcher")" ] \
+  || grep -qE 'No such file or directory|cannot list|did not complete|: line [0-9]+: ' "$err" \
+  || [ -n "$(ls -A "${temporary_dir}/forking-tmp")" ]; then
+  fail "a python3 that forks: the run passes and leaves no scratch directory"
+else
+  pass "a python3 that forks: the run passes and leaves no scratch directory"
+fi
 
 sed -i "s|^\( *image: \).*|\1example.invalid/postgres:18|" "$tree_workflow"
 run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
@@ -541,7 +643,10 @@ launcher-killed-before-reaper-starts --at session
 group-killed-before-reaper-starts
 group-killed-before-reaper-starts --at session
 terminated-before-reaper-starts
+terminated-before-reaper-starts --bash-env
 launcher-killed-after-reaper-reports
+reaper-stopped-after-report
+removal-retried
 reaper-fails-after-launcher-killed
 reaper-fails-launcher-alive
 job-control-inherited
@@ -595,35 +700,27 @@ fi
 
 
 # The command signals the script, its parent, as Ctrl-C, kill or a closed terminal would, and the
-# script acts on it once the command returns.
-for signal in INT:130 TERM:143 HUP:129; do
-  run_case "$script" -- bash -c "$record; kill -${signal%:*} \"\$PPID\""
-  if [ "$status" -ne "${signal#*:}" ] || ! removed_after_command; then
-    fail "SIG${signal%:*} during the command: the script exits ${signal#*:}, the container removed"
-  else
-    pass "SIG${signal%:*} during the command: the script exits ${signal#*:}, the container removed"
-  fi
-done
-
-# Signals that arrive together, as a supervisor's SIGTERM and SIGHUP do (systemd's SendSIGHUP=) or
-# a Ctrl-C and a SIGTERM: the first one's trap exits into cleanup while the others are still
-# pending. Cleanup must still wait for the reaper's report and for its own Docker calls: the
-# container is removed, by the reaper or, once the reaper is dead, by the launcher, and the run
-# prints no shell error and no false report. Nor may it matter which signal the launcher's parent
-# ignored or blocked: one the launcher does not use, such as USR2, or the third ending signal.
-# The exit status is that of the trap Bash runs first: INT's as soon as the command ends, else the
-# lowest-numbered signal's.
+# script acts on it once the command returns. Signals can also arrive together, as a supervisor's
+# SIGTERM and SIGHUP do (systemd's SendSIGHUP=) or a Ctrl-C and a SIGTERM: the first one's trap
+# exits into cleanup while the others are still pending. Cleanup must still wait for the reaper's
+# report and for its own Docker calls: the container is removed, by the reaper or, once the reaper
+# is dead, by the launcher, and the run prints no shell error and no false report. Nor may it
+# matter which signal the launcher's parent ignored or blocked: one the launcher does not use, such
+# as USR2, or the third ending signal. The exit status is that of the trap Bash runs first: INT's as
+# soon as the command ends, else the lowest-numbered signal's.
 # signals_together <start> <status> <signal>...: the case with the reaper alive, then with the
 # reaper killed first, the command sending the launcher each <signal> in turn, the launcher started
 # with <start> (START_IGNORED=<signal> or START_BLOCKED=<signal>, or - for as the harness was), and
 # the script's exit status <status>.
 signals_together() {
-  local start=() at="" status_wanted=$2 kills="" signal reaper pre report
+  local start=() at="" status_wanted=$2 kills="" signal reaper pre report what
   case $1 in
     START_IGNORED=*) start=("$1") at=", ${1#*=} ignored at start" ;;
     START_BLOCKED=*) start=("$1") at=", ${1#*=} blocked at start" ;;
   esac
   shift 2
+  what="signals $* together"
+  [ "$#" -ne 1 ] || what="SIG$1 during the command"
   for signal in "$@"; do kills+="kill -$signal \"\$PPID\"; "; done
   for reaper in alive dead; do
     pre=""
@@ -638,12 +735,15 @@ signals_together() {
       || grep -qE 'No such file or directory|cannot list|: line [0-9]+: ' "$err" \
       || { [ "$reaper" = alive ] && grep -qF 'did not complete its cleanup' "$err"; } \
       || { [ "$reaper" = dead ] && ! grep -qF 'did not complete its cleanup' "$err"; }; then
-      fail "signals $* together, reaper $reaper$at: the script exits $status_wanted, the container removed, $report"
+      fail "$what, reaper $reaper$at: the script exits $status_wanted, the container removed, $report"
     else
-      pass "signals $* together, reaper $reaper$at: the script exits $status_wanted, the container removed, $report"
+      pass "$what, reaper $reaper$at: the script exits $status_wanted, the container removed, $report"
     fi
   done
 }
+signals_together - 130 INT
+signals_together - 143 TERM
+signals_together - 129 HUP
 for start in - START_IGNORED=SIGUSR2 START_BLOCKED=SIGUSR2; do
   signals_together "$start" 129 HUP TERM
   signals_together "$start" 129 TERM HUP

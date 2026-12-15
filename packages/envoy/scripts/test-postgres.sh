@@ -10,8 +10,9 @@
 set -euo pipefail
 shopt -s inherit_errexit
 # Job control, which SHELLOPTS=monitor in the environment turns on, starts each job in a process
-# group of its own: the reaper's coprocess would lead one, and setsid would then fork the reaper
-# away from the launcher, its parent while the launcher lives.
+# group of its own. The reaper's coprocess would lead one, so setsid would fork and the coprocess
+# would exit at once; Bash would then close the coprocess's descriptors and drop their names,
+# perhaps before the launcher has copied them.
 set +m
 
 usage() {
@@ -51,14 +52,20 @@ readonly workflow=.github/workflows/ci-job-envoy-go-race-api.yaml
 readonly job=envoy-go-race-api-legs
 readonly settings_script=.github/scripts/postgres-service-settings.sh
 readonly health_seconds=180
-# Each Docker call of cleanup has docker_call_seconds to answer. Cleanup sends a removal again
-# until relist_seconds after its first one answered or was cut off.
+# Each Docker call of cleanup has docker_call_seconds to answer, and timeout kills it 2 s after
+# that. Cleanup sends a removal again until relist_seconds after its first one answered or was cut
+# off.
 readonly docker_call_seconds=10
 readonly relist_seconds=10
+# How long the reaper repeats its removal of the scratch directory after the launcher ends: one of
+# cleanup's Docker calls can still hold a file there that long.
+readonly scratch_removal_seconds=$((docker_call_seconds + 5))
 # The API race job shares a four-vCPU runner (internal/dispatch/api/server_test.go).
 readonly cpu_limit=4
-# The 7 GiB bound is 2.17 times the higher sampled peak; the testing page records both runs.
-readonly memory_limit=7g
+# The 7 GiB bound is 2.17 times the higher sampled peak, measured with the data directory on the
+# image's volume; the testing page records both runs. The size of each tmpfs the service mounts is
+# added to it, since what a tmpfs holds counts against the container's memory.
+readonly memory_base_bytes=$((7 << 30))
 line="$(
   python3 - "$root/$settings_script" <<'PY'
 import subprocess
@@ -80,7 +87,8 @@ read -ra server_command <<<"$line"
 
 # The service and the job's environment, one field a line: `image=<reference>`, `env=<name>=<value>`
 # for each entry of the service's env:, `option=<word>` for each word of its options: (split as a
-# shell splits them, as CI's runner hands them to docker create), then
+# shell splits them, as CI's runner hands them to docker create), `tmpfs_bytes=<n>`, the sizes of
+# its tmpfs mounts, `data_tmpfs=<directory>` where the job's read-back step sets DATA_TMPFS, then
 # `DISPATCH_TEST_DATABASE_URL=<url>` and `BROKER_TEST_DATABASE_URL=<url>` from the job's env:.
 fields="$(
   python3 - "$root/$workflow" "$job" "$line" <<'PY'
@@ -132,22 +140,25 @@ if unknown:
     refuse(f"{where} has unsupported field(s): {', '.join(sorted(unknown))}")
 if service.get("ports") != ["5432:5432"]:
     refuse(f"{where}.ports must be ['5432:5432']: {service.get('ports')!r}")
-if text(service.get("command"), f"{where}.command") != expected_command:
+# Word by word, as CI's own check (.github/scripts/postgres_service_steps.py) compares it.
+if text(service.get("command"), f"{where}.command").split() != expected_command.split():
     refuse(f"{where}.command differs from postgres-service-settings.sh --command")
 print("image=" + text(service.get("image"), f"{where}.image"))
 env = service.get("env") or {}
 if not isinstance(env, dict):
     refuse(f"{where}.env is not a mapping")
 for name, value in env.items():
-    if name not in {"POSTGRES_PASSWORD"}:
+    if name not in {"POSTGRES_PASSWORD", "POSTGRES_HOST_AUTH_METHOD"}:
         refuse(f"{where}.env has unsupported name {name!r}")
     print(f"env={name}={text(value, f'{where}.env.{name}')}")
 try:
     words = shlex.split(text(service.get("options", ""), f"{where}.options"))
 except ValueError as error:
     refuse(f"{where}.options cannot be parsed: {error}")
-allowed = {"--shm-size", "--health-cmd", "--health-start-period",
+allowed = {"--shm-size", "--tmpfs", "--health-cmd", "--health-start-period",
            "--health-start-interval", "--health-interval", "--health-timeout", "--health-retries"}
+units = {"b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
+tmpfs_bytes = 0
 while words:
     word = words.pop(0)
     flag, sep, value = word.partition("=")
@@ -157,11 +168,33 @@ while words:
         if not words:
             refuse(f"{where}.options has no value for {flag}")
         value = words.pop(0)
-    if not value or (flag != "--health-cmd" and not re.fullmatch(r"[0-9]+(?:ns|us|ms|s|m|h|b|k|g)?", value, re.I)):
+    if flag == "--tmpfs":
+        # The container's memory holds what a tmpfs holds, so the memory limit adds its size. A
+        # size of 0 is no limit to the kernel.
+        size = re.fullmatch(r"/[^\s:,]*:(?:[a-z]+(?:=[0-9a-z]+)?,)*size=([1-9][0-9]*)([bkmg]?)(?:,[a-z]+(?:=[0-9a-z]+)?)*", value)
+        if not size:
+            refuse(f"{where}.options has a --tmpfs that is not <directory>:<options> with a size= above 0: {value!r}")
+        tmpfs_bytes += int(size.group(1)) * units[size.group(2) or "b"]
+    elif not value or (flag != "--health-cmd" and not re.fullmatch(r"[0-9]+(?:ns|us|ms|s|m|h|b|k|g)?", value, re.I)):
         refuse(f"{where}.options has invalid value for {flag}: {value!r}")
     print("option=" + word)
     if not sep:
         print("option=" + value)
+print(f"tmpfs_bytes={tmpfs_bytes}")
+# The step that reads the settings back: one whose run: names postgres-service-settings.sh and the
+# service's id, as CI's rule 7 (.github/scripts/postgres_service_steps.py) requires of one step. The
+# launcher reads its own checkout's settings list, so the revision the step names is left out.
+for step in job.get("steps") or []:
+    run = step.get("run") if isinstance(step, dict) else None
+    if isinstance(run, str) and "postgres-service-settings.sh" in run and "job.services.postgres.id" in run:
+        step_env = step.get("env") or {}
+        if not isinstance(step_env, dict):
+            refuse(f"job {job_id}'s read-back step's env is not a mapping")
+        for name, value in step_env.items():
+            if name == "DATA_TMPFS":
+                print("data_tmpfs=" + text(value, f"job {job_id}'s read-back step's env.DATA_TMPFS"))
+            elif name not in {"WORKFLOW_REPOSITORY", "WORKFLOW_SHA"}:
+                refuse(f"job {job_id}'s read-back step's env has unsupported name {name!r}")
 job_env = job.get("env") or {}
 for name in ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"):
     if name not in job_env:
@@ -173,6 +206,8 @@ PY
 image=""
 env_flags=()
 options=()
+tmpfs_bytes=""
+data_tmpfs=""
 dispatch_url=""
 broker_url=""
 while IFS= read -r field; do
@@ -183,11 +218,15 @@ while IFS= read -r field; do
       env_flags+=(-e "$entry")
       ;;
     option=*) options+=("${field#option=}") ;;
+    tmpfs_bytes=*) tmpfs_bytes=${field#*=} ;;
+    data_tmpfs=*) data_tmpfs=${field#*=} ;;
     DISPATCH_TEST_DATABASE_URL=*) dispatch_url=${field#*=} ;;
     BROKER_TEST_DATABASE_URL=*) broker_url=${field#*=} ;;
     *) die "reading $workflow gave a field of no known kind: $field" ;;
   esac
 done <<<"$fields"
+[[ $tmpfs_bytes =~ ^[0-9]+$ ]] || die "reading $workflow gave no size of its tmpfs mounts"
+memory_bytes=$((memory_base_bytes + tmpfs_bytes))
 
 if ! [[ $image =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]]; then
   die "$workflow: job $job's services.postgres.image is '$image', not an image pinned by digest (<repository>@sha256:<64 hex>)"
@@ -202,29 +241,35 @@ done
 
 name="test-postgres-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 owner="legion.test-postgres.pid=$$-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-scratch="${TMPDIR:-/tmp}/$name"
+# The random part after the container's name reaches the reaper in its environment, which only
+# its owner can read, and in no process's arguments.
+scratch="${TMPDIR:-/tmp}/$name.$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 readonly name owner scratch
 
-# The reaper owns the Docker start as well as removal: it waits for an in-flight start before it
-# searches for this invocation's random label, and its last line reports that cleanup. It runs in
-# another session, so group signals cannot interrupt its Docker clients. Closing the pipe,
-# including on SIGKILL, requests cleanup.
+# The reaper (test-postgres-reaper.py) owns the Docker start as well as removal: it waits for an
+# in-flight start before it searches for this invocation's random label, and its last line reports
+# that cleanup. It runs in another session, so group signals cannot interrupt its Docker clients.
+# cleanup asks for its removal with a line on the reaper's input; a SIGKILL of the launcher asks
+# with the input's end.
 #
 # The reaper also makes the scratch directory, in its own session, before it starts the container,
-# and reports that first. It is given the launcher's PID. After its last report, or an error, it
-# waits until its parent is no longer that PID, then removes the directory: the launcher removes it
-# as it ends, and after a SIGKILL of the launcher at any point, the reaper does. No scratch
-# directory exists before a process that would remove it has left the launcher's process group.
+# and reports that first. The launcher holds the reaper's input open until it ends, closing it
+# nowhere: only the input's end, then, says that the launcher has ended, also where a python3 on
+# PATH starts the reaper as its child. After its last report, or an error once it made the
+# directory, a child of the reaper waits for that end and then removes the directory: the
+# launcher removes it as it ends, and after a SIGKILL of the launcher at any point, the reaper's
+# child does. No scratch directory exists before a process that would remove it has left the
+# launcher's process group.
 #
 # cleanup keeps its files in that directory, so it first waits for the reaper's report that it
-# made it, unless the run read that report; without the report it takes no path for the run's.
-# It then reads the reaper's output to its end, which also waits for a start in flight when the
-# reaper has died, since that start holds the pipe too. It looks the label up again itself, with
-# its Docker clients in a session of their own as well, and removes what the reaper left. It
-# ignores HUP and TERM. Until its last report it runs every other program in the background,
-# where an interrupt cannot kill it, and waits for it there: the first interrupt says how to stop
-# waiting, the second one stops and names the label. It reads files with mapfile, since Bash 5.2
-# ends a shell under set -e when $(<file) cannot read the file, whatever follows it.
+# made it, unless the run read that report; it removes the path only after that report. It then
+# reads the reaper's output to its end, which also waits for a start in flight when the reaper has
+# died, since that start holds the pipe too. It looks the label up again itself, with its Docker
+# clients in a session of their own as well, and removes what the reaper left. It ignores HUP and
+# TERM. Until its last report it runs every other program in the background, where an interrupt
+# cannot kill it, and waits for it there: the first interrupt says how to stop waiting, the second
+# one stops and names the label. It reads files with mapfile, since Bash 5.2 ends a shell under
+# set -e when $(<file) cannot read the file, whatever follows it.
 
 # shellcheck disable=SC2034 # cleanup's INT trap counts in it
 interrupts=0
@@ -360,12 +405,13 @@ cleanup() {
   trap "$cleanup_int" INT
   if [ -n "${reaper_in:-}" ]; then
     local report=()
-    exec {reaper_in}>&-
+    printf 'cleanup\n' 1>&"$reaper_in" 2>/dev/null || true
     if [ "$scratch_made" != made ]; then
-      # A run interrupted while it read that line leaves the rest of it.
+      # A run interrupted while it read that line leaves the rest of it. No BASH_ENV script runs
+      # first, which could read the line itself.
       # shellcheck disable=SC2016 # expanded by the job's own bash
       start_job drain "/dev/fd/$reaper_out" /dev/null /dev/null \
-        "$BASH" -c 'IFS= read -r line && [[ made == *"$line" ]]'
+        env -u BASH_ENV "$BASH" -c 'IFS= read -r line && [[ made == *"$line" ]]'
       if cleanup_wait "$drain"; then scratch_made=made; fi
       drain=""
     fi
@@ -416,92 +462,16 @@ not_started() {
 
 say "starting $name: $image, the postgres service of $workflow (job $job), with $line"
 coproc REAPER {
-  exec setsid python3 -c '
-import os
-import shutil
-import subprocess
-import sys
-import time
-
-name, owner, scratch, launcher, *args = sys.argv[1:]
-launcher = int(launcher)
-# Opened first, so that no later step needs a new descriptor to stop writing its report.
-devnull = os.open(os.devnull, os.O_WRONLY)
-
-
-def tell(line):
-    try:
-        print(line, flush=True)
-    except BrokenPipeError:
-        os.dup2(devnull, sys.stdout.fileno())
-
-
-# An error output nobody reads drops these messages; the reaper still reaches its report.
-def note(line):
-    try:
-        print(line, file=sys.stderr, flush=True)
-    except OSError:
-        os.dup2(devnull, sys.stderr.fileno())
-
-
-def reaped(code):
-    tell(f"reaped {code}")
-    sys.exit(code)
-
-
-try:
-    os.mkdir(scratch, 0o700)
-except OSError as error:
-    note(f"test-postgres: cannot make the scratch directory {scratch}: {error.strerror}")
-    sys.exit(1)
-start_pipe = None
-try:
-    tell("made")
-    start_pipe = os.dup(sys.stdout.fileno())
-    status = subprocess.run(["docker", "run", "-d", "--name", name, "--label", owner, *args],
-                            stdout=subprocess.DEVNULL, pass_fds=(start_pipe,)).returncode
-    os.close(start_pipe)
-    start_pipe = None
-    tell(status if status >= 0 else 128 - status)
-    sys.stdin.buffer.read()
-
-    listing = subprocess.run(["docker", "ps", "-aq", "--filter", "label=" + owner],
-                             capture_output=True, text=True)
-    if listing.returncode:
-        note(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}")
-        reaped(1)
-    ids = listing.stdout.split()
-    if ids:
-        removal = subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True)
-        if removal.returncode:
-            note(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
-                 f"inspect with: docker ps -a --filter label={owner}")
-            reaped(1)
-        note(f"test-postgres: removed {name} and its anonymous volumes")
-    reaped(0)
-except Exception as error:
-    note(f"test-postgres: the Docker reaper failed: {error}")
-    sys.exit(1)
-finally:
-    # The report ends here, also after an error: every writer of it closes, so the launcher reads
-    # to its end. The reaper keeps the scratch directory until the launcher is gone.
-    if start_pipe is not None:
-        os.close(start_pipe)
-    os.dup2(devnull, sys.stdout.fileno())
-    while os.getppid() == launcher:
-        time.sleep(0.1)
-    # The removal opens the directory: the descriptors no longer needed leave it one.
-    os.close(devnull)
-    os.close(sys.stdin.fileno())
-    shutil.rmtree(scratch, ignore_errors=True)
-' "$name" "$owner" "$scratch" "$$" --cpus "$cpu_limit" --memory "$memory_limit" "${env_flags[@]}" -p 127.0.0.1::5432 \
-    "${options[@]}" "$image" "${server_command[@]}"
+  TEST_POSTGRES_SCRATCH=$scratch exec setsid python3 "$root/packages/envoy/scripts/test-postgres-reaper.py" \
+    "$name" "$owner" "$scratch_removal_seconds" --cpus "$cpu_limit" --memory "$memory_bytes" \
+    "${env_flags[@]}" -p 127.0.0.1::5432 "${options[@]}" "$image" "${server_command[@]}"
 }
 # shellcheck disable=SC2153 # Bash assigns REAPER_PID for the coprocess.
 reaper_pid=$REAPER_PID
-# A copy of the reaper's output outlives the coprocess descriptors Bash closes when the reaper dies.
+# Copies of the reaper's output and input outlive the coprocess descriptors Bash closes when the
+# reaper ends. Both are close-on-exec, so no program the launcher starts holds them.
 exec {reaper_out}<&"${REAPER[0]}"
-reaper_in=${REAPER[1]}
+exec {reaper_in}>&"${REAPER[1]}"
 # cleanup reads the reaper's report, not its exit status, so the reaper is no job of this shell
 # and its death prints no job notice.
 disown "$reaper_pid"
@@ -537,8 +507,10 @@ done <<<"$published"
 [ -n "$port" ] || die "docker port $name 5432/tcp printed '$published', and no port on 127.0.0.1"
 
 # CI's own read-back step, with no workflow revision named, so it holds the server to this
-# checkout's list; it prints the values it read.
-if ! env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA bash "$root/$settings_script" "$name" postgres >&2; then
+# checkout's list, and with the step's DATA_TMPFS; it prints the values it read.
+read_back_env=(-u WORKFLOW_REPOSITORY -u WORKFLOW_SHA -u DATA_TMPFS)
+[ -z "$data_tmpfs" ] || read_back_env+=("DATA_TMPFS=$data_tmpfs")
+if ! env "${read_back_env[@]}" bash "$root/$settings_script" "$name" postgres >&2; then
   die "$name does not run with the settings CI's list asks for (the read-back above names each one)"
 fi
 

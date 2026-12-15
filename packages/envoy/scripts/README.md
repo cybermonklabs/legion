@@ -874,12 +874,13 @@ scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -c
 Any command runs under it, `database-skips.sh` among them, which then counts the skips of a run
 against that server.
 
-The script needs Docker, `setsid`, `timeout`, and Python 3 with PyYAML.
+The script needs Docker, `setsid`, `timeout`, and Python 3 with PyYAML. Its Docker reaper, which
+starts the container and removes it when the launcher ends, is `test-postgres-reaper.py` beside it.
 It writes its own messages to stderr and leaves stdout to the command.
 [The server `DISPATCH_TEST_DATABASE_URL` names](../../../docs/testing/the-server-dispatch_test_database_url-names.md) describes server selection, cleanup and recovery.
 
 `test-postgres.test.sh` uses a stand-in `docker`; its cases that kill the reaper or the launcher,
-block the launcher's error output or signal it during a held Docker call are in
+block the launcher's error output or signal it during a held Docker or `setsid` call are in
 `test-postgres-lifecycle.py`, one process a run. CI runs this harness in
 `.github/workflows/ci-job-envoy-go-checks.yaml`.
 

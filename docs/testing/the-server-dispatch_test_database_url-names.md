@@ -10,13 +10,13 @@ cd packages/envoy
 scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -count=1
 ```
 
-The launcher takes the image, service environment, options and both URLs from the API race workflow and the settings from CI's list.
+The launcher takes the image, service environment, options and both URLs from the API race workflow, the settings from CI's list, and the `DATA_TMPFS` of the job's read-back step.
 It refuses unsupported service fields, options and environment names instead of silently ignoring changes.
 It sets CPU and memory limits on the local server, checks the settings with CI's read-back, and passes the command's exit status through unless cleanup fails.
 The CI password is a public throwaway value passed on Docker's command line.
-The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory.
-`docker stats --no-stream` sampled a complete API package run at 2.76 GiB over 824 samples and a 20-minute timed-out run at 3.23 GiB over 412 samples.
-The 7 GiB limit is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
+The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory plus the size of each tmpfs the service mounts, which the workflow's `--tmpfs` must give: the data directory's 4 GiB in the API race workflow, since what a tmpfs holds counts against the container's memory.
+`docker stats --no-stream` sampled a complete API package run at 2.76 GiB over 824 samples and a 20-minute timed-out run at 3.23 GiB over 412 samples, both with the data directory on the image's volume.
+The 7 GiB part is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
 
 Each run publishes a private loopback port and labels its container with `legion.test-postgres.pid=<launcher-pid>-<random>`.
 That label is the ownership key: cleanup removes every container that carries it, so two runs that shared one complete label would each remove the other's container; the 128-bit random part keeps labels distinct.
@@ -26,9 +26,13 @@ Each of its Docker calls has ten seconds to answer, which stops a daemon that ha
 It sends the removal again on each pass until ten seconds after its first removal answered or was cut off, so a removal that used up its ten seconds is always sent once more.
 The reaper's Docker clients and the launcher's run in separate sessions, so an interrupt to the launcher's process group does not cancel a lookup or removal in flight.
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
-The reaper makes the launcher's scratch directory under `$TMPDIR` once it runs in a session of its own, before it starts the container, and keeps it until the launcher is gone.
-The launcher removes it as it ends; after a SIGKILL of the launcher the reaper removes it, also one that lands after the reaper's report, since the reaper then checks every tenth of a second for the launcher's end.
-So a SIGKILL to the launcher, or to its process group, at any point leaves no scratch directory, since before the reaper has a session of its own no directory exists yet; only a reaper killed as well leaves it, as it leaves the container (below).
+The reaper makes the launcher's scratch directory under `$TMPDIR` once it runs in a session of its own, before it starts the container.
+The directory's name ends in 64 random bits that reach the reaper in its environment, which only its owner can read, so another user cannot take the name first.
+The launcher asks the reaper for its removal with a line on the reaper's input and holds that input open until it ends, so the input's end comes only once the launcher has ended, whatever process is the reaper's parent, also where a `python3` on `PATH` runs the reaper as its child.
+After its report the reaper ends, so the launcher's error output ends with the launcher, and a child of the reaper waits for the end of that input, then removes the directory.
+That child repeats the removal while an entry keeps the directory, for up to 15 seconds, longer than the 12 seconds for which one of cleanup's Docker calls can hold a file there, which NFS keeps as a hidden entry while it is open; so the child ends just after the launcher, or at most those 15 seconds later.
+The launcher removes the directory as it ends; after a SIGKILL of the launcher, or of its process group, at any point, the reaper's child removes it, and before the reaper has a session of its own no directory exists yet.
+Only a SIGKILL of the reaper can leave it: with the launcher's, as it leaves the container (below), or alone between making the directory and reporting it.
 If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and removes the labelled container itself.
 If the container is still there at the end of those ten seconds, or a lookup fails or does not answer, the launcher says which, prints the command to inspect the label, and exits nonzero.
 A lookup whose output the launcher cannot read counts as failed.
