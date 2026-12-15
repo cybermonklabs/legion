@@ -750,6 +750,29 @@ func issueKeysSeenBy(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	return seen, nil
 }
 
+// issueKeysHiddenFrom is which of keys name an issue the database holds of a project viewer does
+// not see (access.IssueProjectClause), in one statement. A key no issue holds is hidden from no
+// viewer, so a list a daemon wrote that names one keeps it for every caller alike.
+func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
+	hidden := map[string]bool{}
+	if len(keys) == 0 {
+		return hidden, nil
+	}
+	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and not `+
+		access.IssueProjectClause("i.key", "$2"), keys, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which issues are hidden from the caller: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues are hidden from the caller: %w", err)
+	}
+	for _, key := range held {
+		hidden[key] = true
+	}
+	return hidden, nil
+}
+
 // priorityFromSeen is a resolved priority and the issue it comes from (refs.IssuePriorityTerms'
 // priority_from) as a caller reads them who sees the issues seen holds (issueKeysSeenBy): both nil
 // where that issue is one seen does not hold, as the issue read answers a priority that comes from
