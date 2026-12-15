@@ -110,7 +110,6 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 	if err != nil {
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
-	defer rows.Close()
 	var (
 		head     CIHead
 		copied   CopiedHead
@@ -119,17 +118,14 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 	)
 	targets := append([]any{&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
 		&copied.Settled, &copied.Complete, &hasCheck}, check.targets()...)
-	for rows.Next() {
-		if err := rows.Scan(targets...); err != nil {
-			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
-		}
+	if _, err := pgx.ForEachRow(rows, targets, func() error {
 		copied.Checks = copies[head].Checks
 		if hasCheck {
 			copied.Checks = append(copied.Checks, check.copied())
 		}
 		copies[head] = copied
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
 	return copies, nil
@@ -232,14 +228,11 @@ func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, e
 		}
 		batch.Queue(recordCIParityStatement, columns[0], columns[1], columns[2], columns[3], columns[4], columns[5], columns[6], now).
 			Query(func(result pgx.Rows) error {
-				for result.Next() {
-					var n int
-					if err := result.Scan(&n); err != nil {
-						return fmt.Errorf("upsert the mismatches: %w", err)
-					}
+				var n int
+				if _, err := pgx.ForEachRow(result, []any{&n}, func() error {
 					answered = append(answered, rows[n-1])
-				}
-				if err := result.Err(); err != nil {
+					return nil
+				}); err != nil {
 					return fmt.Errorf("upsert the mismatches: %w", err)
 				}
 				return nil
@@ -403,29 +396,22 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 	})
 	reads.Queue(storedCIChecksStatement, head.Repo, head.HeadSHA).Query(func(rows pgx.Rows) error {
 		var row ciCheckRow
-		targets := row.targets()
-		for rows.Next() {
-			if err := rows.Scan(targets...); err != nil {
-				return fmt.Errorf("read the head's stored checks: %w", err)
-			}
+		if _, err := pgx.ForEachRow(rows, row.targets(), func() error {
 			check := row.copied()
 			storedChecks[ciCheckKey{check.AppID, check.ID}] = check
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		}); err != nil {
 			return fmt.Errorf("read the head's stored checks: %w", err)
 		}
 		return nil
 	})
 	reads.Queue(storedCIStatusesStatement, head.Repo, head.HeadSHA).Query(func(rows pgx.Rows) error {
-		for rows.Next() {
-			var status CopiedStatus
-			if err := rows.Scan(&status.Context, &status.State, &status.TargetURL, &status.Description, &status.CreatedAt,
-				&status.ID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
-				return fmt.Errorf("read the head's stored statuses: %w", err)
-			}
+		var status CopiedStatus
+		if _, err := pgx.ForEachRow(rows, []any{&status.Context, &status.State, &status.TargetURL, &status.Description,
+			&status.CreatedAt, &status.ID, &status.CreatorLogin, &status.CreatorID, &status.Revision}, func() error {
 			storedStatuses[status.Context] = status
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		}); err != nil {
 			return fmt.Errorf("read the head's stored statuses: %w", err)
 		}
 		return nil
