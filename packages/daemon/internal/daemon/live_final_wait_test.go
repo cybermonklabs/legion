@@ -44,6 +44,41 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("the refused-exited read did not mark the live launch's final totals on the way: %+v", pending)
 		}
 	})
+	// The final write remains held beyond the fact's bound while the machine still records the
+	// launch. The fact must carry that launch to the step end even though the write has not landed.
+	t.Run("a live launch's held final is marked when the bound ends", func(t *testing.T) {
+		refused := func(context.Context) (runtime.LaunchTotals, error) {
+			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
+		}
+		walk := newTotalsWalk(t, refused)
+		end := walk.sup.finals.begin(liveFinalLaunch)
+		t.Cleanup(end)
+		type result struct {
+			reads   workflow.FactReads
+			pending workflow.FactPendingFinals
+		}
+		done := make(chan result, 1)
+		go func() {
+			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+			done <- result{reads, pending}
+		}()
+		testwait.Receive(t, "the wait for the held final", walk.waits())
+		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+			t.Fatal("the fact armed no bound while waiting for the final")
+		}
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the bound ran %d timers, want one", fired)
+		}
+		got := testwait.Receive(t, "the fact after its bound ended", done)
+		machine, ok := walk.sup.supervisedMachine(totalsPlanner)
+		if !ok || machine.View().Locator == nil {
+			t.Fatal("the planner no longer records the launch as live")
+		}
+		if !got.pending[liveFinalLaunch] {
+			t.Fatalf("the live launch with a held final was not marked pending: %+v", got.pending)
+		}
+	})
 	// A launch with no connection waits for the final totals the stream read, once the pump has
 	// taken its frames. That launch is marked too.
 	t.Run("a launch with no connection the pump passed is marked", func(t *testing.T) {
