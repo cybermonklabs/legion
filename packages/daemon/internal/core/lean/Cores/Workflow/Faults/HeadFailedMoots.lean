@@ -4,7 +4,7 @@ import Cores.Workflow.C5
 # HeadFailedMoots: a `head_failed` that withdraws owed work its cause does not name
 
 C5's cause `HeadFailedAt` (`C5.lean`) lets a `head_failed` moot, as entry superseded, the work owed of the task whose
-current head failed, and nothing else. Two planted steps go past it:
+current head failed, and nothing else. Three planted steps go past it:
 
 - `mootsOther` is the copy's step, but at a `head_failed` it also withdraws every task owed of another task. On
   `twoOwed`, task `b`'s current head fails and task `z`, a second auditor task, is owed too (effect 10); `mootsOther`
@@ -80,6 +80,7 @@ def phantomMerge (s : State) (e : Event) : State × List Effect :=
 input `x`'s work owed, and at a stale head it changes nothing. -/
 theorem unchanged :
     ((step twoOwed failedHead).2.filter (·.kind == EffectMoot)).map (·.moot.episode) = [9] ∧
+    zOwed ∈ (step twoOwed failedHead).1.owed ∧
     step cancelling staleHead = (cancelling, []) ∧
     ((step readsRunning failedHead).2.filter (·.kind == EffectMoot)).map (·.moot.episode) = [9] ∧
     xOwed ∈ (step readsRunning failedHead).1.owed := by
