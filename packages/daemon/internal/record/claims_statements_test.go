@@ -33,7 +33,9 @@ import (
 // implementer's step, task b's step waits for that implementer, and task c runs at the step of an
 // implementer of its own, implementer-2, the name NameAgents gives a second agent of the role. Each
 // step whose start was delivered has its open run, a stop ended its run, and each key holds its
-// name, as PutPlan, StartRun and StopTask write them.
+// name, as PutPlan, StartRun and StopTask write them. The workflow core's obligation table of
+// project LEGION is the lock a start failure's fence takes before it reads the claim
+// (RecordLiveStartFailure).
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('supervise', 'LEGION-7', '{"op": "start", "role": "merger"}', 0, now(), '');
@@ -78,6 +80,7 @@ insert into step_starts (issue, generation, task, kind, place, starts, claim, st
 		('LEGION-41', 'a', 1, 'implementer', 'open'), ('LEGION-41', 'c', 1, 'implementer-2', 'open')) r (issue, task, place, agent, run);
 insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at, step_task, step_place) values
 	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', 0, '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
+insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}');
 analyze`
 
 // recordFixture is a store over a sealed database of pgplan.ClaimsFixture and recordSeed.
@@ -358,6 +361,13 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
 				return err
 			}),
+		// The fence locks LEGION's obligation table, then reads the claim by its token; the
+		// fixture's claim names no start obligation, so the call records no failure.
+		recordOne("internal/record Postgres.RecordLiveStartFailure 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.RecordLiveStartFailure(ctx, tx, recordToken, supervise.StartObligation{Project: "LEGION", Issue: "LEGION-7",
+				Generation: 1, Kind: "step", Subject: "LEGION-7/b/1/implementer/1", Episode: 1}, 1, "the launch failed")
+			return err
+		}),
 	}
 	var keys []string
 	for _, row := range rows {

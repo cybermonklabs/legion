@@ -40,6 +40,7 @@ internal/record Postgres.PlansOf 1 changed token
 internal/record Postgres.ProjectClaims 1 changed issues
 internal/record Postgres.QueuedRootsUnder 1 changed token
 internal/record Postgres.RecentClaimIssues 1 same boot-database
+internal/record Postgres.RecordLiveStartFailure 1 changed token
 internal/record Postgres.RoleHolders 1 same issue
 internal/record Postgres.RunningSteps 1 changed token
 internal/record Postgres.SessionClaim 1 same token
