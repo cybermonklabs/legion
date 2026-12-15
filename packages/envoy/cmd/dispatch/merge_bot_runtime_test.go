@@ -70,7 +70,11 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-push":               runtimeInactiveFault("push", false),
 	"inactive-ci":                 runtimeInactiveFault("ci", false),
 	"inactive-held-step":          {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
-	"exact-hides-prefix":          {"tree", "two-candidates", "server", []runtimeMutation{{runtimeBot + "tree_check.go", `if c.Verdict != TreeTestedTree && hasPrefix {`, `if c.Verdict != TreeTestedTree && hasPrefix && !hasExact {`}}},
+	// A completion line the test reads only after it has seen the group recorded, while the step
+	// that recorded the group is still held: the order a reviewer's probe found, where an earlier
+	// step's completion arrives late. The held step's own completion and record line never come.
+	"inactive-late-completion": {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { time.Sleep(3 * time.Second); slog.Info(\"runtime inactive bot step completed\"); <-ctx.Done() }"}}},
+	"exact-hides-prefix":       {"tree", "two-candidates", "server", []runtimeMutation{{runtimeBot + "tree_check.go", `if c.Verdict != TreeTestedTree && hasPrefix {`, `if c.Verdict != TreeTestedTree && hasPrefix && !hasExact {`}}},
 	// The workflow at the head stops declaring an input the bot sends: GitHub refuses that
 	// dispatch (review finding N2's class), so the stand-in must too.
 	"workflow-drops-staging-input": {"dispatch-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "      merge-bot-staging:\n        description: Test the merge bot's staged group from migration-base.", "      merge-bot-staging-renamed:\n        description: Test the merge bot's staged group from migration-base."}}},
