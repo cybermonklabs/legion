@@ -764,21 +764,6 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 	z.keepWait(key, wait)
 }
 
-// waitStream is the identity of the stream the bucket is held in (streamIdentity), read within
-// ctx and RecordWait on the store's clock, for a wait to count Dispatch's holds of its request by
-// (verifyWait.stream). A read that fails logs a WARN and answers zero, a stream no hold is of.
-func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head contracts.CIHead) int64 {
-	read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	stream, err := streamIdentity(read, z.store.kv())
-	if err != nil {
-		logger.Warn("checks verify stream not read",
-			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
-		return 0
-	}
-	return stream
-}
-
 // checkVerify looks at one wait at now. A wait whose claim the record no longer carries as the
 // wait last wrote it is dropped: the answer to it authorizes nothing. Where the change that took
 // the claim moved the record on, it files the record afresh, whose next claim, of a new episode,

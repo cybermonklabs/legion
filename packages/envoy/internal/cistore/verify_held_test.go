@@ -24,10 +24,18 @@ import (
 // unanswered.
 const verifyHeld = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
 
-// heldPass runs one summary pass of z at now and counts the lines it logged: the ten-minute ERROR
-// of a request still unanswered (verifyStillUnanswered) and the line of a request Dispatch held
-// (verifyHeld). It fails t where either line is not at its level, ERROR and INFO.
-func heldPass(t *testing.T, z *summarizer, pub *recPub, logger *logging.Logger, logs *logtest.Buffer, now time.Time) (errs, held int) {
+// heldLog is what the summary passes of a hold test logged: when each ten-minute ERROR of a request
+// still unanswered (verifyStillUnanswered) came, measured from start, and how many lines of a
+// request Dispatch held (verifyHeld) there were.
+type heldLog struct {
+	start    time.Time
+	errorsAt []time.Duration
+	held     int
+}
+
+// pass runs one summary pass of z at now and adds the lines it logged to l. It fails t where either
+// line is not at its level, ERROR and INFO.
+func (l *heldLog) pass(t *testing.T, z *summarizer, pub *recPub, logger *logging.Logger, logs *logtest.Buffer, now time.Time) {
 	t.Helper()
 	logged := len(logtest.JSONLines(t, logs.String()))
 	z.pass(t.Context(), pub, logger, now.UnixMilli())
@@ -37,15 +45,30 @@ func heldPass(t *testing.T, z *summarizer, pub *recPub, logger *logging.Logger, 
 			if line["level"] != "ERROR" {
 				t.Fatalf("at %v the still-unanswered request logged at %v, want ERROR: %+v", now, line["level"], line)
 			}
-			errs++
+			l.errorsAt = append(l.errorsAt, now.Sub(l.start))
 		case verifyHeld:
 			if line["level"] != "INFO" {
 				t.Fatalf("at %v the held request logged at %v, want INFO: %+v", now, line["level"], line)
 			}
-			held++
+			l.held++
 		}
 	}
-	return errs, held
+}
+
+// holdCached has writer, on the clock of fake, hold request revision of verifyHead read in stream
+// (Writer.MarkHeld), and where the hold changed the record waits until s's cache carries it. It
+// fails t on an error, and answers whether the hold changed the record.
+func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, revision uint64, stream int64) bool {
+	t.Helper()
+	changed, err := writer.MarkHeld(context.Background(), verifyHead, revision, stream)
+	if err != nil {
+		t.Fatalf("at %v Dispatch's hold of request %d: %v", fake.Now(), revision, err)
+	}
+	if changed {
+		stamped := fake.Now().UnixMilli()
+		waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
+	}
+	return changed
 }
 
 // A request Dispatch holds its answer to, because GitHub still runs a check suite of the head
@@ -85,32 +108,23 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 			requested := asked(t, z)
 			claimed, _ := recordRunsStored(t, s)
 			stream := streamOf(t, writer)
-			var errorsAt []time.Duration
-			held := 0
+			seen := heldLog{start: start}
 			for fake.Now().Sub(start) < 40*minute {
 				fake.Advance(30 * time.Second)
 				at := fake.Now().Sub(start)
-				if at%minute == 0 && at < 20*minute {
-					if changed, err := writer.MarkHeld(context.Background(), verifyHead, requested-tc.below, stream); err != nil || !changed {
-						t.Fatalf("at %v Dispatch's hold of request %d: changed %v, %v", at, requested-tc.below, changed, err)
-					}
-					stamped := fake.Now().UnixMilli()
-					waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
+				if at%minute == 0 && at < 20*minute && !holdCached(t, writer, s, fake, requested-tc.below, stream) {
+					t.Fatalf("at %v Dispatch's hold of request %d changed no record", at, requested-tc.below)
 				}
-				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
+				seen.pass(t, z, pub, logger, logs, fake.Now())
 				if pub.count() != 0 {
 					t.Fatalf("published %d settlements at %v with no answer", pub.count(), at)
 				}
 				if wait, ok := waiting(z); !ok || wait.generation != claimed.Claim.Generation || wait.requested != requested {
 					t.Fatalf("at %v the loop holds wait %+v (held %v), want the claim of generation %d at its request %d", at, wait, ok, claimed.Claim.Generation, requested)
 				}
-				for range errs {
-					errorsAt = append(errorsAt, at)
-				}
-				held += h
 			}
-			if !slices.Equal(errorsAt, tc.wantErrorsAt) || held != tc.wantHeld {
-				t.Fatalf("the wait logged its ERROR at %v and %d held lines, want %v and %d:\n%s", errorsAt, held, tc.wantErrorsAt, tc.wantHeld, logs.String())
+			if !slices.Equal(seen.errorsAt, tc.wantErrorsAt) || seen.held != tc.wantHeld {
+				t.Fatalf("the wait logged its ERROR at %v and %d held lines, want %v and %d:\n%s", seen.errorsAt, seen.held, tc.wantErrorsAt, tc.wantHeld, logs.String())
 			}
 			if st, _ := recordRunsStored(t, s); st.LastEventAt != claimed.LastEventAt || st.Hash() != claimed.Hash() || st.Generation != claimed.Generation {
 				t.Fatalf("Dispatch's holds moved the record's last event, snapshot or generation: %+v, want those of %+v", st, claimed)
@@ -152,19 +166,14 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 	if got := asked(t, zb); got != requested {
 		t.Fatalf("B waits at request %d, want A's request %d", got, requested)
 	}
-	var errorsAt []time.Duration
-	held := 0
+	seen := heldLog{start: takeover}
 	for fake.Now().Sub(takeover) < 12*time.Minute {
 		fake.Advance(30 * time.Second)
-		errs, h := heldPass(t, zb, pub, logger, logs, fake.Now())
-		for range errs {
-			errorsAt = append(errorsAt, fake.Now().Sub(takeover))
-		}
-		held += h
+		seen.pass(t, zb, pub, logger, logs, fake.Now())
 	}
-	if pub.count() != 0 || held != 0 || !slices.Equal(errorsAt, []time.Duration{10 * time.Minute}) {
+	if pub.count() != 0 || seen.held != 0 || !slices.Equal(seen.errorsAt, []time.Duration{10 * time.Minute}) {
 		t.Fatalf("after the takeover B published %d, logged %d held lines and its ERROR at %v; want none, none and 10m0s:\n%s",
-			pub.count(), held, errorsAt, logs.String())
+			pub.count(), seen.held, seen.errorsAt, logs.String())
 	}
 }
 
@@ -241,34 +250,22 @@ func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 			}
 			current := streamOf(t, writer)
 			start := fake.Now()
-			var errorsAt []time.Duration
-			held, landed := 0, 0
+			seen := heldLog{start: start}
+			landed := 0
 			for fake.Now().Sub(start) < 30*time.Minute {
 				fake.Advance(30 * time.Second)
 				at := fake.Now().Sub(start)
-				if at%time.Minute == 0 {
-					changed, err := writer.MarkHeld(ctx, verifyHead, fresh, current)
-					if err != nil {
-						t.Fatalf("at %v Dispatch's hold of request %d: %v", at, fresh, err)
-					}
-					if changed {
-						landed++
-						stamped := fake.Now().UnixMilli()
-						waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
-					}
+				if at%time.Minute == 0 && holdCached(t, writer, s, fake, fresh, current) {
+					landed++
 				}
-				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
-				for range errs {
-					errorsAt = append(errorsAt, at)
-				}
-				held += h
+				seen.pass(t, z, pub, logger, logs, fake.Now())
 				if wait, ok := waiting(z); !ok || wait.requested != fresh {
 					t.Fatalf("at %v the loop holds wait %+v (held %v), want its request %d", at, wait, ok, fresh)
 				}
 			}
-			if landed != 30 || held == 0 || len(errorsAt) != 0 {
+			if landed != 30 || seen.held == 0 || len(seen.errorsAt) != 0 {
 				t.Fatalf("Dispatch held request %d every minute for 30 minutes, over a record whose hold was request %d: %d of 30 holds landed, the listener logged %d held lines and its ERROR at %v; want 30, some and none",
-					fresh, before.VerifyHeldRev, landed, held, errorsAt)
+					fresh, before.VerifyHeldRev, landed, seen.held, seen.errorsAt)
 			}
 		})
 	}
@@ -378,7 +375,7 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBucketRig(t)
-			ctx, s, writer, z, pub, logs, logger, fake, stale := context.Background(), r.s, r.writer, r.z, r.pub, r.logs, r.logger, r.fake, r.stale
+			s, writer, z, pub, logs, logger, fake, stale := r.s, r.writer, r.z, r.pub, r.logs, r.logger, r.fake, r.stale
 			// askAgain creates the bucket again and has the listener claim and ask in it.
 			askAgain := func() {
 				recreateCIBucket(t, r.conn, s)
@@ -397,28 +394,21 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 			}
 			if !tc.stale {
 				fake.Advance(time.Minute)
-				if changed, err := writer.MarkHeld(ctx, verifyHead, fresh, streamOf(t, writer)); err != nil || !changed {
-					t.Fatalf("Dispatch's hold of the new request %d: changed %v, %v", fresh, changed, err)
+				if !holdCached(t, writer, s, fake, fresh, streamOf(t, writer)) {
+					t.Fatalf("Dispatch's hold of the new request %d changed no record", fresh)
 				}
-				stamped := fake.Now().UnixMilli()
-				waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
 			}
-			var errorsAt []time.Duration
-			held := 0
+			seen := heldLog{start: start}
 			for fake.Now().Sub(start) < 12*time.Minute {
 				fake.Advance(30 * time.Second)
-				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
-				for range errs {
-					errorsAt = append(errorsAt, fake.Now().Sub(start))
-				}
-				held += h
+				seen.pass(t, z, pub, logger, logs, fake.Now())
 				if wait, ok := waiting(z); !ok || wait.requested != fresh {
 					t.Fatalf("at %v the loop holds wait %+v (held %v), want its request %d", fake.Now().Sub(start), wait, ok, fresh)
 				}
 			}
-			if pub.count() != 0 || held != tc.wantHeld || !slices.Equal(errorsAt, tc.wantErrorsAt) {
+			if pub.count() != 0 || seen.held != tc.wantHeld || !slices.Equal(seen.errorsAt, tc.wantErrorsAt) {
 				t.Fatalf("after the ask the listener published %d, logged %d held lines and its ERROR at %v; want none, %d and %v:\n%s",
-					pub.count(), held, errorsAt, tc.wantHeld, tc.wantErrorsAt, logs.String())
+					pub.count(), seen.held, seen.errorsAt, tc.wantHeld, tc.wantErrorsAt, logs.String())
 			}
 		})
 	}
@@ -428,21 +418,26 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 // through a jetstream handle whose API prefix nothing answers, so each fails at once; its other
 // reads and writes, and its cache, work. With Dispatch down, a wait whose stream ask could not read
 // still has its request, counts no hold, and logs its ERROR 10, 20 and 30 minutes after it asked,
-// as a wait whose stream ask read does. Where only ask's stream read fails, the wait reads the
-// stream again at its next look, so Dispatch's holds, one a minute, count from then on and no
-// ERROR comes. The listener passes every 30 seconds of the fake for 30 minutes after it asked.
+// as a wait whose stream ask read does. With Dispatch holding every minute it does the same: a wait
+// with no stream counts no hold, whatever stream the hold is of. Where only ask's stream read
+// fails, the wait reads the stream again at its next look, so Dispatch's holds, one a minute, count
+// from then on and no ERROR comes. The listener passes every 30 seconds of the fake for 30 minutes
+// after it asked.
 func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name string
 		// fails is how many of the store's stream reads fail: none, all, or ask's alone.
-		fails        string
-		holds        bool
-		wantErrorsAt []time.Duration
+		fails string
+		// holds is whether Dispatch holds the wait's request every minute; wantHeld is whether
+		// the listener counts any of those holds.
+		holds, wantHeld bool
+		wantErrorsAt    []time.Duration
 	}{
 		{name: "the stream reads, Dispatch down", fails: "none", wantErrorsAt: []time.Duration{10 * minute, 20 * minute, 30 * minute}},
 		{name: "every stream read fails, Dispatch down", fails: "all", wantErrorsAt: []time.Duration{10 * minute, 20 * minute, 30 * minute}},
-		{name: "ask's stream read fails, Dispatch holds every minute", fails: "ask", holds: true},
+		{name: "every stream read fails, Dispatch holds every minute", fails: "all", holds: true, wantErrorsAt: []time.Duration{10 * minute, 20 * minute, 30 * minute}},
+		{name: "ask's stream read fails, Dispatch holds every minute", fails: "ask", holds: true, wantHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -479,26 +474,17 @@ func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 				broken.Store(false)
 			}
 			stream := streamOf(t, writer)
-			var errorsAt []time.Duration
-			held := 0
+			seen := heldLog{start: start}
 			for fake.Now().Sub(start) < 30*minute {
 				fake.Advance(30 * time.Second)
-				if wait, _ := waiting(z); tc.holds && wait.requested != 0 && fake.Now().Sub(start)%minute == 0 {
-					if changed, err := writer.MarkHeld(context.Background(), verifyHead, wait.requested, stream); err != nil || !changed {
-						t.Fatalf("Dispatch's hold of request %d: changed %v, %v", wait.requested, changed, err)
-					}
-					stamped := fake.Now().UnixMilli()
-					waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
+				if wait, _ := waiting(z); tc.holds && wait.requested != 0 && fake.Now().Sub(start)%minute == 0 && !holdCached(t, writer, s, fake, wait.requested, stream) {
+					t.Fatalf("Dispatch's hold of request %d changed no record", wait.requested)
 				}
-				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
-				for range errs {
-					errorsAt = append(errorsAt, fake.Now().Sub(start))
-				}
-				held += h
+				seen.pass(t, z, pub, logger, logs, fake.Now())
 			}
-			if pub.count() != 0 || !slices.Equal(errorsAt, tc.wantErrorsAt) || (held > 0) != tc.holds {
+			if pub.count() != 0 || !slices.Equal(seen.errorsAt, tc.wantErrorsAt) || (seen.held > 0) != tc.wantHeld {
 				t.Fatalf("in 30 minutes the listener published %d, logged %d held lines and its ERROR at %v; want none, held lines %v and ERROR at %v:\n%s",
-					pub.count(), held, errorsAt, tc.holds, tc.wantErrorsAt, logs.String())
+					pub.count(), seen.held, seen.errorsAt, tc.wantHeld, tc.wantErrorsAt, logs.String())
 			}
 		})
 	}

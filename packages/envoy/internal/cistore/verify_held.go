@@ -3,10 +3,12 @@ package cistore
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // MarkHeld writes revision, read in the stream stream (VerifyRequests), as the VerifyHeldRev of
@@ -43,4 +45,19 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 		return false, nil
 	}
 	return marked, err
+}
+
+// waitStream is the identity of the stream the bucket is held in (streamIdentity), read within
+// ctx and RecordWait on the store's clock, for a wait to count Dispatch's holds of its request by
+// (verifyWait.stream). A read that fails logs a WARN and answers zero, a stream no hold is of.
+func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head contracts.CIHead) int64 {
+	read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	stream, err := streamIdentity(read, z.store.kv())
+	if err != nil {
+		logger.Warn("checks verify stream not read",
+			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
+		return 0
+	}
+	return stream
 }
