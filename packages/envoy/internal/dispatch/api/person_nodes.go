@@ -79,7 +79,7 @@ type personNode struct {
 
 // personNodes is one page of a person's nodes, newest first.
 type personNodes struct {
-	Person string       `json:"person"`
+	Person string       `json:"person" sight:"person"`
 	Rows   []personNode `json:"rows"`
 	Total  int          `json:"total"`
 	Limit  int          `json:"limit"`
