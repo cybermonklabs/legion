@@ -226,8 +226,9 @@ const tourRecipient = "session-tour-recipient"
 // tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
 // upstream (newFakeListener), which answers the interests and the session list, with the
 // routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
-// tourRecipient alone and answers every other session 404 "no live session", and POST
-// /v1/messages/send, which takes every send.
+// tourRecipient and the sight fixture's HIDDEN session (sightHiddenSession) and answers every
+// other session 404 "no live session", and POST /v1/messages/send, which takes every send and
+// names its target session as the recipient.
 func tourDeliveryListener(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -236,13 +237,22 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	recipients := `[{"session_id":"` + tourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
+		`"roles":[],"capabilities":["aside","btw","steer"]},` +
+		`{"session_id":"` + sightHiddenSession + `","title":"a private project's session","dir":"/w/private","machine_id":"m1",` +
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": tourRecipient})
+			var send struct {
+				TargetSession string `json:"target_session"`
+			}
+			recipient := tourRecipient
+			if err := json.NewDecoder(r.Body).Decode(&send); err == nil && send.TargetSession == sightHiddenSession {
+				recipient = sightHiddenSession
+			}
+			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": recipient})
 		default:
 			forward.ServeHTTP(w, r)
 		}
