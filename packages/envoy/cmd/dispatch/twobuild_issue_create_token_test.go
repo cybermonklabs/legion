@@ -22,23 +22,36 @@ import (
 // each word it does not know, so a token holding issue-create would lose it at the next change
 // made there. On each build, through /api/v1 and /api/v2, a mint naming issue-create, alone or
 // beside person, and a change of a token's scopes to such a set, answer 400 TOKEN_SCOPES_INPUT
-// and write no token and no scope. The previous build's answers are the reference the current
-// build's are held to. Two controls run beside them: a mint of person and p0 answers 201 on each
-// build, so the refusal is of issue-create and not of the route; and a token that holds
+// and write no token and no scope. Two controls run beside them: a mint of person and p0 answers
+// 201 on each build, so the refusal is of issue-create and not of the route; and a token that holds
 // issue-create in the shared table, as a build that granted it wrote it, is answered by each
 // build's whoami with issue-create among its scopes, so a reader still keeps a held grant.
+//
+// This tree's side runs beside every previous build. The previous build's refusals are judged only
+// where its token APIs refuse issue-create, which its binary says: the scopes tag of its personal
+// token change input names person, approve, p0 and read alone. A release that grants issue-create
+// names it there, and its whoami is judged only where it knows the scope at all.
 func TestNeitherBuildGrantsAPersonalTokenIssueCreate(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
-	processes := []struct {
+	refuses := builds.judgesPrevious(t, builds.build.holds(t, "envoy-dispatch", `enum:"person,approve,p0,read"`),
+		"the token APIs' refusal of issue-create: its envoy-dispatch holds no personal-token scopes tag of person, approve, p0 and read alone")
+	knows := builds.judgesPrevious(t, builds.build.holds(t, "envoy-dispatch", model.ScopeIssueCreate),
+		"the scope issue-create: its envoy-dispatch holds no such word")
+	type tokenProcess struct {
 		name    string
 		process *dispatchProcess
-	}{
-		{builds.currentName(), current},
-		{builds.previousName(), previous},
+	}
+	processes := []tokenProcess{{builds.currentName(), current}}
+	if refuses {
+		processes = append(processes, tokenProcess{builds.previousName(), previous})
+	}
+	readers := []tokenProcess{{builds.currentName(), current}}
+	if knows {
+		readers = append(readers, tokenProcess{builds.previousName(), previous})
 	}
 
 	var held struct {
@@ -112,7 +125,7 @@ func TestNeitherBuildGrantsAPersonalTokenIssueCreate(t *testing.T) {
 			`update agent_tokens set scopes = $2 where id = $1`, held.ID, withGrant); err != nil {
 			t.Fatalf("give token %s issue-create in the shared table: %v", held.ID, err)
 		}
-		for _, process := range processes {
+		for _, process := range readers {
 			asked := process.process.send(t, http.MethodGet, "/api/v1/whoami", "",
 				http.Header{"Authorization": {"Bearer " + held.Token}})
 			var whoami struct {

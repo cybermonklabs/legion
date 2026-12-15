@@ -139,7 +139,10 @@ func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []
 // attempt reads queued for good, and its page describes it as waiting for a stopped session.
 //
 // The previous build is the control: it records the failure the row requires of both, against the
-// same listener and its answering true.
+// same listener and its answering true. It is judged only where it holds that rule, which its
+// binary says: it resolves a role mention (dispatch://role/) and holds no route to publish a post
+// for a role (/v1/messages/publish). A release that keeps such a post for the role's first holder
+// holds that route, and beside it this tree's mention and message are judged alone.
 func TestTwoBuildsFailAMentionAndAMessageOfARoleNoLiveSessionHolds(t *testing.T) {
 	t.Parallel()
 	listener := startUnheldRoleListener(t)
@@ -149,14 +152,22 @@ func TestTwoBuildsFailAMentionAndAMessageOfARoleNoLiveSessionHolds(t *testing.T)
 	previous := builds.startPrevious(t, env)
 	current := builds.startCurrent(t, env)
 
+	processes := []*dispatchProcess{current}
+	previousRule := builds.build.holds(t, "envoy-dispatch", "dispatch://role/") &&
+		!builds.build.holds(t, "envoy-dispatch", "/v1/messages/publish")
+	if builds.judgesPrevious(t, previousRule,
+		"the rule that fails a post to a role no live session holds: its envoy-dispatch resolves no dispatch://role/, or holds a route to publish a post for a role") {
+		processes = []*dispatchProcess{previous, current}
+	}
+
 	project := uniqueProjectKey(t, "ROLE")
-	previous.createProject(t, project, "A role no live session holds")
+	processes[0].createProject(t, project, "A role no live session holds")
 	role := "legion-" + strings.ToLower(project) + "-" + strings.ToLower(project) + "-1-reviewer"
 	target := "role:" + role
 	want := unheldRoleAttempt{State: "failed", Error: "no holder for role " + role}
 
 	posts := map[string]string{}
-	for _, process := range []*dispatchProcess{previous, current} {
+	for _, process := range processes {
 		name := builds.buildName(process)
 		key, _ := process.createIssueIn(t, project, "Asked of an unheld role on the "+name, "before")
 

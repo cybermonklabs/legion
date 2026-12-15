@@ -98,13 +98,13 @@ func writeOpenerItem(t *testing.T, builds *twoBuilds, p *dispatchProcess, kind b
 	return openerItem{kind: kind, body: body, writer: p, id: written.ID}, true
 }
 
-// requireOpenerItemReadAlike reads item's blocks through each build and requires both to answer
-// them indexed and alike, each block with the type openerBodies gives and with its stored row's id.
-func requireOpenerItemReadAlike(t *testing.T, builds *twoBuilds, item openerItem, rows []storedBlockRow) {
+// requireOpenerItemReadAlike reads item's blocks through each of readers, the last of them this
+// tree, and requires each to answer them indexed and alike, each block with the type openerBodies
+// gives and with its stored row's id.
+func requireOpenerItemReadAlike(t *testing.T, builds *twoBuilds, readers []*dispatchProcess, item openerItem, rows []storedBlockRow) {
 	t.Helper()
 	label := item.label(builds)
 	path := "/api/v1/" + item.kind.route + "/" + item.id + "/blocks"
-	readers := []*dispatchProcess{builds.previous(), builds.current()}
 	answers := make([]model.ItemBlocks, len(readers))
 	for index, reader := range readers {
 		getJSON(t, reader, path, &answers[index])
@@ -114,11 +114,13 @@ func requireOpenerItemReadAlike(t *testing.T, builds *twoBuilds, item openerItem
 			return
 		}
 	}
-	previous, current := servedBlocks(answers[0]), servedBlocks(answers[1])
-	if !slices.Equal(previous, current) {
-		t.Errorf("%s: GET %s answers the blocks\n%+v\nthrough the %s, and\n%+v\nthrough the %s: want the same id, position, type, text, from and to for each block",
-			label, path, previous, builds.previousName(), current, builds.currentName())
-		return
+	current := servedBlocks(answers[len(answers)-1])
+	for index, reader := range readers[:len(readers)-1] {
+		if other := servedBlocks(answers[index]); !slices.Equal(other, current) {
+			t.Errorf("%s: GET %s answers the blocks\n%+v\nthrough the %s, and\n%+v\nthrough the %s: want the same id, position, type, text, from and to for each block",
+				label, path, other, builds.buildName(reader), current, builds.currentName())
+			return
+		}
 	}
 	types := make([]string, len(current))
 	for index, block := range current {
@@ -128,7 +130,7 @@ func requireOpenerItemReadAlike(t *testing.T, builds *twoBuilds, item openerItem
 		}
 	}
 	if want := openerBodies[item.body].types; !slices.Equal(types, want) || len(rows) != len(want) {
-		t.Errorf("%s: both builds cut it into the blocks %v, and its block index holds %d rows: want the blocks %v", label, types, len(rows), want)
+		t.Errorf("%s: the builds that read it cut it into the blocks %v, and its block index holds %d rows: want the blocks %v", label, types, len(rows), want)
 	}
 }
 
@@ -175,6 +177,15 @@ func openerAsk(id, after string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}" + after + "\nWhich one?\n\n- A: first\n- B: second\n:::\n"
 }
 
+// openerBuild is the word a document's name and an ask's id carry for the build of writer:
+// "current" for this tree's process, "previous" for the other.
+func openerBuild(writer, current *dispatchProcess) string {
+	if writer == current {
+		return "current"
+	}
+	return "previous"
+}
+
 // TestTwoBuildsReadATypedOpeningThatSpacesOrATabEndAsThePreviousBuildDoes proves that the previous
 // build and this tree, serving one database, read a typed block's opening line that spaces or a tab
 // end alike: as no opening (pmdoc.ParseTypedDirectiveOpen), and a quoted line four columns in that
@@ -211,6 +222,14 @@ func openerAsk(id, after string) string {
 // the other build's read 409 PRECONDITION_FAILED, store the ask block the previous build refuses,
 // and, judging a continuing line without the blanks that end it (paragraphDirectiveReason), refuse
 // the quoted line the previous build stores.
+//
+// This tree's side runs beside every previous build: what it writes, cuts, serves and saves of the
+// bodies and documents above, read and saved through this tree. The previous build writes, reads
+// and saves only where it reads such an opening as no opening, which its own files say: its CLI's
+// ask gate copies its server's rule for a typed opening line (typedOpenerAt in
+// packages/envoy-client/src/typed-block-opener.ts), and in a release with that rule the line must
+// end at the `}`. A release that takes spaces and tabs after the `}` reads that line otherwise, and
+// beside it the comment saves are a save through this tree of this tree's read.
 func TestTwoBuildsReadATypedOpeningThatSpacesOrATabEndAsThePreviousBuildDoes(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -220,15 +239,21 @@ func TestTwoBuildsReadATypedOpeningThatSpacesOrATabEndAsThePreviousBuildDoes(t *
 	project := uniqueProjectKey(t, "OPEN")
 	current.createProject(t, project, "Typed openings")
 	issue, _ := current.createIssueIn(t, project, "Typed openings that spaces or a tab end", "A spec.")
-	writers := []*dispatchProcess{previous, current}
+	writers := []*dispatchProcess{current}
+	saves := [][2]*dispatchProcess{{current, current}}
+	if builds.judgesPrevious(t, builds.build.holds(t, "dispatch.js", `if (brace === -1 || !text.endsWith("}"))`),
+		"the rule that a typed opening line ends at its `}`: the ask gate of its dispatch.js, which copies its server's rule, holds no opener that must end there") {
+		writers = []*dispatchProcess{previous, current}
+		saves = [][2]*dispatchProcess{{previous, current}, {current, previous}}
+	}
 
 	t.Run("comments and messages", func(t *testing.T) {
-		written := make([][]openerItem, len(writers))
-		for w, writer := range writers {
+		written := map[*dispatchProcess][]openerItem{}
+		for _, writer := range writers {
 			for _, kind := range blockItemKinds {
 				for body := range openerBodies {
 					if item, ok := writeOpenerItem(t, builds, writer, kind, issue, body); ok {
-						written[w] = append(written[w], item)
+						written[writer] = append(written[writer], item)
 					}
 				}
 			}
@@ -238,28 +263,28 @@ func TestTwoBuildsReadATypedOpeningThatSpacesOrATabEndAsThePreviousBuildDoes(t *
 				waitForItemIndexed(t, builds, item.kind, item.id, item.label(builds))
 			}
 		}
-		for _, ofPrevious := range written[0] {
-			index := slices.IndexFunc(written[1], func(item openerItem) bool {
-				return item.kind == ofPrevious.kind && item.body == ofPrevious.body
+		for _, ofCurrent := range written[current] {
+			currentRows := readStoredBlockRows(t, builds.database, ofCurrent.kind, ofCurrent.id)
+			requireOpenerItemReadAlike(t, builds, writers, ofCurrent, currentRows)
+			index := slices.IndexFunc(written[previous], func(item openerItem) bool {
+				return item.kind == ofCurrent.kind && item.body == ofCurrent.body
 			})
 			if index < 0 {
 				continue
 			}
-			ofCurrent := written[1][index]
+			ofPrevious := written[previous][index]
 			previousRows := readStoredBlockRows(t, builds.database, ofPrevious.kind, ofPrevious.id)
-			currentRows := readStoredBlockRows(t, builds.database, ofCurrent.kind, ofCurrent.id)
 			if !slices.Equal(previousRows, currentRows) {
 				t.Errorf("the %s holding %s: the %s wrote the block rows\n%+v\nand the %s wrote\n%+v\nwant the same rows for one body, each with its position, block id, type, text hash and excerpt",
 					ofPrevious.kind.name, openerBodies[ofPrevious.body].name, builds.previousName(), previousRows, builds.currentName(), currentRows)
 			}
-			requireOpenerItemReadAlike(t, builds, ofPrevious, previousRows)
-			requireOpenerItemReadAlike(t, builds, ofCurrent, currentRows)
+			requireOpenerItemReadAlike(t, builds, writers, ofPrevious, previousRows)
 		}
 	})
 
 	t.Run("a comment's body saved through the other build", func(t *testing.T) {
 		comments := blockItemKinds[0]
-		for _, pair := range [][2]*dispatchProcess{{previous, current}, {current, previous}} {
+		for _, pair := range saves {
 			reader, saver := pair[0], pair[1]
 			item, ok := writeOpenerItem(t, builds, reader, comments, issue, 0)
 			if !ok {
@@ -305,26 +330,30 @@ func TestTwoBuildsReadATypedOpeningThatSpacesOrATabEndAsThePreviousBuildDoes(t *
 				markdown: func(string) string { return "> Some text\n>     :::callout{}\n> more text\n" },
 			},
 		} {
-			builtBy := map[string]string{}
+			builtBy := map[*dispatchProcess]string{}
 			var answers []httpAnswer
-			for w, writer := range writers {
-				build := []string{"previous", "current"}[w]
+			for _, writer := range writers {
+				build := openerBuild(writer, current)
 				answer, id := openerUpload(t, writer, issue, row.slug+"-"+build+".md", row.markdown(build))
 				answers = append(answers, answer)
 				if answer.status != row.status {
 					t.Errorf("%s: the %s answers its upload with %.300s, want %d", row.name, builds.buildName(writer), answer, row.status)
 				}
 				if id != "" {
-					builtBy[build] = id
+					builtBy[writer] = id
 				}
 			}
-			if answers[0].status != answers[1].status || answers[0].code() != answers[1].code() {
+			if len(answers) == 2 && (answers[0].status != answers[1].status || answers[0].code() != answers[1].code()) {
 				t.Errorf("%s: the %s answers its upload with %.300s and the %s with %.300s: want one answer from both",
 					row.name, builds.previousName(), answers[0], builds.currentName(), answers[1])
 			}
 			for _, id := range builtBy {
-				if before, after := documentText(t, previous, id), documentText(t, current, id); before != after {
-					t.Errorf("%s: the %s reads the document %s as\n%s\nand the %s as\n%s\nwant one text", row.name, builds.previousName(), id, before, builds.currentName(), after)
+				texts := make([]string, len(writers))
+				for index, reader := range writers {
+					texts[index] = documentText(t, reader, id)
+				}
+				if texts[0] != texts[len(texts)-1] {
+					t.Errorf("%s: the %s reads the document %s as\n%s\nand the %s as\n%s\nwant one text", row.name, builds.previousName(), id, texts[0], builds.currentName(), texts[len(texts)-1])
 				}
 			}
 			if row.slug != "bare-ask" {
@@ -332,9 +361,9 @@ func TestTwoBuildsReadATypedOpeningThatSpacesOrATabEndAsThePreviousBuildDoes(t *
 			}
 			// An edit inserting an ask block into the document each build stored: refused where its
 			// opening line two spaces end, inserted where nothing ends it.
-			for w, writer := range writers {
-				build := []string{"previous", "current"}[w]
-				id := builtBy[build]
+			for _, writer := range writers {
+				build := openerBuild(writer, current)
+				id := builtBy[writer]
 				if id == "" {
 					continue
 				}

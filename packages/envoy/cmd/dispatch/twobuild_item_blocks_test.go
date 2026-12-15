@@ -508,6 +508,14 @@ func (reply askPartQuote) spellingOf(stored string) markedQuoteSpelling {
 // behind the mark of an option that starts with none is refused by both, since that mark is no
 // part of what the option holds for either build. Without the retry, this tree answers the first
 // two rows 404 TARGET_NOT_FOUND, where a previous build that reads the mark as text answers 201.
+//
+// This tree's side runs beside every previous build: the asks it writes and serves, and the replies
+// it takes to every ask, whichever build wrote it. The previous build writes an ask only where it
+// takes reply quotes (namedBlock.setQuote in its binary), and serves and takes replies only where
+// its binary says it takes such a quote: it reads an ask part's leading mark as text, holding no
+// pmdoc.PieceMarkdown, which came with the release that drops that mark, or it holds this tree's
+// retry (unmarkedPartQuote). A release that drops the mark without the retry answers such a quote
+// 404, and beside it this tree's answers are judged alone.
 func TestTwoBuildsTakeAReplyQuoteThatCopiesTheMarkAnAskPartStartsWith(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -517,12 +525,23 @@ func TestTwoBuildsTakeAReplyQuoteThatCopiesTheMarkAnAskPartStartsWith(t *testing
 	project := uniqueProjectKey(t, "MQT")
 	current.createProject(t, project, "Quotes of marked asks")
 	issue, _ := current.createIssueIn(t, project, "Asks whose parts start with a byte order mark", "A spec.")
-	processes := []*dispatchProcess{previous, current}
+	writers := []*dispatchProcess{current}
+	repliers := []*dispatchProcess{current}
+	quotes := builds.judgesPrevious(t, builds.build.holds(t, "envoy-dispatch", "namedBlock).setQuote"),
+		"reply quotes: its envoy-dispatch holds no namedBlock.setQuote")
+	if quotes {
+		writers = []*dispatchProcess{previous, current}
+	}
+	if quotes && builds.judgesPrevious(t, !builds.build.holds(t, "envoy-dispatch", "pmdoc.PieceMarkdown") ||
+		builds.build.holds(t, "envoy-dispatch", "api.unmarkedPartQuote"),
+		"a reading that takes a quote copying the mark an ask part starts with: its envoy-dispatch holds pmdoc.PieceMarkdown, which drops that mark, and no unmarkedPartQuote") {
+		repliers = []*dispatchProcess{previous, current}
+	}
 	// previousSpelling is how the previous build stores a quote from the mark, stated by the first
 	// such reply it takes.
 	previousSpelling := spellingUnstated
 
-	for _, writer := range processes {
+	for _, writer := range writers {
 		created := writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", jsonBody(t, map[string]any{
 			"question": markedAskQuestion,
 			"options":  []map[string]string{{"label": markedAskOption}, {"label": plainAskOption}},
@@ -534,7 +553,7 @@ func TestTwoBuildsTakeAReplyQuoteThatCopiesTheMarkAnAskPartStartsWith(t *testing
 			t.Fatalf("decode the ask the %s wrote: %v: %s", builds.buildName(writer), err, created)
 		}
 		written := fmt.Sprintf("the ask %s the %s wrote", ask.ID, builds.buildName(writer))
-		for _, reader := range processes {
+		for _, reader := range repliers {
 			var read struct {
 				Ask struct {
 					Question string `json:"question"`
@@ -550,7 +569,7 @@ func TestTwoBuildsTakeAReplyQuoteThatCopiesTheMarkAnAskPartStartsWith(t *testing
 			}
 		}
 		for index, reply := range askPartQuotes {
-			for _, replier := range processes {
+			for _, replier := range repliers {
 				body := fmt.Sprintf("Reply %d of the %s on %s.", index, builds.buildName(replier), written)
 				answer := replier.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]any{
 					"body": body, "ask_id": ask.ID, "reply_to_block": reply.block, "quote": reply.quote,

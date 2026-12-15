@@ -72,7 +72,10 @@ type ciRepoSettlement struct {
 // nothing to repair.
 //
 // The control is the same peer write through the previous build's own room: its settlement is the
-// one this tree's must match, and it shows each probe sees the attribute it reads.
+// one this tree's must match, and it shows each probe sees the attribute it reads. The previous
+// build's settlements are judged only where it holds the rule, which its binary says: it holds the
+// rule's own words (twoBuildCIRepoNeedsCICheck). A release that keeps such a ci_repo does not, and
+// beside it this tree's settlement is held to the rule alone.
 func TestBothBuildsSettleACheckCarryingCIRepoAlike(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -82,6 +85,8 @@ func TestBothBuildsSettleACheckCarryingCIRepoAlike(t *testing.T) {
 	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "CIR")
 	current.createProject(t, project, "Check repositories across builds")
+	holdsRule := builds.judgesPrevious(t, builds.build.holds(t, "envoy-dispatch", twoBuildCIRepoNeedsCICheck),
+		"the rule that a check carrying ci_repo carries ci_check: its envoy-dispatch holds no such words")
 
 	// The peer gives both checks ci_repo, and the check CI proves a run, which breaks a rule of
 	// ci_check, and adds a paragraph so the settlement writes a version.
@@ -115,7 +120,11 @@ func TestBothBuildsSettleACheckCarryingCIRepoAlike(t *testing.T) {
 	rendererOf := map[*dispatchProcess]int{}
 	artifacts := map[*dispatchProcess]string{}
 	issues := map[*dispatchProcess]string{}
-	for _, server := range []*dispatchProcess{previous, current} {
+	servers := []*dispatchProcess{current}
+	if holdsRule {
+		servers = []*dispatchProcess{previous, current}
+	}
+	for _, server := range servers {
 		seed := uploadCIRepoSeed(t, builds, server, project)
 		issues[server], artifacts[server], rendererOf[server] = seed.key, seed.artifactID, seed.renderer
 		settledBy[server] = settleBrowserEdit(t, builds.database, server, seed.key, seed.artifactID, "Settled.", peerEdit)
@@ -148,7 +157,7 @@ func TestBothBuildsSettleACheckCarryingCIRepoAlike(t *testing.T) {
 	sortInvalid := func(events []blockInvalid) []blockInvalid {
 		return slices.SortedFunc(slices.Values(events), func(a, b blockInvalid) int { return strings.Compare(a.BlockID, b.BlockID) })
 	}
-	for _, server := range []*dispatchProcess{previous, current} {
+	for _, server := range servers {
 		got := settledBy[server]
 		name := builds.buildName(server)
 		writtenBy(got, server, "the "+name+"'s settlement of the peer's write")
@@ -163,6 +172,9 @@ func TestBothBuildsSettleACheckCarryingCIRepoAlike(t *testing.T) {
 	// The previous build then settles the document this tree settled, as it does for a later edit
 	// while both serve and after a rollback: it finds nothing to repair, deletes nothing and posts
 	// no block.invalid.
+	if !holdsRule {
+		return
+	}
 	key, artifactID := issues[current], artifacts[current]
 	before := settledBy[current]
 	after := settleBrowserEdit(t, builds.database, previous, key, artifactID, "Read again.", func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -183,6 +195,9 @@ func TestBothBuildsSettleACheckCarryingCIRepoAlike(t *testing.T) {
 // so a write the previous build refuses lands through neither: a retype that takes ci_check from a
 // check carrying both, and an insert of an ordinary check carrying ci_repo. A write that keeps
 // the check CI proves as it was is taken by both, the control that the document takes writes.
+// The previous build's answers are judged, and its writes sent, only where it holds the rule
+// (TestBothBuildsSettleACheckCarryingCIRepoAlike); beside a release that keeps such a ci_repo, the
+// writes go through this tree alone and are held to the rule.
 func TestBothBuildsRefuseAWriteLeavingCIRepoWithoutCICheck(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -192,6 +207,11 @@ func TestBothBuildsRefuseAWriteLeavingCIRepoWithoutCICheck(t *testing.T) {
 	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "CIW")
 	current.createProject(t, project, "Check repository writes across builds")
+	writers := []*dispatchProcess{current}
+	if builds.judgesPrevious(t, builds.build.holds(t, "envoy-dispatch", twoBuildCIRepoNeedsCICheck),
+		"the rule that a check carrying ci_repo carries ci_check: its envoy-dispatch holds no such words") {
+		writers = []*dispatchProcess{previous, current}
+	}
 
 	// The peer gives the check CI proves ci_repo, which keeps every rule, so both builds keep it.
 	seed := uploadCIRepoSeed(t, builds, current, project)
@@ -226,7 +246,7 @@ func TestBothBuildsRefuseAWriteLeavingCIRepoWithoutCICheck(t *testing.T) {
 			"markdown": ":::check{#c-new ci_repo=\"acme/legion\" run=\"Read the source head.\"}\nThe source head is read.\n:::\n",
 		}), "c-new"},
 	} {
-		for _, server := range []*dispatchProcess{previous, current} {
+		for _, server := range writers {
 			answer := server.send(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", write.body, asUser(dispatchTestLogin))
 			body := string(answer.body)
 			if answer.status != http.StatusBadRequest || !strings.Contains(body, "INVALID_CI_CHECK") || !strings.Contains(body, fmt.Sprintf(refusal, write.block)) {
@@ -235,7 +255,7 @@ func TestBothBuildsRefuseAWriteLeavingCIRepoWithoutCICheck(t *testing.T) {
 			}
 		}
 	}
-	for _, server := range []*dispatchProcess{previous, current} {
+	for _, server := range writers {
 		appendParagraph(t, server, artifactID, "Taken by the "+builds.buildName(server)+".")
 	}
 	_, markdown, _ := latestVersion(t, builds.database, artifactID)
