@@ -54,8 +54,22 @@ func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
 // by its id. A document its reader may not read is a row the statement does not find, and answers
 // exactly as an id nobody holds.
 func DocumentClause(alias, viewerParam string) string {
+	return DocumentClauseOver(alias, PartyClause(DocumentPartiesSQL(alias), viewerParam), viewerParam)
+}
+
+// DocumentPartiesSQL is the parties of the conversation the file the artifacts row alias names is
+// in: its session alone.
+func DocumentPartiesSQL(alias string) string {
+	return `array['session:' || ` + alias + `.session_id]`
+}
+
+// DocumentClauseOver is DocumentClause with its rule for a file of no project given as
+// conversationExpr, which answers PartyClause over the file's DocumentPartiesSQL as a statement
+// computed it, so a statement that reads many rows of few conversations judges each once
+// (MessageClauseOver says why).
+func DocumentClauseOver(alias, conversationExpr, viewerParam string) string {
 	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+
-		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
+		` else `+conversationExpr+` end)`)
 }
 
 // MessagePartiesSQL is the parties of the conversation the message idExpr (its id as text) is in:
@@ -74,8 +88,17 @@ func MessagePartiesSQL(idExpr string) string {
 // alone while no project is private, as every conversation did before a project could be, and no
 // viewer but the server's once one is.
 func MessageClause(alias, viewerParam string) string {
+	return MessageClauseOver(alias, PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam), viewerParam)
+}
+
+// MessageClauseOver is MessageClause with its rule for a message on no issue given as
+// conversationExpr, which answers PartyClause over the message's MessagePartiesSQL as a statement
+// computed it. A statement that reads many messages of few conversations judges each conversation
+// once, by its parties: PartyClause asks the session rule functions for every session party of
+// every row it tests, and Postgres keeps no answer of theirs from one row to the next.
+func MessageClauseOver(alias, conversationExpr, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else `+conversationExpr+` end)`)
 }
 
 // BroadcastClause passes the broadcast idExpr names (its uuid) - one person's message to many

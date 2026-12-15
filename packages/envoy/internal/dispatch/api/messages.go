@@ -1209,15 +1209,39 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 }
 
 // threadRootSeen reports whether viewer may read the message id (access.MessageClause) as it stands
-// now, whatever cut ctx reads at; false for an id no message has.
+// now, whatever cut ctx reads at; false for an id no message has. A message on an issue is read by
+// its issue's project (access.IssueProjectClause), which viewer's own list of projects answers, so
+// only a message of no issue is judged by threadRootClause, whose session rule functions cost its
+// planner more than the whole read of the thread otherwise does.
 func threadRootSeen(ctx context.Context, q queryer, viewer model.Viewer, id string) (bool, error) {
+	ctx = asof.WithoutCut(ctx)
+	var onIssue bool
+	var project string
+	err := q.QueryRow(ctx, threadRootIssue, id).Scan(&onIssue, &project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the issue of message %s: %w", id, err)
+	}
+	if onIssue {
+		return viewer.All || slices.Contains(viewer.Sees, project), nil
+	}
 	var seen bool
-	if err := q.QueryRow(asof.WithoutCut(ctx), `select exists (select 1 from messages m where m.id = $1::uuid and `+
-		access.MessageClause("m", "$2")+`)`, id, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+	if err := q.QueryRow(ctx, threadRootClause, id, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return false, fmt.Errorf("read whether the caller may read message %s: %w", id, err)
 	}
 	return seen, nil
 }
+
+// threadRootIssue is threadRootSeen's read of the message $1: whether it stands on an issue, and
+// that issue's project, empty where no issue row holds it, which no viewer sees.
+const threadRootIssue = `select m.issue_key is not null, coalesce(i.project_key, '')
+	from messages m left join issues i on i.key = m.issue_key where m.id = $1::uuid`
+
+// threadRootClause is threadRootSeen's judgment of the message $1 for the viewer bound at $2.
+var threadRootClause = `select exists (select 1 from messages m where m.id = $1::uuid and ` +
+	access.MessageClause("m", "$2") + `)`
 
 // threadReplacedSession applies the same listener and principal check as a reply.
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
@@ -1431,16 +1455,19 @@ const agentConversationRootsCTE = `
 // agentConversationWindow is GET /api/v1/agents/{session_id}/messages's statement over
 // agentConversationRootsCTE (listAgentMessages), and agentConversationWindowHeld the same for a
 // viewer that does not see every row, bound at $4: it ranks only the roots that viewer may read
-// (access.MessageClause), so neither the 50 nor the unread term counts a conversation it may not.
+// (access.MessageClause, each conversation judged once: judgedConversations), so neither the 50
+// nor the unread term counts a conversation it may not.
 var (
-	agentConversationWindow     = agentConversationWindowOf("")
-	agentConversationWindowHeld = agentConversationWindowOf(" where " + access.MessageClause("roots", "$4"))
+	agentConversationWindow     = agentConversationWindowOf("", "")
+	agentConversationWindowHeld = agentConversationWindowOf(",\n\t\t"+judgedConversations(`select distinct `+
+		access.MessagePartiesSQL("roots.id")+` as parties from roots where issue_key is null`, "$4"),
+		" where "+access.MessageClauseOver("roots", judgedConversation(access.MessagePartiesSQL("roots.id")), "$4"))
 )
 
-// agentConversationWindowOf is the window's statement with visible, a condition on the roots it
-// ranks, after its from.
-func agentConversationWindowOf(visible string) string {
-	return agentConversationRootsCTE + `,
+// agentConversationWindowOf is the window's statement with judged, more of its CTEs after roots,
+// and visible, a condition on the roots it ranks, after its from.
+func agentConversationWindowOf(judged, visible string) string {
+	return agentConversationRootsCTE + judged + `,
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots` + visible + `
 		)
@@ -1449,6 +1476,25 @@ func agentConversationWindowOf(visible string) string {
 		where rank <= 50 or unread
 		order by moved desc, id desc
 	`
+}
+
+// judgedConversations names `conversations`: each set of parties partiesQuery selects (as
+// parties, once each), with whether the viewer bound at viewerParam may read that conversation
+// (access.PartyClause). It is materialized, so each conversation is judged once, however many of
+// the statement's rows it holds; judgedConversation reads the verdict back for one row, for
+// access.MessageClauseOver or access.DocumentClauseOver. partiesQuery selects the parties of every
+// row whose rule is its conversation's: a row it leaves out is judged by no verdict, and passes no
+// viewer.
+func judgedConversations(partiesQuery, viewerParam string) string {
+	return `conversations as materialized (
+			select parties, ` + access.PartyClause("conversation.parties", viewerParam) + ` as readable
+			from (` + partiesQuery + `) conversation
+		)`
+}
+
+// judgedConversation is the verdict judgedConversations holds for the parties partiesExpr names.
+func judgedConversation(partiesExpr string) string {
+	return `(select readable from conversations where conversations.parties is not distinct from ` + partiesExpr + `)`
 }
 
 func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
@@ -1698,27 +1744,44 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 }
 
 // messageReplyChains is loadMessageReplyChains's statement: every message transitively replying
-// to one of the seeds $1, with its seed. messageReplyChainsHeld walks only the replies the viewer
-// bound at $2 may read (access.MessageClause), so a reply it may not read is left out with every
-// reply under it, and no reply it reads names one it may not as the message it answers.
-var (
-	messageReplyChains     = messageReplyChainsOf("", "")
-	messageReplyChainsHeld = messageReplyChainsOf(" and "+access.MessageClause("messages", "$2"), " where "+access.MessageClause("m", "$2"))
-)
-
-// messageReplyChainsOf is the walk's statement with seeds, a condition on the replies to a seed,
-// and deeper, a condition on each reply under one of those.
-func messageReplyChainsOf(seeds, deeper string) string {
-	return `
+// to one of the seeds $1, with its seed.
+const messageReplyChains = `
 		with recursive replies as (
 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
-			from messages where in_reply_to = any($1::uuid[])` + seeds + `
+			from messages where in_reply_to = any($1::uuid[])
 			union all
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id` + deeper + `
+			from messages m join replies r on m.in_reply_to = r.id
 		)
 		select ` + messageColumns + `, seed_id::text
 		from replies
 		order by created_at, id
 	`
-}
+
+// messageReplyChainsHeld is messageReplyChains for a viewer that does not see every row, bound at
+// $2: it answers only the replies that viewer may read (access.MessageClause), so a reply it may
+// not read is left out with every reply under it, and no reply it reads names one it may not as
+// the message it answers. It walks every reply with the messages above it (path), judges each
+// once, and leaves out each reply whose path holds one it may not read. The clause is planned once,
+// and each conversation the replies are in is judged once (judgedConversations), however many
+// replies it holds.
+var messageReplyChainsHeld = `
+		with recursive walk as (
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id, array[id] as path
+			from messages where in_reply_to = any($1::uuid[])
+			union all
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, walk.seed_id, walk.path || m.id
+			from messages m join walk on m.in_reply_to = walk.id
+		),
+		replies as materialized (
+			select walk.*, ` + access.MessagePartiesSQL("walk.id::text") + ` as parties from walk
+		),
+		` + judgedConversations(`select distinct parties from replies where issue_key is null`, "$2") + `,
+		hidden as materialized (
+			select replies.id from replies where not ` + access.MessageClauseOver("replies", judgedConversation("replies.parties"), "$2") + `
+		)
+		select ` + messageColumns + `, seed_id::text
+		from replies
+		where not exists (select 1 from hidden where hidden.id = any(replies.path))
+		order by created_at, id
+	`
