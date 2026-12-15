@@ -100,7 +100,7 @@ func (r *rendezvous) wereTogether() (bool, []string) {
 // commit. Under -race the race detector reports none. The negative controls: an ordinary fact
 // taking the barrier exclusive, so the second fact never arrives while the first is held, the
 // first gives up waiting, and the test fails on the meeting; and the field Admission.fact put back
-// as it stood before INFRA-8390 Decision 23, written as Apply starts and cleared as it returns, so
+// as a field written as Apply starts and cleared as it returns, so
 // the race detector reports the second fact's write against the first's clear: after its clear
 // the first fact takes no lock the second takes before its write.
 func TestTwoFactsInAdmissionCodeAtOnceShareNoState(t *testing.T) {
@@ -289,7 +289,7 @@ func (r observeHeldRuntime) Observe(ctx context.Context) (<-chan runtime.Observa
 // (the runtime's sweep, observeHeldRuntime), and a Dispatch fact of tree A, applied through the
 // daemon's own handlers (overrides.supervising's apply), commits under tree A's key before the
 // start returns; the daemon then serves. C3's barrier and runner hold nothing across the start,
-// so a consumer started before the start returns (INFRA-8673's order) applies its facts as this
+// so a consumer started before the start returns applies its facts as this
 // one does. The control would be a runner that took the exclusive fact gate for the boot's start:
 // the fact would then wait for the start, and the test fails at its bound.
 func TestAFactAppliesWhileSupervisionsStartRuns(t *testing.T) {

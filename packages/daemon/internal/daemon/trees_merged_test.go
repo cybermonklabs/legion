@@ -27,8 +27,7 @@ func seedMergeTreePullRequest(t *testing.T, pool *store.Pool, issue string, numb
 }
 
 // A merge takes the trees of the pull requests its reads touch, read inside its transaction
-// before its take (treelock.ForMergedPullRequest, INFRA-6726's architect,
-// dispatch://INFRA-9065/comment/0b68d6ed-bfdf-4da9-bfa5-509a0bb6c782): its own pull request's
+// before its take (treelock.ForMergedPullRequest): its own pull request's
 // tree; the trees of the open pull requests based on its branch, which workflow's tellBaseMerged
 // tells of the merge; the trees of the pull requests whose stacked check waits on its branch,
 // which openStackedChecks reads; and the trees of the pull requests whose branch is its base, which

@@ -26,8 +26,7 @@ import (
 //     runs again exclusive. A close and a dequeue of one stay exclusive (LGT03): applied before the
 //     opened that records the pull request, a dequeue is lost and a close loses the merge state the
 //     opened's read would have recorded, so they wait for the replay of an unrecorded pull
-//     request's facts (INFRA-6726's architect,
-//     dispatch://INFRA-9065/comment/7729ed1a-fda5-4d61-a398-bf0a93b7b31b).
+//     request's facts.
 //   - A base push (decodePush's push to a branch that is no issue's and no linked head) writes
 //     only where an open recorded pull request is based on its branch, so it takes no tree and may
 //     read the open pull requests on that base (treelock.ForBase); finding one, its handler ends the
@@ -268,7 +267,7 @@ func pullRequestIfRecorded(repo string, number int) treelock.Scope {
 // it, the tree of each claim of the issue, read before the take, and the issue's own key. A claim
 // fact writes its claim's rows, in the claim's tree, and an operator tree's root has claims and no
 // issue the record holds, whose own rows (its plan's) the write fence passes under that key
-// (INFRA-6726's architect's rule: the trees it writes). A fact that names no issue takes the issue
+// (a fact holds the trees it writes). A fact that names no issue takes the issue
 // scope of "", which the take refuses (LGT03), so it runs exclusive.
 func claimScope(issue string) treelock.Scope {
 	if issue == "" {

@@ -96,8 +96,7 @@ func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 	}
 }
 
-// The read before the take is a hint (INFRA-6726's architect,
-// dispatch://INFRA-9065/comment/7942f69a-04c3-4723-ae43-64c0efc56337): once the approval holds its
+// The read before the take is a hint: once the approval holds its
 // pull request's tree, it reads again whether the issue stands in reviewing, and where a fact that
 // committed between the two reads moved it there, it ends its shared attempt with no write
 // (treelock.ErrConditionFailed) and runs again exclusive. The interleaving is forced: a write of

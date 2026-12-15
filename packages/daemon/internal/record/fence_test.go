@@ -137,13 +137,12 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"none: the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice)}, true},
 		{"none: the project's tick controller notice", &none, []string{controllerNoticeRow(testpg.Project, TickNotice)}, false},
 		{"none: an issue's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("B-1", MemoryGuardKillNotice)}, false},
-		// The project's own notice alone (review of #9298, finding 8): not another project's key,
+		// The project's own notice alone: not another project's key,
 		// and not the issue ''.
 		{"none: another project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("BET", MemoryGuardKillNotice)}, false},
 		{"none: a memory-guard-kill controller notice of the issue ''", &none, []string{controllerNoticeRow("", MemoryGuardKillNotice)}, false},
 		{"none: a memory-guard-kill controller notice of a project spelled TEST", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice)}, false},
-		// The pass is an insert's alone, of that one shape (INFRA-6726's architect,
-		// dispatch://INFRA-9065/comment/7942f69a-04c3-4723-ae43-64c0efc56337).
+		// The pass is an insert's alone, of that one shape.
 		{"none: an update of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice),
 			`update outbox set attempts = 1 where kind = 'controller_notice' and issue = '` + testpg.Project + `'`}, false},
 		{"none: a delete of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice),

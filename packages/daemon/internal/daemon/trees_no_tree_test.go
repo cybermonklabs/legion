@@ -302,7 +302,7 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 }
 
 // A close and a dequeue of a pull request the daemon does not record run exclusive in C3, as on
-// main (INFRA-6726's architect, dispatch://INFRA-9065/comment/7729ed1a-fda5-4d61-a398-bf0a93b7b31b):
+// main:
 // with no record, the take of the pull request's tree raises LGT03, and the attempt that commits
 // holds the barrier exclusive and legion.apply_fact, and writes nothing. The issue stands in
 // merging at its pull request's head, where a dequeue of a recorded pull request writes its read.

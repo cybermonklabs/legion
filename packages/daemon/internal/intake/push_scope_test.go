@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// LEGION's daemon's push to legion/BET-1, the branch of BET's issue BET-1, under its production
+// LEGION's daemon's push to the branch of an issue of BET, under its production
 // scope (ScopeOf): where the record holds BET's pull request on that branch, the push writes it
-// (workflow's pushedTo, whose ownPullRequest reads no project), so it holds BET-1's tree and BET's
+// (workflow's pushedTo, whose ownPullRequest reads no project), so it holds that issue's tree and BET's
 // barrier; where the record holds no pull request on the branch, it holds no tree, and LEGION's
 // barrier alone, since the scope leaves another project's issue out (OwnProjectOnly). Control: the
 // scope without its heads, ForOwnIssueIfRecorded alone, holds no tree of BET though the push writes
-// BET's pull request (review of #9298, finding 11).
+// BET's pull request.
 func TestAPushToAnotherProjectsIssueBranchHoldsTheTreesOfThePullRequestsOnIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

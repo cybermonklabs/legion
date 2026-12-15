@@ -63,7 +63,7 @@ func (h *leaveHold) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 // scope does not hold is a read across trees (treelock.ProjectReadOfIssues), so the close runs
 // again exclusive, and the merge waits for it at the barrier. Control: the unguarded read, under
 // which the merge commits beside the held close, reads no wait, and the close's wait stays on
-// legion/ACME-0 with no check (review of #9298, finding 3).
+// legion/ACME-0 with no check.
 func TestALeaveAndItsStackedBasesMergeOnTwoTreesKeepTheCheck(t *testing.T) {
 	t.Parallel()
 	const baseRoot, root, child, repo, base = "ACME-0", "ACME-3", "ACME-4", "acme/widgets", "legion/ACME-0"

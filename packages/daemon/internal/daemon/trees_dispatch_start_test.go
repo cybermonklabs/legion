@@ -9,7 +9,7 @@ import (
 )
 
 // A Dispatch update begins exclusive only where it is cross-tree by spec R2, with its reason on its
-// census line (INFRA-6726's architect, dispatch://INFRA-9065/comment/aef47872-aae4-482b-ad11-46ea2cb82158):
+// census line:
 // an update of a labelled issue the record does not hold is admission's grant (`admission`); a
 // labelled todo of a child whose tree's root is done moves the child to a root of its own, and an
 // update that sets or changes its issue's parent moves the issue to its new root's tree (both

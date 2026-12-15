@@ -508,8 +508,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if scope.Approval != nil && scope.Kind == KindTrees {
 		// A fact that committed between the read before the take and the take may have moved the
 		// issue to reviewing: read again under the key, and end the shared attempt with no write
-		// where the approval now owes the slot (INFRA-6726's architect,
-		// dispatch://INFRA-9065/comment/7942f69a-04c3-4723-ae43-64c0efc56337).
+		// where the approval now owes the slot.
 		grant, err := approvalOwesSlot(ctx, tx, *scope.Approval)
 		if err != nil {
 			return err

@@ -14,7 +14,7 @@ import (
 )
 
 // twoProjectStores are two daemons' stores on one database: LEGION's and BET's pools, whose
-// transactions meet only at PostgreSQL's locks. BET-1 is a recorded issue of BET in its own tree.
+// transactions meet only at PostgreSQL's locks. BET's fixture issue is recorded in its own tree.
 func twoProjectStores(t *testing.T) (legion, bet *Store) {
 	t.Helper()
 	url := migratedStoreTemplate.Clone(t, "legion_store_test")
@@ -170,7 +170,7 @@ func TestAnExclusiveWriteOfARowOfNoTreeRunsOnce(t *testing.T) {
 // comparison: the same writes commit there. Controls: a serial take that turns every scope into
 // Exclusive(), dropping its projects, fails both serial writes (the second attempt is refused again
 // by LGT04, since Take drops the project Next added); a runner that sends a serial write's first
-// attempt as its scope asked fails the write for BET-1 after one attempt (Next gives up on LGT04
+// attempt as its scope asked fails BET's write after one attempt (Next gives up on LGT04
 // under a scope that is not exclusive).
 func TestUnderSerialAWriteToAnotherProjectsTreeCommits(t *testing.T) {
 	// Not parallel: treelock.UseSerial sets the process's one fact scope.
@@ -284,7 +284,7 @@ const takeOfTheReleaseBefore = "select legion_take_exclusive($1)"
 
 // A daemon of the release before and a daemon of this release on one database exclude each other
 // while the release rolls out. LEGION's old daemon takes its write's lock (takeOfTheReleaseBefore);
-// BET's new daemon's shared fact on BET-1 and its exclusive operation then wait for it, and, the
+// BET's new daemon's shared fact on its issue and its exclusive operation then wait for it, and, the
 // other way round, the old daemon's take waits for BET's shared fact: the old write may write a row
 // of BET's tree (a step resting on BET's issue) and cannot run again on LGT04, so its take holds
 // every project's barrier. Controls: the migration dropping legion_take_exclusive(text), as this
@@ -376,12 +376,12 @@ func TestADaemonOfTheReleaseBeforeAndOneOfThisReleaseExcludeEachOther(t *testing
 	})
 }
 
-// An exclusive operation of LEGION writes a row of BET-9, an issue of BET that no row records,
+// An exclusive operation of LEGION writes a row of an issue of BET that no row records,
 // while a shared fact of BET holds that issue's key (as an unlabelled issue's update does). The
 // fence reads the row's project from the issue's key where no tree is recorded, refuses the first
 // attempt (LGT04), and the operation runs again holding BET's barrier, so it waits for BET's fact.
 // Control: the exclusive fence passing a row whose issue has no recorded tree, as it did: the write
-// commits while BET's fact still holds BET-9's key (review of #9298, finding 9).
+// commits while BET's fact still holds that issue's key.
 func TestAnExclusiveWriteOfAnotherProjectsUnrecordedIssueWaitsForItsKey(t *testing.T) {
 	t.Parallel()
 	legion, bet := twoProjectStores(t)

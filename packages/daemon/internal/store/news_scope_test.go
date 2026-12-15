@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A read of the news told in LEGION-1 counts the credit a standing delivery of LEGION-50's claim
-// carries: a scope that names LEGION-1's news holds LEGION-50 too and reads on its first attempt;
-// a scope of LEGION-1 alone is refused; and a delivery that appears after the take is refused too,
-// so the fact runs again exclusive. Control: a guard that does not check the held set passes the
-// second and third reads, and the test fails.
+// A read of the news told in one tree counts the credit a standing delivery of another tree's claim
+// carries: a scope that names the first tree's news holds the second too and reads on its first
+// attempt; a scope of the first tree alone is refused; and a delivery that appears after the take is
+// refused too, so the fact runs again exclusive. Control: a guard that does not check the held set
+// passes the second and third reads, and the test fails.
 func TestAReadOfATreesNewsHoldsTheTreesOfTheDeliveriesCarryingIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

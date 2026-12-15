@@ -1888,7 +1888,7 @@ func toldFinding(r round) record.StuckTold {
 // of a head the record does not hold. A push to the branch leaves its head move to its synchronize
 // (its case says why the push is not one). Apply calls it after the handler, so a handler's own
 // early return cannot drop the read and no handler recomputes the round settleRound has just
-// computed (dispatch://INFRA-714 R3). A fact's handler and its writes of a pull request can each
+// computed. A fact's handler and its writes of a pull request can each
 // ask a read of one pull request in one commit: this function, and putPullRequest for a write
 // that moves a recorded pull request's base or reopens it (askMergeStateOfMove). The daemon's
 // read queue folds asks of one pull request together (daemon's queueMergeStateRead). GitHub's

@@ -259,9 +259,9 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 }
 
 // unnamedWriteRun is the unnamed-write subtest: projects INFRA and BET share the database, and BET
-// records pull request #9 in its tree BET-1. A shared fact of BET, a planted handler applied through
+// records pull request #9 in a tree of its own. A shared fact of BET, a planted handler applied through
 // intake.ApplyFact on a pool of BET's under #9's scope, reads #9's row, waits, and writes the row back
-// whole. While it waits, holding BET's shared barrier and BET-1's key, an exclusive operation of
+// whole. While it waits, holding BET's shared barrier and that tree's key, an exclusive operation of
 // INFRA, a planted handler applied through intake.ApplyFact on a pool of INFRA's under the exclusive
 // scope, names no tree of BET and writes base_moved on #9. The fence refuses that write (LGT04) and
 // the operation runs again holding BET's barrier exclusive, which pg_locks shows waiting; only then

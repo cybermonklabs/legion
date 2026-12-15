@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A cue of LEGION-1 writes onto the steps of other trees that rest on it (its leave, its document's
+// A cue of an issue writes onto the steps of other trees that rest on it (its leave, its document's
 // review, its request's close): each writes a row of the step's issue, as the cue's pending-basis
-// seed or notice does. A scope that names the steps resting on LEGION-1, on its document and on its
+// seed or notice does. A scope that names the steps resting on the issue, on its document and on its
 // request (treelock.Scope.Resting) holds their trees, read before the take, and each write commits on
-// the first attempt; a scope of LEGION-1 alone has the write refused (LGT01). A step that starts
+// the first attempt; a scope of the issue alone has the write refused (LGT01). A step that starts
 // resting after the take is of a tree the take does not hold, and its write is refused too, so the
 // cue runs again exclusive. Control: a take that does not read the resting steps refuses the first.
 func TestACuesScopeHoldsTheTreesOfTheStepsRestingOnIt(t *testing.T) {

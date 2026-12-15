@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The close of a request on LEGION-9, an issue no row records, reads the steps pending on that
+// The close of a request on an issue no row records reads the steps pending on that
 // request (workflow's basisAskClosed, record's GatesByPendingAsk) under its production scope
-// (ScopeOf) on its first, shared attempt: the scope holds the issue's own key (issue/LEGION-9),
+// (ScopeOf) on its first, shared attempt: the scope holds the issue's own key (issue/<key>),
 // under which the ancestor guard allows the read, as a document event's scope does
 // (DispatchArtifact). Control: the scope without the issue key, under which the guard refuses the
-// read (ErrNeedsExclusive) and the close runs again exclusive (review of #9298, finding 12).
+// read (ErrNeedsExclusive) and the close runs again exclusive.
 func TestAnAskCloseOnAnUnrecordedIssueReadsItsPendingStepsShared(t *testing.T) {
 	t.Parallel()
 	st, err := testpg.OpenStore(context.Background(), testpg.Clone(t, "legion_intake_test"))

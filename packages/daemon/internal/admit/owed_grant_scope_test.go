@@ -36,7 +36,7 @@ type grantTakeKey struct{}
 // LiveIssues's guard removed, Slots's guard refuses the same grant (a stack probe of the run).
 // Control: ProjectRead answering nil under a tree scope: the grant writes the slot under the tree's
 // key, the write fence refuses it, and the test fails on its fallback, "fence" in place of "needs
-// exclusive" (review of #9298: no test reached a real owed-slot grant under those guards).
+// exclusive".
 func TestAnOwedSlotGrantReachedUnderATreeScopeRunsAgainExclusive(t *testing.T) {
 	// Not parallel: treelock.UseHooks and intake.UseScopeOverride are the process's.
 	pool := migratedPool(t)
