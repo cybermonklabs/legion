@@ -250,6 +250,20 @@ func (b *bridge) withdrawCards(w *pendingWithdrawal) {
 // the bridge holds no attempt of (heldAttempt), that no stop withdrew, and of which the loaded
 // transcript holds no row (ranAsAttempt).
 func (b *bridge) queuedCard(d delivery) (delivery, bool) {
+	send, ok := cardSend(d)
+	if !ok {
+		return delivery{}, false
+	}
+	_, withdrawn := b.withdrawnSends[send.message]
+	if _, hold := b.heldAttempt(send.message); hold != cardFree || withdrawn || b.ranAsAttempt(send.message) {
+		return delivery{}, false
+	}
+	return send, true
+}
+
+// cardSend is the person's Send of which d is claude-envoy 7.3.0's card, and whether d is one: a
+// line with no message and no UUID of its own whose envelope names the Send (legacyCardMessage).
+func cardSend(d delivery) (delivery, bool) {
 	if !d.derived || d.message != "" {
 		return delivery{}, false
 	}
@@ -257,11 +271,18 @@ func (b *bridge) queuedCard(d delivery) (delivery, bool) {
 	if !ok {
 		return delivery{}, false
 	}
-	_, withdrawn := b.withdrawnSends[message]
-	if _, hold := b.heldAttempt(message); hold != cardFree || withdrawn || b.ranAsAttempt(message) {
-		return delivery{}, false
-	}
 	return delivery{id: d.id, uuid: d.uuid, message: message}, true
+}
+
+// handedSendOf is the person's Send d, a frame the bridge handed over, is a delivery of, and
+// whether it is one: as sendOf, and claude-envoy 7.3.0's card (cardSend), which a stop cancels,
+// targets with its intent and withdraws as it does any person's Send it handed over. Without its
+// intent a restart that finds no row of the card hands it over again.
+func (b *bridge) handedSendOf(d delivery) (delivery, bool) {
+	if send, ok := b.sendOf(d); ok {
+		return send, true
+	}
+	return cardSend(d)
 }
 
 // pressBound is how long a stop waits for its records to be durable before it sends its cancels
@@ -428,7 +449,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 			continue
 		}
 		record := JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, Reason: stopReason(p)}
-		if send, person := b.sendOf(d); person {
+		if send, person := b.handedSendOf(d); person {
 			record.Message = send.message
 			switch {
 			case !b.unstarted(h) || h.stop != nil:
@@ -529,7 +550,7 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	delete(b.handed, uuid)
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
 	for _, d := range ds {
-		if send, ok := b.sendOf(d); ok {
+		if send, ok := b.handedSendOf(d); ok {
 			pending.lines = append(pending.lines, withheldLine{d: d, send: send})
 		} else {
 			b.unstopped(d)
@@ -1015,23 +1036,27 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 		return
 	}
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p)}
-	withdraw := func(d delivery) bool {
-		send, ok := b.sendOf(d)
-		switch {
-		case !ok:
-			return false
-		case b.recordsFirst(d):
-			pending.lines = append(pending.lines, withheldLine{d: d, send: send})
-		default:
-			b.recordWithdrawal(send, pending.reason)
-			b.withdrawLine(p, d, send.message, pending.reason)
+	// A frame the bridge handed over may be claude-envoy 7.3.0's card (handedSendOf); a queued
+	// card of a Send the bridge holds an attempt of is answered from that attempt instead.
+	withdrawWith := func(sendOf func(delivery) (delivery, bool)) func(delivery) bool {
+		return func(d delivery) bool {
+			send, ok := sendOf(d)
+			switch {
+			case !ok:
+				return false
+			case b.recordsFirst(d):
+				pending.lines = append(pending.lines, withheldLine{d: d, send: send})
+			default:
+				b.recordWithdrawal(send, pending.reason)
+				b.withdrawLine(p, d, send.message, pending.reason)
+			}
+			return true
 		}
-		return true
 	}
 	if !capturedAlone {
-		p.taking = slices.DeleteFunc(p.taking, withdraw)
+		p.taking = slices.DeleteFunc(p.taking, withdrawWith(b.handedSendOf))
 	}
-	kept := len(slices.DeleteFunc(captured, withdraw))
+	kept := len(slices.DeleteFunc(captured, withdrawWith(b.sendOf)))
 	b.queue = slices.Delete(b.queue, kept, len(captured))
 	for _, id := range refused {
 		r := b.refused[id]

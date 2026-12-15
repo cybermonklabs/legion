@@ -453,6 +453,11 @@ func fakeClaude() int {
 			return 3
 		}
 		body := user.Content[0].Text
+		// claude-envoy 7.3.0's card carries the Send's text after its envelope (releasedCard); a
+		// card whose text is a cancel script plays it, as that Send's own line would.
+		if text, ok := strings.CutPrefix(body[strings.LastIndex(body, "\n")+1:], "      body: "); ok && strings.HasPrefix(body, "envoy:\n") && strings.HasPrefix(text, "cancelscript ") {
+			body = text
+		}
 		if strings.HasPrefix(body, "foreign-result-") {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
 			if !strings.HasPrefix(body, "foreign-result-queued-") {
