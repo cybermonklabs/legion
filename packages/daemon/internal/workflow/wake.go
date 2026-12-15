@@ -783,16 +783,36 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
+// summaryLeftOut is what a summary (describeSettlement) writes after the names of a list its bound
+// took, with the count of names it left out.
+const summaryLeftOut = " and %d more"
+
 // describeSettlement is settlementDetail's text, with each failed or cancelled check name and
 // each failed commit status context written as name writes it; a skipped or neutral name is
-// always quoted.
+// always quoted. A settlement can name thousands of checks, and the text is read into the woken
+// agent's prompt, so its names share one bound of wakeChecksBytes, in the order the text names
+// them, and a list the bound cut says how many names it left out (summaryLeftOut).
 func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
-	named := func(list []string) string {
-		written := make([]string, len(list))
-		for i, one := range list {
-			written[i] = name(one)
+	budget := wakeChecksBytes
+	bounded := func(list []string, write func(string) string) string {
+		written := make([]string, 0, len(list))
+		for _, one := range list {
+			named := write(one)
+			if len(named)+len(", ") > budget {
+				budget = 0
+				break
+			}
+			budget -= len(named) + len(", ")
+			written = append(written, named)
 		}
-		return strings.Join(written, ", ")
+		text := strings.Join(written, ", ")
+		if left := len(list) - len(written); left > 0 {
+			text += fmt.Sprintf(summaryLeftOut, left)
+		}
+		return text
+	}
+	named := func(list []string) string {
+		return bounded(list, name)
 	}
 	head := fact.HeadSHA
 	if len(head) > 12 {
@@ -819,10 +839,7 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	}
 	quoted := func(names []string) string {
 		slices.Sort(names)
-		for i, name := range names {
-			names[i] = strconv.Quote(name)
-		}
-		return strings.Join(names, ", ")
+		return bounded(names, strconv.Quote)
 	}
 	var detail string
 	switch {
