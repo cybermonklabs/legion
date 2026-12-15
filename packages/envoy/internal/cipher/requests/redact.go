@@ -4,19 +4,18 @@
 // and then with every secret this file can name in it replaced by redactedArgument. It names two
 // kinds of secret. The first is the values this release handed out (handedOut): each value
 // whole, each string of a stored JSON value, each token of a minted document and each airlock
-// placeholder. The second is a credential of a well-known shape (credentialTokens and
-// pemPrivateKey), whatever its source, which covers a token an earlier release minted. A secret
-// of neither kind is logged as the session typed it; ReleasedMessage says so to its reader.
+// placeholder. The second is a credential of a well-known shape (redact.Credentials), whatever its
+// source, which covers a token an earlier release minted. A secret of neither kind is logged as the
+// session typed it; ReleasedMessage says so to its reader.
 package requests
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // redactedArgument is what a release records in place of each run of an argument that holds a
@@ -30,44 +29,6 @@ const redactedArgument = "[redacted]"
 // The rule at the cut has no minimum: an argument the cut ended loses any end, down to one byte,
 // that starts a value of this length or more.
 const minRedactedBytes = 8
-
-// credentialToken is one token shape a release redacts wherever it came from: the prefix that
-// names it, the characters of its body, and the fewest of them a whole token holds. Both
-// patterns are built from this one table, so a shape added here is matched whole and at the cut
-// alike.
-type credentialToken struct {
-	prefix, body string
-	least        int
-}
-
-// credentialTokens are the token shapes the common secret scanners name.
-var credentialTokens = []credentialToken{
-	{`gh[pousr]_`, `[A-Za-z0-9]`, 36},   // GitHub personal, OAuth, user-to-server, installation and refresh tokens
-	{`github_pat_`, `[A-Za-z0-9_]`, 22}, // GitHub fine-grained personal tokens
-	{`(?:AKIA|ASIA)`, `[A-Z0-9]`, 16},   // AWS access key ids, long-term and temporary
-	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},    // Google OAuth access tokens
-	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},    // Slack d cookies, whose base64 body a -b d=… argument often carries URL-encoded
-	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},    // Slack tokens, every xox prefix: xoxa, xoxb, xoxc, xoxd, xoxe, xoxp, xoxr, xoxs
-}
-
-// pemPrivateKey matches a PEM private key block to its END line or, where a cut ended the
-// argument first, to the argument's end, so it needs no form of its own at the cut.
-const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`
-
-// knownCredential matches each whole credential of a known shape. knownCredentialAtCut matches
-// the start of a token shape running to an argument's end, which is what a cut leaves of a token
-// that crossed it: too short for the token's own length, and still its first bytes.
-var knownCredential, knownCredentialAtCut = credentialPatterns()
-
-func credentialPatterns() (whole, atCut *regexp.Regexp) {
-	wholes := []string{pemPrivateKey}
-	starts := make([]string, 0, len(credentialTokens))
-	for _, token := range credentialTokens {
-		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
-		starts = append(starts, token.prefix+token.body+"*")
-	}
-	return regexp.MustCompile(strings.Join(wholes, "|")), regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
-}
 
 // loggedCommand is command as a release records it: its first record.MaxCommandArguments
 // arguments, each cut by record.ClipArgument, then with every secret redactArgument names
@@ -95,11 +56,11 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 }
 
 // redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
-// place a value of values occurs, overlapping ones included; every knownCredential match; and,
-// in an argument that record.ReachesTheCut, an end that is the start of a value or of a token
-// shape, which is what a cut leaves of a secret it ran through. It marks every such byte before
-// it writes anything, so two secrets that overlap are one run with no tail of either left over,
-// and a marker the replacement writes is never matched again.
+// place a value of values occurs, overlapping ones included; every credential redact.Credentials
+// finds; and, in an argument that record.ReachesTheCut, an end that is the start of a value or of
+// a token shape (redact.CredentialAtEnd), which is what a cut leaves of a secret it ran through.
+// It marks every such byte before it writes anything, so two secrets that overlap are one run with
+// no tail of either left over, and a marker the replacement writes is never matched again.
 func redactArgument(arg string, values []string) string {
 	var covered []bool
 	mark := func(from, to int) {
@@ -120,7 +81,7 @@ func redactArgument(arg string, values []string) string {
 			at += found + 1
 		}
 	}
-	for _, match := range knownCredential.FindAllStringIndex(arg, -1) {
+	for _, match := range redact.Credentials(arg) {
 		mark(match[0], match[1])
 	}
 	if record.ReachesTheCut(arg) {
@@ -132,7 +93,7 @@ func redactArgument(arg string, values []string) string {
 				}
 			}
 		}
-		if match := knownCredentialAtCut.FindStringIndex(arg); match != nil {
+		if match := redact.CredentialAtEnd(arg); match != nil {
 			mark(match[0], match[1])
 		}
 	}

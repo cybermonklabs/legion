@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The pull-request body line Dispatch writes for a recorded result, for its dry run and for a
+  check that CI proves carries the reading, or the check's words, as written, joined by single
+  spaces and cut to 80 runes with `…` at the cut, but for each word that holds a credential of a
+  known shape: a GitHub, AWS, Google, Slack or Dispatch personal agent token, or every word of a
+  PEM private key. Each run of such words leaves one `…` in its place. Dispatch no longer leaves
+  out a word that holds an issue key, a `dispatch://` address, a URL, a host below or ending in
+  `.internal`, a Tailscale MagicDNS host, one of this Dispatch's own hosts, markup, a mention or
+  any punctuation outside a short list, and no longer reads its projects' keys to write the line.
+  A CI run is named by every word of its name, and `the CI run the check names` where the name
+  holds a credential. A check's text and a requirement's text, which `dispatch results`, the
+  coverage report and the Spec tab show, now keep each bare URL and autolink as written; a
+  Markdown link still keeps its text alone. The secrets broker's log of the command a release
+  starts now also redacts a Dispatch personal agent token, from the same table of shapes.
+time: 2026-12-15T16:52:44Z
+custom:
+    Issue: unhide-theorem

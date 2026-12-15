@@ -2906,11 +2906,11 @@ export const dispatchToolSpecs = [
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
       "recorded before. A record prints the pull-request body line it implies. Write that line " +
-      "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
-      "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
-      "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
-      "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
+      "into the pull-request body unchanged: it is the one grammar every writer uses. It carries " +
+      "the reading's words as written on one line, but leaves out each word that holds a " +
+      "credential of a known shape (a GitHub, AWS, Google, Slack or Dispatch token, or a PEM " +
+      "private key), with one `…` in place of each run of them, and cuts the rest at a word " +
+      "boundary to 80 characters with `…` at the cut. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +
@@ -3238,9 +3238,8 @@ export const dispatchToolSpecs = [
       "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
       "body to write it in. Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
-      "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
-      "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
-      "such as an issue key or a word holding `_`. " +
+      "A pull-request line names the run `CI run <name>`, the name's words joined by single " +
+      "blanks, and `the CI run the check names` where the name holds a credential. " +
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +

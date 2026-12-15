@@ -601,9 +601,12 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
-// resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
-// the `…` marks of the line they answer (lineWords).
-const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
+// resultLineText is what the result record and its dry run, under /api/v1 and /api/v2, say of the
+// reading the line they answer carries (lineText).
+var resultLineText = fmt.Sprintf("The line carries the reading's words as written, joined by single spaces, "+
+	"but for each word that holds a credential of a known shape (a GitHub, AWS, Google, Slack or Dispatch "+
+	"token, or a PEM private key), and marks each run of such words with one … in its place. It cuts what "+
+	"is left at a word boundary to %d runes with … at the cut.", checkResultReadingRunes)
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count

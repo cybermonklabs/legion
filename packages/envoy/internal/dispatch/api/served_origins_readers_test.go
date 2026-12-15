@@ -186,8 +186,7 @@ func answeredAsAReference(t *testing.T, what string, response *httptest.Response
 //     older build indexed;
 //   - the API's URL parameters: GET /api/v1/references with to= and with from=, GET
 //     /api/v1/reference-targets with ref=, and GET /api/v1/block-links with from= and with to=, on a
-//     real document and block edge;
-//   - the words a result's pull-request line drops as this Dispatch's own (lineWordsFor).
+//     real document and block edge.
 //
 // rebuild-refs is cmd/dispatch's TestRebuildRefsReadsTheServedAndFormerOrigins.
 func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T) {
@@ -302,15 +301,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		}},
 		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
 		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
-		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
-			// A link written without its scheme holds nothing else the line drops a word for.
-			words := lineWordsFor(nil, rig.deps.Origins)
-			read := map[string]bool{}
-			for _, link := range rig.links {
-				read[link.address] = words.drops(strings.TrimPrefix(link.page(), "https://"))
-			}
-			return read
-		}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			read := reader.read(t)

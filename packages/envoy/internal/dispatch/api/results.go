@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // results.go records and reads the results of an issue's checks. A check is a `check` block of
@@ -56,7 +54,7 @@ const (
 
 // checkResultReadingRunes is how much of the role's reading the pull-request body line carries,
 // and how much of the check's own words the line of a derived result carries (ciVerdictLine),
-// each counted on what lineWords keeps of the text.
+// each counted on the text's words joined by single blanks (lineText).
 const checkResultReadingRunes = 80
 
 // checkBlockRef is where one `check` block a result names lives: the issue whose Verification
@@ -135,9 +133,8 @@ type checkResultDryRun struct {
 
 // resultRequest is a result's body as the record and its dry run have judged it before anything
 // is written (readResultRequest): the input and its actor, the issue it is recorded on, the check
-// it names, the one repository the check's issue resolves to, the linked repository the commit is
-// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
-// pull-request body line keeps words by.
+// it names, the one repository the check's issue resolves to, and the linked repository the commit
+// is taken to be of (refuseUnknownCommit, nil where it is taken to be repo's).
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
@@ -145,7 +142,6 @@ type resultRequest struct {
 	check            resolvedCheck
 	repo             *string
 	linkedCommitRepo *string
-	words            lineWords
 }
 
 // POST /api/v1/issues/{key}/results  (any authenticated actor)
@@ -204,7 +200,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		// The check as the transaction that wrote the row saw it, which after a redo is not the
 		// one resolveCheck read: the line names the `when` the result was judged by.
-		Line:         checkResultLine(written.check, written.result, request.words),
+		Line:         checkResultLine(written.check, written.result),
 		Result:       written.result,
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
@@ -351,7 +347,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-	}, request.words)})
+	})})
 }
 
 // refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
@@ -476,17 +472,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		return refused(err)
 	}
-
-	// The project keys the line drops issue keys by are read before the transaction too, so a
-	// read that fails refuses the record with nothing written: read after the commit, it would
-	// lose the answer to a write that landed.
-	words, err := s.readLineWords(r.Context(), pool)
-	if err != nil {
-		return refused(err)
-	}
 	return resultRequest{
 		issueKey: issueKey, input: input, actor: actor, check: check,
-		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		repo: checkRepo, linkedCommitRepo: linkedCommitRepo,
 	}, true
 }
 
@@ -1103,245 +1091,111 @@ func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 
 // blockWords is a block's text as a reader sees it: every text node under it, joined by single
 // blanks. A markdown link keeps its text and loses only its target, which is a mark's attribute
-// and no text at all, so `[the link text](https://example.com)` reads `the link text`; a word
-// that writes a URL with a scheme outside every dispatch:// address in it (holdsURL) - a bare URL,
-// an autolink to one - is dropped wherever it stands, so a check's text and a requirement's carry
-// no link target and no host. A dispatch:// address names an item of this Dispatch and no host,
-// so it stays as written, bare or as an autolink's words. A sentence that names an issue still
-// names it in the check text printed by `dispatch results` and in the Spec tab's requirement text.
-// Dispatch reads the markdown as GFM does, so a bare `www.` address is link text and stays, as a
-// host written with neither a scheme nor `www.`, such as `example.com/logs`, does
+// and no text at all, so `[the link text](https://example.com)` reads `the link text`; a bare URL,
+// an autolink and a dispatch:// address are text, so each stays as written. A sentence that names
+// an issue still names it in the check text printed by `dispatch results` and in the Spec tab's
+// requirement text. Dispatch reads the markdown as GFM does, so a bare `www.` address is link text
+// and stays, as a host written with neither a scheme nor `www.`, such as `example.com/logs`, does
 // (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a check's or a requirement's
-// `text`, and the line of a check CI proves keeps a check's words by lineWords (ciVerdictLine),
-// which drops a dispatch:// address too. blockContent is the same block with every link target
-// and reference kept.
+// `text`, and the line of a check CI proves carries a check's words (ciVerdictLine). blockContent
+// is the same block with every link target and reference kept.
 func blockWords(node *pmdoc.Node) string {
 	var words []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
 		if child.Type != "text" || child.Text == "" {
 			return true
 		}
-		for _, word := range strings.Fields(child.Text) {
-			if holdsURL(word) {
-				continue
-			}
-			words = append(words, word)
-		}
+		words = append(words, strings.Fields(child.Text)...)
 		return true
 	})
 	return strings.Join(words, " ")
 }
 
-// holdsURL reports whether word holds `://` (holdsLink) anywhere but at the scheme of each
-// dispatch:// address in it, where text reads one (text.DispatchSpans): a URL written with a
-// scheme and a host, which blockWords drops, whether it stands beside an address or runs on inside
-// one's span, as `dispatch://CORE-1,https://example.com/x` does. The bare Dispatch scheme is
-// prose, not an external URL.
-func holdsURL(word string) bool {
-	if !holdsLink(word) {
-		return false
-	}
-	const scheme = "dispatch://"
-	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
-		return false
-	}
-	at := 0
-	for _, span := range text.DispatchSpans(word) {
-		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
-			return true
-		}
-		at = span[1]
-	}
-	return holdsLink(word[at:])
-}
-
-// holdsLink reports whether a word holds `://`, which a dispatch:// reference and every URL written
-// with a scheme and a host carry; a link written another way, such as GitHub's `www.` autolink,
-// holds none. lineWords drops such a word by this rule, and blockWords each such word holdsURL
-// finds beside its dispatch:// addresses.
-func holdsLink(word string) bool {
-	return strings.Contains(word, "://")
-}
-
-// lineWords is the rule a pull-request body line keeps the words of a text by: the reading a
-// recorded result's line carries (checkResultLine) and the check's words a CI result's line
-// carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
-// can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
-// `…` in its place. No line is stored: each is written when the record, its dry run or the results
-// read answers it, by the projects Dispatch holds then.
-type lineWords struct {
-	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
-	// holds no project (lineWordsFor).
-	issueKey *regexp.Regexp
-	// hosts are the host names of this Dispatch's own origins in lower case (text.Origins.Hosts:
-	// DISPATCH_SERVER_URL's and each of DISPATCH_SERVED_ORIGINS' and DISPATCH_FORMER_ORIGINS'), so
-	// a link to any of them written without its scheme is dropped too; none when no origin is
-	// configured.
-	hosts []string
-	// punctuation is the punctuation a plain word may hold: plainPunctuation, which lineWordsFor
-	// sets, and which a test widens by one rune to show its property can fail.
-	punctuation string
-}
-
-// plainPunctuation is the punctuation a word of a pull-request body line may hold besides visible
-// letters and digits (plainWord).
-// Runes: . , ; : ! ? ' " - + ( ) /
-// The line drops whole every word that holds any other rune: every other ASCII punctuation mark
-// and symbol (`*`, `_` and `~` for emphasis and strikethrough, where `_X_` at a word's edge hides
-// where a key ends; the backtick; `<` and `>` for HTML tags and comments; `[` and `]` for links;
-// `\` for escapes; `&` for character references; `$` for math; `@` and `#` for mentions and
-// references; and the rest), every Unicode punctuation mark and symbol (dashes and quotation marks
-// among them), every combining mark, every number that is no decimal digit (superscripts,
-// fractions, Roman numerals), every default-ignorable code point (the zero-width space, variation
-// selectors and the Hangul filler letters among them), every control code point that is no white
-// space (white space ends a word), and every private-use and unassigned code point. Many of these
-// can split, join, hide or forge a key or a host once GitHub renders the line, which one word read
-// alone cannot see; rather than list which, the rule allows these few runes and nothing else, which
-// closes that class.
-// Three look-alikes pass by design: a letter or digit of another script that looks like a Latin
-// letter or digit, such as Cyrillic `А` in `АСМЕ-12`; a letter that looks like the key's `-`, such
-// as the prolonged sound mark `ー` in `ACMEー12`; and GitHub's `:name:` emoji shortcodes, such as
-// `:one:`, a picture that can look like a digit. None is made of the characters of a key.
-// Excluding the letters and digits of other scripts would break international text, and excluding
-// `:` would drop from the line every word of ordinary prose that ends in `:`.
-// The cost is that a word such as `Vec<u8>`, `$PATH`, `ENVOY_TOKEN`, `a->b` or `it’s` leaves the
-// line, while the record keeps the whole reading.
-const plainPunctuation = `.,;:!?'"-+()/`
-
-// plainWord reports whether every rune of word is a visible letter, a digit or one of
-// punctuation. A letter that is a default-ignorable code point, such as the Hangul fillers
-// U+115F, U+1160, U+3164 and U+FFA0, which render as nothing, is no plain letter: it could sit
-// inside a key unseen.
-func plainWord(word, punctuation string) bool {
-	for _, r := range word {
-		letter := unicode.IsLetter(r) &&
-			!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Cf)
-		if !letter && !unicode.IsDigit(r) && !strings.ContainsRune(punctuation, r) {
-			return false
-		}
-	}
-	return true
-}
-
-// privateHost and tailnetHost are the two host rules of .github/scripts/check-private-names.sh,
-// read in any case as that script reads them: a host below `.internal.`, and a Tailscale MagicDNS
-// host, a DNS label then `.ts.net` with no ASCII letter or digit after it. privateHost also takes
-// a host that ends in `.internal` with no ASCII letter or digit after it (a full stop, a
-// parenthesis or a hyphen included). Both read case-insensitively, so the Kelvin sign U+212A and
-// the long s U+017F, which fold to `k` and `s`, count as letters after a host too, while `é` does
-// not. privateHost's trailing `.internal` is what the script refuses only in a pull request's own
-// text (check-pr-text.sh turns it on there), where it still lets metadata.google.internal and
-// host.docker.internal pass: over the whole repository it reads no such ending, since those names
-// are well known and not private there. The line is pasted into public text with no reader in
-// between, so it is stricter than either on purpose. The line drops every word holding one,
-// written without a scheme too, the two well-known names and the script's reserved example hosts
-// with them, since no line needs such a host.
-var (
-	privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
-)
-
-// readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
-func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
-	rows, err := q.Query(ctx, `select key from projects`)
-	if err != nil {
-		return lineWords{}, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return lineWords{}, err
-	}
-	return lineWordsFor(keys, s.deps.Origins), nil
-}
-
-// lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
-// holds an issue key where one of those keys stands in it, in any case, at the word's start or
-// after a character that is neither a letter nor a digit, followed by `-` and a number that ends
-// there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
-// that a digit follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and
-// `legion-acme-acme-12-tester` hold ACME-12, and the lower case is caught because branch names and
-// role tokens spell a key so. `UTF-8`, `SHA-256`, `x86-64` and `TEST-1` hold no key while no
-// project bears that name, and `kernel-6.8` holds none even where a project KERNEL exists, since a
-// number running on into a decimal part is a version. A shape alone, such as [A-Z]+-[0-9]+, would
-// drop UTF-8 and SHA-256 too, which is why the keys are the projects Dispatch holds.
-func lineWordsFor(keys []string, origins text.Origins) lineWords {
-	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
-	if len(keys) == 0 {
-		return words
-	}
-	quoted := make([]string, len(keys))
-	for index, key := range keys {
-		quoted[index] = regexp.QuoteMeta(key)
-	}
-	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-[0-9]+(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
-	return words
-}
-
-// drops reports whether the line leaves word out: when it is not a plain word (plainWord), or
-// when the word as written, or as NFKC reads it (fullwidth and mathematical letters as their
-// plain forms), holds what the line never carries.
-func (w lineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
-}
-
-// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
-// issue key of a project this Dispatch holds.
-func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
-		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
-}
-
-// holdsHost reports whether word holds a host of this Dispatch's own, in any case: none with no
-// hosts, so the word is lowered only where one can match.
-func (w lineWords) holdsHost(word string) bool {
-	if len(w.hosts) == 0 {
-		return false
-	}
-	lower := strings.ToLower(word)
-	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
-}
-
-// lineMark marks a cut and a dropped run alike, so tests of a bare or trailing mark cover both.
+// lineMark marks a cut and a run of left-out words alike, so tests of a bare or trailing mark
+// cover both.
 const lineMark = "…"
 
-// keep is text's words joined by single blanks, with each run of consecutive dropped words
-// replaced by one `…`. Re-keeping Dispatch's own mark words preserves them and collapses adjacent
-// marks, without treating `…` as a plain word.
-func (w lineWords) keep(text string) string {
-	return w.keepThrough(text, math.MaxInt)
+// lineText is a text as a pull-request body line carries it: the reading a recorded result's line
+// carries (checkResultLine) and the check's words a CI result's line carries (ciVerdictLine). The
+// line is pasted into the pull request's body unchanged, and a pull request can be public, so it
+// is one line, the text's words joined by single blanks, with every word that holds a credential
+// left out (lineWordsThrough), cut to checkResultReadingRunes (lineCut). Every other word stays as
+// written. No line is stored: each is written when the record, its dry run or the results read
+// answers it.
+func lineText(s string) string {
+	return lineCut(lineWordsThrough(s, checkResultReadingRunes))
 }
 
-// keepThrough is keep stopped once what it has kept is longer than budget runes. Each run of
-// consecutive dropped words leaves one `…`. cut reads no more of a text than that (text.HeadWords
-// reads its first budget runes and whether there are more), so a word past that point can change
-// no line, and judging it would cost work that grows with the text and changes nothing.
-func (w lineWords) keepThrough(text string, budget int) string {
-	var kept strings.Builder
+// lineWordsThrough is s's words joined by single blanks, each run of consecutive words that are
+// left out replaced by one `…`, stopped once what it has joined is longer than budget runes. A word
+// is left out where any byte of it is in a credential redact.Credentials finds in s, so every word
+// of a PEM private key, which spans several, is left out with it; a word that is a `…` of its own
+// joins a run, so no two marks stand side by side. lineCut reads no more of a text than the
+// budget (text.HeadWords reads its first budget runes and whether there are more), so a word past
+// that point can change no line, and joining it would cost work that grows with the text and
+// changes nothing.
+func lineWordsThrough(s string, budget int) string {
+	credentials := redact.Credentials(s)
+	var joined strings.Builder
 	runes := 0
-	lastDropped := false
-	for word := range strings.FieldsSeq(text) {
-		if runes > budget {
-			break
+	lastLeftOut := false
+	for start := 0; start < len(s) && runes <= budget; {
+		r, size := utf8.DecodeRuneInString(s[start:])
+		if unicode.IsSpace(r) {
+			start += size
+			continue
 		}
-		dropped := w.drops(word)
-		if dropped {
-			if lastDropped {
+		end := start + size
+		for end < len(s) {
+			if r, size = utf8.DecodeRuneInString(s[end:]); unicode.IsSpace(r) {
+				break
+			}
+			end += size
+		}
+		word := s[start:end]
+		for len(credentials) > 0 && credentials[0][1] <= start {
+			credentials = credentials[1:]
+		}
+		leftOut := word == lineMark || (len(credentials) > 0 && credentials[0][0] < end)
+		start = end
+		if leftOut {
+			if lastLeftOut {
 				continue
 			}
 			word = lineMark
 		}
-		lastDropped = dropped
-		if kept.Len() > 0 {
-			kept.WriteByte(' ')
+		lastLeftOut = leftOut
+		if joined.Len() > 0 {
+			joined.WriteByte(' ')
 			runes++
 		}
-		kept.WriteString(word)
+		joined.WriteString(word)
 		runes += utf8.RuneCountInString(word)
 	}
-	return kept.String()
+	return joined.String()
+}
+
+// lineCut is joined cut at a word boundary to checkResultReadingRunes (text.HeadWords), with `…`
+// at a cut unless a mark already ends what it keeps. Where the budget's only blank follows a
+// leading mark, whose word boundary would lose the word after it, the cut falls at the limit itself
+// (text.HeadRunes). A cut keeps a prefix of a word, and a prefix holds a credential only where the
+// whole word does, so a cut text needs no second judging. lineCut is empty when only a mark or
+// nothing remains, so a caller never prints a bare ellipsis.
+func lineCut(joined string) string {
+	head, cut := text.HeadWords(joined, checkResultReadingRunes)
+	if !cut {
+		if head == lineMark {
+			return ""
+		}
+		return head
+	}
+	if head == lineMark {
+		head = text.HeadRunes(joined, checkResultReadingRunes)
+	}
+	if strings.HasSuffix(head, lineMark) {
+		return head
+	}
+	return head + lineMark
 }
 
 // blockContent is a typed block's own content as markdown: what stands between its opening line
@@ -1368,28 +1222,20 @@ func blockContent(node *pmdoc.Node) string {
 }
 
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it
-// rather than each caller, so every writer writes one grammar. Its reading carries no word
-// holding `://` (holdsLink), no private or Dispatch host, no word that is not plain but for the
-// `…` that marks each run of consecutive dropped words or a cut, and no word holding an issue
-// key of a project Dispatch holds as lineWordsFor reads one (lineWords). A public host written as
-// `www.` and a domain, which GitHub renders as a link, is kept, and the check's block id and the
-// role are printed as written.
+// rather than each caller, so every writer writes one grammar. Its reading is the reading's words
+// as written, on one line, with each word holding a credential left out and cut to the budget
+// (lineText), and the check's block id and the role are printed as written. A reading of which only
+// left-out words remain says so.
 //
 // The tail is the reading the role recorded (Observed) and not the check's own words, which
 // every reader of the pull request can read on the issue and which a pass and a fail would
-// carry alike: the line's whole purpose is to say what was seen. What words keeps of a reading
-// is cut when it is longer than the budget, with `…` at the cut unless a dropped run already left
-// one there. The cut falls at a word boundary where the budget's first runes hold one (cut).
-// A result with no reading says so, since a line that simply stopped after the role would read
-// as a reading nobody recorded. A reading of which only marks or nothing remain after the cut
-// says that, whether the first judging or the cut's second judging dropped its words.
+// carry alike: the line's whole purpose is to say what was seen. A result with no reading says
+// so, since a line that simply stopped after the role would read as a reading nobody recorded.
 //
 // A result stored with no role (Role "") reads "recorded with no role of the issue" in place of
 // "recorded by <role>", which is true for a session that holds no role, for a session whose
-// credential does not prove it on a proven-sessions project, and for a person. The line names
-// neither the session nor the issue: the issue's key is a word the reading leaves out, for the
-// reason the reading does.
-func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words lineWords) string {
+// credential does not prove it on a proven-sessions project, and for a person.
+func checkResultLine(check resolvedCheck, result displaymodel.CheckResult) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"
@@ -1399,40 +1245,11 @@ func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."
 	}
-	tail := words.cut(words.keepThrough(result.Observed, checkResultReadingRunes))
+	tail := lineText(result.Observed)
 	if tail == "" {
 		return line + " The reading holds only words this line leaves out."
 	}
 	return line + " " + tail
-}
-
-// cut is kept, the words w kept of a text with one `…` per run of consecutive dropped words, cut
-// at a word boundary to checkResultReadingRunes (text.HeadWords). A cut adds `…` unless the head
-// already ends in a mark. Where the only blank in the budget's first runes follows a leading mark,
-// the word boundary would lose the word after that mark, which w keeps, so the cut falls at the
-// limit itself (text.HeadRunes). A cut at the limit falls inside a word, there or where the
-// budget's first runes hold no blank, and what it keeps of that word can hold a key the whole word
-// did not (`ACME-12xyz` cut to `ACME-12`), so a cut text is kept by w once more. cut is empty when
-// only marks or nothing remain, so a caller never prints a bare ellipsis.
-func (w lineWords) cut(kept string) string {
-	head, cut := text.HeadWords(kept, checkResultReadingRunes)
-	if !cut {
-		if head == "" || head == lineMark {
-			return ""
-		}
-		return head
-	}
-	if head == lineMark {
-		head = text.HeadRunes(kept, checkResultReadingRunes)
-	}
-	head = w.keep(head)
-	if head == "" || head == lineMark {
-		return ""
-	}
-	if !strings.HasSuffix(head, lineMark) {
-		return head + lineMark
-	}
-	return head
 }
 
 // sessionOf is the session a result was recorded by, empty for a person's.

@@ -147,7 +147,7 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
 // JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a shape knownCredential matches, whatever its source. A secret that is none of these — a
+// of a shape redact.Credentials finds, whatever its source. A secret that is none of these — a
 // value from another store, a password typed in, a token of a shape not listed — is logged as
 // the session typed it. A session passes its secrets in the command's environment, as the exec
 // form does, and never on its command line.

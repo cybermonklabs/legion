@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `dispatch result` and `dispatch results` tool descriptions, and the descriptions of the
+  result record, its dry run and the results, checks and coverage reads in
+  `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, say that the pull-request body
+  line carries the reading, or the check's words, as written on one line, cut to 80 runes with
+  `…` at the cut, and leaves out each word that holds a credential of a known shape; that it
+  names a CI run by every word of its name unless the name holds a credential; and that a check's
+  and a requirement's text keep bare URLs and autolinks as written.
+time: 2026-12-15T16:52:44Z
+custom:
+    Issue: unhide-theorem
