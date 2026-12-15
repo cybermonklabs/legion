@@ -495,16 +495,22 @@ type admissionSight struct {
 
 // refuseLost reads what person sees again once an access change has been heard since sight was
 // read, and answers a person who no longer sees room 404, as a room nobody holds (refuseUnseen);
-// with no change heard it reads nothing. Every answer the admission gives after its first read of
-// sight asks it first, from after the last read or wait that answer depends on, since any answer
-// but that 404 tells a document from a room nobody holds, and so does the hand-over to ygo.
+// with no change heard it reads nothing. A change heard while that read ran may postdate the
+// snapshot it read, so it reads again until a read spans no change. Every answer the admission
+// gives after its first read of sight asks it first, from after the last read or wait that answer
+// depends on, since any answer but that 404 tells a document from a room nobody holds, and so does
+// the hand-over to ygo.
 func (s *Service) refuseLost(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
-	changes := s.accessChanges.Load()
-	if changes == sight.changes {
-		return false
+	for {
+		changes := s.accessChanges.Load()
+		if changes == sight.changes {
+			return false
+		}
+		sight.changes = changes
+		if s.refuseUnseen(w, r, person, room, sight) {
+			return true
+		}
 	}
-	sight.changes = changes
-	return s.refuseUnseen(w, r, person, room, sight)
 }
 
 // refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired

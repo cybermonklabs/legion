@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -218,8 +219,7 @@ func TestASocketWhoseRoomTurnsHiddenAsItsLastRetirementReadRunsIsAnsweredAsMissi
 			return
 		}
 		gate.Arm(func(data pgx.TraceQueryStartData) bool {
-			return strings.Contains(data.SQL, "from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1") &&
-				len(data.Args) == 1 && data.Args[0] == hidden
+			return isRetirementReadOf(data, hidden)
 		}, func(context.Context, *pgx.Conn) {
 			hid.Store(true)
 			if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
@@ -242,6 +242,63 @@ func TestASocketWhoseRoomTurnsHiddenAsItsLastRetirementReadRunsIsAnsweredAsMissi
 		t.Fatalf("the socket whose room turned hidden at its last retirement read was refused %d %q, want %d %q, as a room no document holds is",
 			hiddenStatus, hiddenBody, missingStatus, missingBody)
 	}
+}
+
+// An access change heard while the admission reads again what its person sees, once that read's
+// statement has taken its snapshot, is one that read could not see, so the admission reads again
+// until a read spans no change (refuseLost): the socket is answered 404, as a room nobody holds, and
+// never handed to ygo. A change that moves nothing comes at the start of the admission's last read
+// before ygo, the retirement's, so the last read of what the person sees runs after it; the change
+// that hides the room comes at the end of that read's resolve (storetest.CommitBetweenReads), after
+// its snapshot.
+func TestAnAccessChangeHeardWhileTheLastSightReadRunsIsAnsweredAsMissing(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	between := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL */")
+	hidden := createDocuments(t, database, 1)[0]
+	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, multitracer.New(gate, between)))
+	var moved atomic.Bool
+	service.afterSocketAdmitted = func(room string) {
+		if room != hidden {
+			return
+		}
+		gate.Arm(func(data pgx.TraceQueryStartData) bool {
+			return isRetirementReadOf(data, hidden)
+		}, func(context.Context, *pgx.Conn) {
+			moved.Store(true)
+			between.Arm(func() {
+				if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+					t.Errorf("make the document's project private once the last read of sight took its snapshot: %v", err)
+					return
+				}
+				service.AccessChanged()
+			})
+			service.AccessChanged()
+		})
+	}
+
+	hiddenStatus, hiddenBody := refusalAs(t, server.URL, hidden, outsider, "the outsider's socket whose room turned hidden while its last read of sight ran")
+	if !moved.Load() || !between.Fired() {
+		t.Fatalf("the change that moves nothing came %t and the one that hides the room %t (refused %d %q), want both, or nothing here is tested",
+			moved.Load(), between.Fired(), hiddenStatus, hiddenBody)
+	}
+	missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
+	if missingStatus != http.StatusNotFound {
+		t.Fatalf("a room no document holds was refused %d %q, want 404", missingStatus, missingBody)
+	}
+	if hiddenStatus != missingStatus || hiddenBody != missingBody {
+		t.Fatalf("the socket whose room turned hidden while its last read of sight ran was refused %d %q, want %d %q, as a room no document holds is",
+			hiddenStatus, hiddenBody, missingStatus, missingBody)
+	}
+}
+
+// isRetirementReadOf matches the admission's read of whether the document room is retired
+// (documentRetired).
+func isRetirementReadOf(data pgx.TraceQueryStartData, room string) bool {
+	return strings.Contains(data.SQL, "from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1") &&
+		len(data.Args) == 1 && data.Args[0] == room
 }
 
 // An access change that takes a room from its person while the delete fence reads the document's
