@@ -908,13 +908,16 @@ func (s *Sweeper) appScope() string {
 
 // limitHeld reads the shared limits right before a request to GitHub, since another sweep or
 // process may have recorded one after this sweep started. It is a *heldLimit while the sweep's
-// backoff or its App's limit is in force by the database's clock. A request already sent when
-// another process records a limit is not recalled.
+// backoff, its App's limit or the primary App's limit is in force by the database's clock. The
+// last holds a sweep under an App's own scope too: redeliver-webhooks run in Dispatch's own pod
+// signs as the server's App, which GitHub limits as one App whatever scope the server recorded it
+// under, and the cost when the App is another is only that job's delay. A request already sent
+// when another process records a limit is not recalled.
 func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.Limits == nil {
 		return nil
 	}
-	limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope())
+	limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope(), githubapp.AppScope)
 	if err != nil {
 		return err
 	}

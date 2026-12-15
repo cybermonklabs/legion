@@ -30,8 +30,9 @@ body: |-
   carries `hook=<name>` on its log lines. Unset, the sweep keeps the bucket's unprefixed keys, the
   state of whichever App's sweep ran unset before, and writes its records byte for byte as before;
   a deployment that changes `DISPATCH_APP_*` leaves the old App's sweep unset and gives the new
-  App's sweep a hook. `redeliver-webhooks` reads it too, and with `DISPATCH_APP_ID` set it holds
-  and records its App's rate limits under that App's own scope.
+  App's sweep a hook. `redeliver-webhooks` reads it too, and with `DISPATCH_APP_ID` set it records
+  its App's rate limits under that App's own scope, while a limit the server recorded still holds
+  it.
 time: 2026-12-15T03:46:13Z
 custom:
   Issue: INFRA-4192

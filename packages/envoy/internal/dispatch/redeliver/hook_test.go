@@ -266,3 +266,23 @@ func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
 		t.Fatalf("the other App's sweep inside its own limit sent %d listing requests: %+v", other.webhook.Listings()-otherListed, report)
 	}
 }
+
+// A sweep that holds and records its App's limits under that App's own scope also honours a limit
+// recorded under the primary App's scope: redeliver-webhooks run in Dispatch's own pod signs as
+// the server's App, which GitHub limits as one App whatever scope the server recorded it under.
+// Its own limits stay under its own scope (TestOneAppsRateLimitHoldsOnlyItsOwnSweep).
+func TestASweepUnderItsAppsOwnScopeHonoursThePrimaryAppsLimit(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	other := h.otherHook("other-app")
+	other.webhook.Record(githubapptest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+	if err := h.limits.Record(t.Context(), githubapp.AppScope, 10*time.Minute); err != nil {
+		t.Fatalf("record the primary App's limit: %v", err)
+	}
+	listed := other.webhook.Listings()
+	if report := other.sweep(h, redeliver.Options{}); report.RateLimitedUntil.IsZero() || other.webhook.Listings() != listed || len(other.webhook.Requests()) != 0 {
+		t.Fatalf("a sweep under its App's own scope sent %d listing and %d redelivery requests while the primary App's limit stood: %+v",
+			other.webhook.Listings()-listed, len(other.webhook.Requests()), report)
+	}
+}
