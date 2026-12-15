@@ -216,6 +216,7 @@ go_test(
         "shared_pod_test.go",
         "slot_test.go",
         "spendattrs_test.go",
+        "subowner_inventory_test.go",
         "suspend_unconnected_test.go",
         "task_branch_pod_test.go",
         "testpg_disk_test.go",

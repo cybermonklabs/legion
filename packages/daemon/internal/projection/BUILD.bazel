@@ -42,6 +42,7 @@ go_test(
         "held_unrecorded_root_test.go",
         "intake_giveups_test.go",
         "main_test.go",
+        "merge_waits_test.go",
         "phase_entries_test.go",
         "project_row_now_test.go",
         "project_test.go",

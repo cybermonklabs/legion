@@ -230,6 +230,7 @@ go_test(
         "main_test.go",
         "merge_history_report_candidates_test.go",
         "merge_history_report_test.go",
+        "merge_waits_test.go",
         "model_token_test.go",
         "p0_bound_test.go",
         "passed_deadline_test.go",
