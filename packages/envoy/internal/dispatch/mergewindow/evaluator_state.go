@@ -486,7 +486,10 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			delete(unread, head)
 			for _, attempt := range o.unanswered {
 				if slices.Contains(o.settled, attempt) && !slices.Contains(found, attempt) {
-					e.log().Info("dispatch: merge window: a lost create made no run", "repository", repo, "head", head, "attempt", attempt)
+					// A create an older build sent carries the head alone as its external_id, so no
+					// read can find it by its attempt; the line says so rather than claim no run.
+					e.log().Info("dispatch: merge window: a lost create made no run, unless an older build sent it",
+						"repository", repo, "head", head, "attempt", attempt)
 				}
 			}
 		}

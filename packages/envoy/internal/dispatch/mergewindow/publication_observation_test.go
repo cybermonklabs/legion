@@ -572,9 +572,9 @@ func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
 // the reservation (postSettled) settles the attempt, and the head is read no more for it. A create
 // whose external_id that read does not list is taken as having made no run, and the pass posts the
 // verdict once. Rows: a create GitHub answered 502, or 408, without taking it, and a patch it
-// answered 502 without applying. Negative control:
-// settling only a create whose run a read lists leaves each row's attempt unresolved, and the head
-// is read again every PassInterval for as long as the window judges it.
+// answered 502 without applying. Negative control: settling only a create whose run a read lists
+// leaves each row's attempt unresolved, and the head is read again every PassInterval for as long
+// as the window judges it.
 func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -627,13 +627,14 @@ func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {
 	}
 }
 
-// requireNoRunLines fails the test unless the heads of the lines logged for lost creates that made
-// no run are exactly want, in any order.
+// requireNoRunLines fails the test unless the heads of the lines logged for lost creates that no
+// run lists are exactly want, in any order. The line says the create may have made a run all the
+// same where an older build sent it, since that build's external_id was the head alone.
 func requireNoRunLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	t.Helper()
 	var got []string
 	for _, record := range logtest.JSONLines(t, logged.String()) {
-		if record["msg"] == "dispatch: merge window: a lost create made no run" {
+		if record["msg"] == "dispatch: merge window: a lost create made no run, unless an older build sent it" {
 			got = append(got, fmt.Sprint(record["head"]))
 		}
 	}
