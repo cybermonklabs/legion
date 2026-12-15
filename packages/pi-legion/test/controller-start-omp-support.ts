@@ -796,7 +796,11 @@ async function startDaemonController(
   }
 
   const environment = (await launch.environment?.(base)) ?? {};
-  const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
+  // PromiseWithResolvers is ES2024's, past this package's lib; this names the same value's type.
+  const responses = new Map<
+    string,
+    ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>
+  >();
   // One life of the process: its RPC stream, and the error its stream closed on. A restart
   // replaces it, so the stream of the process the restart killed fails no later wait.
   const spawn = (

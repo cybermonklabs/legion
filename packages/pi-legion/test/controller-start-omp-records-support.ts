@@ -701,9 +701,9 @@ interface RecordsController {
  * time and fail with `ZlibError`; `decompress: false` passes the compressed body on with its
  * header, as the rig's Dispatch proxy does (scripts/skill-scenarios/dispatch-proxy.ts, `forward`).
  */
-function forwardToStack(upstream: string, request: Request): Promise<Response> {
+function forwardToStack(upstream: string, request: globalThis.Request): Promise<Response> {
   const url = new URL(request.url);
-  return fetch(new Request(new URL(url.pathname + url.search, upstream), request), {
+  return fetch(new Request(new URL(url.pathname + url.search, upstream).href, request), {
     decompress: false,
   });
 }
