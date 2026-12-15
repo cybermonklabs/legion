@@ -24,12 +24,15 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const preSuiteDispatchCommit = "c302434c097c2ad58d442d9a214982466dee941c"
@@ -449,7 +452,14 @@ func startPreSuiteRevisionsRig(t *testing.T, binary string) *revisionsRig {
 	t.Logf("pre-suite database %s starts empty (%d public tables); only build %s migrates it", database.Pool.Config().ConnConfig.Database, tables, preSuiteDispatchCommit)
 
 	dispatchSeed, dispatchPublic := testnats.User(t)
-	natsServer := testnats.StartGranted(t, testnats.GrantedUser{Public: dispatchPublic, Grant: dispatchGrant()})
+	// Build preSuiteDispatchCommit predates the server that owns no stream of the bus, and
+	// provisions ENVOY_NOTIFICATIONS itself at its start, so its user holds that stream's create and
+	// update beside today's grant; the stream is provisioned by the admin before it starts all the
+	// same, as the head's rig does.
+	grant := dispatchGrant()
+	grant.Publish.Allow = append(grant.Publish.Allow, "$JS.API.STREAM.CREATE."+bus.Stream, "$JS.API.STREAM.UPDATE."+bus.Stream)
+	natsServer := testnats.StartGranted(t, testnats.GrantedUser{Public: dispatchPublic, Grant: grant})
+	bustest.ProvisionStream(t, []string{natsServer.AdminURL}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, natsServer.AdminURL)
 	t.Cleanup(conn.Close)
 	admin, err := conn.JetStream(testnats.MaxWait(t))
@@ -465,7 +475,7 @@ func startPreSuiteRevisionsRig(t *testing.T, binary string) *revisionsRig {
 	makeCIStore(t, rig)
 	holdLease(t, database, ciHeadBackfillLease)
 	rig.process = startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: binary, NATSURL: natsServer.URL(),
+		Binary: binary, NATSURL: natsServer.URL(), SkipProvision: true,
 		Env: map[string]string{"NATS_NKEY_SEED_FILE": writeFile(t, "pre-suite-dispatch-seed", dispatchSeed+"\n")},
 	})
 	t.Cleanup(func() {
