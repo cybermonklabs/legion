@@ -8,9 +8,7 @@ import (
 
 var GlobalNames = []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
 	".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}
-
-// .bazelrc's imports (bazel/rc/<concern>.bazelrc) are Bazel's configuration as .bazelrc is.
-var GlobalSuffixes = []string{".bzl", ".bazelrc"}
+var GlobalSuffixes = []string{".bzl"}
 
 // GlobalFile identifies workspace files that can change every target's actions.
 func GlobalFile(p string) bool {
