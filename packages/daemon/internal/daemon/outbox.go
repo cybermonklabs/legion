@@ -1775,8 +1775,8 @@ type reassertRule struct{}
 // firstAttempt asks the question of this kind's own before the row's first write: whether the
 // status changed after the write this row undoes (setBackOwed). It is asked before the stop at a
 // third status that every kind shares (statusMoved), because Dispatch can show the observed status
-// again after a later move: the owning architect's icebox and then backlog end where a worker's
-// backlog stood, and only the events between them say that the move came. When the issue read it
+// again after a later move: the owning architect's triage and then icebox end where a worker's
+// icebox stood, and only the events between them say that the move came. When the issue read it
 // is given ends at that write (issue.LastSeq <= payload.ObservedSeq), no event follows the write,
 // so the write is owed and the events are not read. A change that lands after that read is refused
 // ISSUE_CHANGED by the write, which is fenced on the read's sequence (writeStatus), and stillWanted
