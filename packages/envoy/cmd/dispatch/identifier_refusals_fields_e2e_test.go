@@ -301,7 +301,7 @@ func fieldRowBuildIssueLabelsCreateV2(t *testing.T, env *identifierCaseEnv, entr
 		Credential:           credPersonalPerson,
 		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
 		SideTokens:           fieldRowSideTokens("labels[]", form, left, right),
-		ExtraTables:          []string{"issues", "artifacts", "near_copy_checks"},
+		ExtraTables:          append([]string{"issues", "artifacts", "near_copy_checks"}, identifierIssueCreateTables...),
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "POST /api/v2/issues",
 		ExpectedWarningField: "labels",
