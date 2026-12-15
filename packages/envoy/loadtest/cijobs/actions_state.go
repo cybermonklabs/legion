@@ -20,9 +20,6 @@ import (
 // GitHub, answered it.
 const ActionsStateSource = "actions-state"
 
-// recordTime is the form of a record's created_at.
-const recordTime = "2006-01-02T15:04:05Z"
-
 // ActionsState is a directory in the Actions-history cache format (owner, listed.tsv, runs.tsv
 // and jobs/DAY.tsv) and, once UseRecords names it, the records directory of the same owner. The
 // cache alone answers only the Actions reads whose answer holds no record: a run list of a range
@@ -322,7 +319,7 @@ func (h *ActionsState) attemptRecord(name string, q Request) (json.RawMessage, e
 	if err := list.add(raw, &record); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	created := time.Unix(run.created, 0).UTC().Format(recordTime)
+	created := time.Unix(run.created, 0).UTC().Format(time.RFC3339)
 	if record.ID != q.RunID || record.Attempt != q.Attempt || record.Created != created || !strings.EqualFold(record.Repository.FullName, h.owner+"/"+run.name) {
 		return nil, fmt.Errorf("%s is not the record of %s/%s run %d attempt %d created at %s", path, h.owner, run.name, q.RunID, q.Attempt, created)
 	}
