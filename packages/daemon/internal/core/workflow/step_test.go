@@ -116,18 +116,18 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 func allSequences() []sequence {
 	var all []sequence
 	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
-		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences()} {
+		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}
 	return all
 }
 
 // The composed step ends a withdrawn obligation by the reason its Moot names, and reads only the
-// shared leaf's eight withdrawals, so every moot this core emits, in every case of every table,
+// shared leaf's seven withdrawals, so every moot this core emits, in every case of every table,
 // names one of them.
 func TestEveryMootIsWithdrawnByASharedWord(t *testing.T) {
 	t.Parallel()
-	shared := []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
+	shared := []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
 		core.ProjectPause, core.RunEnd, core.NothingToTell}
 	for _, c := range allSequences() {
 		t.Run(c.name, func(t *testing.T) {
@@ -167,39 +167,31 @@ func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
 	}
 }
 
-func TestEveryWorkflowNoticeUsesItsProducerQualifiedSubject(t *testing.T) {
-	seen := 0
+// The composed step holds every obligation this core opens until the core closes or withdraws it,
+// so the core opens only the two it ends: the step obligation of an owed task and the start
+// obligation of a busy agent's held start. No step stops a task, so the core opens no notice
+// obligation. This walks the effects of every case of every table, as the core emits them.
+func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
 	for _, c := range allSequences() {
 		s := c.start
-		for _, st := range c.steps {
+		for i, st := range c.steps {
 			next, effects := Step(s, st.event)
-			stops := make(map[int64]string)
 			for _, e := range effects {
-				if e.Kind == EffectStop {
-					stops[int64(e.ID)] = e.Notice.Task
-				}
-				if e.Kind != EffectOpen || e.Open.Kind != ObligationNotice {
+				if e.Kind != EffectOpen {
 					continue
 				}
-				seen++
-				task, ok := stops[e.Open.Episode]
-				if !ok {
-					t.Errorf("%s: notice episode %d has no stop in the event", c.name, e.Open.Episode)
-					continue
-				}
-				want := core.WorkflowNoticeSubject(s.Issue, task)
-				if e.Open.Subject != want {
-					t.Errorf("%s: workflow notice subject = %q, want %q", c.name, e.Open.Subject, want)
-				}
-				if e.Open.Subject == core.DeliveryNoticeSubject(s.Issue, task) {
-					t.Errorf("%s: workflow and delivery notices have the same subject %q", c.name, e.Open.Subject)
+				seen[e.Open.Kind] = true
+				if e.Open.Kind != ObligationStep && e.Open.Kind != "start" {
+					t.Errorf("%s: event %d (%s) opened %s %s, a kind this core does not end", c.name, i+1, st.event.Kind, e.Open.Kind, e.Open.Subject)
 				}
 			}
 			s = next
 		}
 	}
-	if seen == 0 {
-		t.Fatal("no workflow notice obligations were exercised")
+	if !seen[ObligationStep] || !seen["start"] {
+		t.Fatalf("the sequences opened the kinds %v, want both the step and the start obligation exercised", seen)
 	}
 }
 
@@ -360,33 +352,6 @@ func testerEnd(id core.EffectID, entry int64, result string, returnedTo int64) E
 		ReturnedTo: returnedTo, Record: "rec-test", Commit: "h2"})
 }
 
-// lostWhy is why task a's step 4 can no longer start: its role is one the deployment lost.
-const lostWhy = "step 4 names the role reviewer, which the deployment no longer defines"
-
-// lostAtReview is atTesting with the reviewer's step 4 lost to the deployment.
-func lostAtReview() State {
-	return with(atTesting(), func(s *State) { s.Tasks[0].Line[3].Lost = lostWhy })
-}
-
-// lostStopped is lostAtReview once the tester's report at 200 met the lost step: the task stopped
-// where it stood, at step 3.
-func lostStopped() State {
-	return with(lostAtReview(), func(s *State) {
-		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
-		s.Rows = append(s.Rows, testedRow(200))
-		s.MovedAt = 200
-		s.Tasks[0].State, s.Tasks[0].StoppedReason = TaskStopped, lostWhy
-		s.LastEffect = 3
-	})
-}
-
-// lostStop is the stop of task a at step 3 on its lost step 4, from effect id: the owner told, the
-// notice's wait opened, and the tester's run ended as the move would have ended it.
-func lostStop(id core.EffectID, result string, returnedTo int64) []Effect {
-	return []Effect{{ID: id, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Reviewer, Phase: Testing,
-		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7", "a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
-}
-
 // busyReviewer is atTesting with task m's step, the reviewer's, under the reviewer's claim, so the
 // claim of task a's step 4 is busy; waits is m's step's wait.
 func busyReviewer(waits string) State {
@@ -459,10 +424,6 @@ func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
 
 func openStep(id core.EffectID, subject string, episode int64) Effect {
 	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.DeliverBound}}
-}
-
-func openNotice(id core.EffectID, issue, task string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: core.WorkflowNoticeSubject(issue, task), Episode: episode, Owner: owner, WorkLimit: core.NoticeBound}}
 }
 
 func closeStep(id core.EffectID, subject string, episode int64, outcome core.Outcome) Effect {
@@ -660,8 +621,6 @@ func sequences() []sequence {
 	retryWords := "the same completion of LEG-7 was sent again with another report: the daemon holds the first call's report under this completion's key, and a retry sends that report again; nothing was recorded"
 	oldRun := testerReport(func(r *Report) { r.Key = "tester-old-run"; r.Serving = 2 })
 	other := testerReport(func(r *Report) { r.Key = "tester-2"; r.Claim = "LEG-7/tester-2" })
-	stoppedReason := "task a of LEG-7 was stopped by LEG-1/architect: the plan changed"
-	stopped := with(atTesting(), func(s *State) { s.Tasks[0].State = TaskStopped; s.Tasks[0].StoppedReason = stoppedReason })
 	fail := testerReport(func(r *Report) {
 		r.Key = "tester-fail"
 		r.Verdict = VerdictFail
@@ -689,22 +648,6 @@ func sequences() []sequence {
 	// never applied.
 	leftOwed := with(atTesting(), func(s *State) {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 1}}
-		s.LastEffect = 1
-	})
-	const stoppedBWords = "task b of LEG-7 was stopped: step 1 (auditor) failed and no earlier step of the type implementation can take the work"
-	stoppedB := func(start State, last core.EffectID) State {
-		return with(start, func(s *State) {
-			s.Applied = []Applied{{Key: "auditor-fail"}}
-			s.MovedAt = 200
-			s.Tasks[0].State = TaskStopped
-			s.Tasks[0].StoppedReason = "step 1 (auditor) failed and no earlier step of the type implementation can take the work"
-			s.Rows = []Row{{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Commit: "h2", Verdict: VerdictFail, Summary: "audited", Completed: 200}}
-			s.LastEffect = last
-		})
-	}
-	// auditingOwed is auditing with task b's implementer task still owed, its delivery never applied.
-	auditingOwed := with(auditing(), func(s *State) {
-		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "b", Place: 2, Role: Implementer, Entry: 1}}
 		s.LastEffect = 1
 	})
 	// reviewingOwed is task a at reviewing after an approval of the head, the reviewer's task still
@@ -965,27 +908,33 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report naming no task from a claim that runs none is read on the stopped task whose step is its role's",
-			control: "the scope reads no stopped task",
-			start:   stopped,
+			name:    "a report naming no task from a claim that runs none is read on the task held for its children whose step is its role's",
+			control: "the scope reads no task held for its children",
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }),
 			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(stopped, 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
+				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }), 1),
+					[]Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
+						"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
 			},
 		},
 		{
-			name:    "a report of a step its stop ended is refused and tells no one",
-			control: "the late branch tells the owner",
-			start:   stopped,
+			name:    "a late report of a run whose fail returned its task is a retry that changes nothing, or a stale attempt refused, telling no one",
+			control: "the retry is taken again; or the stale attempt is taken as current, unspent, or tells the owner",
+			start:   atTesting(),
 			steps: []step{
-				{NewReport(200, testerPass()), spent(stopped, 1, testerPass()), []Effect{
-					refuse(1, 409, "TASK_STOPPED", "task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Step 3 (tester) has ended. This report moved nothing. dispatch steps --issue LEG-7 shows how that run ended."),
+				{NewReport(200, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
+					Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
+					Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
+					finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
+				{NewReport(300, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), nil},
+				{NewReport(400, testerPass()), spent(with(atTesting(), func(s *State) { sentBack(s, 200) }), 5, testerPass()), []Effect{
+					refuse(5, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase implementing of LEG-7; this completion changed nothing"),
 				}},
 			},
 		},
 		{
-			name:    "a report of a step held for another cause than its stop stands at no phase: it is refused as of no current phase and moves nothing",
-			control: "a held task reads as a stopped one; or a held task stands at no phase the words name",
+			name:    "a report of a step held for another cause than its children stands at no phase: it is refused as of no current phase and moves nothing",
+			control: "a held task reads as running; or a held task stands at no phase the words name",
 			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
 			steps: []step{
 				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1, testerPass()), []Effect{
@@ -1003,28 +952,22 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move into a step whose role the deployment lost stops the task where it stands, telling the owner, and ends the step it left as the move would",
-			control: "a move into a lost step owes its role; or the lost stop moves the task to the lost step; or it names no lost role",
-			start:   lostAtReview(),
-			steps:   []step{{NewReport(200, testerPass()), lostStopped(), lostStop(1, ResultPassed, 0)}},
+			name:    "a move enters the next step of its line: the core reads no step as lost, since the daemon boots with no deployment that loses a plan's role",
+			control: "a move reads a lost step and stops its task where it stands",
+			start:   atTesting(),
+			steps:   []step{{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)}},
 		},
 		{
-			name:    "a return into a step whose role the deployment lost stops the task where it stands",
-			control: "a return into a lost step owes its role",
-			start: with(atTesting(), func(s *State) {
-				s.Tasks[0].Line[1].Lost = "step 2 names the role implementer, which the deployment no longer defines"
-			}),
+			name:    "a return enters the step it names: the core reads no step as lost",
+			control: "a return reads a lost step and stops its task where it stands",
+			start:   atTesting(),
 			steps: []step{{NewReport(200, returnAt(2)), with(atTesting(), func(s *State) {
-				why := "step 2 names the role implementer, which the deployment no longer defines"
-				s.Tasks[0].Line[1].Lost = why
+				sentBack(s, 200)
 				s.Applied = []Applied{{Key: "tester-fail-to", Report: failBody}}
-				s.Rows = append(s.Rows, failedRow(200))
-				s.MovedAt = 200
-				s.Tasks[0].State, s.Tasks[0].StoppedReason = TaskStopped, why
-				s.LastEffect = 3
-			}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Implementer, Phase: Testing,
-				Why: "task a of LEG-7 was stopped: step 2 names the role implementer, which the deployment no longer defines"}},
-				openNotice(2, "LEG-7", "a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
+			}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
+				Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
+				Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
+				finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}}},
 		},
 		{
 			name:    "a move into a step whose agent works another task's step waits for the agent: no entry, no run, no task owed",
@@ -1067,18 +1010,18 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a stopped task whose record cleared its agent wait withdraws the retained start once",
-			control: "clearing the record's wait or stopping the task leaves its core-owned obligation open or restarts it",
-			start:   with(freedReviewer(), func(s *State) { s.Tasks[0].State, s.Tasks[0].Wait = TaskStopped, "" }),
+			name:    "a running task whose record cleared its agent wait withdraws the retained start once, as superseded",
+			control: "clearing the record's wait leaves the task's core-owned obligation open or restarts it",
+			start:   with(freedReviewer(), func(s *State) { s.Tasks[0].Wait = "" }),
 			steps: []step{
 				{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
-					s.Tasks[0].State, s.Tasks[0].Wait = TaskStopped, ""
+					s.Tasks[0].Wait = ""
 					s.AgentWaiters = nil
 					s.LastEffect = 5
 				}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
-					Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.TaskStopped}}}},
+					Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.EntrySuperseded}}}},
 				{NewAgentAvailable(600, 3), with(freedReviewer(), func(s *State) {
-					s.Tasks[0].State, s.Tasks[0].Wait = TaskStopped, ""
+					s.Tasks[0].Wait = ""
 					s.AgentWaiters = nil
 					s.LastEffect = 5
 				}), nil},
@@ -1311,14 +1254,14 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a work point of a wait no longer open, or of a stop's notice, changes nothing",
+			name:    "a work point of a wait no longer open, or of a kind this core does not open, changes nothing",
 			control: "the core tells the owner at a work point (a notice to Owner)",
 			start:   afterTesterPass(),
 			steps: []step{
 				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
 					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
 				{NewWorkPoint(300, ObligationStep, reviewerSubject, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
-				{NewWorkPoint(400, ObligationNotice, core.WorkflowNoticeSubject("LEG-7", "b"), 9), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
+				{NewWorkPoint(400, "notice", "workflow:LEG-7/b", 9), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
 			},
 		},
 		{
@@ -1439,31 +1382,6 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, withTask(returnAt(1), "")), spent(noPlan(atTesting()), 1, withTask(returnAt(1), "")), []Effect{refuse(1, 409, "RETURN_REFUSED",
 					"returnTo is 1, and LEG-7 has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing")}},
-			},
-		},
-		{
-			name:    "a fail with no step of the type implementation before it stops the task and tells the owner",
-			control: "the return's search for a step that implements reads the places after the failed step too",
-			start:   auditing(),
-			steps: []step{
-				{NewReport(200, auditorReport(VerdictFail)), stoppedB(auditing(), 3), []Effect{
-					{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
-					openNotice(2, "LEG-7", "b", 1),
-					stepEnd(3, StepRecord{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Entry: 1, Result: ResultFailed, Commit: "h2"}),
-				}},
-			},
-		},
-		{
-			name:    "a fail that stops its task withdraws what the task is still owed, as stopped",
-			control: "a stop keeps the task's owed tasks (no moot)",
-			start:   auditingOwed,
-			steps: []step{
-				{NewReport(200, auditorReport(VerdictFail)), with(stoppedB(auditingOwed, 5), func(s *State) { s.Owed = nil }), []Effect{
-					mootStep(2, "LEG-7/b/2/implementer/1", 1, core.TaskStopped),
-					{ID: 3, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
-					openNotice(4, "LEG-7", "b", 3),
-					stepEnd(5, StepRecord{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Entry: 1, Result: ResultFailed, Commit: "h2"}),
-				}},
 			},
 		},
 		{

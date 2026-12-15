@@ -154,8 +154,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move puts the issue where it stands, "" for none: its place and state, a stop with its
-// reason, a hold for its children before its retro with the marks of the holds told for the
+// whose move puts the issue where it stands, "" for none: its place and state, a hold for its
+// children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
 // for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
 // written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
@@ -204,9 +204,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
-			case task.State == workflow.TaskStopped:
-				err = c.flow.StopStep(ctx, tx, issue, task.ID, task.StoppedReason)
-				waitEnded = true
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -227,7 +224,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID) && task.State != workflow.TaskStopped:
+			case standing == "" && !deferredMove(ctx, task.ID):
 				standing = task.ID
 			}
 			// A move past the task's last step starts, at the apply's settle, each task of the plan

@@ -23,16 +23,7 @@ const (
 	// DeliverBound: a task is owed to a worker whose session runs, or whose own turn ended with the
 	// task still owed.
 	DeliverBound Bound = "deliver"
-	// NoticeBound: a notice is owed to its recipient until a turn of the recipient's session carries
-	// it.
-	NoticeBound Bound = "notice"
 )
-
-// WorkflowNoticeSubject and DeliveryNoticeSubject distinguish independently minted notice
-// obligations that otherwise have the same subject and episode.
-func WorkflowNoticeSubject(issue, task string) string { return "workflow:" + issue + "/" + task }
-
-func DeliveryNoticeSubject(agent, notice string) string { return "delivery:" + agent + "/" + notice }
 
 // Open creates the obligation (Kind, Subject, Episode), owed by Owner. Its work limit is the Bound
 // WorkLimit when Until is 0. A nonzero Until is the time the work limit ends, for a limit the event
@@ -56,9 +47,9 @@ const (
 )
 
 // ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core opens,
-// `start` and `step`. Notice obligations end by carriage, not Close. No core in this release opens
-// a `deliver` or a `wait` obligation, so a Close of either is refused like any unknown kind's; each
-// comes back with the core that opens it.
+// `start` and `step`. No core in this release opens a `deliver`, `wait` or `notice` obligation, so a
+// Close of any of them is refused like any unknown kind's; each comes back with the core that opens
+// it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":
@@ -92,8 +83,6 @@ type Moot struct {
 type Withdrawal string
 
 const (
-	// TaskStopped: the task's step was stopped.
-	TaskStopped Withdrawal = "task_stopped"
 	// EntrySuperseded: a later entry of the same work took the task's place.
 	EntrySuperseded Withdrawal = "entry_superseded"
 	// TaskWithdrawn: the producer withdrew the task or the notice.
