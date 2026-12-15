@@ -756,20 +756,22 @@ def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
       if !stands || place != r.place then true
       else s.lingers && ((stepAt t place).1.phase != Merging || s.mergeCannotLand)
 
-/-- Go's `endedInStep` (`settle.go`). -/
-def endedInStep (st : Stepping) (r : OpenRun) : Bool :=
-  r.generation == st.s.generation && st.effects.any fun e =>
-    e.kind == EffectEndStep && e.step.generation == 0 && e.step.task == r.task && e.step.place == r.place
+/-- Go's `endedInStep` (`settle.go`): an end_step of `r`'s task and place among the first `settled`
+effects, those written before `endOverRuns` began. -/
+def endedInStep (st : Stepping) (r : OpenRun) (settled : Nat) : Bool :=
+  r.generation == st.s.generation && (st.effects.take settled).any fun e =>
+    e.kind == EffectEndStep && e.step.task == r.task && e.step.place == r.place
 
 /-- Go's `endOverRuns` (`settle.go`). -/
 def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
+  let settled := st.effects.length
   let mut st := st
   let mut kept : List OpenRun := []
   for r in st.s.openRuns do
     if !runOver st.s r starting then
       kept := kept ++ [r]
       continue
-    if endedInStep st r then
+    if endedInStep st r settled then
       continue
     if r.entry > 0 then
       st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd

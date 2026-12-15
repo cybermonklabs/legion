@@ -424,8 +424,16 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	runAt := func(gen, place int64, role string, entry int64) workflow.OpenRun {
 		return workflow.OpenRun{Generation: gen, Task: "a", Place: place, Role: role, Claim: line[place-1].Claim, Entry: entry}
 	}
+	// The issue's generation is 0 by chance (settle_gen0_test.go), where an end_step of the pass's own
+	// once read as a move's; a second run of a's place (another claim) asks one pass to end both.
+	if r.IntN(4) == 0 {
+		s.Generation = 0
+	}
+	second := runAt(s.Generation, a.At, line[a.At-1].Role, 0)
+	second.Claim = "u"
 	candidates := []workflow.OpenRun{
-		runAt(3, a.At, line[a.At-1].Role, 1), runAt(2, 1, workflow.Planner, 1), runAt(3, 2, workflow.Implementer, 1),
+		runAt(s.Generation, a.At, line[a.At-1].Role, 1), second, runAt(2, 1, workflow.Planner, 1),
+		runAt(3, 2, workflow.Implementer, 1),
 		{Generation: 3, Task: "gone", Place: 1, Role: workflow.Implementer, Claim: claim},
 		{Generation: 2 + int64(r.IntN(2)), Task: "a", Place: 4, Role: workflow.Implementer, Claim: claim, Entry: 1, RetroOpen: true},
 	}
@@ -2110,6 +2118,8 @@ var stepRules = []string{
 	"settle before a start ends an open retro's run at its place",
 	"lingering settle keeps a merge run that can still land", "lingering settle ends a merge run that cannot land",
 	"hand-off withdraws a stale owed task", "hand-off the core already waits on opens nothing",
+	"one run-end pass ends two runs of one place at generation 0",
+	"one run-end pass ends two runs of one place at a nonzero generation",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2204,6 +2214,31 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 					seen["lingering settle ends a merge run that cannot land"] = true
 				}
 			}
+		}
+		// endOverRuns reads only the end_steps written before it (settle_gen0_test.go): two over runs of
+		// one task and place, of the issue's own generation, both end in the same pass.
+		if e.Kind == workflow.EventSettle || e.Kind == workflow.EventSettleStart {
+			endedRun := func(o workflow.OpenRun) bool {
+				return slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultStopped && f.Step.Task == o.Task &&
+						f.Step.Place == o.Place && f.Step.Claim == o.Claim && f.Step.Generation == o.Generation
+				})
+			}
+			for i, o := range before.OpenRuns {
+				for _, p := range before.OpenRuns[i+1:] {
+					if o.Task != p.Task || o.Place != p.Place || o.Claim == p.Claim || o.Generation != before.Generation ||
+						p.Generation != before.Generation || !endedRun(o) || !endedRun(p) {
+						continue
+					}
+					if before.Generation == 0 {
+						seen["one run-end pass ends two runs of one place at generation 0"] = true
+					} else {
+						seen["one run-end pass ends two runs of one place at a nonzero generation"] = true
+					}
+				}
+			}
+		}
+		switch e.Kind {
 		case workflow.EventSettleStart:
 			for _, o := range before.OpenRuns {
 				if o.Task != e.Starting.Task || o.Place != e.Starting.Place ||
