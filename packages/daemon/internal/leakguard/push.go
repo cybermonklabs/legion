@@ -262,9 +262,11 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 // every scope the push reads, so without GIT_CONFIG, which only `git config` reads
 // (withoutConfigFile); and not for a name git holds no configuration for: one that begins with
 // '/', which remote.c's handle_config passes over, and one with a newline, which no key can hold
-// and `git config --get` refuses. Measured with git 2.43.0: HEAD:./f pushed from sub/ sent sub/f
-// over a local path, file://, ssh and ext::, and the top-level f over HTTP, the hook being named
-// sub/f each time.
+// and `git config --get` refuses. The name .vcs also takes remote..vcs, since make_remote reads
+// that key's empty name as the rest of the key; where its two keys name different helpers git
+// takes the one it reads last, and the reread reads from the top unless each names ext or fd.
+// Measured with git 2.43.0: HEAD:./f pushed from sub/ sent sub/f over a local path, file://, ssh
+// and ext::, and the top-level f over HTTP, the hook being named sub/f each time.
 func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, error) {
 	prefix := value(g.base(), "GIT_PREFIX")
 	if prefix == "" {
@@ -272,12 +274,19 @@ func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, 
 	}
 	helper, named := urlHelper(req.URL)
 	if !named && !strings.HasPrefix(req.Remote, "/") && !strings.Contains(req.Remote, "\n") {
-		vcs, err := g.gitPushSource(ctx, child{dir: req.Dir, inherit: withoutConfigFile}, nil, "config", "--default", "", "--get", "remote."+req.Remote+".vcs")
-		if err != nil {
-			return "", err
+		keys := []string{"remote." + req.Remote + ".vcs"}
+		if req.Remote == ".vcs" {
+			keys = append(keys, "remote..vcs")
 		}
-		helper = strings.TrimSuffix(vcs, "\n")
-		named = helper != ""
+		for _, key := range keys {
+			vcs, err := g.gitPushSource(ctx, child{dir: req.Dir, inherit: withoutConfigFile}, nil, "config", "--default", "", "--get", key)
+			if err != nil {
+				return "", err
+			}
+			if vcs = strings.TrimSuffix(vcs, "\n"); vcs != "" && (!named || helper == "ext" || helper == "fd") {
+				helper, named = vcs, true
+			}
+		}
 	}
 	if named && helper != "ext" && helper != "fd" || !named && !nativeURL(req.URL) {
 		return "", nil

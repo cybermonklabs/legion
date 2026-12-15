@@ -191,8 +191,9 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 // digit-led one and SSH:// in capitals included; and a remote whose remote.<name>.vcs names a
 // helper, in the repository's file, also where GIT_CONFIG names a file without it, which git's
 // push does not read, or in the command line's scope, from `git -c` (GIT_CONFIG_PARAMETERS) or a
-// GIT_CONFIG_COUNT block. A read of remote.<name>.vcs that fails refuses the push as a setup
-// failure.
+// GIT_CONFIG_COUNT block, a remote a/b whose name holds '/' after its first character included,
+// and the remote .vcs, whose helper git also reads from remote..vcs. A read of remote.<name>.vcs
+// that fails refuses the push as a setup failure.
 func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -210,6 +211,8 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	git.Run(repo, "git", "config", "remote.hg.vcs", "hg")
 	git.Run(repo, "git", "config", "remote.viaext.vcs", "ext")
 	git.Run(repo, "git", "config", "remote./srv/r.vcs", "hg")
+	git.Run(repo, "git", "config", "remote.a/b.vcs", "hg")
+	git.Run(repo, "git", "config", "remote..vcs", "hg")
 	sub, top := git.Run(repo, "git", "rev-parse", "HEAD:sub/f"), git.Run(repo, "git", "rev-parse", "HEAD:f")
 	push := PushRequest{Dir: repo, Updates: []Update{{LocalRef: "HEAD:./f", LocalSHA: sub, RemoteRef: "refs/tags/blob", RemoteSHA: noSHA}}}
 	local := filepath.Join(t.TempDir(), "dst.git")
@@ -241,6 +244,8 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 		{remote: "origin", url: "1foo://host.example.invalid/o/r.git"},
 		{remote: "origin", url: "SSH://host.example.invalid/o/r.git"},
 		{remote: "hg", url: "/srv/r"},
+		{remote: "a/b", url: local},
+		{remote: ".vcs", url: local},
 		{remote: "hg", url: "/srv/r", env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG=" + os.DevNull}},
 		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote.origin.vcs'='hg'"}},
 		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=remote.origin.vcs", "GIT_CONFIG_VALUE_0=hg"}},
