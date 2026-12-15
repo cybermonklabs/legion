@@ -949,6 +949,7 @@ func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	identifierObserveOutput(proc)
 	proc.waitHealthy(t)
 	identifierServesDatabase(proc.url(""), s.DatabaseURL)
+	identifierRecordLaunch(s.DatabaseURL, proc.Output.String)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
