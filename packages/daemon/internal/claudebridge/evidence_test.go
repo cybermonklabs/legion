@@ -1321,18 +1321,16 @@ func TestAnEchoTakesAFrameOnlyAfterItsStartedRowWhereClaudeCodeWritesLifecycleRo
 	}
 }
 
-// A Send's line written a second time under the UUID of a write Claude Code ran is skipped and
-// answered with its echo alone (run 20261215T102821Z-c953b4228f0f-02df, its control row: F ran to
-// its result, and its second write got the echo and nothing else). The first write's echo after its
-// started row is the frame's one take; the second write's echo records no take, and its delivery
-// stays untaken, held by the evidence rule. A head that takes every echo records a second take.
-func TestASecondWriteOfARunFrameIsNotTakenByItsEcho(t *testing.T) {
-	b := &bridge{cfg: nativeFixture(t, ""), log: log.New(io.Discard, "", 0), offered: map[string]struct{}{},
-		claimed: map[string]struct{}{}, claudeVersion: fakeClaudeVersion}
-	b.cfg.Clock = &stopClock{}
-	b.toClaude, b.toShim = &output{writing: true}, &output{writing: true}
-	b.frames = shimwire.NewWriter(&b.encoded)
-	journal := withTestJournal(t, b)
+// A Send's line that comes back to the queue after Claude Code ran its frame is never written to
+// that Claude Code again: Claude Code skips a line under the uuid of a write it ran and answers it
+// with its echo alone (run 20261215T102821Z-c953b4228f0f-02df, its control row: F ran to its result,
+// and its second write got the echo and nothing else). Nothing shows the first line left Claude
+// Code's queue unrun, so the delivery is held undecided, and an echo of its uuid with no started
+// row since records no take: the first write's echo after its started row stays the frame's one
+// take. A head that writes the line again writes a line Claude Code skips; one that takes every
+// echo records a second take.
+func TestALineOfAFrameClaudeCodeRanIsHeldNotWrittenToItAgain(t *testing.T) {
+	b, journal := identityWriter(t)
 	settle := func() {
 		for b.journalFlight != nil {
 			settleJournal(t, b)
@@ -1353,19 +1351,16 @@ func TestASecondWriteOfARunFrameIsNotTakenByItsEcho(t *testing.T) {
 	b.queue = append(b.queue, send)
 	b.startQueued()
 	settle()
-	writes := 0
-	for _, line := range b.toClaude.pending {
-		if bytes.Contains(line.data, []byte(`"uuid":"`+dispatchUUID+`"`)) {
-			writes++
-		}
+	if n := linesUnder(b, dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the Send's line %d times, want once", n)
 	}
-	if writes != 2 {
-		t.Fatalf("the bridge wrote the Send's line %d times, want twice", writes)
+	if len(b.queue) != 0 || !slices.ContainsFunc(b.undecided, func(d delivery) bool { return d.uuid == dispatchUUID }) {
+		t.Fatalf("the Send that came back is not held undecided: queue %+v, undecided %+v", b.queue, b.undecided)
 	}
 	identityEcho(b, dispatchUUID)
 	identityPending(t, second)
-	if b.journalFlight != nil || len(b.journalOps) > 0 || !slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == dispatchUUID }) {
-		t.Fatalf("the second write's echo decided its delivery: taking %+v, journal ops %d", b.taking, len(b.journalOps))
+	if b.journalFlight != nil || len(b.journalOps) > 0 || !slices.ContainsFunc(b.undecided, func(d delivery) bool { return d.uuid == dispatchUUID }) {
+		t.Fatalf("an echo with no started row decided the held Send: undecided %+v, journal ops %d", b.undecided, len(b.journalOps))
 	}
 	takes := 0
 	for _, record := range journal.Records() {
@@ -1375,6 +1370,104 @@ func TestASecondWriteOfARunFrameIsNotTakenByItsEcho(t *testing.T) {
 	}
 	if takes != 1 {
 		t.Fatalf("the journal holds %d takes of the Send, want the first write's alone", takes)
+	}
+}
+
+// identityWriter is a bridge with no loop that writes Claude Code's frames to its outputs' pending
+// lines, with the bridge's clock stopped, and its journal.
+func identityWriter(t *testing.T) (*bridge, *Journal) {
+	t.Helper()
+	b := &bridge{cfg: nativeFixture(t, ""), log: log.New(io.Discard, "", 0), offered: map[string]struct{}{},
+		claimed: map[string]struct{}{}, claudeVersion: fakeClaudeVersion}
+	b.cfg.Clock = &stopClock{}
+	b.toClaude, b.toShim = &output{writing: true}, &output{writing: true}
+	b.frames = shimwire.NewWriter(&b.encoded)
+	return b, withTestJournal(t, b)
+}
+
+// linesUnder is how many lines b has written Claude Code under uuid.
+func linesUnder(b *bridge, uuid string) int {
+	n := 0
+	for _, line := range b.toClaude.pending {
+		if bytes.Contains(line.data, []byte(`"uuid":"`+uuid+`"`)) {
+			n++
+		}
+	}
+	return n
+}
+
+// A stop that ends a step without the echo of a person's Send it does not withdraw answers that
+// Send not taken (unstopped), and its redelivery comes back marked rehand_uuid. Nothing shows the
+// line the bridge wrote left Claude Code's queue unrun, so the redelivery goes to Claude Code under
+// no uuid: it is held undecided and answered so, no row id of the bridge's own is announced, and a
+// Send N behind it is not written. A head that writes it again writes a line Claude Code skips;
+// one that hands it over under a new row id announces one, and may have the Send run twice.
+func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
+	b, _ := identityWriter(t)
+	settle := func() {
+		for b.journalFlight != nil {
+			settleJournal(t, b)
+		}
+	}
+	first := make(chan InboxAnswer, 1)
+	send := delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", content: "words", receipts: true, mark: true, answer: first}
+	deliverReconciled(t, b, send)
+	settle()
+	p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn", answer: make(chan InboxAnswer, 1)}}, before: 1, taking: b.taking}
+	b.taking = nil
+	b.settleStop(p)
+	settle()
+	identityAnswer(t, first, false)
+	again := make(chan InboxAnswer, 1)
+	send.answer = again
+	n := make(chan InboxAnswer, 1)
+	b.queue = append(b.queue, send, delivery{id: "n", uuid: cancelN, message: "dispatch-n", content: "words", receipts: true, mark: true, answer: n})
+	b.startQueued()
+	settle()
+	if got := testwait.Receive(t, "the redelivery's answer", again); got.OK || got.Code != codeUndecided {
+		t.Fatalf("the redelivery got %+v, want undecided", got)
+	}
+	if h := b.handed[dispatchUUID]; h == nil || !h.undecided || !b.framesHold() || b.rehanding != nil {
+		t.Fatalf("the redelivery is not held undecided as its line's frame: handed %+v, announcing %+v", h, b.rehanding)
+	}
+	if linesUnder(b, dispatchUUID) != 1 || linesUnder(b, cancelN) != 0 {
+		t.Fatalf("the bridge wrote the Send %d times, want once, and N %d times, want never", linesUnder(b, dispatchUUID), linesUnder(b, cancelN))
+	}
+}
+
+// A claude-envoy 7.3.0 line of a person's Send whose line the bridge refused while its frame was
+// undecided is the bridge's own to deliver (owned), and where evidence decides Claude Code did not
+// take it the bridge queues it to hand over once more (offerAgain). Claude Code skips the uuid of a
+// line it read, nothing shows that line left its queue unrun, and that client knows no row id of
+// the bridge's own: the Send is held undecided, nothing more of it is written, and a 7.3.0 Send G
+// behind it is not written either. A head that hands it over once more writes a line Claude Code
+// skips; one that holds it as a line that left the queue makes no frame for its evidence to decide.
+func TestAnOwnedLineClaudeCodeDidNotTakeIsHeldNotWrittenAgain(t *testing.T) {
+	b, _ := identityWriter(t)
+	settle := func() {
+		for b.journalFlight != nil {
+			settleJournal(t, b)
+		}
+	}
+	owned := delivery{id: releasedCardMessage, uuid: releasedCardMessage, message: releasedCardMessage, content: "say it", derived: true, answer: make(chan InboxAnswer, 1)}
+	deliverReconciled(t, b, owned)
+	settle()
+	b.taking = nil
+	owned.answer, owned.owned = nil, true
+	b.answerNotTaken(owned)
+	settle()
+	g := delivery{id: "dispatch-g", uuid: heldTag("dispatch-g"), message: "dispatch-g", content: "say G", derived: true, answer: make(chan InboxAnswer, 1)}
+	b.queue = append(b.queue, g)
+	b.startQueued()
+	settle()
+	if !slices.ContainsFunc(b.undecided, func(d delivery) bool { return d.uuid == owned.uuid && d.owned }) {
+		t.Fatalf("the owned Send is not held undecided: queue %+v, undecided %+v", b.queue, b.undecided)
+	}
+	if h := b.handed[owned.uuid]; h == nil || !h.undecided || !b.framesHold() {
+		t.Fatalf("the owned Send's frame is not undecided again: handed %+v", h)
+	}
+	if linesUnder(b, owned.uuid) != 1 || linesUnder(b, g.uuid) != 0 {
+		t.Fatalf("the bridge wrote the owned Send %d times, want once, and G %d times, want never", linesUnder(b, owned.uuid), linesUnder(b, g.uuid))
 	}
 }
 

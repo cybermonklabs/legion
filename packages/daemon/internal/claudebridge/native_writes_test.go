@@ -1616,10 +1616,12 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 // refused and not written, until a read that started after its step's end succeeds:
 //   - a person's Send, whose row Claude Code wrote: a card of its attempt is refused, and starts a
 //     read, which finds the row, so the card after it is taken. Claude Code is written the Send once.
-//   - an agent's message Claude Code dropped, which the bridge keeps to write: the read that started
-//     after its step's end begins at once and is held, and a redelivery that comes meanwhile is
-//     refused. Once that read finds no row, the bridge writes the message once, and its own
-//     redelivery never.
+//   - an agent's message Claude Code dropped, which the bridge keeps: the read that started after
+//     its step's end begins at once and is held, and a redelivery that comes meanwhile is refused.
+//     Once that read finds no row, nothing shows the line the bridge wrote left Claude Code's
+//     queue unrun, and Claude Code skips its uuid if it comes again, so the bridge holds the message
+//     undecided and writes it no more. A head that writes it once more writes a line Claude Code
+//     skips.
 //
 // The clock runs the agent's message's bound for the first read first, then, for each step in
 // turn, the bound its frame's hand-over started, which the step's end ended, and the bound that
@@ -1632,7 +1634,7 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 		line InboxDelivery
 	}{
 		{name: "a person's Send", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"}},
-		{name: "an agent's message", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Content: "dropped say an agent's message"}},
+		{name: "an agent's message Claude Code dropped is held, not written again", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Content: "dropped say an agent's message"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
@@ -1672,16 +1674,13 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 				later.writeLine(row.line)
 				later.unreconciled("pasted")
 				r.readSucceeds(spoiled, "", 3)
-				r.stepEnds()
-				r.readSucceeds(spoiled, "", 4)
+				within(t, r, "the agent's message to be held", func() bool {
+					return strings.Contains(r.log.String(), "Envoy delivery pasted is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun")
+				})
 			}
 			r.quiet()
-			want := 1
-			if row.line.Message == "" {
-				want = 2
-			}
-			if n := r.writes(dispatchUUID); n != want {
-				t.Fatalf("the bridge wrote the later delivery's UUID to Claude Code %d times, want %d:\n%s", n, want, r.recorded())
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the later delivery's UUID to Claude Code %d times, want once:\n%s", n, r.recorded())
 			}
 			if n := r.writes(coveredUUID); n != 1 {
 				t.Fatalf("the bridge wrote the agent's message %d times, want once:\n%s", n, r.recorded())
