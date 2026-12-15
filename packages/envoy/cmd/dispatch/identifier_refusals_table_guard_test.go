@@ -673,8 +673,9 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 // it again (api/agent_tokens.go agentTokenUse, :45-48, the same at W 6cece6d2, B d4ead431 and H).
 const identifierTokenUseGap = time.Minute
 
-// identifierTokenUseOwed is the ruling on a presented token's last_used_at (dispatch://LINUX-3242/
-// comment/4de91330, item 1): the side's own earlier value (before) decides. Null, or more than
+// identifierTokenUseOwed is whether a presented token's last_used_at must, may or must not move:
+// agentTokenUse writes it at most once per identifierTokenUseGap, so the side's own earlier value
+// (before) decides. Null, or more than
 // identifierTokenUseGap before the window opened, and the request's use must move it (mustMove);
 // less than the gap before the window closed, and it must not move (mayMove false); between the
 // two, either holds. So a move on one side alone is no difference between the sides.
@@ -716,8 +717,8 @@ func identifierHorizonSafe(image *identifierTableImage) (int64, bool) {
 	return safe, err == nil
 }
 
-// identifierEventHorizonViolations is the rule of event_horizon (dispatch://LINUX-3242/comment/
-// 5c293f4e), which holds each side to its own log and never compares the row between sides. Its one
+// identifierEventHorizonViolations is the rule of event_horizon, which holds each side to its own
+// log and never compares the row between sides. Its one
 // writer, persistHorizonSQL (events/horizon.go:183-188), runs after any horizon observation, at most
 // once every horizonPersistEvery, and only raises the value (horizon.go:839-860 at B d4ead431): a
 // write the interval skipped leaves no mark that one is owed, so no settle can observe the row
@@ -801,8 +802,8 @@ func identifierEventHorizonViolations(before, after *identifierTableImage, windo
 	return violations
 }
 
-// identifierEventHorizonMayHoldNoRow is the ruling on a side without the event_horizon row
-// (dispatch://LINUX-3242/comment/4de91330, item 2): a snapshot may hold none only while its
+// identifierEventHorizonMayHoldNoRow is whether a side may hold no event_horizon row: a snapshot
+// may hold none only while its
 // database has never held the row, before the writer's first write; once any snapshot of that side
 // read it (Held), holding none fails.
 func identifierEventHorizonMayHoldNoRow(image *identifierTableImage) bool {
@@ -826,8 +827,8 @@ func identifierEventHorizonRefusalViolations(before, after *identifierTableImage
 	return nil
 }
 
-// identifierTimerFirstPass is the ruling on an insert into duty_passes (dispatch://LINUX-3242/
-// comment/4de91330, item 3): only the first pass of a timer on the stack's own list
+// identifierTimerFirstPass is whether an insert into duty_passes is a timer's first pass: only the
+// first pass of a timer on the stack's own list
 // (identifierOwnTimers) inserts, once per timer, so before holds no row of the timer; a row of it
 // that before held makes this insert a second one, and a later pass changes only the timer's own
 // rows (identifierOwnRowChanges). The first pass's statement, recordPass (duty/exclusive.go:176 at

@@ -478,7 +478,7 @@ func famReplayCheckFixtureIndex(t *testing.T) {
 
 // famReplayRunT14Unkeyed confirms PUT /api/v2/settings/delivery is unkeyed (OfINFRA979). A duplicate
 // lone-CR job name is a form the field's own duplicate check already refuses, so it keeps that
-// refusal (plan Decision 5), its name slot shown as the placeholder words, with no key echo and no row.
+// refusal, its name slot shown as the placeholder words, with no key echo and no row.
 func famReplayRunT14Unkeyed(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack) {
 	left, right := "FRTFOURTEENLA", "FRTFOURTEENLB"
 	name := left + "\r" + right
