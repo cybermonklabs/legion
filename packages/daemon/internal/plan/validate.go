@@ -29,6 +29,11 @@ func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
 
+// RefusalsWithDefaults judges tasks without steps against the steps their project runs.
+func RefusalsWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
+	return append(supportedWithDefaults(p, d, defaults), validateWithDefaults(p, d, defaults)...)
+}
+
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
 // counts the rest of that kind (reasons). It bounds a list and a chain as well: a reason lists at
 // most MostReasons task ids and counts the rest (listed), and a cycle's chain names at most
@@ -130,6 +135,10 @@ const (
 	undefinedRole
 	longKey
 	needsItself
+	ownerAndSteps
+	invalidAttests
+	waitCycle
+	undefinedOwner
 	causes // how many kinds there are
 )
 
@@ -164,6 +173,10 @@ var causeWords = [causes]string{
 	outsideIssueNeed:       "needs that name another issue",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
+	ownerAndSteps:          "tasks that name both an owner and steps",
+	invalidAttests:         "attestation references that name no executable task in this plan",
+	waitCycle:              "cycles of task event waits",
+	undefinedOwner:         "sub-owner roles that neither the deployment nor the plan defines",
 	needsItself:            "sets of tasks that need each other",
 }
 
@@ -246,6 +259,10 @@ func (r *reasons) refusals() []Refusal {
 // release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds each
 // kind.
 func Validate(p Plan, d Deployment) []Refusal {
+	return validateWithDefaults(p, d, DefaultSteps())
+}
+
+func validateWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
 		found.add(noTaskBlock, "", func() string { return noTask })
@@ -280,10 +297,24 @@ func Validate(p Plan, d Deployment) []Refusal {
 			if element.Under != element.Of {
 				under = fmt.Sprintf("%s, an element of %s", element.Under, element.Of)
 			}
+			attributes := "steps, owner, merges or issue"
+			if slices.Contains(element.Names, "attests") {
+				attributes = "steps, owner, merges, issue or attests"
+			}
 			return fmt.Sprintf("task block %s is an element of task %s: it stands under %s. "+
-				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and %s names %s.",
-				element.ID, element.Of, under, element.ID, wordList(element.Names))
+				"Legion does not carry out an element, so an element names no %s, and %s names %s.",
+				element.ID, element.Of, under, attributes, element.ID, wordList(element.Names))
 		})
+	}
+	for _, task := range p.Tasks {
+		if task.Owner == "" || task.Owner == string(claim.RoleArchitect) {
+			continue
+		}
+		if _, ok := roles[task.Owner]; !ok {
+			found.add(undefinedOwner, task.ID, func() string {
+				return fmt.Sprintf("task %s names sub-owner role %s, which neither the deployment nor the plan defines.", task.ID, quoted(task.Owner))
+			})
+		}
 	}
 	for _, task := range p.Tasks {
 		for _, word := range task.ElementNeeds {
@@ -301,6 +332,16 @@ func Validate(p Plan, d Deployment) []Refusal {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
+			})
+		}
+		for _, word := range task.AttestsUnresolved {
+			found.add(invalidAttests, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names no executable task of this plan.", task.ID, quoted(word))
+			})
+		}
+		for _, word := range task.AttestsOutsideIssue {
+			found.add(invalidAttests, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names work outside this issue.", task.ID, quoted(word))
 			})
 		}
 		refused := map[string]bool{}
@@ -325,6 +366,9 @@ func Validate(p Plan, d Deployment) []Refusal {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
+	}
+	if len(sets) == 0 {
+		waitCycleReasons(p, roles, defaults, &found)
 	}
 	return found.refusals()
 }
@@ -805,25 +849,29 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
-// Supported refuses a task another task needs whose block says merges, task owners, parts and
-// bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles within
-// a task, missing implementers where a step has the type implementation, steps that read a pull
-// request in a task that has none, a task with none that another task needs, and steps that read a
-// pull request before their implementer. It also refuses an implementation-type step after the
-// implementer, whose agent does that task's retro. Types come from RolesOf, including roles the
-// plan defines.
+// Supported refuses task owners, parts and bindings to another issue's workflow (Task.IssueRef),
+// invalid owner keys, repeated roles within a task, missing implementers where a step has the type
+// implementation, steps that read a pull request in a task that has none, a task with none that
+// another task needs, and steps that read a pull request before their implementer. It also refuses
+// an implementation-type step after the implementer, whose agent does that task's retro. Types
+// come from RolesOf, including roles the plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A task with no
 // implementation-type step may omit the implementer, and its owner does its retro: Legion opens
 // the pull request of one that needs another, and one that needs none has no pull request, so it
 // pushes nothing a task that needs it could join. Each task of the top level that no task needs
-// merges by itself (Merging).
+// merges by itself, and so does a task whose block says `merges`, whether or not another task
+// needs it (Merging); a task that needs one starts from its merge (the workflow's needsDone).
 //
 // Other keys name the agents of their steps (AgentOf). Steps may otherwise appear in any order.
 // A task with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
+	return supportedWithDefaults(p, d, DefaultSteps())
+}
+
+func supportedWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
 	var found reasons
 	neededBy := map[string][]string{}
 	for _, task := range p.Tasks {
@@ -834,7 +882,8 @@ func Supported(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, neededBy[task.ID], roles, &found)
-		if len(neededBy[task.ID]) > 0 && task.NamesSteps() && len(task.Needs) == 0 && !slices.ContainsFunc(task.Steps, func(step Step) bool { return step.Role == "implementer" }) {
+		steps := StepsOf(task, defaults)
+		if task.Owner == "" && len(neededBy[task.ID]) > 0 && len(task.Needs) == 0 && !slices.ContainsFunc(steps, func(step Step) bool { return step.Role == "implementer" }) {
 			found.yet(neededNoPullRequest, task.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so it has no pull request, and a task that needs it has no work of it to join.", task.ID)
 			})
@@ -845,19 +894,16 @@ func Supported(p Plan, d Deployment) []Refusal {
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons), each step's role as roles (RolesOf) answers it. neededBy is each task that needs
-// t. A task another task needs merges with that task in this release, so its own `merges` is
-// refused.
+// t. A task that says `merges` merges by itself whether or not another task needs it: a task that
+// needs it starts from its merge (the workflow's needsDone).
 func taskReasons(t Task, neededBy []string, roles map[string]RoleDef, found *reasons) {
-	if t.Merges && len(neededBy) > 0 {
-		found.yet(neededMerges, t.ID, func() string {
-			needers := slices.Compact(slices.Sorted(slices.Values(neededBy)))
-			if len(needers) == 1 {
-				return fmt.Sprintf("task %s says merges, and task %s needs it.", t.ID, needers[0])
-			}
-			return fmt.Sprintf("task %s says merges, and tasks %s need it.", t.ID, listed(needers))
+	// A task has an owner or steps, never both (R14): the owner's parts are its work, so no step
+	// of its own runs. This refusal holds in every release, so it says no "yet".
+	if t.Owner != "" && t.NamesSteps() {
+		found.add(ownerAndSteps, t.ID, func() string {
+			return fmt.Sprintf("task %s names both an owner and steps: a task is a sub-owner's, with parts and no steps of its own, or it runs its own steps.", t.ID)
 		})
-	}
-	if t.Owner != "" {
+	} else if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
 	if t.PartOf != "" {
@@ -972,5 +1018,169 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 					t.ID, quoted(step.Role), at, implementerAt)
 			})
 		}
+	}
+}
+
+// waitCycleReasons checks event waits rather than treating every dependency as a wait for a merge:
+// an attester must be able to start before the merge that awaits its own report.
+func waitCycleReasons(p Plan, roles map[string]RoleDef, defaults []Step, found *reasons) {
+	complex := false
+	for _, task := range p.Tasks {
+		if task.PartOf != "" || task.Merges || task.AttestsSpecified {
+			complex = true
+			break
+		}
+	}
+	if !complex {
+		return
+	}
+	n := len(p.Tasks)
+	at := make(map[string]int, n)
+	parts := make([][]int, n)
+	merging := make(map[string]bool, n)
+	for i, task := range p.Tasks {
+		at[task.ID] = i
+	}
+	for _, id := range Merging(p.Tasks) {
+		merging[id] = true
+	}
+	for i, task := range p.Tasks {
+		if parent, ok := at[task.PartOf]; task.PartOf != "" && ok {
+			parts[parent] = append(parts[parent], i)
+		}
+	}
+	// For each task: start, last pass, finish, merge, attestation, inherited inputs.
+	const kinds = 6
+	edges := make([][]int, n*kinds)
+	labels := make([]string, n*kinds)
+	start, pass, finish, merge, evidence, inputs := 0, n, 2*n, 3*n, 4*n, 5*n
+	for i, task := range p.Tasks {
+		labels[start+i] = task.ID + " start"
+		labels[pass+i] = task.ID + " pass"
+		labels[finish+i] = task.ID + " finish"
+		labels[merge+i] = task.ID + " merge"
+		labels[evidence+i] = task.ID + " attestations"
+		labels[inputs+i] = task.ID + " inputs"
+	}
+	done := func(i int) int {
+		if merging[p.Tasks[i].ID] {
+			return merge + i
+		}
+		return finish + i
+	}
+	for i, task := range p.Tasks {
+		steps := StepsOf(task, defaults)
+		implements := slices.ContainsFunc(steps, func(step Step) bool { return roles[step.Role].Type == TypeImplementation })
+		var attesting []int
+		previous := start + i
+		for pos, step := range steps {
+			node := len(edges)
+			edges = append(edges, []int{previous})
+			labels = append(labels, fmt.Sprintf("%s step %d", task.ID, pos+1))
+			previous = node
+			if typ := roles[step.Role].Type; step.Role != "acceptance" && step.Key != "owner" && (typ == TypeTesting || typ == TypeReview) {
+				attesting = append(attesting, node)
+			}
+		}
+		edges[pass+i] = append(edges[pass+i], previous)
+		edges[finish+i] = append(edges[finish+i], pass+i, evidence+i)
+		edges[evidence+i] = append(edges[evidence+i], inputs+i)
+		if parent, ok := at[task.PartOf]; task.PartOf != "" && ok {
+			edges[start+i] = append(edges[start+i], start+parent)
+			edges[inputs+i] = append(edges[inputs+i], inputs+parent)
+			edges[pass+parent] = append(edges[pass+parent], done(i))
+			edges[evidence+parent] = append(edges[evidence+parent], evidence+i)
+		}
+		targets := map[string]bool{}
+		if len(attesting) > 0 {
+			switch {
+			case implements:
+				targets[task.ID] = true
+			case task.AttestsSpecified:
+				for _, id := range task.Attests {
+					targets[id] = true
+				}
+			default:
+				pending := slices.Clone(task.Needs)
+				seen := map[string]bool{}
+				for len(pending) > 0 {
+					id := pending[len(pending)-1]
+					pending = pending[:len(pending)-1]
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					j, ok := at[id]
+					if !ok {
+						continue
+					}
+					input := p.Tasks[j]
+					if slices.ContainsFunc(StepsOf(input, defaults), func(step Step) bool {
+						return roles[step.Role].Type == TypeImplementation
+					}) {
+						targets[id] = true
+					}
+					pending = append(pending, input.Needs...)
+					for _, child := range parts[j] {
+						pending = append(pending, p.Tasks[child].ID)
+					}
+				}
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(targets)) {
+			if j, ok := at[id]; ok {
+				edges[evidence+j] = append(edges[evidence+j], attesting...)
+				if i != j {
+					edges[finish+i] = append(edges[finish+i], done(j))
+				}
+			}
+		}
+		for _, id := range task.Needs {
+			j, ok := at[id]
+			if !ok {
+				continue
+			}
+			edges[inputs+i] = append(edges[inputs+i], evidence+j)
+			if merging[id] && !targets[id] {
+				edges[start+i] = append(edges[start+i], merge+j)
+			} else {
+				edges[start+i] = append(edges[start+i], pass+j)
+			}
+			edges[merge+i] = append(edges[merge+i], done(j))
+		}
+		edges[merge+i] = append(edges[merge+i], finish+i)
+	}
+	component, count := components(edges)
+	first := make([]int, count)
+	members := make([]int, count)
+	self := make([]bool, count)
+	for i := range edges {
+		c := component[i]
+		if members[c] == 0 || labels[i] < labels[first[c]] {
+			first[c] = i
+		}
+		members[c]++
+		self[c] = self[c] || slices.Contains(edges[i], i)
+	}
+	parent := make([]int, len(edges))
+	for i := range parent {
+		parent[i] = -1
+	}
+	for c := range count {
+		if members[c] == 1 && !self[c] {
+			continue
+		}
+		path := cycleFrom(edges, component, parent, first[c])
+		words := make([]string, 0, min(len(path), MostReasons)+1)
+		for _, node := range path[:min(len(path), MostReasons)] {
+			words = append(words, labels[node])
+		}
+		if len(path) > MostReasons {
+			words = append(words, fmt.Sprintf("%d more waits", len(path)-MostReasons))
+		}
+		task := strings.Fields(labels[path[0]])[0]
+		found.add(waitCycle, task, func() string {
+			return fmt.Sprintf("task %s has a cycle of waits: %s.", task, strings.Join(words, " waits for "))
+		})
 	}
 }

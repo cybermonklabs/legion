@@ -70,6 +70,7 @@ go_library(
         "step_models.go",
         "steps.go",
         "stranded.go",
+        "sub_owner.go",
         "superseding_approval.go",
         "table.go",
         "task_copy.go",

@@ -1062,19 +1062,18 @@ export function createLegionTool(deps: {
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Each task that no other task needs ends its work by itself, merging where it has a pull request; " +
-        "the issue's close waits for the last of them. A run has one retro: its first eligible merge opens it beside the merger, " +
-        "or, if the last task has no pull request and no retro opened, beside the move to verifying. Later tasks open no " +
-        "second retro. If the task opening the retro has no implementation step, its owner performs it with " +
-        "handoff_complete, plan_rating and plan_reason. A task another task needs merges with the task that needs it. " +
-        "A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
+        "run at one time. Each task that no other task needs, and each task that says `merges`, ends its work by itself: it runs its own retro, then its own merge " +
+        "where it has a pull request, and the issue's close waits for the last of them. A task that needs a task that merges by itself starts once that merge is on the default branch. " +
+        "A task another task needs merges with the task that needs it. " +
+        "If a task that ends by itself has no implementation step, its owner performs its retro with " +
+        "handoff_complete, plan_rating and plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before set_child_todo sets it todo. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, `merges` on a task another task needs, a `tester` or " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, a `tester` or " +
         "`reviewer` step in a task with no pull request, a task with no pull request that another task needs, removal of a running task, " +
         "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +

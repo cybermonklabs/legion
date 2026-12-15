@@ -134,6 +134,12 @@ type Task struct {
 	// its own plan, and an issue waits for another issue by a link between the two issues.
 	// Validate refuses each one.
 	OutsideIssue []string
+	// Attests are the local task IDs the task explicitly attests. An absent attribute means its
+	// attesting steps use their normal inputs; an explicitly empty attribute attests none.
+	Attests          []string
+	AttestsSpecified bool
+	// Unresolved and cross-issue attestation references stay visible to validation.
+	AttestsUnresolved, AttestsOutsideIssue []string
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
@@ -354,7 +360,7 @@ type Element struct {
 	// IssueRef keeps the source even when a non-executable element names it; Validate refuses it.
 	IssueRef string
 	// Names are the attributes the block names that only a task carries out, in the order
-	// steps, owner, merges, issue.
+	// steps, owner, merges, issue, attests.
 	Names []string
 }
 

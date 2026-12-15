@@ -11,11 +11,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps. Runs admitted before attestation
-// retain the earlier rule, which requires final done.
+// needsDone gates a part on its owner's start. An attester can read a merging input after its
+// steps pass; other consumers wait for that input's merge.
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
+	if task.PartOf != "" {
+		owner, ok := stored.TaskOf(task.PartOf)
+		if !ok || owner.Owner == "" || owner.State != record.TaskRunning {
+			return false
+		}
+	}
+	if len(task.Needs) == 0 {
+		return true
+	}
+	attester := stored.TaskAttestations && !stored.Implements(task.Task) &&
+		slices.ContainsFunc(stored.Steps[task.Task], record.AttestingStep)
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
+		row, ok := stored.TaskOf(need)
+		if !ok {
+			return false
+		}
+		attestsNeed := attester && (task.Attests == nil || slices.Contains(task.Attests, need))
+		if row.Merges && !attestsNeed {
+			if row.State != record.TaskDone {
+				return false
+			}
+			continue
+		}
+		if row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
 			return false
 		}
 	}
@@ -33,7 +55,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	for grew := true; grew; {
 		grew = false
 		for _, row := range stored.Tasks {
-			if !needing[row.Task] && slices.ContainsFunc(row.Needs, func(need string) bool { return needing[need] }) {
+			if !needing[row.Task] && (needing[row.PartOf] || slices.ContainsFunc(row.Needs, func(need string) bool { return needing[need] })) {
 				needing[row.Task], grew = true, true
 			}
 		}
@@ -127,6 +149,29 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		s, ok := scopeOn(written, stored, id)
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
+		}
+		if row, ok := stored.TaskOf(id); ok && row.Owner != "" {
+			from := written.Phase
+			written, err = e.startSubOwner(ctx, tx, s)
+			if err != nil {
+				return err
+			}
+			if err := readAgain(); err != nil {
+				return err
+			}
+			if opening {
+				if err := e.writePlanOn(ctx, tx, written, walksOf(written.Key, stored)); err != nil {
+					return err
+				}
+				if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, written, from, phase.Step, record.PhaseRow{}, "", "")); err != nil {
+					return err
+				}
+				opening = false
+			}
+			if err := e.queueMovedNews(ctx, tx, written); err != nil {
+				return err
+			}
+			continue
 		}
 		firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		if lost, ok := s.walk.lostAt(firstPlace, e.cfg.Deployment); ok {

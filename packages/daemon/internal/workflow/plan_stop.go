@@ -58,6 +58,24 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
+	var ownerClaim claim.Token
+	var ownerRunID string
+	if s.walk.Place.Kind == record.PlaceOwner {
+		run, open, err := e.store.OwnerRunOfTask(ctx, tx, s.taskID)
+		if err != nil {
+			return nil, err
+		}
+		if open {
+			stopped, err := e.store.StopOwnerRun(ctx, tx, run.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !stopped {
+				return nil, fmt.Errorf("stop sub-owner of task %s of %s: its owner run changed", s.walk.Task, s.issue.Key)
+			}
+			ownerClaim, ownerRunID = run.Claim, run.ID.String()
+		}
+	}
 	passed := s.walk.State == record.TaskPassed
 	from, waited := s.standsAt(), s.walk.Wait
 	if passed {
@@ -117,6 +135,12 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
 		"wait", waited)
+	if ownerClaim != "" {
+		return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{
+			Op: "step_stop", Tree: issue.Tree, Role: claim.RoleSubOwner, Claim: ownerClaim,
+			Generation: issue.Generation, PlanTask: s.walk.Task, Reason: said, OwnerRunID: ownerRunID,
+		})
+	}
 	if waited != record.StepWaitNone || passed || held {
 		return nil, nil
 	}
@@ -351,6 +375,27 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if disposes {
 		why += fmt.Sprintf(", which ends the wait of its start of %s on the open Dispatch children of %s and starts no other task in its place", from, issue.Key)
 	}
+	if task, ok := stored.TaskOf(w.Task); ok && task.Owner != "" {
+		if refusal := stopRefusal(target); refusal != nil {
+			return intake.Result{Refusal: refusal}, nil
+		}
+		if refusal, err := e.stopOwnerParts(ctx, tx, *issue, stored, w.Task, why); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal}, err
+		}
+		now, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if now == nil {
+			return intake.Result{}, fmt.Errorf("stop owner task %s: issue %s is missing", w.Task, issue.Key)
+		}
+		if target, err = e.scopeOf(ctx, tx, *now, w.Task); err != nil {
+			return intake.Result{}, err
+		}
+		if disposes {
+			target.issue.SetChildrenWait(nil)
+		}
+	}
 	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped, disposes)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
@@ -361,6 +406,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	// task's first step.
 	notice := record.Notice{Kind: "task-stopped", Role: target.walk.endingRole(from), Phase: from, StoppedBy: fact.By,
 		Reason: why + ", the architect " + string(fact.By)}
+	if task, ok := stored.TaskOf(w.Task); ok && task.Owner != "" {
+		notice.Role = claim.RoleSubOwner
+	}
 	// The tasks that need the stopped task wait for it, and the notice names them (tasksWaitingOn).
 	switch waiting := tasksWaitingOn(stored, w.Task); len(waiting) {
 	case 0:

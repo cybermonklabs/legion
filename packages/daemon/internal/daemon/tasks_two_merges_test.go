@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,14 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -205,45 +209,255 @@ func TestCodeFreeRootWithDefaultStepsCompletesImplementationWithoutPullRequest(t
 	}
 }
 
-func TestSubOwnersPartsRunBeforeDependentTask(t *testing.T) {
+func TestArchitectCannotRegisterSubOwnersParts(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	ref := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	text := ":::plan_task{#f owner=\"architect\"}\nManage the parts.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#f1 parent=%q steps=\"implementer reviewer\"}\nWrite f1.txt.\n:::\n\n", ref+"f") +
-		fmt.Sprintf(":::plan_task{#f2 parent=%q steps=\"implementer reviewer\"}\nWrite f2.txt.\n:::\n\n", ref+"f") +
-		fmt.Sprintf(":::plan_task{#h needs=%q steps=\"implementer reviewer\"}\nWrite h.txt.\n:::\n", ref+"f")
+		fmt.Sprintf(":::plan_task{#f1 parent=%q steps=\"implementer reviewer\"}\nWrite f1.txt.\n:::\n", ref+"f")
 	artifact := r.document("plan.md", text)
+	status, body := r.registerPlan(artifact, 1)
+	var refusal api.PlanRefusal
+	if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil ||
+		refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool { return reason.Task == "f1" }) {
+		t.Fatalf("architect registering f1 = %d %s, want PLAN_REFUSED naming f1", status, body)
+	}
+	if states := r.taskStates(); len(states) != 0 {
+		t.Fatalf("refused registration stored tasks %+v", states)
+	}
+}
+
+func TestNestedSubOwnerWritesPartsReportsAndReleasesDependent(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, true)
+	ref := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	initial := ":::plan_task{#f owner=\"architect\"}\nManage the parts.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#h needs=%q steps=\"implementer reviewer\"}\nUse the parts.\n:::\n", ref+"f")
+	artifact := r.document("plan.md", initial)
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register nested plan = %d %s, want 200", status, body)
+		t.Fatalf("register the owner's plan = %d %s, want 200", status, body)
 	}
 	r.firstStep()
-	starts := r.takeStarts("f1", "f2")
-	if r.together["h"] == record.TaskRunning || r.together["h"] == record.TaskDone {
-		t.Fatalf("h started before its sub-workflow: %+v", r.together)
+	var ownerRunID string
+	var sub *stepClaimant
+	for sub == nil {
+		c, prompt := r.nextPrompt("the sub-owner of f")
+		if c.role != claim.RoleSubOwner {
+			r.passOver(c, prompt)
+			continue
+		}
+		for _, line := range strings.Split(prompt.Message, "\n") {
+			if id, ok := strings.CutPrefix(line, "Owner run: "); ok && strings.HasSuffix(id, ".") {
+				ownerRunID = strings.TrimSuffix(id, ".")
+			}
+		}
+		if ownerRunID == "" {
+			t.Fatalf("sub-owner start has no owner-run ID: %q", prompt.Message)
+		}
+		r.take(c, prompt, taskStep{})
+		sub = c
 	}
-	for _, id := range []string{"f1", "f2"} {
+	edit := func(actor string, version int, ops ...map[string]string) {
+		t.Helper()
+		status, body := r.agent(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+			"actor": map[string]string{"kind": "session", "id": actor}, "ops": ops,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("edit plan as %s = %d %s", actor, status, body)
+		}
+		var answer struct {
+			Version *struct {
+				Number int `json:"number"`
+			} `json:"version"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil || answer.Version == nil || answer.Version.Number != version {
+			t.Fatalf("edit plan as %s = %s (%v), want version %d", actor, body, err, version)
+		}
+	}
+	register := func(c *stepClaimant, version, want int) []byte {
+		t.Helper()
+		request := map[string]any{"grantId": c.grant(), "issue": r.key, "artifactId": artifact, "version": version}
+		if c == sub {
+			request["ownerRunId"] = ownerRunID
+		}
+		status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false)
+		if status != want {
+			t.Fatalf("register version %d as %s = %d %s, want %d", version, c.token, status, body, want)
+		}
+		return body
+	}
+	refusedTask := func(body []byte, id string) {
+		t.Helper()
+		var refusal api.PlanRefusal
+		if err := json.Unmarshal(body, &refusal); err != nil {
+			t.Fatalf("decode refusal %s: %v", body, err)
+		}
+		if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool { return reason.Task == id }) {
+			t.Fatalf("refusal = %+v, want PLAN_REFUSED naming task %s", refusal, id)
+		}
+	}
+	part := func(id, steps, needs string) string {
+		attributes := fmt.Sprintf("#%s parent=%q steps=%q", id, ref+"f", steps)
+		if needs != "" {
+			attributes += fmt.Sprintf(" needs=%q", needs)
+		}
+		return fmt.Sprintf("\n:::plan_task{%s}\nWork on %s.\n:::\n", attributes, id)
+	}
+	parts := part("a", "implementer reviewer", "") + part("c", "implementer reviewer", "")
+	edit(sub.session, 2, map[string]string{"op": "insert", "after": "end", "markdown": parts})
+	register(sub, 2, http.StatusOK)
+	starts := r.takeStarts("a", "c")
+	if r.together["h"] == record.TaskRunning || r.together["h"] == record.TaskDone {
+		t.Fatalf("dependent h started before f's parts: %+v", r.together)
+	}
+	for _, id := range []string{"a", "c"} {
 		step, _ := taskStepOf(starts[id].prompt)
 		r.workStep(starts[id].agent, step)
 	}
 	reviewed := map[string]bool{}
 	for len(reviewed) < 2 {
-		c, step := r.nextStep("the sub-owner's parts")
+		c, step := r.nextStep("the parts' reviews")
 		if step.task == "h" {
-			t.Fatal("h started before the sub-owner reported its parts")
+			t.Fatal("h started before f's parts joined and its owner reported")
 		}
 		r.workStep(c, step)
-		if phase.Phase(step.phase) == phase.Reviewing && (step.task == "f1" || step.task == "f2") {
+		if phase.Phase(step.phase) == phase.Reviewing && (step.task == "a" || step.task == "c") {
 			reviewed[step.task] = true
 		}
 	}
-	for _, id := range []string{"f1", "f2"} {
-		if r.lasts[id] == "" {
-			t.Fatalf("part %s produced no commit", id)
-		}
+	if r.lasts["a"] == "" || r.lasts["c"] == "" || r.lasts["a"] == r.lasts["c"] {
+		t.Fatalf("conflicting parts produced heads %q and %q", r.lasts["a"], r.lasts["c"])
 	}
-	if state := r.taskStates()["h"]; state == record.TaskRunning || state == record.TaskDone {
-		t.Fatalf("h is %s before the sub-owner reported", state)
+	readJoin := func(after int64) record.OwnerJoin {
+		t.Helper()
+		id, err := record.ParseOwnerRunID(ownerRunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var join record.OwnerJoin
+		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the owner's current join to finish", func() bool {
+			var found bool
+			err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				join, found, err = r.records.OwnerJoinOfRun(ctx, tx, id)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("read owner join: %v", err)
+			}
+			return found && join.Done && join.Attempt > after
+		})
+		return join
+	}
+	report := func(head string, attempt int64) (int, string) {
+		t.Helper()
+		status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": sub.grant(), "ownerRunId": ownerRunID, "ownerJoinAttempt": attempt,
+			"summary": "The parts passed.", "verdict": "pass", "commit": head,
+		}, false)
+		return status, string(body)
+	}
+	conflict := readJoin(0)
+	if len(conflict.Conflicts) == 0 {
+		t.Fatalf("the first owner join = %+v, want conflicting parts", conflict)
+	}
+	if status, body := report(r.lasts["a"], conflict.Attempt); status != http.StatusConflict {
+		t.Fatalf("report with conflicting parts = %d %s, want 409", status, body)
+	}
+	if states := r.taskStates(); states["f"] == record.TaskDone || states["h"] == record.TaskRunning || states["h"] == record.TaskDone {
+		t.Fatalf("conflicting report advanced f or h: %+v", states)
+	}
+	edit(sub.session, 3, map[string]string{"op": "replace", "find": "Use the parts.", "with": "Change the outside task."})
+	refusedTask(register(sub, 3, http.StatusConflict), "h")
+	edit(sub.session, 4, map[string]string{"op": "replace", "find": "Change the outside task.", "with": "Use the parts."},
+		map[string]string{"op": "delete", "block": "a"})
+	refusedTask(register(r.worker(claim.RoleArchitect), 4, http.StatusConflict), "a")
+	cycles := part("a", "implementer reviewer", "") +
+		fmt.Sprintf("\n:::plan_task{#f4 parent=%q steps=\"implementer\" merges=\"true\"}\nWork.\n:::\n", ref+"f") +
+		fmt.Sprintf("\n:::plan_task{#f5 parent=%q steps=\"implementer\" merges=\"true\"}\nWork.\n:::\n", ref+"f") +
+		fmt.Sprintf("\n:::plan_task{#ft4 parent=%q steps=\"tester\" needs=%q attests=%q}\nTest.\n:::\n", ref+"f", ref+"f4 "+ref+"f5", ref+"f4") +
+		fmt.Sprintf("\n:::plan_task{#ft5 parent=%q steps=\"tester\" needs=%q attests=%q}\nTest.\n:::\n", ref+"f", ref+"f4 "+ref+"f5", ref+"f5")
+	edit(sub.session, 5, map[string]string{"op": "insert", "after": "end", "markdown": cycles})
+	body := register(sub, 5, http.StatusConflict)
+	var cycle api.PlanRefusal
+	if err := json.Unmarshal(body, &cycle); err != nil || cycle.Code != "PLAN_REFUSED" ||
+		(!strings.Contains(strings.ToLower(cycle.Error), "cycle") && !strings.Contains(strings.ToLower(cycle.Error), "wait")) {
+		t.Fatalf("nested wait cycle refusal = %s (%v)", body, err)
+	}
+	edit(sub.session, 6, map[string]string{"op": "delete", "block": "f4"}, map[string]string{"op": "delete", "block": "f5"},
+		map[string]string{"op": "delete", "block": "ft4"}, map[string]string{"op": "delete", "block": "ft5"},
+		map[string]string{"op": "insert", "after": "end", "markdown": part("d", "implementer reviewer", ref+"a "+ref+"c")})
+	register(sub, 6, http.StatusOK)
+	repaired := false
+	for !repaired {
+		c, step := r.nextStep("the join-repair part")
+		if step.task == "h" {
+			t.Fatal("h started before the sub-owner's successful report")
+		}
+		r.workStep(c, step)
+		repaired = step.task == "d" && phase.Phase(step.phase) == phase.Reviewing
+	}
+	if r.lasts["d"] == "" {
+		t.Fatal("join-repair part d produced no head")
+	}
+	clean := readJoin(conflict.Attempt)
+	if len(clean.Conflicts) != 0 || clean.Head == "" {
+		t.Fatalf("repaired owner join = %+v, want a clean head", clean)
+	}
+	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Use the parts.", "with": "Use the finished parts."}, 7)
+	if status, body := r.registerPlan(artifact, 7); status != http.StatusOK {
+		t.Fatalf("register unchanged-input version 7 = %d %s, want 200", status, body)
+	}
+	unchanged := readJoin(0)
+	if unchanged.Attempt != clean.Attempt || unchanged.Head != clean.Head || len(unchanged.Conflicts) != 0 {
+		t.Fatalf("H-only edit changed F's join: before %+v, after %+v", clean, unchanged)
+	}
+	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Manage the parts.", "with": "Manage the reviewed parts."}, 8)
+	if status, body := r.registerPlan(artifact, 8); status != http.StatusOK {
+		t.Fatalf("register F-relevant version 8 = %d %s, want 200", status, body)
+	}
+	rejoined := readJoin(clean.Attempt)
+	if rejoined.Head != clean.Head || len(rejoined.Conflicts) != 0 {
+		t.Fatalf("F-relevant edit rejoined as %+v after %+v, want the same clean head and a newer attempt", rejoined, clean)
+	}
+	if status, body := report(clean.Head, clean.Attempt); status != http.StatusConflict {
+		t.Fatalf("report of the old join epoch at the same head = %d %s, want 409", status, body)
+	}
+	if status, body := report(rejoined.Head, rejoined.Attempt); status != http.StatusOK {
+		t.Fatalf("report after join repair = %d %s, want 200", status, body)
+	}
+	sub.endTurn()
+	start := r.takeStarts("h")["h"]
+	if state := r.taskStates()["f"]; state != record.TaskDone {
+		t.Fatalf("f is %s when h starts, want done", state)
+	}
+	r.startsFrom("h", "d")
+	step, _ := taskStepOf(start.prompt)
+	r.workStep(start.agent, step)
+	r.walkOn(nil)
+}
+
+func takeSubOwnerRun(t *testing.T, r *tasksRig, task string) (*stepClaimant, string) {
+	t.Helper()
+	var held []takenPrompt
+	for {
+		c, prompt := r.nextPrompt("the sub-owner of " + task)
+		if c.role != claim.RoleSubOwner || !strings.Contains(prompt.Message, "Task: "+task+".") {
+			held = append(held, takenPrompt{agent: c, prompt: prompt})
+			continue
+		}
+		var id string
+		for _, line := range strings.Split(prompt.Message, "\n") {
+			if value, ok := strings.CutPrefix(line, "Owner run: "); ok && strings.HasSuffix(value, ".") {
+				id = strings.TrimSuffix(value, ".")
+			}
+		}
+		if id == "" {
+			t.Fatalf("sub-owner start has no owner-run ID: %q", prompt.Message)
+		}
+		r.queue = append(held, r.queue...)
+		r.take(c, prompt, taskStep{})
+		return c, id
 	}
 }
 
@@ -485,4 +699,214 @@ func TestTwoSubOwnersLaunchWithTheirOwnTaskRoles(t *testing.T) {
 	}) {
 		t.Fatalf("task f did not advance after its current owner-run reported: %v", r.taskStates())
 	}
+}
+
+func TestSubOwnerAttemptFencesSiblingAndStoppedRun(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	text := ":::plan_task{#f owner=\"architect\"}\nManage f.\n:::\n\n" +
+		":::plan_task{#g owner=\"architect\"}\nManage g.\n:::\n"
+	artifact := r.document("plan.md", text)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register owners = %d %s, want 200", status, body)
+	}
+	r.firstStep()
+	f, oldID := takeSubOwnerRun(t, r, "f")
+	g, siblingID := takeSubOwnerRun(t, r, "g")
+	if f.token == g.token || oldID == siblingID {
+		t.Fatalf("owner f has %s/%s and g has %s/%s, want distinct claims and attempts", f.token, oldID, g.token, siblingID)
+	}
+	register := func(c *stepClaimant, id string, version int) (int, []byte) {
+		t.Helper()
+		return r.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+			"grantId": c.grant(), "issue": r.key, "artifactId": artifact, "version": version, "ownerRunId": id,
+		}, false)
+	}
+	report := func(c *stepClaimant, id string) (int, []byte) {
+		t.Helper()
+		return r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": c.grant(), "ownerRunId": id, "summary": "The parts passed.", "verdict": "pass",
+			"commit": r.repo.Head(t, "main"),
+		}, false)
+	}
+	if status, body := register(f, siblingID, 1); status < 400 {
+		t.Fatalf("f registered with g's owner-run ID = %d %s", status, body)
+	}
+	if status, body := report(f, siblingID); status < 400 {
+		t.Fatalf("f reported with g's owner-run ID = %d %s", status, body)
+	}
+	if states := r.taskStates(); states["f"] != record.TaskRunning || states["g"] != record.TaskRunning {
+		t.Fatalf("sibling-ID calls changed owner tasks: %+v", states)
+	}
+	owner := r.worker(claim.RoleArchitect)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
+		"grantId": owner.grant(), "issue": r.key, "task": "f",
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("stop f = %d %s", status, body)
+	}
+	r.ended[f.token] = true
+	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Manage f.", "with": "Manage f again."}, 2)
+	if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+		t.Fatalf("restart f with plan version 2 = %d %s", status, body)
+	}
+	resumed, newID := takeSubOwnerRun(t, r, "f")
+	if resumed.token != f.token || resumed.session != f.session || newID == oldID {
+		t.Fatalf("resumed f = %s/%s/%s, want original claim %s and session %s with a fresh attempt", resumed.token, resumed.session, newID, f.token, f.session)
+	}
+	if status, body := register(resumed, oldID, 2); status < 400 {
+		t.Fatalf("fresh session grant registered with stale owner-run ID = %d %s", status, body)
+	}
+	if status, body := report(resumed, oldID); status < 400 {
+		t.Fatalf("fresh session grant reported with stale owner-run ID = %d %s", status, body)
+	}
+	if states := r.taskStates(); states["f"] != record.TaskRunning || states["g"] != record.TaskRunning {
+		t.Fatalf("stale attempt calls changed owner tasks: %+v", states)
+	}
+	if status, body := register(resumed, newID, 2); status != http.StatusOK {
+		t.Fatalf("resumed owner registering with current ID = %d %s", status, body)
+	}
+}
+
+func TestNeededSubOwnerMergesBeforeItsDependent(t *testing.T) {
+	t.Parallel()
+	walkMergingSubOwner(t, true, false)
+}
+
+func TestTopLevelSubOwnerSinkMerges(t *testing.T) {
+	t.Parallel()
+	walkMergingSubOwner(t, false, false)
+}
+
+func TestOwnerAttesterStartsBeforeMergeAndDependentWaits(t *testing.T) {
+	t.Parallel()
+	walkMergingSubOwner(t, true, true)
+}
+
+func walkMergingSubOwner(t *testing.T, needed, attester bool) {
+	t.Helper()
+	r := newTasksRig(t, false)
+	ref := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	attributes := `#f owner="architect"`
+	if needed {
+		attributes += ` merges="true"`
+	}
+	text := fmt.Sprintf(":::plan_task{%s}\nManage the change.\n:::\n", attributes)
+	if attester {
+		text += fmt.Sprintf("\n:::plan_task{#t needs=%q attests=%q steps=\"tester\"}\nTest the owner's joined work.\n:::\n", ref+"f", ref+"f")
+	}
+	if needed {
+		needs := ref + "f"
+		if attester {
+			needs += " " + ref + "t"
+		}
+		text += fmt.Sprintf("\n:::plan_task{#h needs=%q steps=\"implementer reviewer\"}\nUse the change.\n:::\n", needs)
+	}
+	artifact := r.document("plan.md", text)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register owner plan = %d %s, want 200", status, body)
+	}
+	r.firstStep()
+	owner, ownerRunID := takeSubOwnerRun(t, r, "f")
+	part := fmt.Sprintf("\n:::plan_task{#a parent=%q steps=\"implementer reviewer\"}\nDo the work.\n:::\n", ref+"f")
+	status, body := r.agent(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		"actor": map[string]string{"kind": "session", "id": owner.session},
+		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": part}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("sub-owner writes its part = %d %s", status, body)
+	}
+	status, body = r.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+		"grantId": owner.grant(), "issue": r.key, "artifactId": artifact, "version": 2, "ownerRunId": ownerRunID,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("sub-owner registers its part = %d %s", status, body)
+	}
+	start := r.takeStarts("a")["a"]
+	step, _ := taskStepOf(start.prompt)
+	r.workStep(start.agent, step)
+	for {
+		c, next := r.nextStep("the part's review")
+		if next.task == "h" {
+			t.Fatal("dependent started before the owner's merge")
+		}
+		r.workStep(c, next)
+		if next.task == "a" && phase.Phase(next.phase) == phase.Reviewing {
+			break
+		}
+	}
+	id, err := record.ParseOwnerRunID(ownerRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var join record.OwnerJoin
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the owner join to finish", func() bool {
+		var found bool
+		err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			join, found, err = r.records.OwnerJoinOfRun(ctx, tx, id)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && join.Done
+	})
+	if join.Head == "" || len(join.Conflicts) != 0 {
+		t.Fatalf("owner join = %+v, want a clean head", join)
+	}
+	status, body = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": owner.grant(), "ownerRunId": ownerRunID, "ownerJoinAttempt": join.Attempt,
+		"summary": "The part passed.", "verdict": "pass", "commit": join.Head,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("sub-owner report = %d %s", status, body)
+	}
+	owner.endTurn()
+	if states := r.taskStates(); states["f"] == record.TaskDone || needed && states["h"] == record.TaskRunning {
+		t.Fatalf("owner report advanced work before the merge: %+v", states)
+	}
+	if attester {
+		tester := r.takeStarts("t")["t"]
+		testStep, _ := taskStepOf(tester.prompt)
+		if phase.Phase(testStep.phase) != phase.Testing {
+			t.Fatalf("attester starts at %s, want testing", testStep.phase)
+		}
+		if states := r.taskStates(); states["f"] != record.TaskPassed || states["h"] == record.TaskRunning || states["h"] == record.TaskDone {
+			t.Fatalf("attester started without a passed, unmerged owner or after its dependent: %+v", states)
+		}
+		r.inPod(testStep.dir, "merge-base", "--is-ancestor", join.Head, "HEAD")
+		r.workStep(tester.agent, testStep)
+		if states := r.taskStates(); states["f"] == record.TaskDone || states["h"] == record.TaskRunning || states["h"] == record.TaskDone {
+			t.Fatalf("attester passed but the owner's merge has not happened: %+v", states)
+		}
+	}
+	for {
+		c, next := r.nextStep("the owner's merger")
+		if next.task == "h" {
+			t.Fatal("dependent started before the owner's merge")
+		}
+		if phase.Phase(next.phase) != phase.Merging {
+			r.workStep(c, next)
+			continue
+		}
+		if next.task != "f" || r.openPullOf(next.branch) == 0 {
+			t.Fatalf("merger was given %+v without f's open pull request", next)
+		}
+		r.mergePull(next)
+		c.endTurn()
+		break
+	}
+	if got := r.fileAt("main", "a.txt"); got != "the work of task a\n" {
+		t.Fatalf("main after owner's merge has a.txt %q", got)
+	}
+	if !needed {
+		r.waitPhase(phase.Done)
+		return
+	}
+	next := r.takeStarts("h")["h"]
+	r.startsFrom("h", "a")
+	step, _ = taskStepOf(next.prompt)
+	r.workStep(next.agent, step)
+	r.walkOn(nil)
 }

@@ -407,3 +407,51 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 		t.Fatalf("%s after b stopped stands in %s (hold %+v), want implementing with no hold: a runs", root.Key, issue.Phase, issue.Hold)
 	}
 }
+
+func TestMergingInputWaitsExceptForItsAttester(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		steps   []record.PlanStep
+		attests []string
+		state   record.TaskState
+		want    bool
+	}{
+		{"consumer before merge", []record.PlanStep{{Role: "implementer", Type: plan.TypeImplementation}}, nil, record.TaskPassed, false},
+		{"consumer after merge", []record.PlanStep{{Role: "implementer", Type: plan.TypeImplementation}}, nil, record.TaskDone, true},
+		{"attester after input passes", []record.PlanStep{{Role: "tester", Type: plan.TypeTesting}}, []string{"a"}, record.TaskPassed, true},
+		{"attester of another input", []record.PlanStep{{Role: "tester", Type: plan.TypeTesting}}, []string{"b"}, record.TaskPassed, false},
+		{"default attester", []record.PlanStep{{Role: "tester", Type: plan.TypeTesting}}, nil, record.TaskPassed, true},
+		{"explicitly no attestations", []record.PlanStep{{Role: "tester", Type: plan.TypeTesting}}, []string{}, record.TaskPassed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
+				{Task: "a", Merges: true, State: tc.state},
+				{Task: "b", Needs: []string{"a"}, Attests: tc.attests},
+			}, Steps: map[string][]record.PlanStep{"b": tc.steps}}
+			if got := needsDone(p, p.Tasks[1]); got != tc.want {
+				t.Fatalf("needsDone = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPartWaitsForItsSubOwnerToStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state record.TaskState
+		want  bool
+	}{
+		{record.TaskWaiting, false},
+		{record.TaskStopped, false},
+		{record.TaskRunning, true},
+	} {
+		p := &record.StoredPlan{Tasks: []record.PlanTask{
+			{Task: "f", Owner: "architect", State: tc.state},
+			{Task: "f1", PartOf: "f", State: record.TaskWaiting},
+		}}
+		if got := needsDone(p, p.Tasks[1]); got != tc.want {
+			t.Errorf("owner %s: needsDone = %t, want %t", tc.state, got, tc.want)
+		}
+	}
+}

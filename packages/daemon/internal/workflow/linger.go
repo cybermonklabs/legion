@@ -138,6 +138,9 @@ func (e *Engine) leaveAtItsClose(ctx context.Context, tx pgx.Tx, written record.
 // that moves it now (treerule.Root.Left).
 func (e *Engine) leaveFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, left bool, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if err := e.fenceOwnerRuns(ctx, tx, issue); err != nil {
+		return err
+	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
 	}
@@ -1068,6 +1071,9 @@ func (e *Engine) suspendTree(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
+		if err := e.fenceOwnerRuns(ctx, tx, member); err != nil {
+			return err
+		}
 		// A check that already outlives this close keeps its worker reachable too. Its idle
 		// release frees the otherwise-unused pod.
 		if !record.RunsAgain(member) {
