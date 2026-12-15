@@ -62,6 +62,7 @@ usage() {
   cat >&2 <<'USAGE'
 usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                             [--shared-buffers SIZE] [--max-connections N]
+                                            [--commit-timestamps on|off]
        short-transactions.sh postgres-stop --pgbin DIR --dir DIR
        short-transactions.sh fixture --admin-dsn-env NAME --app-dsn-env NAME --database NAME
                                      --server-commit SHA [--server-binary PATH]
@@ -1203,9 +1204,11 @@ ST_IO_SETTINGS="-c io_method=worker -c io_workers=3 -c effective_io_concurrency=
 # cluster made earlier or restored from an archive, whose postgresql.conf names the size it was
 # made with; with none given, a new cluster gets 2GB and an existing one keeps its own.
 # maintenance_work_mem and the I/O settings are passed at every start too (ST_MAINTENANCE_WORK_MEM,
-# ST_IO_SETTINGS), whatever the cluster's files name.
+# ST_IO_SETTINGS), whatever the cluster's files name. --commit-timestamps on records each commit's
+# time (track_commit_timestamp), which a diagnostic's meaning cases read; a counted run keeps
+# PostgreSQL's default, off.
 st_postgres_start() {
-  local pgbin="" dir="" port="" shared_buffers="" max_connections=400
+  local pgbin="" dir="" port="" shared_buffers="" max_connections=400 commit_timestamps=off
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --pgbin) pgbin=${2:-}; st_value "$1" "$pgbin"; shift 2 ;;
@@ -1213,9 +1216,12 @@ st_postgres_start() {
       --port) port=${2:-}; st_value "$1" "$port"; shift 2 ;;
       --shared-buffers) shared_buffers=${2:-}; st_value "$1" "$shared_buffers"; shift 2 ;;
       --max-connections) max_connections=${2:-}; st_value "$1" "$max_connections"; shift 2 ;;
+      --commit-timestamps) commit_timestamps=${2:-}; st_value "$1" "$commit_timestamps"; shift 2 ;;
       *) st_refuse "postgres-start does not take $1" ;;
     esac
   done
+  [[ "$commit_timestamps" == on || "$commit_timestamps" == off ]] ||
+    st_refuse "--commit-timestamps takes on or off"
   [[ -n "$pgbin" && -n "$dir" && -n "$port" ]] || st_refuse "postgres-start needs --pgbin, --dir and --port"
   st_executable --pgbin "$pgbin/initdb"
   st_executable --pgbin "$pgbin/pg_ctl"
@@ -1275,7 +1281,7 @@ log_checkpoints = on
 log_autovacuum_min_duration = 1000
 CONF
   fi
-  local settings="-c maintenance_work_mem=$ST_MAINTENANCE_WORK_MEM $ST_IO_SETTINGS"
+  local settings="-c maintenance_work_mem=$ST_MAINTENANCE_WORK_MEM $ST_IO_SETTINGS -c track_commit_timestamp=$commit_timestamps"
   [[ -z "$shared_buffers" ]] || settings+=" -c shared_buffers=$shared_buffers"
   local options=(-o "$settings")
   "$pgbin/pg_ctl" -D "$dir/data" -l "$dir/postmaster.log" -w -t 300 "${options[@]}" start >/dev/null ||
@@ -2101,6 +2107,15 @@ st_drive() {
   mkdir -p "$out/logs" "$out/load/cold" "$out/load/measured" || st_die "could not make $out"
   st_out="$(cd "$out" && pwd)"
   st_check_postgres drive
+  # The meaning cases end each committed server transaction at its commit timestamp
+  # (short-transactions.ts readCaseLog), so a diagnostic needs them recorded.
+  if [[ -n "$diagnostic" ]]; then
+    local commit_ts
+    commit_ts="$(st_admin_psql -tAc 'show track_commit_timestamp')" ||
+      st_die "could not read track_commit_timestamp"
+    [[ "$commit_ts" == on ]] ||
+      st_die "a diagnostic needs track_commit_timestamp on (postgres-start --commit-timestamps on); it is $commit_ts"
+  fi
   st_postgres_setup_record
   st_resources "$st_out/resources.json"
   st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
@@ -2833,6 +2848,7 @@ st_post_window_cases() {
     --fixture "$fixture_json" --server-log "$baseline_log" --min-ms-per-block "$min_ms_per_block" \
     --recipe-sh "$st_self" --postgres-control "$st_postgres_control" --postgres-data "$st_postgres_data" \
     --work "$st_work" --backup-ref "short-transactions-diagnostic-$(basename -- "$st_out")" \
+    --lock-waits "$st_out/lock-waits.json" \
     --out "$st_out/meaning-cases.json" >"$st_out/logs/meaning-cases.log" 2>&1 ||
     st_log "the meaning vector cases ended in an error or at their ${meaning_s} s bound (logs/meaning-cases.log); the summary finds no meaning-cases.json"
   while :; do
@@ -3028,15 +3044,8 @@ st_cold_window() {
     --database "$database" --quiet-ms "$st_drain_quiet_ms" --limit-s "$st_drain_limit_s" \
     --out "$st_out/commit-drain.json" >"$st_out/logs/commit-drain.log" 2>&1 ||
     st_log "the embedding commit had not stopped ${st_drain_limit_s} s after the stub embedder's pause (commit-drain.json): a commit can land after the read before the stop, which the analysis refuses"
-  local shared_buffers maintenance_work_mem io_settings before_log after_log oid
-  # The start after the stop passes the sizes and the I/O settings the stopped server ran with,
-  # which postgres-start set on its command line, so the cluster's own files cannot change them
-  # across the event.
-  shared_buffers="$(st_admin_psql -tAc 'show shared_buffers')" || st_die "could not read shared_buffers"
-  maintenance_work_mem="$(st_admin_psql -tAc 'show maintenance_work_mem')" ||
-    st_die "could not read maintenance_work_mem"
-  io_settings="$(st_admin_psql -tAc "select string_agg(format('-c %s=%s', name, current_setting(name)), ' ' order by name) from pg_settings where name in ('io_method', 'io_workers', 'effective_io_concurrency', 'maintenance_io_concurrency', 'io_combine_limit')")" ||
-    st_die "could not read the I/O settings"
+  local restart_settings before_log after_log oid
+  restart_settings="$(st_restart_settings)" || st_die "could not read the settings the stopped server runs with"
   before_log="$(st_admin_psql -tAc 'select pg_current_logfile()')" || before_log=""
   local before_log_size=0 before_log_inode=""
   if [[ -n "$before_log" && -f "$before_log" ]]; then
@@ -3087,7 +3096,7 @@ SQL
     --out "$st_out/residency.json" ||
     st_log "the page-cache write-back or hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
   st_pg ctl "$st_case_pgbin" -D "$case_data" -l "$st_case_dir/postmaster.log" -w -t 900 \
-    -o "-c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem $io_settings" start \
+    -o "$restart_settings" start \
     >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"
   if [[ "$st_case" == failover ]]; then
@@ -3227,6 +3236,18 @@ SQL
   measured_from="$(st_rfc3339_us "$postmaster_start_us")"
   to="$(st_rfc3339_us "$((load_end_us + st_tail_s * 1000000))")"
   st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
+}
+
+# st_restart_settings prints the -c options the start after a cold case's stop passes: the sizes,
+# the I/O settings and track_commit_timestamp the stopped server runs with, which postgres-start
+# set on its command line, so the cluster's own files cannot change them across the event.
+st_restart_settings() {
+  local shared_buffers maintenance_work_mem others
+  shared_buffers="$(st_admin_psql -tAc 'show shared_buffers')" || return 1
+  maintenance_work_mem="$(st_admin_psql -tAc 'show maintenance_work_mem')" || return 1
+  others="$(st_admin_psql -tAc "select string_agg(format('-c %s=%s', name, current_setting(name)), ' ' order by name) from pg_settings where name in ('io_method', 'io_workers', 'effective_io_concurrency', 'maintenance_io_concurrency', 'io_combine_limit', 'track_commit_timestamp')")" ||
+    return 1
+  printf '%s\n' "-c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem $others"
 }
 
 # st_cold_case: a cold case (packages/envoy/loadtest/README.md, "The cold cases"): its own flags,

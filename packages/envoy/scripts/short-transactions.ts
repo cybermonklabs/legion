@@ -4690,13 +4690,11 @@ export const MAIN_WAITS_REFUSAL =
 export const NOWAIT_REWRITE_WRITERS = ["issue-title-patch", "comment-delete", "message-delete"];
 
 /**
- * PENDING (MainWaitsFix3): the INFO line each NOWAIT_REWRITE_WRITERS writer logs for each write it
- * runs again on 55P03; null while the server logs none, so their counts are null. The line the
- * recipe reads once it exists: msg="dispatch: a write found its rows held; writing it again"
- * writer=<issue-title-patch|comment-delete|message-delete> owner=<the issue key, the comment id or
- * the message id> error=<the 55P03 error>.
+ * The INFO line each NOWAIT_REWRITE_WRITERS writer logs each time its write found a row its hold
+ * waited for taken again and it writes again (api rowsHeldRewrite), with writer= naming the write,
+ * owner= the issue key or the post's id, and error=.
  */
-export const NOWAIT_REWRITE_LINE: string | null = null;
+export const NOWAIT_REWRITE_LINE = "dispatch: a write found its rows held; writing it again";
 
 /**
  * The task-progress publish's own INFO line of its refusal (MainWaitsFix), with site=task-progress,
@@ -4770,11 +4768,12 @@ export const MAIN_WAITS_BASELINES: Record<string, string | null> = {
  * The no-op probe a request route or window write sends in tries of SessionLockTry, each beside
  * RowTryBound in an implicit transaction of its own, after the default partition refused its hold
  * step (`lock table only meaning_vectors_default in row exclusive mode nowait`) and its
- * transaction rolled back (store.meaningVectorsDefaultWait). B4 tells such a try by its own
- * transaction (defaultWaitGrade), not by this text alone.
+ * transaction rolled back (store.meaningVectorsDefaultWait): a DO block, so the lock is taken as
+ * the batch executes it, under the try's bound, not at the parse of a bare delete. B4 tells such a
+ * try by its own transaction (defaultWaitGrade), not by this text alone.
  */
 export const MEANING_DEFAULT_PROBE =
-  /^\s*delete\s+from\s+only\s+public\.meaning_vectors_default\s+where\s+false\s*$/i;
+  /^\s*do\s+\$\$\s*begin\s+delete\s+from\s+only\s+public\.meaning_vectors_default\s+where\s+false;\s*end\s*\$\$\s*$/i;
 
 /**
  * The statements of main's meaning vector partition attach (store.attachMeaningVectorPartitionInTx,
@@ -4817,6 +4816,29 @@ const TASK_PROGRESS_DRIFT = `(i.tasks_version is distinct from (
     where a.issue_key = i.key and a.is_primary)
   or not exists (select 1 from issue_task_progress_rules r where r.issue_key = i.key
     and r.counted_version = i.tasks_version and r.rule = 'paragraph-task-markers-v1'))`;
+
+/**
+ * taskProgressProof is W9's proof of work after the release. At the head, whose setup removed the
+ * issue's stamp under the hold (c.o.stampRemoved), a later publish must have stamped it again for
+ * the count of its latest version, so the issue no longer drifts (TASK_PROGRESS_DRIFT): the
+ * version alone stood all along. At the base, which has no stamp, its count's version must be the
+ * latest again.
+ */
+export function taskProgressProof(c: Pick<SiteContext, "o">): SiteProof {
+  return c.o.stampRemoved === "true"
+    ? rowProof(
+        "a later pass published the issue's counts of its latest version and stamped them again",
+        `select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}`,
+        [c.o.key ?? ""]
+      )
+    : rowProof(
+        "a later pass published the issue's counts of its latest version on its row",
+        `select 1 from issues i where i.key = $1 and i.tasks_version is not distinct from (
+           select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
+           where a.issue_key = i.key and a.is_primary)`,
+        [c.o.key ?? ""]
+      );
+}
 
 /**
  * meaningOwnerContention is an owner key site's contention drive: the holder lets go 1 s after the
@@ -4950,14 +4972,13 @@ export interface TryRefusal {
 /**
  * tryRefusals reads every refusal line of a serving process's log: a meaning vector try's
  * (MAIN_WAITS_REFUSAL), its owner as the line names it; the task-progress publish's
- * (TASK_PROGRESS_REFUSAL), one refusal for each issue its issues= names (slog's `[A B]`); and,
- * once the server logs it, a NOWAIT writer's write again on 55P03 (NOWAIT_REWRITE_LINE), its site
- * the writer= it names.
+ * (TASK_PROGRESS_REFUSAL), one refusal for each issue its issues= names (slog's `[A B]`); and a
+ * NOWAIT writer's write again (NOWAIT_REWRITE_LINE), its site the writer= it names.
  */
 export function tryRefusals(log: string): TryRefusal[] {
   return log.split("\n").flatMap((line) => {
     const msg = slogField(line, "msg");
-    const rewrite = NOWAIT_REWRITE_LINE !== null && msg === NOWAIT_REWRITE_LINE;
+    const rewrite = msg === NOWAIT_REWRITE_LINE;
     if (msg !== MAIN_WAITS_REFUSAL && msg !== TASK_PROGRESS_REFUSAL && !rewrite) return [];
     const at = rfc3339Micros(slogField(line, "time") ?? "");
     const site = slogField(line, rewrite ? "writer" : "site");
@@ -9751,14 +9772,7 @@ export const SITES: Site[] = [
     reach: "boot",
     eventual: true,
     request: () => ({ method: "BOOT", path: "boot task-progress reconciliation", as: "agent" }),
-    proof: (c) =>
-      rowProof(
-        "a later pass published the issue's counts of its latest version on its row",
-        `select 1 from issues i where i.key = $1 and i.tasks_version is not distinct from (
-           select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
-           where a.issue_key = i.key and a.is_primary)`,
-        [c.o.key ?? ""]
-      ),
+    proof: taskProgressProof,
     writer: [TASK_PROGRESS_PUBLISH_STATEMENT],
     timedLike: "legacy-issue-patch",
   },
@@ -16454,6 +16468,7 @@ export async function setupSite(
         const removed: unknown[] = await phase.stage`
           delete from issue_task_progress_rules where issue_key = ${c.o.key ?? ""} returning issue_key`;
         if (removed.length === 0) throw new Error("the issue had no task-progress stamp to remove");
+        c.o.stampRemoved = "true";
         record.setup.push({
           name,
           status: 200,
@@ -25032,11 +25047,18 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
 /**
  * ServerTransaction is one transaction of a server's session as PostgreSQL's own statement log
  * shows it (WITNESS_LOG_PREFIX: %m, %p, %c, %v and %x, every statement with its duration, and
- * auto_explain's plans): its backend, session and virtual transaction; its first statement's
- * start; its end, the database's own: an explicit transaction's COMMIT or ROLLBACK completion, an
- * implicit one's error, or its last statement's completion once a later line of its backend
- * carries another transaction; its outcome; its statements, each with its bind parameters and
- * its start and end; its errors; and the plan of each statement, nested ones included.
+ * auto_explain's plans): its backend, session and virtual transaction; its xid; its first
+ * statement's start; its end; its outcome; its statements, each with its bind parameters and its
+ * start and end; its errors; the plan of each statement, nested ones included, with the function
+ * its CONTEXT names innermost and whether no top plan's nodes hold its pages (own_pages); and each
+ * utility statement with the relations it names and their pages (sizeUtility).
+ *
+ * Its end, end_proven, is its commit timestamp where it committed with an xid
+ * (withCommitTimes, pg_xact_commit_timestamp read after the case): a statement's logged duration
+ * comes before its Sync's commit. Otherwise, with no xid or ended in an error, its end is only an
+ * upper bound: the next line its backend logged, another transaction's or its disconnection; null
+ * where the log holds none. last_ms is the latest time its own lines prove it still ran, a lower
+ * bound of its end.
  */
 export interface ServerTransaction {
   key: string;
@@ -25047,12 +25069,21 @@ export interface ServerTransaction {
   app: string;
   started_ms: number;
   ended_ms: number | null;
+  end_proven: boolean;
+  last_ms: number;
   outcome: "committed" | "rolled back" | "unknown";
   statements: { text: string; params: string | null; at_ms: number; ended_ms: number | null }[];
   errors: { at_ms: number; text: string }[];
+  /**
+   * Each statement's plan, nested ones included. own_pages marks a nested plan that no top plan's
+   * nodes hold: a DO block's (whose DO statement has no plan) or an AFTER trigger's
+   * (markAfterTriggers).
+   */
   plans: {
     query: string;
     nested: boolean;
+    context_function: string | null;
+    own_pages: boolean;
     modified_rows: number | null;
     inserted_rows: number | null;
     returned_rows: number | null;
@@ -25060,6 +25091,7 @@ export interface ServerTransaction {
     blocks_read: number;
     read_ms: number;
   }[];
+  utility: { text: string; relations: string[]; pages: number | null }[];
 }
 
 /** The error a try's refusal ends its statement with (SQLSTATE 55P03), as PostgreSQL logs it. */
@@ -25067,6 +25099,27 @@ export const REFUSAL_ERROR =
   /^(?:canceling statement due to lock timeout|could not obtain lock\b|lock not available|.*\ba key a writer holds\b)/i;
 
 const BEGIN_STATEMENT = /^\s*(?:begin|start\s+transaction)\b/i;
+
+/**
+ * The statements with no plan that read no relation's pages: a transaction's control, a setting,
+ * a lock taken, or a DO block, whose pages are its statements' own plans. Every other statement
+ * with no plan is a utility statement (sizeUtility).
+ */
+const NO_PAGE_STATEMENT =
+  /^\s*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|set|reset|show|lock|do)\b/i;
+
+/** A utility statement's relations: each name after TABLE (IF EXISTS, ONLY), PARTITION (OF) or LIKE. */
+const UTILITY_RELATION =
+  /\b(?:table(?:\s+if\s+(?:not\s+)?exists)?(?:\s+only)?|partition(?:\s+of)?|like)\s+(?!(?:by|for)\b)((?:"?[A-Za-z_][\w$]*"?\.)?"?[A-Za-z_][\w$]*"?)/gi;
+
+/**
+ * The function a CONTEXT line names innermost, PL/pgSQL or SQL, without its schema: a named one
+ * with its arguments, a DO block's (DO_BLOCK_FUNCTION) without.
+ */
+const CONTEXT_FUNCTION = /PL\/pgSQL function (?:\w+\.)?(\w+)(?:\(| line )|SQL function "(\w+)"/;
+
+/** The function PL/pgSQL names a DO block's code in a CONTEXT line. */
+const DO_BLOCK_FUNCTION = "inline_code_block";
 
 /** serverTransactions reads every transaction of a statement log as the database ran it. */
 export function serverTransactions(log: string): ServerTransaction[] {
@@ -25076,6 +25129,8 @@ export function serverTransactions(log: string): ServerTransaction[] {
     const key = loggedKey(entry);
     if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), index]);
   });
+  const nextOf = (index: number, pid: number) =>
+    entries.slice(index + 1).find((other) => other.pid === pid);
   return [...byKey.entries()].map(([key, indices]) => {
     const own = indices.map((index) => entries[index] as StatementLogEntry);
     const first = own[0] as StatementLogEntry;
@@ -25084,7 +25139,7 @@ export function serverTransactions(log: string): ServerTransaction[] {
       const entry = entries[index] as StatementLogEntry;
       const text = loggedStatement(entry);
       if (text === null) continue;
-      const next = entries.slice(index + 1).find((other) => other.pid === entry.pid);
+      const next = nextOf(index, entry.pid);
       statements.push({
         text,
         params: next?.level === "DETAIL" ? (next.raw ?? next.text) : null,
@@ -25093,14 +25148,21 @@ export function serverTransactions(log: string): ServerTransaction[] {
       });
     }
     const tops = statements.map((statement) => statement.text.replace(/\s+/g, " ").trim());
-    const plans = own.flatMap((entry) => {
+    const plans = indices.flatMap((index) => {
+      const entry = entries[index] as StatementLogEntry;
       const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
       if (plan === null) return [];
       const query = plan.query;
+      const context = nextOf(index, entry.pid);
+      const named = context?.level === "CONTEXT" ? CONTEXT_FUNCTION.exec(context.text) : null;
+      const nested = !tops.some((top) => top !== "" && query.startsWith(top.slice(0, 200)));
+      const contextFunction = named === null ? null : (named[1] ?? named[2] ?? null);
       return [
         {
           query: query.slice(0, 500),
-          nested: !tops.some((top) => top !== "" && query.startsWith(top.slice(0, 200))),
+          nested,
+          context_function: contextFunction,
+          own_pages: nested && contextFunction === DO_BLOCK_FUNCTION,
           modified_rows: plan.modified_rows,
           inserted_rows: plan.inserted_rows,
           returned_rows: plan.returned_rows,
@@ -25110,34 +25172,33 @@ export function serverTransactions(log: string): ServerTransaction[] {
         },
       ];
     });
+    const utility = tops.flatMap((top) =>
+      NO_PAGE_STATEMENT.test(top) ||
+      plans.some((plan) => !plan.nested && plan.query.startsWith(top.slice(0, 200)))
+        ? []
+        : [
+            {
+              text: top.slice(0, 300),
+              relations: [...top.matchAll(UTILITY_RELATION)].map((match) => match[1] ?? ""),
+              pages: null,
+            },
+          ]
+    );
     const errors = own
       .filter((entry) => entry.level === "ERROR")
       .map((entry) => ({ at_ms: entry.at_ms, text: entry.text }));
-    const startedMs = statements[0]?.at_ms ?? first.at_ms;
-    let endedMs: number | null = null;
+    const lastIndex = indices[indices.length - 1] ?? 0;
+    const after = entries
+      .slice(lastIndex + 1)
+      .find((other) => other.pid === first.pid && loggedKey(other) !== key);
     let outcome: ServerTransaction["outcome"] = "unknown";
-    if (BEGIN_STATEMENT.test(statements[0]?.text ?? "")) {
+    if (errors.length > 0) outcome = "rolled back";
+    else if (BEGIN_STATEMENT.test(statements[0]?.text ?? "")) {
       const end = [...statements].reverse().find((one) => END_STATEMENT.test(one.text));
-      if (end?.ended_ms !== null && end?.ended_ms !== undefined) {
-        endedMs = end.ended_ms;
-        outcome =
-          /^\s*(?:commit|end)\b/i.test(end.text) && errors.length === 0
-            ? "committed"
-            : "rolled back";
-      }
-    } else if (errors.length > 0) {
-      endedMs = (errors[0] as { at_ms: number }).at_ms;
-      outcome = "rolled back";
-    } else {
-      const lastIndex = indices[indices.length - 1] ?? 0;
-      const later = entries
-        .slice(lastIndex + 1)
-        .some((other) => other.pid === first.pid && loggedKey(other) !== key);
-      if (later && statements.length > 0 && statements.every((one) => one.ended_ms !== null)) {
-        endedMs = Math.max(...statements.map((one) => one.ended_ms as number));
-        outcome = "committed";
-      }
-    }
+      if (end !== undefined)
+        outcome = /^\s*(?:commit|end)\b/i.test(end.text) ? "committed" : "rolled back";
+    } else if (after !== undefined && statements.every((one) => one.ended_ms !== null))
+      outcome = "committed";
     return {
       key,
       pid: first.pid,
@@ -25145,14 +25206,94 @@ export function serverTransactions(log: string): ServerTransaction[] {
       vxid: first.vxid ?? "",
       xid: own.find((entry) => entry.xid !== undefined)?.xid ?? null,
       app: first.app,
-      started_ms: startedMs,
-      ended_ms: endedMs,
+      started_ms: statements[0]?.at_ms ?? first.at_ms,
+      ended_ms: after?.at_ms ?? null,
+      end_proven: false,
+      last_ms: Math.max(...own.map((entry) => entry.ended_ms ?? entry.at_ms)),
       outcome,
       statements,
       errors,
       plans,
+      utility,
     };
   });
+}
+
+/**
+ * withCommitTimes ends each committed transaction with an xid at its commit timestamp (times, by
+ * xid, pg_xact_commit_timestamp read after the case), its end proven; the rest keep their bound.
+ */
+export function withCommitTimes(
+  transactions: ServerTransaction[],
+  times: Map<string, number>
+): ServerTransaction[] {
+  return transactions.map((tx) => {
+    const at = tx.xid === null || tx.outcome === "rolled back" ? undefined : times.get(tx.xid);
+    return at === undefined
+      ? tx
+      : {
+          ...tx,
+          ended_ms: at,
+          end_proven: true,
+          last_ms: Math.max(tx.last_ms, at),
+          outcome: "committed",
+        };
+  });
+}
+
+/**
+ * markAfterTriggers marks each nested plan whose CONTEXT names an AFTER trigger's function
+ * (triggers, read from pg_trigger at run time) as its own pages: that work runs in
+ * ExecutorFinish, outside the plan nodes of the statement that fired it. Any other nested plan, a
+ * function's called inside a plan node or a BEFORE trigger's, is already in that node's count.
+ */
+export function markAfterTriggers(
+  transactions: ServerTransaction[],
+  triggers: Set<string>
+): ServerTransaction[] {
+  return transactions.map((tx) => ({
+    ...tx,
+    plans: tx.plans.map((plan) => ({
+      ...plan,
+      own_pages:
+        plan.own_pages ||
+        (plan.nested && plan.context_function !== null && triggers.has(plan.context_function)),
+    })),
+  }));
+}
+
+/**
+ * sizeUtility charges each utility statement one full scan of every relation it names and of
+ * their indexes (pages, by name, read after the case: (pg_relation_size of each) / block size); an
+ * ATTACH PARTITION also scans its parent's default partition (defaults, by parent), which
+ * PostgreSQL validates against the new bound. A statement that names no relation, or one the
+ * read could not size, keeps null: its transaction's estimate is incomplete.
+ */
+export function sizeUtility(
+  transactions: ServerTransaction[],
+  pages: Map<string, number>,
+  defaults: Map<string, string>
+): ServerTransaction[] {
+  return transactions.map((tx) => ({
+    ...tx,
+    utility: tx.utility.map((statement) => {
+      const named = [...statement.relations];
+      const parent = statement.relations[0];
+      if (/\battach\s+partition\b/i.test(statement.text) && parent !== undefined) {
+        const fallback = defaults.get(parent);
+        if (fallback !== undefined) named.push(fallback);
+      }
+      const sized = named.map((name) => pages.get(name));
+      return {
+        ...statement,
+        relations: named,
+        pages:
+          named.length === 0 || sized.some((one) => one === undefined)
+            ? null
+            : sized.reduce<number>((sum, one) => sum + (one ?? 0), 0),
+      };
+    }),
+  }));
 }
 
 /** BoundedRefusal is a sampled ungranted request whose own transaction ended refused in time. */
@@ -25166,9 +25307,9 @@ export interface BoundedRefusal {
 
 /**
  * boundedRefusals is each request of requests whose own transaction (its pid, its backend's start
- * and its virtual transaction) the statement log shows ended in a refusal (REFUSAL_ERROR) within
- * MEANING_TRY_ANSWER_MS of its first statement's start: a 1 ms lock_timeout backstop a sample
- * caught before it fired, which refused, as a try does.
+ * and its virtual transaction) the statement log shows refused (REFUSAL_ERROR) within
+ * MEANING_TRY_ANSWER_MS of its first statement's start (refusedAfterMs): a 1 ms lock_timeout
+ * backstop a sample caught before it fired, which refused, as a try does.
  */
 export function boundedRefusals(
   log: string,
@@ -25180,9 +25321,8 @@ export function boundedRefusals(
     const key = `${request.pid}@${Math.floor(request.backend_start_us / 1_000_000)}#${request.vxid}`;
     const tx = transactions.find((one) => one.key === key);
     const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
-    if (tx === undefined || refusal === undefined) return [];
-    const lengthMs = refusal.at_ms - tx.started_ms;
-    return lengthMs <= MEANING_TRY_ANSWER_MS
+    const lengthMs = refusedAfterMs(tx);
+    return refusal !== undefined && lengthMs !== null && lengthMs <= MEANING_TRY_ANSWER_MS
       ? [{ ...request, length_ms: lengthMs, error: refusal.text }]
       : [];
   });
@@ -26688,10 +26828,10 @@ export const MEANING_CASE_IDS = [
 /**
  * MeaningFigures is one server transaction of a case as the database ran it (txFigures): its
  * backend, session and virtual transaction, its statement, the rows its writes processed, the
- * blocks its statements read and their time, the pages they read or hit, shared or local
- * (auto_explain's plans of its own statements, which hold their nested ones'; null where the log
- * holds no plan of its own), and its length from its first statement's start to its end, null
- * where the log proves no end; error is how it ended where it did not commit.
+ * blocks its statements read and their time, the pages it read or hit, shared or local, and each
+ * utility statement whose pages could not be sized (unsized), and its length from its first
+ * statement's start to its end, proven by its commit timestamp or only bounded (end_proven), null
+ * where the log holds no end; error is how it ended where it did not commit.
  */
 export interface MeaningFigures {
   statement: string;
@@ -26703,14 +26843,23 @@ export interface MeaningFigures {
   read_ms: number;
   ms_per_block_read: number | null;
   blocks_touched: number | null;
+  unsized: string[];
   started_ms: number;
   length_ms: number | null;
+  end_proven: boolean;
+  /** How long its own lines prove it ran (ServerTransaction.last_ms), a lower bound of length_ms. */
+  ran_ms: number;
   error?: string;
 }
 
-/** txFigures is a server transaction's figures (MeaningFigures), named by what it is. */
+/**
+ * txFigures is a server transaction's figures (MeaningFigures), named by what it is. Its pages are
+ * its own plans' top nodes (each holds its nested statements'), its nested plans no top node holds
+ * (own_pages: a DO block's and an AFTER trigger's), and one full scan of each relation its utility
+ * statements name (sizeUtility); null where it has neither a plan nor a utility statement.
+ */
 export function txFigures(tx: ServerTransaction, statement: string): MeaningFigures {
-  const own = tx.plans.filter((plan) => !plan.nested);
+  const own = tx.plans.filter((plan) => !plan.nested || plan.own_pages);
   const blocks = own.reduce((sum, plan) => sum + plan.blocks_read, 0);
   const readMs = own.reduce((sum, plan) => sum + plan.read_ms, 0);
   const modified = tx.plans.flatMap((plan) =>
@@ -26726,9 +26875,15 @@ export function txFigures(tx: ServerTransaction, statement: string): MeaningFigu
     read_ms: Math.round(readMs * 1000) / 1000,
     ms_per_block_read: msPerBlock(blocks, readMs),
     blocks_touched:
-      own.length === 0 ? null : own.reduce((sum, plan) => sum + plan.blocks_touched, 0),
+      own.length === 0 && tx.utility.length === 0
+        ? null
+        : own.reduce((sum, plan) => sum + plan.blocks_touched, 0) +
+          tx.utility.reduce((sum, one) => sum + (one.pages ?? 0), 0),
+    unsized: tx.utility.flatMap((one) => (one.pages === null ? [one.text] : [])),
     started_ms: tx.started_ms,
     length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+    end_proven: tx.end_proven,
+    ran_ms: tx.last_ms - tx.started_ms,
     ...(tx.outcome === "committed"
       ? {}
       : { error: tx.errors[0]?.text ?? `its outcome is ${tx.outcome}` }),
@@ -26756,8 +26911,10 @@ export function estimateMs(
 
 /**
  * boundJudgement judges finished transactions (noun names them) against a bound twice: each one's
- * elapsed length from the statement log, and its upper estimate (estimateMs). One at or past the
- * bound by either fails; one with no end the log proves, or with no buffer count, is unproven.
+ * length from the statement log, and its upper estimate (estimateMs). One at or past the bound by
+ * its estimate, by its proven end or by its own lines (ran_ms) fails. One whose end is only
+ * bounded, by the next line its backend logged, past the bound, one with no end at all, one with
+ * no buffer count and one with a utility statement the recipe could not size are unproven.
  */
 function boundJudgement(
   figures: MeaningFigures[],
@@ -26775,23 +26932,39 @@ function boundJudgement(
   const unproven: string[] = [];
   const unended = figures.filter((one) => one.length_ms === null).length;
   const uncounted = figures.filter((one) => one.blocks_touched === null).length;
-  if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log proves`);
+  const unsized = figures.filter((one) => one.unsized.length > 0);
+  if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log bounds`);
   if (uncounted > 0)
     unproven.push(
       `${uncounted} ${noun} have no buffer counts in the statement log, so no upper estimate`
     );
+  if (unsized.length > 0)
+    unproven.push(
+      `${unsized.length} ${noun} have a utility statement whose relations the recipe could not size (${unsized[0]?.unsized[0]?.slice(0, 120)}), so their estimate is incomplete`
+    );
+  // The least length each one is proven to have: its proven end's, else its own lines'.
+  const least = (one: MeaningFigures) =>
+    one.end_proven && one.length_ms !== null ? one.length_ms : one.ran_ms;
   let longest: MeaningFigures | null = null;
   let costliest: MeaningFigures | null = null;
   for (const one of figures) {
-    if (one.length_ms !== null && (longest === null || one.length_ms > (longest.length_ms ?? 0)))
-      longest = one;
+    if (
+      !one.end_proven &&
+      one.length_ms !== null &&
+      one.length_ms >= boundMs &&
+      least(one) < boundMs
+    )
+      unproven.push(
+        `${one.key}'s end is only bounded, by the next line its backend logged ${Math.round(one.length_ms)} ms after its start, not under ${boundMs} ms`
+      );
+    if (longest === null || least(one) > least(longest)) longest = one;
     if (
       one.blocks_touched !== null &&
       (costliest === null || one.blocks_touched > (costliest.blocks_touched ?? 0))
     )
       costliest = one;
   }
-  const longestMs = longest?.length_ms ?? null;
+  const longestMs = longest === null ? null : least(longest);
   if (longest !== null && longestMs !== null && longestMs >= boundMs)
     failures.push(
       `${longest.key} took ${Math.round(longestMs)} ms, not under ${boundMs} ms${report}`
@@ -26926,7 +27099,9 @@ export interface ServerSighting {
  * the fill's batch tries; every sighting of the server's batch while it held, each waiting one
  * graded by its own transaction in the statement log (bounded: refused within
  * MEANING_TRY_ANSWER_MS, the 1 ms lock_timeout backstop at work); the first batch that began in
- * the hold, as the database ran it; and the first batch after the release that wrote rows.
+ * the hold, as the database ran it, with its refusal's time (refusedAfterMs); the first batch
+ * after the release that wrote rows; and the fill's refusal lines from the hold on (refusals),
+ * which the liveness record follows to their owners' debts.
  */
 export interface TryDrive {
   holder: string;
@@ -26935,10 +27110,26 @@ export interface TryDrive {
   during: {
     key: string;
     length_ms: number | null;
+    refused_after_ms: number | null;
     outcome: "refused" | "written" | "error";
     detail: string;
   } | null;
   after: { key: string; length_ms: number | null; written: number | null } | null;
+  refusals: TryRefusal[];
+  /** When the fill's cursor was first read past the held row after the release, else null. */
+  passed_us: number | null;
+  /** When the drive ended, after its last read of the fill's cursor. */
+  observed_us: number;
+}
+
+/**
+ * refusedAfterMs is how long after its first statement's start a transaction's first refusal
+ * (REFUSAL_ERROR) was raised, or null with none: the error ends its lock wait as it is raised, so
+ * its line proves when the wait ended, whatever its transaction's end.
+ */
+export function refusedAfterMs(tx: ServerTransaction | undefined): number | null {
+  const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+  return tx === undefined || refusal === undefined ? null : refusal.at_ms - tx.started_ms;
 }
 
 /**
@@ -26974,9 +27165,9 @@ export function tryDriveCase(
     failures.push(
       `the server's batch in the hold failed otherwise than by a refusal: ${during.detail}`
     );
-  else if (during.length_ms === null || during.length_ms > MEANING_TRY_ANSWER_MS)
+  else if (during.refused_after_ms === null || during.refused_after_ms > MEANING_TRY_ANSWER_MS)
     failures.push(
-      `the server's batch answered its refusal ${during.length_ms === null ? "at no time the log proves" : `after ${Math.round(during.length_ms)} ms`}, not within ${MEANING_TRY_ANSWER_MS} ms`
+      `the server's batch answered its refusal ${during.refused_after_ms === null ? "at no time the log proves" : `after ${Math.round(during.refused_after_ms)} ms`}, not within ${MEANING_TRY_ANSWER_MS} ms`
     );
   if (drive.after === null || (drive.after.written ?? 0) === 0)
     failures.push(
@@ -27020,22 +27211,31 @@ const ROW_TRY_BOUND =
 /** The log's clock and the probe's own statement timer may each run a few ms past its bound. */
 const PROBE_SLACK_MS = 50;
 
+/** A probe try's bound: SessionLockTry's, with the log's and the timer's slack. */
+const PROBE_BOUND_MS = MEANING_PROBE_TRY_MS + PROBE_SLACK_MS;
+
 /**
  * A server backend's wait on the held default partition, its own transaction told from the
  * statement log by its pid, session and virtual transaction: "probe", an admission probe try
  * (only the row-try bound and MEANING_DEFAULT_PROBE, outside any transaction block) that ended
- * within MEANING_PROBE_TRY_MS; "bounded refusal", one refused (REFUSAL_ERROR) within
- * MEANING_TRY_ANSWER_MS of its start, a 1 ms lock_timeout backstop at work; "protected", any other
+ * within PROBE_BOUND_MS; "unended probe", such a try whose own lines all came within that bound
+ * but whose end the log bounds only later (the next line its backend logged), so it may have ended
+ * in time; "bounded refusal", one refused (REFUSAL_ERROR) within MEANING_TRY_ANSWER_MS of its
+ * start (refusedAfterMs), a 1 ms lock_timeout backstop at work; "protected", any other
  * transaction, which waited inside itself; "unknown", one the log does not hold.
  */
-export type DefaultWaitGrade = "probe" | "bounded refusal" | "protected" | "unknown";
+export type DefaultWaitGrade =
+  | "probe"
+  | "unended probe"
+  | "bounded refusal"
+  | "protected"
+  | "unknown";
 
 /** defaultWaitGrade tells a waiting backend's own transaction (DefaultWaitGrade). */
 export function defaultWaitGrade(tx: ServerTransaction | undefined): DefaultWaitGrade {
   if (tx === undefined) return "unknown";
-  const refusal = tx.errors.find((error) => REFUSAL_ERROR.test(error.text));
-  if (refusal !== undefined && refusal.at_ms - tx.started_ms <= MEANING_TRY_ANSWER_MS)
-    return "bounded refusal";
+  const refused = refusedAfterMs(tx);
+  if (refused !== null && refused <= MEANING_TRY_ANSWER_MS) return "bounded refusal";
   const probeOnly =
     tx.statements.length > 0 &&
     tx.statements.some((statement) => MEANING_DEFAULT_PROBE.test(statement.text)) &&
@@ -27043,12 +27243,9 @@ export function defaultWaitGrade(tx: ServerTransaction | undefined): DefaultWait
       (statement) =>
         ROW_TRY_BOUND.test(statement.text) || MEANING_DEFAULT_PROBE.test(statement.text)
     );
-  if (
-    probeOnly &&
-    tx.ended_ms !== null &&
-    tx.ended_ms - tx.started_ms <= MEANING_PROBE_TRY_MS + PROBE_SLACK_MS
-  )
+  if (probeOnly && tx.ended_ms !== null && tx.ended_ms - tx.started_ms <= PROBE_BOUND_MS)
     return "probe";
+  if (probeOnly && tx.last_ms - tx.started_ms <= PROBE_BOUND_MS) return "unended probe";
   return "protected";
 }
 
@@ -27056,7 +27253,8 @@ export function defaultWaitGrade(tx: ServerTransaction | undefined): DefaultWait
  * AttachDrive is B4's drive of the server's own writers while a holder holds the default partition
  * ACCESS EXCLUSIVE: the hold's span; each server backend the 100 ms reads saw waiting on the
  * partition, graded by its own transaction (defaultWaitGrade); every probe try of the hold in the
- * statement log with its length; each refusal line naming the drive's issue or project; the
+ * statement log with its length, bounded by the next line its backend logged, and how long its
+ * own lines prove it ran (ran_ms); each refusal line naming the drive's issue or project; the
  * issue's PATCH answer; and when the issue's re-embedded copy was first read written.
  */
 export interface AttachDrive {
@@ -27070,7 +27268,7 @@ export interface AttachDrive {
     length_ms: number | null;
     statements: string[];
   }[];
-  probes: { key: string; length_ms: number | null }[];
+  probes: { key: string; length_ms: number | null; ran_ms: number }[];
   refusals: TryRefusal[];
   patch: { status: number; end_us: number };
   landed_us: number | null;
@@ -27081,10 +27279,12 @@ export interface AttachDrive {
  * default partition past 5 s, as an attach holds it, no server writer may wait on it inside its
  * transaction. A wait is told by the waiting transaction itself: an admission probe try that ended
  * within its 2 s bound waits outside the writer's transaction, and a 1 ms backstop refused in time
- * refused; every probe try of the hold must end within its bound. The writer's work must be done:
- * the issue's re-embedded copy written after the release, within MEANING_WRITE_AFTER_S, whether or
- * not a refusal line came first. The control is main's embedding commit run by the case under the
- * same hold, which waits there: a control that does not wait proves nothing.
+ * refused; every probe try of the hold must end within its bound, and one whose own lines prove it
+ * ran past it fails, while one whose end the log bounds only past it is unproven. The writer's
+ * work must be done: the issue's re-embedded copy written after the release, within
+ * MEANING_WRITE_AFTER_S, whether or not a refusal line came first. The control is main's embedding
+ * commit run by the case under the same hold, which waits there: a control that does not wait
+ * proves nothing.
  */
 export function attachWaitCase(
   drive: AttachDrive,
@@ -27100,17 +27300,26 @@ export function attachWaitCase(
     failures.push(
       `${protectedWaits.length} server transactions waited on meaning_vectors_default inside themselves while the holder held it (${protectedWaits.map((wait) => `pid ${wait.pid} ${wait.vxid}: ${(wait.statements[0] ?? "").slice(0, 80)}`).join("; ")}), where the head's writers refuse or wait outside`
     );
-  const longProbes = drive.probes.filter(
-    (probe) => probe.length_ms === null || probe.length_ms > MEANING_PROBE_TRY_MS + PROBE_SLACK_MS
-  );
+  const longProbes = drive.probes.filter((probe) => probe.ran_ms > PROBE_BOUND_MS);
   if (longProbes.length > 0)
     failures.push(
-      `${longProbes.length} probe tries ran past SessionLockTry's ${MEANING_PROBE_TRY_MS} ms or to no end the log proves (${longProbes.map((probe) => `${probe.key} ${probe.length_ms ?? "?"} ms`).join(", ")})`
+      `${longProbes.length} probe tries ran past SessionLockTry's ${MEANING_PROBE_TRY_MS} ms (${longProbes.map((probe) => `${probe.key} ${Math.round(probe.ran_ms)} ms`).join(", ")})`
     );
-  const unknown = drive.waits.filter((wait) => wait.grade === "unknown");
+  const unended = drive.probes.filter(
+    (probe) =>
+      probe.ran_ms <= PROBE_BOUND_MS &&
+      (probe.length_ms === null || probe.length_ms > PROBE_BOUND_MS)
+  );
+  if (unended.length > 0)
+    unproven.push(
+      `${unended.length} probe tries have no end the log bounds within SessionLockTry's ${MEANING_PROBE_TRY_MS} ms (${unended.map((probe) => `${probe.key} ${probe.length_ms ?? "?"} ms`).join(", ")})`
+    );
+  const unknown = drive.waits.filter(
+    (wait) => wait.grade === "unknown" || wait.grade === "unended probe"
+  );
   if (unknown.length > 0)
     unproven.push(
-      `${unknown.length} waiting server backends have no transaction in the statement log, so their waits cannot be told`
+      `${unknown.length} waiting server backends have no transaction in the statement log, or an end it bounds only past the probe's bound, so their waits cannot be told`
     );
   if (controlMs === 0)
     unproven.push(
@@ -27142,12 +27351,15 @@ export function attachWaitCase(
 }
 
 /**
- * meaningBoundedCase is a case of one or more server transactions under a bound, each as the
- * database ran it (txFigures). Each that committed is judged by its elapsed length and its upper
- * estimate (boundJudgement). It fails where either is at or past the bound for one, or where one's
- * own statement or transaction timeout ended it; it is unproven where none committed, one did not
- * commit otherwise, or one has no end or no buffer count in the log. report adds to the reasons of
- * a failure.
+ * meaningBoundedCase is a case of every attempt of one or more server operations under a bound,
+ * each as the database ran it (txFigures). Each that committed is judged by its length and its
+ * upper estimate (boundJudgement). A refusal (REFUSAL_ERROR) ended in an error, so its end is only
+ * bounded by the next line its backend logged: it is exempt only where that bound came within the
+ * bound, and fails where its own lines prove it ran past it. It fails where a committed one is at
+ * or past the bound by its estimate or its proven end, or where one's own statement or transaction
+ * timeout ended it; it is unproven where none committed, a refusal is neither exempt nor proven
+ * long, one did not commit otherwise, or one's end, buffer count or utility pages are not known
+ * within the bound. report adds to the reasons of a failure.
  */
 export function meaningBoundedCase(
   id: string,
@@ -27163,16 +27375,32 @@ export function meaningBoundedCase(
   const timedOut = figures.filter(
     (one) => one.error !== undefined && TIMEOUT_ERROR.test(one.error)
   );
+  const refused = figures.filter((one) => one.error !== undefined && REFUSAL_ERROR.test(one.error));
+  const exempt = refused.filter((one) => one.length_ms !== null && one.length_ms < boundMs);
+  const longRefusals = refused.filter((one) => one.ran_ms >= boundMs);
   const judged = boundJudgement(ran, boundMs, floorMs, "transactions", report);
   const failures = [
     ...timedOut.map(
       (one) => `a transaction (${one.key}) ended at its own timeout: ${one.error}${report}`
     ),
+    ...longRefusals.map(
+      (one) =>
+        `a refusal (${one.key}) ran ${Math.round(one.ran_ms)} ms by its own lines, not under ${boundMs} ms${report}`
+    ),
     ...judged.failures,
   ];
   const unproven = [
+    ...refused.flatMap((one) =>
+      exempt.includes(one) || longRefusals.includes(one)
+        ? []
+        : [
+            one.length_ms === null
+              ? `a refusal (${one.key}) has no end the log bounds`
+              : `a refusal (${one.key}) is bounded only by the next line its backend logged ${Math.round(one.length_ms)} ms after its start, not under ${boundMs} ms`,
+          ]
+    ),
     ...figures.flatMap((one) =>
-      one.error === undefined || timedOut.includes(one)
+      one.error === undefined || timedOut.includes(one) || refused.includes(one)
         ? []
         : [`a transaction (${one.key}) did not commit: ${one.error}`]
     ),
@@ -27186,6 +27414,7 @@ export function meaningBoundedCase(
     witness: {
       ...witness,
       transactions: figures.map((one) => ({ ...one, estimate_ms: estimateMs(one, floorMs) })),
+      exempt_refusals: exempt.map((one) => one.key),
       longest_ms: judged.longest_ms,
       largest_estimate_ms: judged.largest_estimate_ms,
       bound_ms: boundMs,
@@ -27196,62 +27425,110 @@ export function meaningBoundedCase(
   };
 }
 
-/** LivenessOwner is one refused site and owner of B5: its refusals, its first, and its success. */
+/** A refused owner's history: each refusal line's time and each transition to written after one. */
+export type LivenessHistory = { at_us: number; what: "refused" | "written" }[];
+
+/**
+ * LivenessOwner is one owner a converted writer's try refused (site, owner), as the liveness record
+ * followed it: in B5's span, or in a staged drive (source names it: a lock-wait phase site of
+ * lock-waits.json, or a meaning case). Its history holds each refusal and each transition to its
+ * own debt written after one (livenessProbe, or the drive's own proof of its work), and
+ * observed_us is when its follower last read that debt.
+ */
 export interface LivenessOwner {
   site: string;
   owner: string;
-  refusals: number;
-  first_us: number;
-  success_us: number | null;
+  source: string;
+  history: LivenessHistory;
+  observed_us: number;
+  probe_error?: string;
 }
 
 /**
- * livenessCase is B5: under the load, each turned try's refusals and every refused owner's time
- * from its first refusal to its work written (max and p90 by site). Each exercised owner must be
- * written within MEANING_SUCCESS_BOUND_S of its first refusal: one written later, or one never
- * written whose bound had passed when the case stopped watching (observedUs), fails; one whose
- * bound had not yet passed is listed as not yet due. A project whose partition never attached
- * fails it too.
+ * owedPeriods are an owner's owed periods, in order: each from a refusal while none was open to
+ * the write that ended it, or to none while it stayed open; a later refusal opens a new one and
+ * leaves an earlier write standing.
+ */
+export function owedPeriods(
+  history: LivenessHistory
+): { first_us: number; refusals: number; written_us: number | null }[] {
+  const periods: { first_us: number; refusals: number; written_us: number | null }[] = [];
+  let open: (typeof periods)[number] | null = null;
+  for (const event of [...history].sort((a, b) => a.at_us - b.at_us)) {
+    if (event.what === "refused") {
+      if (open === null) {
+        open = { first_us: event.at_us, refusals: 0, written_us: null };
+        periods.push(open);
+      }
+      open.refusals++;
+    } else if (open !== null) {
+      open.written_us = event.at_us;
+      open = null;
+    }
+  }
+  return periods;
+}
+
+/**
+ * livenessCase is the liveness record of every converted writer (MAIN_WAITS_TRY_SITES), from the
+ * staged drives and B5 together. Each owed period of an owner must end in its debt written within
+ * MEANING_SUCCESS_BOUND_S of its first refusal: one written later, or one still open whose bound
+ * had passed when its follower last read it (observed_us), fails, as does a project whose
+ * partition never attached; one whose bound had not passed is listed as not yet due. Each writer
+ * must have at least one period refused and then written in time: a writer with none, its refusals
+ * all ownerless (ownerless, by site, whose debt no read can follow) or none at all, leaves the
+ * case unproven, as does an owner whose debt could not be read.
  */
 export function livenessCase(
   owners: LivenessOwner[],
+  ownerless: Record<string, number>,
   unattached: string[],
-  observedUs: number,
   invocation: SmallCase["invocation"]
 ): SmallCase {
   const boundUs = MEANING_SUCCESS_BOUND_S * 1_000_000;
-  const late = owners.filter((one) =>
-    one.success_us === null
-      ? one.first_us + boundUs <= observedUs
-      : one.success_us - one.first_us > boundUs
+  const periods = owners.flatMap((one) =>
+    owedPeriods(one.history).map((period) => ({ one, period }))
   );
-  const notDue = owners.filter(
-    (one) => one.success_us === null && one.first_us + boundUs > observedUs
+  const late = periods.filter(({ one, period }) =>
+    period.written_us === null
+      ? period.first_us + boundUs <= one.observed_us
+      : period.written_us - period.first_us > boundUs
   );
+  const notDue = periods.filter(
+    ({ one, period }) => period.written_us === null && period.first_us + boundUs > one.observed_us
+  );
+  const events = periods.filter(
+    ({ period }) => period.written_us !== null && period.written_us - period.first_us <= boundUs
+  );
+  const named = (one: LivenessOwner) => `${one.site} ${one.owner}`;
   const sites = Object.fromEntries(
-    [...new Set(owners.map((one) => one.site))].sort().map((site) => {
-      const of = owners.filter((one) => one.site === site);
-      const times = of.flatMap((one) =>
-        one.success_us === null ? [] : [(one.success_us - one.first_us) / 1000]
+    MAIN_WAITS_TRY_SITES.map((site) => {
+      const of = periods.filter(({ one }) => one.site === site);
+      const timed = quantiles(
+        of.flatMap(({ period }) =>
+          period.written_us === null ? [] : [(period.written_us - period.first_us) / 1000]
+        )
       );
-      const timed = quantiles(times);
       return [
         site,
         {
-          refusals: of.reduce((sum, one) => sum + one.refusals, 0),
-          owners: of.length,
+          refusals: of.reduce((sum, { period }) => sum + period.refusals, 0),
+          ownerless_refusals: ownerless[site] ?? 0,
+          owners: new Set(of.map(({ one }) => one.owner)).size,
+          written_in_time: events.filter(({ one }) => one.site === site).length,
+          sources: [...new Set(of.map(({ one }) => one.source))].sort(),
           to_success_ms: { max: timed.max, p90: timed.p90 },
-          late: late.filter((one) => one.site === site).map((one) => one.owner),
-          not_yet_due: notDue.filter((one) => one.site === site).map((one) => one.owner),
+          late: late.filter(({ one }) => one.site === site).map(({ one }) => one.owner),
+          not_yet_due: notDue.filter(({ one }) => one.site === site).map(({ one }) => one.owner),
         },
       ];
     })
   );
-  const reasons = [
-    ...late.map((one) =>
-      one.success_us === null
-        ? `${one.site} ${one.owner || "(no owner)"} was first refused at ${isoOf(one.first_us)} and not written within ${MEANING_SUCCESS_BOUND_S} s`
-        : `${one.site} ${one.owner || "(no owner)"} was written ${Math.round((one.success_us - one.first_us) / 1_000_000)} s after its first refusal, past ${MEANING_SUCCESS_BOUND_S} s`
+  const failures = [
+    ...late.map(({ one, period }) =>
+      period.written_us === null
+        ? `${named(one)} (${one.source}) was refused at ${isoOf(period.first_us)} and its debt not written within ${MEANING_SUCCESS_BOUND_S} s`
+        : `${named(one)} (${one.source}) was written ${Math.round((period.written_us - period.first_us) / 1_000_000)} s after its refusal at ${isoOf(period.first_us)}, past ${MEANING_SUCCESS_BOUND_S} s`
     ),
     ...(unattached.length === 0
       ? []
@@ -27259,15 +27536,95 @@ export function livenessCase(
           `${unattached.length} projects' partitions never attached within the span: ${unattached.join(", ")}`,
         ]),
   ];
+  const unproven = [
+    ...MAIN_WAITS_TRY_SITES.filter((site) => !events.some(({ one }) => one.site === site)).map(
+      (site) => {
+        const refusals = periods.filter(({ one }) => one.site === site).length;
+        const without = ownerless[site] ?? 0;
+        return `the ${site} writer was never seen refused and then its debt written (${refusals} owed periods of named owners, ${without} refusals naming no owner)`;
+      }
+    ),
+    ...owners
+      .filter((one) => one.probe_error !== undefined)
+      .map((one) => `${named(one)}'s debt could not be read: ${one.probe_error}`),
+  ];
   return {
     id: "meaning-liveness",
     fixture_state:
-      "the diagnostic's own copy after the window, every converted writer run by the server, under the post-window load",
+      "the diagnostic's own copy after the window, every converted writer run by the server, under the post-window load, with the lock-wait phase's staged drives",
     invocation,
-    witness: { sites, owners, unattached, observed_until: isoOf(observedUs) },
-    verdict: reasons.length === 0 ? "pass" : "fail",
-    reasons,
+    witness: { sites, owners, ownerless, unattached },
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
   };
+}
+
+/**
+ * stagedOwners are the liveness owners of one staged meaning case (source): each owner its
+ * refusals name, with those refusals and, where the drive's own proof of its work found it done
+ * (writtenUs: B1's fill cursor past the held row, B3's partition attached, B4's issue copy
+ * written), that write; observedUs is when the drive last read its proof. A refusal naming no
+ * owner, and a NOWAIT writer's write again, is no owner's.
+ */
+export function stagedOwners(
+  source: string,
+  refusals: TryRefusal[],
+  writtenUs: number | null,
+  observedUs: number
+): LivenessOwner[] {
+  const byOwner = new Map<string, TryRefusal[]>();
+  for (const one of refusals) {
+    if (one.owner === "" || NOWAIT_REWRITE_WRITERS.includes(one.site)) continue;
+    const key = `${one.site}\u0000${one.owner}`;
+    byOwner.set(key, [...(byOwner.get(key) ?? []), one]);
+  }
+  return [...byOwner.values()].map((of) => ({
+    site: of[0]?.site ?? "",
+    owner: of[0]?.owner ?? "",
+    source,
+    history: [
+      ...of.map((one) => ({ at_us: one.at_us, what: "refused" as const })),
+      ...(writtenUs === null ? [] : [{ at_us: writtenUs, what: "written" as const }]),
+    ],
+    observed_us: observedUs,
+  }));
+}
+
+/** ownerlessRefusals counts by site the refusals that name no owner, NOWAIT writers' aside. */
+export function ownerlessRefusals(refusals: TryRefusal[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const one of refusals)
+    if (one.owner === "" && !NOWAIT_REWRITE_WRITERS.includes(one.site))
+      counts[one.site] = (counts[one.site] ?? 0) + 1;
+  return counts;
+}
+
+/**
+ * lockWaitOwners are the liveness owners of the lock-wait phase's staged drives (lock-waits.json):
+ * each head record of a turned try (Site.tries) that its own owner's refusal reached, refused at
+ * that line and written at its completion where its proof (the site's proof of its work) held.
+ */
+export function lockWaitOwners(
+  records: Pick<WaitRecord, "id" | "arm" | "reached" | "completion">[]
+): LivenessOwner[] {
+  return records.flatMap((record) => {
+    const refusal = record.reached?.how === "refused try" ? record.reached.refusal : undefined;
+    const tried = SITES.find((site) => site.id === record.id)?.tries !== undefined;
+    if (record.arm !== "head" || !tried || refusal === undefined || refusal.owner === "") return [];
+    const done = record.completion?.ok === true ? record.completion.t_us : null;
+    return [
+      {
+        site: refusal.site,
+        owner: refusal.owner,
+        source: `lock-waits ${record.id}`,
+        history: [
+          { at_us: refusal.at_us, what: "refused" as const },
+          ...(done === null ? [] : [{ at_us: done, what: "written" as const }]),
+        ],
+        observed_us: record.completion?.t_us ?? refusal.at_us,
+      },
+    ];
+  });
 }
 
 /** ColdTools is how the cases reach the page-cache hint of PostgreSQL's own container. */
@@ -27405,39 +27762,104 @@ async function makeCold(
 
 /**
  * openCaseLog opens a case's statement log (openWitnessLog): SMALL_CASE_LOG's settings, with each
- * statement's plan, its rows, its blocks read and their time (auto_explain at 0 ms).
+ * statement's plan, its rows, its blocks read and their time (auto_explain at 0 ms), and each new
+ * backend's disconnection, the last line that bounds its last transaction's end.
  */
 function openCaseLog(stage: SQL, cleanups: SiteResources["cleanups"]): Promise<WitnessLog> {
   return openWitnessLog(stage, cleanups, {
     ...SMALL_CASE_LOG,
     "auto_explain.log_min_duration": "0",
+    log_disconnections: "on",
   });
 }
 
 /**
  * readCaseLog reads a case's statement log as the server's own transactions (none of the recipe's
  * short-transactions sessions), again MEANING_LOG_SETTLE_MS apart, three times at most, while
- * settled does not hold of them, and closes the log.
+ * settled does not hold of them, and closes the log. Then, through sql, after the case: each
+ * committed transaction with an xid ends at its commit timestamp (withCommitTimes, which needs
+ * track_commit_timestamp on, as the diagnostic's PostgreSQL starts); each nested plan of an AFTER
+ * trigger's function is marked (markAfterTriggers, the functions from pg_trigger); and each
+ * utility statement is charged its relations' pages as they stand now (sizeUtility).
  */
 async function readCaseLog(
   log: WitnessLog,
-  settled: (transactions: ServerTransaction[]) => boolean
+  settled: (transactions: ServerTransaction[]) => boolean,
+  sql: SQL
 ): Promise<ServerTransaction[]> {
   const server = async () =>
     serverTransactions(await log.read()).filter((tx) => !tx.app.startsWith("short-transactions"));
+  let transactions: ServerTransaction[];
   try {
-    let transactions = await server();
+    transactions = await server();
     for (let reads = 0; reads < 3 && !settled(transactions); reads++) {
       await Bun.sleep(MEANING_LOG_SETTLE_MS);
       transactions = await server();
     }
-    return transactions;
   } finally {
     await log.close();
   }
+  const xids = [...new Set(transactions.flatMap((tx) => (tx.xid === null ? [] : [tx.xid])))];
+  const times: { xid: string; at_ms: number | null }[] =
+    xids.length === 0
+      ? []
+      : await sql`
+          select x as xid,
+                 (extract(epoch from pg_xact_commit_timestamp(x::xid)) * 1000)::float8 as at_ms
+          from unnest(${pgTextArray(xids)}::text[]) as x`;
+  const triggers: { name: string }[] = await sql`
+    select distinct p.proname as name from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+    where not t.tgisinternal and (t.tgtype & 2) = 0 and (t.tgtype & 64) = 0`;
+  const names = [
+    ...new Set(transactions.flatMap((tx) => tx.utility.flatMap((one) => one.relations))),
+  ];
+  const sized: {
+    name: string;
+    pages: number | null;
+    fallback: string | null;
+    fallback_pages: number | null;
+  }[] =
+    names.length === 0
+      ? []
+      : await sql`
+          with named as (select t as name, to_regclass(t) as r from unnest(${pgTextArray(names)}::text[]) as t),
+          fallbacks as (
+            select n.name, n.r, nullif(d.partdefid, 0)::regclass as f
+            from named n left join pg_partitioned_table d on d.partrelid = n.r)
+          select name,
+                 case when r is null then null else
+                   (pg_relation_size(r) + coalesce((select sum(pg_relation_size(i.indexrelid))
+                    from pg_index i where i.indrelid = r), 0))::float8
+                   / current_setting('block_size')::float8 end as pages,
+                 f::text as fallback,
+                 case when f is null then null else
+                   (pg_relation_size(f) + coalesce((select sum(pg_relation_size(i.indexrelid))
+                    from pg_index i where i.indrelid = f), 0))::float8
+                   / current_setting('block_size')::float8 end as fallback_pages
+          from fallbacks`;
+  const pages = new Map<string, number>();
+  const defaults = new Map<string, string>();
+  for (const row of sized) {
+    if (row.pages !== null) pages.set(row.name, row.pages);
+    if (row.fallback !== null && row.fallback_pages !== null) {
+      defaults.set(row.name, row.fallback);
+      pages.set(row.fallback, row.fallback_pages);
+    }
+  }
+  return sizeUtility(
+    markAfterTriggers(
+      withCommitTimes(
+        transactions,
+        new Map(times.flatMap((row) => (row.at_ms === null ? [] : [[row.xid, row.at_ms]])))
+      ),
+      new Set(triggers.map((row) => row.name))
+    ),
+    pages,
+    defaults
+  );
 }
 
-/** allEnded is whether each of transactions has an end the statement log proves. */
+/** allEnded is whether each of transactions has an end the statement log bounds. */
 function allEnded(transactions: ServerTransaction[]): boolean {
   return transactions.every((tx) => tx.ended_ms !== null);
 }
@@ -27526,33 +27948,64 @@ async function fillCursorBefore(sql: SQL, kind: string, id: string, size: number
     where singleton`;
 }
 
+/** The server fill's duty lease (api RunMeaningVectorsFill's runLeasedFill), the try drives' gate. */
+const MEANING_FILL_LEASE = "meaning-vectors-fill";
+
+/**
+ * tryDriveOrder is the order a fill try drive arms its holder and resumes the server's fill: the
+ * holder first, so no server batch runs before the held lock stands. Where the holder holds the
+ * fill's own singleton row, which the resume must write, the fill's duty lease gates the server's
+ * pass instead: the case takes it, resumes the fill, arms the holder and gives the lease back.
+ */
+export function tryDriveOrder(holdsFillRow: boolean): ("gate" | "resume" | "arm" | "ungate")[] {
+  return holdsFillRow ? ["gate", "resume", "arm", "ungate"] : ["arm", "resume"];
+}
+
 /**
  * fillTryDrive is one of the fill's try drives on the server's own fill, its cursor before row:
- * the case resumes the fill and holder takes take with args in a transaction of its own; the case
- * reads the server's batch every 100 ms (sightServer) and the server's refusal lines, holds past
- * 5 s after the first of either (MEANING_REACH_S where neither comes), lets go, waits until the
- * server's fill moves its cursor past row, pauses the fill again, and reads the server's batches
- * of the hold and after it from the statement log.
+ * holder takes take with args in a transaction of its own and the case resumes the fill, in
+ * tryDriveOrder (gate holds the fill's lease where it must); the case reads the server's batch
+ * every 100 ms (sightServer) and the server's refusal lines, holds past 5 s after the first of
+ * either (MEANING_REACH_S where neither comes), lets go, waits until the server's fill moves its
+ * cursor past row, pauses the fill again, and reads the server's batches of the hold and after it
+ * from the statement log.
  */
 async function fillTryDrive(
-  sessions: { stage: SQL; holder: SQL; watch: SQL },
+  sessions: { stage: SQL; holder: SQL; watch: SQL; gate: SQL },
   log: WitnessLog,
   serverLogs: string,
   take: string,
   args: string[],
   row: { kind: string; id: string }
 ): Promise<TryDrive> {
-  const { stage, holder, watch } = sessions;
+  const { stage, holder, watch, gate } = sessions;
   const refusalsOf = logRefusals(serverLogs);
-  await stage`update public.meaning_vectors_fill set paused = false where singleton`;
   let held = false;
+  let gated = false;
   let sighting = true;
   const sightings: ServerSighting[] = [];
   const sighted = sightServer(watch, FILL_BATCH_STATEMENT, () => !sighting, sightings);
+  const steps = {
+    gate: async () => {
+      await gate`select pg_advisory_lock(${DUTY_LEASE_NAMESPACE}::int, hashtext(${MEANING_FILL_LEASE}))`;
+      gated = true;
+    },
+    resume: async () => {
+      await stage`update public.meaning_vectors_fill set paused = false where singleton`;
+    },
+    arm: async () => {
+      await holder.unsafe("begin");
+      held = true;
+      await holder.unsafe(take, args);
+    },
+    ungate: async () => {
+      await gate`select pg_advisory_unlock(${DUTY_LEASE_NAMESPACE}::int, hashtext(${MEANING_FILL_LEASE}))`;
+      gated = false;
+    },
+  };
   try {
-    await holder.unsafe("begin");
-    held = true;
-    await holder.unsafe(take, args);
+    for (const step of tryDriveOrder(take === MEANING_HOLDS["meaning-fill-row"]))
+      await steps[step]();
     const heldFromUs = nowMicros();
     const refusals: TryRefusal[] = [];
     let reachedUs: number | null = null;
@@ -27578,11 +28031,15 @@ async function fillTryDrive(
     held = false;
     const heldToUs = nowMicros();
     const passBy = performance.now() + MEANING_WRITE_AFTER_S * 1000;
+    let passedUs: number | null = null;
     while (performance.now() < passBy) {
       const at: { passed: boolean }[] = await watch`
         select done or kind > ${row.kind} or (kind = ${row.kind} and id >= ${row.id}) as passed
         from public.meaning_vectors_fill where singleton`;
-      if (at[0]?.passed === true) break;
+      if (at[0]?.passed === true) {
+        passedUs = nowMicros();
+        break;
+      }
       await Bun.sleep(500);
     }
     sighting = false;
@@ -27592,7 +28049,7 @@ async function fillTryDrive(
       transactions.filter(
         (tx) => tx.started_ms * 1000 >= heldFromUs && fillBatchOf(tx, row.kind) !== null
       );
-    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)));
+    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
     const batches = ownBatches(transactions)
       .flatMap((tx) => fillBatchOf(tx, row.kind) ?? [])
       .sort((a, b) => a.started_ms - b.started_ms);
@@ -27609,17 +28066,16 @@ async function fillTryDrive(
     );
     return {
       holder: `begin; ${take}`,
+      refusals,
+      passed_us: passedUs,
+      observed_us: nowMicros(),
       held_ms: (heldToUs - heldFromUs) / 1000,
       waits: [...waiting.entries()].map(([key, one]) => {
-        const tx = byKey.get(key);
-        const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+        const after = refusedAfterMs(byKey.get(key));
         return {
           pid: one.pid,
           vxid: one.vxid,
-          bounded:
-            tx !== undefined &&
-            refusal !== undefined &&
-            refusal.at_ms - tx.started_ms <= MEANING_TRY_ANSWER_MS,
+          bounded: after !== null && after <= MEANING_TRY_ANSWER_MS,
         };
       }),
       during:
@@ -27628,6 +28084,7 @@ async function fillTryDrive(
           : {
               key: during.key,
               length_ms: during.length_ms,
+              refused_after_ms: refusedAfterMs(byKey.get(during.key)),
               outcome: during.refused
                 ? "refused"
                 : during.error !== undefined
@@ -27644,6 +28101,7 @@ async function fillTryDrive(
     sighting = false;
     await sighted.catch(() => undefined);
     if (held) await holder.unsafe("rollback").catch(() => undefined);
+    if (gated) await steps.ungate().catch(() => undefined);
   }
 }
 
@@ -27754,6 +28212,15 @@ async function landedNow(watch: SQL, issue: EmbeddedIssue): Promise<boolean> {
   return rows[0]?.ok === true;
 }
 
+/**
+ * The read B4 makes inside its hold: whether the issue's vector stands written at a newer text
+ * ($2 the old content_hash), from embeddings alone. A read of meaning_vectors there would take
+ * ACCESS SHARE on the default partition the holder holds ACCESS EXCLUSIVE, and wait on it.
+ */
+export const IN_HOLD_EMBEDDED = `select exists (select 1 from public.embeddings e
+  where e.kind = 'issue' and e.id = $1 and e.content_hash <> $2
+    and e.embedded_hash = e.content_hash) as ok`;
+
 /** landedSince polls landedNow every 500 ms for at most seconds: when it first held, else null. */
 async function landedSince(
   watch: SQL,
@@ -27856,6 +28323,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     "--work",
     "--backup-ref",
     "--out",
+    "--lock-waits",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -27874,6 +28342,23 @@ async function runMeaningCases(flags: Flags): Promise<number> {
   };
   const backupRef = required(flags, "--backup-ref");
   const out = required(flags, "--out");
+  // The lock-wait phase's staged drives, where it wrote its record: the liveness record's start.
+  const lockWaits = optional(flags, "--lock-waits");
+  const stagedLiveness: LivenessOwner[] =
+    lockWaits !== undefined && existsSync(lockWaits)
+      ? lockWaitOwners(readJSON<LockWaitsFile>(lockWaits).waits ?? [])
+      : [];
+  const ownerless: Record<string, number> = {};
+  const stageOwners = (
+    source: string,
+    refusals: TryRefusal[],
+    writtenUs: number | null,
+    observedUs: number
+  ) => {
+    stagedLiveness.push(...stagedOwners(source, refusals, writtenUs, observedUs));
+    for (const [site, count] of Object.entries(ownerlessRefusals(refusals)))
+      ownerless[site] = (ownerless[site] ?? 0) + count;
+  };
   const fill = meaningFillBatch(process.env.DISPATCH_MEANING_FILL_BATCH);
   const [stage, holder, watch, keyHolder] = [1, 2, 3, 4].map(() => connect(admin)) as [
     SQL,
@@ -28003,13 +28488,14 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         const { take, args } = hold(row);
         const log = await openCaseLog(stage, cleanups);
         const drive = await fillTryDrive(
-          { stage, holder, watch },
+          { stage, holder, watch, gate: keyHolder },
           log,
           serverLogs,
           take,
           args,
           row
         );
+        stageOwners(id, drive.refusals, drive.passed_us, drive.observed_us);
         const judged = tryDriveCase(
           id,
           what,
@@ -28101,8 +28587,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
               ? [{ tx, batch }]
               : [];
           });
-        const transactions = await readCaseLog(log, (all) =>
-          allEnded(own(all).map((one) => one.tx))
+        const transactions = await readCaseLog(
+          log,
+          (all) => allEnded(own(all).map((one) => one.tx)),
+          stage
         );
         noteBuilds("meaning-fill-batch", transactions);
         batches.push(...own(transactions).map((one) => one.batch));
@@ -28182,8 +28670,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       if (patch.status < 200 || patch.status >= 300)
         throw new Error(`the issue's PATCH answered ${patch.status}: ${patch.text.slice(0, 200)}`);
       const landedUs = await landedSince(watch, issue, MEANING_WRITE_AFTER_S);
-      const transactions = await readCaseLog(log, (all) =>
-        allEnded(commitsOf(all, issue.key, patchedUs))
+      const transactions = await readCaseLog(
+        log,
+        (all) => allEnded(commitsOf(all, issue.key, patchedUs)),
+        stage
       );
       noteBuilds("meaning-commit-graphs", transactions);
       const commits = commitsOf(transactions, issue.key, patchedUs);
@@ -28191,7 +28681,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const judged = meaningBoundedCase(
         "meaning-commit-graphs",
         `the diagnostic's own copy after the window; project ${project}'s partition ${part} holding its vectors and its graph, the cache cold, under the post-window load`,
-        wrote.map((tx) =>
+        commits.map((tx) =>
           txFigures(tx, "the server's embedding commit (embedqueue.commitStatement)")
         ),
         MEANING_COLD_BOUND_MS,
@@ -28291,7 +28781,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
                 (statement.params ?? "").includes(`$2 = ${quoted(owner.owner)}`)
             )
         );
-      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)));
+      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
       noteBuilds("meaning-repair-cold", transactions);
       const repairs = ownBatches(transactions);
       const lines = (readIfPresent(serverLog) ?? "")
@@ -28311,15 +28801,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const judged = meaningBoundedCase(
         "meaning-repair-cold",
         `the diagnostic's own copy after the window; the repair of ${owner.kind}/${owner.owner}, the owner with the most windows (${owner.windows}), queued with the cache cold and run by the server's maintenance pass under the post-window load`,
-        // A batch refused at its 1 ms lock_timeout is left for the repair's next pass.
-        repairs
-          .filter((tx) => !tx.errors.some((error) => REFUSAL_ERROR.test(error.text)))
-          .map((tx) =>
-            txFigures(
-              tx,
-              "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)"
-            )
-          ),
+        repairs.map((tx) =>
+          txFigures(
+            tx,
+            "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)"
+          )
+        ),
         MEANING_COLD_BOUND_MS,
         floorMs,
         invocation(`the server's repair of ${owner.kind}/${owner.owner}`, b6Started),
@@ -28446,8 +28933,14 @@ async function runMeaningCases(flags: Flags): Promise<number> {
                 one.owner === project)
           )
         );
-        if (round % 10 === 0 && landedUs === null && (await landedNow(watch, issue)))
-          landedUs = nowMicros();
+        // Written while held: its writer never needed the held partition.
+        if (round % 10 === 0 && landedUs === null) {
+          const rows: { ok: boolean }[] = await watch.unsafe(IN_HOLD_EMBEDDED, [
+            issue.key,
+            issue.content_hash,
+          ]);
+          if (rows[0]?.ok === true) landedUs = nowMicros();
+        }
         if (reachedUs === null && (waits.size > 0 || refusals.length > 0)) reachedUs = nowMicros();
         const until =
           reachedUs === null
@@ -28467,8 +28960,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
             tx.started_ms * 1000 <= heldToUs &&
             tx.statements.some((statement) => MEANING_DEFAULT_PROBE.test(statement.text))
         );
-      const transactions = await readCaseLog(log, (all) =>
-        allEnded([...probesOf(all), ...all.filter((tx) => waits.has(tx.key))])
+      const transactions = await readCaseLog(
+        log,
+        (all) => allEnded([...probesOf(all), ...all.filter((tx) => waits.has(tx.key))]),
+        stage
       );
       noteBuilds("meaning-attach-wait", transactions);
       const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
@@ -28490,11 +28985,19 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         probes: probesOf(transactions).map((tx) => ({
           key: tx.key,
           length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+          ran_ms: tx.last_ms - tx.started_ms,
         })),
         refusals,
         patch,
         landed_us: landedUs,
       };
+      // The issue's copy written (landedUs) is the debt of every refusal naming the issue.
+      stageOwners(
+        "meaning-attach-wait",
+        refusals.filter((one) => one.owner === `issue/${issue.key}`),
+        landedUs,
+        nowMicros()
+      );
       cases.push(
         attachWaitCase(
           drive,
@@ -28554,6 +29057,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         if (rows[0]?.ok === true) attachedUs = nowMicros();
         else await Bun.sleep(1000);
       }
+      stageOwners("meaning-attach-move", refusals, attachedUs, nowMicros());
       const attachesOf = (transactions: ServerTransaction[]) =>
         transactions.filter(
           (tx) =>
@@ -28562,14 +29066,13 @@ async function runMeaningCases(flags: Flags): Promise<number> {
               (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
             )
         );
-      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)));
+      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)), stage);
       noteBuilds("meaning-attach-move", transactions);
       const attaches = attachesOf(transactions);
-      const figures = attaches
-        .filter((tx) => tx.outcome === "committed")
-        .map((tx) =>
-          txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
-        );
+      const figures = attaches.map((tx) =>
+        txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
+      );
+      const committed = figures.filter((one) => one.error === undefined);
       const judged = meaningBoundedCase(
         "meaning-attach-move",
         `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
@@ -28583,8 +29086,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           refusals,
           attaches: attaches.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
           within_failover_window:
-            figures.length > 0 &&
-            figures.every((one) => one.length_ms !== null && one.length_ms < MEANING_COLD_BOUND_MS),
+            committed.length > 0 &&
+            committed.every(
+              (one) => one.length_ms !== null && one.length_ms < MEANING_COLD_BOUND_MS
+            ),
           cold: cold.record,
         }
       );
@@ -28610,61 +29115,69 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     }
 
-    // B5: the liveness of every converted writer under the load: each owner refused within the
-    // span, watched until it is written or its bound has passed.
+    // B5: the liveness of every converted writer, from the staged drives and B5's span together.
+    // Every hold is released before it: in its span each owner refused is followed to its own
+    // debt written (livenessProbe), each refusal kept in its history, until its bound has passed.
     const b5Started = nowMicros();
     try {
       const refusalsOf = logRefusals(serverLogs);
-      const owners = new Map<string, { owner: LivenessOwner; cursor: string }>();
+      const followed = new Map<string, LivenessOwner>();
       const until = performance.now() + MEANING_LIVENESS_SPAN_S * 1000;
       const boundUs = MEANING_SUCCESS_BOUND_S * 1_000_000;
       for (;;) {
         const inSpan = performance.now() < until;
         for (const refusal of refusalsOf().filter((one) => one.at_us >= b5Started)) {
-          const key = `${refusal.site} ${refusal.owner}`;
-          const known = owners.get(key);
-          if (known !== undefined) {
-            known.owner.refusals++;
+          if (NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
+          if (refusal.owner === "") {
+            if (inSpan) ownerless[refusal.site] = (ownerless[refusal.site] ?? 0) + 1;
             continue;
           }
-          if (!inSpan || NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
-          const cursor: { cursor: string }[] = await watch`
-            select kind || ' ' || id || ' ' || done as cursor
-            from public.meaning_vectors_fill where singleton`;
-          owners.set(key, {
-            owner: {
+          const key = `${refusal.site}\u0000${refusal.owner}`;
+          const known = followed.get(key);
+          if (known !== undefined) known.history.push({ at_us: refusal.at_us, what: "refused" });
+          else if (inSpan)
+            followed.set(key, {
               site: refusal.site,
               owner: refusal.owner,
-              refusals: 1,
-              first_us: refusal.at_us,
-              success_us: null,
-            },
-            cursor: cursor[0]?.cursor ?? "",
-          });
+              source: "B5",
+              history: [{ at_us: refusal.at_us, what: "refused" }],
+              observed_us: refusal.at_us,
+            });
         }
-        for (const { owner, cursor } of owners.values()) {
-          if (owner.success_us !== null) continue;
-          const probe = livenessProbe(owner.site, owner.owner, cursor);
-          const rows: { ok: boolean }[] = await watch.unsafe(probe.sql, probe.params);
-          if (rows[0]?.ok === true) owner.success_us = nowMicros();
+        for (const one of followed.values()) {
+          const latest = one.history[one.history.length - 1];
+          const probe =
+            latest?.what === "refused" ? livenessProbe(one.site, one.owner, latest.at_us) : null;
+          if (probe === null) continue;
+          try {
+            const rows: { ok: boolean }[] = await watch.unsafe(probe.sql, probe.params);
+            if (rows[0]?.ok === true) one.history.push({ at_us: nowMicros(), what: "written" });
+            delete one.probe_error;
+          } catch (error) {
+            one.probe_error = messageOf(error);
+          }
         }
-        const open = [...owners.values()].some(
-          ({ owner }) => owner.success_us === null && owner.first_us + boundUs > nowMicros()
-        );
+        const open = [...followed.values()].some((one) => {
+          const last = owedPeriods(one.history).at(-1);
+          return (
+            last !== undefined && last.written_us === null && last.first_us + boundUs > nowMicros()
+          );
+        });
         if (!inSpan && !open) break;
         await Bun.sleep(1000);
       }
       const observedUs = nowMicros();
+      for (const one of followed.values()) one.observed_us = observedUs;
       const unattached: { key: string }[] = await watch.unsafe(
         `select p.key from public.projects p where not ${MEANING_PARTITION_OF} order by p.key`
       );
       cases.push(
         livenessCase(
-          [...owners.values()].map((one) => one.owner),
+          [...stagedLiveness, ...followed.values()],
+          ownerless,
           unattached.map((row) => row.key),
-          observedUs,
           invocation(
-            `${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load, and each refused owner's bound past it`,
+            `the staged drives, ${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load, and each refused owner's bound past it`,
             b5Started
           )
         )
@@ -28712,16 +29225,27 @@ async function runMeaningCases(flags: Flags): Promise<number> {
 }
 
 /**
- * livenessProbe is the read that tells a refused owner's work done (B5): an attached partition for
- * the attach, an issue's count no longer drifting for the task-progress publish, an emptied queue
- * for the repair, the fill's cursor moved since the refusal where the refusal names no owner (its
- * progress row or a lock timeout), and for every other site no row of the owner owed or uncopied.
+ * livenessProbe is the read that tells a refused owner's own debt paid after its refusal at
+ * refusedUs (B5 and the refusal sampler), or null where the refusal names no owner (a progress
+ * row's or a batch's lock timeout), whose debt no read can tell from other progress:
+ * - attach: the project's partition attached;
+ * - task-progress: the issue's count no longer drifting (its stamp written again at the head);
+ * - repair: no repair of the owner queued at or before the refusal left in the queue;
+ * - owed and owed-retry: no owed row of the issue from at or before the refusal, and the issue's
+ *   embedding written after the refusal at the hash of its text (embedded_at, embedded_hash);
+ * - every other site (the queue's commit, claim, retry and renewal, the coverage and window
+ *   writers, the fill and the project-key fill): no row of the owner owed since at or before the
+ *   refusal, every settled row with a vector copied with that vector and model into meaning_vectors,
+ *   no row unlabelled for the project-key fill, and for an issue no owed row from at or before it.
  */
 export function livenessProbe(
   site: string,
   owner: string,
-  cursor: string
-): { sql: string; params: string[] } {
+  refusedUs: number
+): { sql: string; params: string[] } | null {
+  if (owner === "") return null;
+  const refused = String(refusedUs);
+  const at = "to_timestamp($3::float8 / 1e6)";
   if (site === "attach")
     return {
       sql: `select exists (select 1 from public.projects p where p.key = $1 and ${MEANING_PARTITION_OF}) as ok`,
@@ -28732,25 +29256,37 @@ export function livenessProbe(
       sql: `select exists (select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}) as ok`,
       params: [owner],
     };
-  if (owner === "")
-    return {
-      sql: "select (kind || ' ' || id || ' ' || done) is distinct from $1 as ok from public.meaning_vectors_fill where singleton",
-      params: [cursor],
-    };
   const slash = owner.indexOf("/");
   const kind = owner.slice(0, slash);
   const key = owner.slice(slash + 1);
   if (site === "repair")
     return {
-      sql: "select not exists (select 1 from public.meaning_vectors_owner_repairs where kind = $1 and owner_id = $2) as ok",
-      params: [kind, key],
+      sql: `select not exists (select 1 from public.meaning_vectors_owner_repairs
+              where kind = $1 and owner_id = $2 and queued_at <= ${at}) as ok`,
+      params: [kind, key, refused],
     };
+  const owed = `not exists (select 1 from public.embeddings_issue_owed o
+                  where $1 = 'issue' and o.issue_key = $2 and o.owed_at <= ${at})`;
+  if (site === "owed" || site === "owed-retry")
+    return {
+      sql: `select ${owed} and exists (select 1 from public.embeddings e
+              where e.kind = $1 and e.id = $2 and e.embedded_hash = e.content_hash
+                and e.embedded_at >= ${at}) as ok`,
+      params: [kind, key, refused],
+    };
+  const unlabelled = site === "project-key-fill" ? "or e.project_key is null" : "";
   return {
-    sql: `select not exists (select 1 from public.embeddings e where e.kind = $1 and split_part(e.id, '#', 1) = $2
-            and (e.embedded_hash is distinct from e.content_hash
-                 or (e.embedding is not null and not exists (select 1 from public.meaning_vectors v
-                                                             where v.kind = e.kind and v.id = e.id)))) as ok`,
-    params: [kind, key],
+    sql: `select ${owed} and not exists (select 1 from public.embeddings e
+            where e.kind = $1 and split_part(e.id, '#', 1) = $2
+              and ((e.embedded_hash is distinct from e.content_hash and not e.dead
+                    and coalesce(e.pending_since, e.created_at) <= ${at})
+                   or (e.embedded_hash = e.content_hash and e.embedding is not null
+                       and e.model is not null and e.project_key is not null
+                       and not exists (select 1 from public.meaning_vectors v
+                                       where v.kind = e.kind and v.id = e.id and v.model = e.model
+                                         and v.embedding = e.embedding::public.halfvec(1536)))
+                   ${unlabelled})) as ok`,
+    params: [kind, key, refused],
   };
 }
 
@@ -28771,36 +29307,61 @@ export const BACKLOG_FIGURES = [
 export type BacklogFigure = (typeof BACKLOG_FIGURES)[number];
 
 /**
- * Each backlog's read: its count and, where its rows carry when they began to wait, the oldest
- * one's age in seconds. It runs only where its table stands, else both are null: the base has no
- * meaning_vectors, no owed-issue table and no task-progress stamps. Pending embeddings are
- * embeddings_pending's predicate, their age pending_since's (0118).
+ * Each backlog's reads, each run only where its table stands, else null: the base has no
+ * meaning_vectors, no owed-issue table and no task-progress stamps. sql reads its count and, where
+ * its rows carry when they began to wait, the oldest one's age in seconds; cohort the identities
+ * of its owed rows, oldest first, $1 at most; still which of the identities $1 are still owed.
+ * Pending embeddings are embeddings_pending's predicate, their age pending_since's (0118), each
+ * identified by its kind and id: a row written at any read has left, whatever later text it owes.
  */
-const BACKLOG_READS: Record<BacklogFigure, { table: string; sql: string }> = {
+const BACKLOG_READS: Record<
+  BacklogFigure,
+  { table: string; sql: string; cohort: string; still: string }
+> = {
   pending_embeddings: {
     table: "public.embeddings",
     sql: `select count(*)::float8 as n,
             extract(epoch from clock_timestamp() - min(coalesce(pending_since, created_at)))::float8 as age_s
           from public.embeddings where embedded_hash is distinct from content_hash and not dead`,
+    cohort: `select e.kind || E'\\t' || e.id as id from public.embeddings e
+             where e.embedded_hash is distinct from e.content_hash and not e.dead
+             order by coalesce(e.pending_since, e.created_at), e.kind, e.id limit $1`,
+    still: `select x as id from unnest($1::text[]) as x
+            where exists (select 1 from public.embeddings e
+                          where e.kind = split_part(x, E'\\t', 1) and e.id = split_part(x, E'\\t', 2)
+                            and e.embedded_hash is distinct from e.content_hash and not e.dead)`,
   },
   owed_issues: {
     table: "public.embeddings_issue_owed",
     sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(owed_at))::float8 as age_s
           from public.embeddings_issue_owed`,
+    cohort: `select issue_key as id from public.embeddings_issue_owed order by owed_at, issue_key limit $1`,
+    still: `select x as id from unnest($1::text[]) as x
+            where exists (select 1 from public.embeddings_issue_owed o where o.issue_key = x)`,
   },
   owner_repairs: {
     table: "public.meaning_vectors_owner_repairs",
     sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(queued_at))::float8 as age_s
           from public.meaning_vectors_owner_repairs`,
+    cohort: `select id::text as id from public.meaning_vectors_owner_repairs order by queued_at, id limit $1`,
+    still: `select x as id from unnest($1::text[]) as x
+            where exists (select 1 from public.meaning_vectors_owner_repairs r where r.id = x::bigint)`,
   },
   unattached_projects: {
     table: "public.meaning_vectors",
     sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(p.created_at))::float8 as age_s
           from public.projects p where not ${MEANING_PARTITION_OF}`,
+    cohort: `select p.key as id from public.projects p where not ${MEANING_PARTITION_OF}
+             order by p.created_at, p.key limit $1`,
+    still: `select p.key as id from unnest($1::text[]) as x join public.projects p on p.key = x
+            where not ${MEANING_PARTITION_OF}`,
   },
   task_progress_drift: {
     table: "public.issue_task_progress_rules",
     sql: `select count(*)::float8 as n, null::float8 as age_s from issues i where ${TASK_PROGRESS_DRIFT}`,
+    cohort: `select i.key as id from issues i where ${TASK_PROGRESS_DRIFT} order by i.key limit $1`,
+    still: `select i.key as id from unnest($1::text[]) as x join issues i on i.key = x
+            where ${TASK_PROGRESS_DRIFT}`,
   },
 };
 
@@ -28808,6 +29369,8 @@ const BACKLOG_READS: Record<BacklogFigure, { table: string; sql: string }> = {
 const BACKLOG_EVERY_S = 60;
 /** The refusals of one row or owner past which, never written in the window, it is stuck. */
 export const STUCK_REFUSALS = 3;
+/** The most rows of one backlog's first cohort the sampler follows by identity, oldest first. */
+export const BACKLOG_COHORT_LIMIT = 5000;
 
 /**
  * BacklogSample is one read of every backlog: each count, each oldest age where the rows carry
@@ -28821,29 +29384,41 @@ export interface BacklogSample {
 }
 
 /**
- * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: each refusal
- * line's time, and when a probe first found its work written after its latest refusal
- * (livenessProbe, read at every sample from that refusal on), or null while it stayed owed.
+ * BacklogCohort is one backlog's rows owed at the sampler's first read: how many, the identities of
+ * the oldest BACKLOG_COHORT_LIMIT of them, and for each the first later read that found it no
+ * longer owed, else null; error is the latest read of them that failed.
+ */
+export interface BacklogCohort {
+  owed: number;
+  ids: string[];
+  left_us: (number | null)[];
+  error?: string;
+}
+
+/**
+ * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: its history,
+ * each refusal line's time and each transition to its own debt written after one (livenessProbe,
+ * read at every sample while its latest event is a refusal; none for a refusal naming no owner).
  */
 export interface RefusedOwner {
   site: string;
   owner: string;
-  refused_us: number[];
-  written_us: number | null;
+  history: LivenessHistory;
   probe_error?: string;
 }
 
 /**
  * RefusalBacklogRecord is refusal-backlog.json: the backlogs read at the sampler's start, every
- * every_s and at its stop; every refusal line the serving processes logged meanwhile; and each
- * refused row or owner with its refusals and its transition to written.
+ * every_s and at its stop; each backlog's first cohort followed by identity; every refusal line
+ * the serving processes logged meanwhile; and each refused row or owner with its history.
  */
 export interface RefusalBacklogRecord {
-  schema: "short-transactions/refusal-backlog/v2";
+  schema: "short-transactions/refusal-backlog/v3";
   every_s: number;
   started_us: number;
   ended_us: number;
   samples: BacklogSample[];
+  cohorts: Record<BacklogFigure, BacklogCohort | null>;
   refusals: TryRefusal[];
   owners: RefusedOwner[];
 }
@@ -28874,22 +29449,55 @@ async function readBacklog(sql: SQL): Promise<BacklogSample> {
   return { at_us: nowMicros(), figures, ages_s: ages, errors };
 }
 
-/** fillCursor is the fill's progress as one text (kind, id, done), or "" where it has none. */
-async function fillCursor(sql: SQL): Promise<string> {
-  const rows: { cursor: string }[] = await sql`
-    select coalesce((select kind || ' ' || id || ' ' || done from public.meaning_vectors_fill
-                     where singleton), '') as cursor`.catch(() => [{ cursor: "" }]);
-  return rows[0]?.cursor ?? "";
+/**
+ * followCohorts reads each backlog's cohort: at the first read, the identities of the rows each
+ * backlog the sample read owes; at each later one, which of those not yet left are still owed,
+ * each other one leaving now.
+ */
+async function followCohorts(
+  sql: SQL,
+  sample: BacklogSample,
+  cohorts: Record<BacklogFigure, BacklogCohort | null>,
+  first: boolean
+): Promise<void> {
+  for (const figure of BACKLOG_FIGURES) {
+    const read = BACKLOG_READS[figure];
+    const owed = sample.figures[figure];
+    try {
+      if (first) {
+        if (owed === null) continue;
+        const rows: { id: string }[] = await sql.unsafe(read.cohort, [BACKLOG_COHORT_LIMIT]);
+        cohorts[figure] = { owed, ids: rows.map((row) => row.id), left_us: rows.map(() => null) };
+        continue;
+      }
+      const cohort = cohorts[figure];
+      if (cohort === null) continue;
+      const open = cohort.ids.filter((_, index) => cohort.left_us[index] === null);
+      if (open.length === 0) continue;
+      const rows: { id: string }[] = await sql.unsafe(read.still, [pgTextArray(open)]);
+      const still = new Set(rows.map((row) => row.id));
+      const now = nowMicros();
+      cohort.left_us = cohort.left_us.map((left, index) =>
+        left === null && !still.has(cohort.ids[index] ?? "") ? now : left
+      );
+      delete cohort.error;
+    } catch (error) {
+      const cohort = cohorts[figure];
+      if (cohort !== null) cohort.error = messageOf(error);
+    }
+  }
 }
 
 /**
  * runRefusalBacklog samples the turned tries' backlogs through a measured window, for a counted
  * run and a diagnostic alike: at its start (--ready once read), every --every-s and at SIGTERM,
- * which the drive sends with its other samplers' at the window's close. At each read it takes the
- * refusal lines the serving processes' logs under --logs gained (logRefusals) and probes every
- * refused row or owner still owed since its latest refusal (livenessProbe; the fill's cursor taken
- * at a refusal that names no owner), so each one's transition to written is timed inside the
- * window. It writes refusal-backlog.json (--out); the analysis judges it (refusalBacklogSection).
+ * which the drive sends with its other samplers' at the window's close. Its first read identifies
+ * each backlog's owed rows (followCohorts), and each later read which of them still owe. At each
+ * read it takes the refusal lines the serving processes' logs under --logs gained (logRefusals),
+ * keeps them in each refused row or owner's history, and probes each one whose latest event is a
+ * refusal for its own debt written (livenessProbe), so each transition is timed inside the window
+ * and a later refusal leaves an earlier one standing. It writes refusal-backlog.json (--out); the
+ * analysis judges it (refusalBacklogSection).
  */
 async function runRefusalBacklog(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--database-env", "--logs", "--every-s", "--ready", "--out"]);
@@ -28909,8 +29517,12 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
   });
   const startedUs = nowMicros();
   const samples: BacklogSample[] = [];
+  const cohorts = Object.fromEntries(BACKLOG_FIGURES.map((figure) => [figure, null])) as Record<
+    BacklogFigure,
+    BacklogCohort | null
+  >;
   const refusals: TryRefusal[] = [];
-  const owners = new Map<string, RefusedOwner & { cursor: string }>();
+  const owners = new Map<string, RefusedOwner>();
   try {
     await sql`select set_config('application_name', 'short-transactions-backlog', false)`;
     await sql.unsafe("set statement_timeout = '10s'");
@@ -28919,34 +29531,31 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
         refusals.push(refusal);
         if (NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
         const key = `${refusal.site}\u0000${refusal.owner}`;
-        const cursor = refusal.owner === "" ? await fillCursor(sql) : "";
         const known = owners.get(key);
         if (known === undefined)
           owners.set(key, {
             site: refusal.site,
             owner: refusal.owner,
-            refused_us: [refusal.at_us],
-            written_us: null,
-            cursor,
+            history: [{ at_us: refusal.at_us, what: "refused" }],
           });
-        else {
-          known.refused_us.push(refusal.at_us);
-          known.written_us = null;
-          known.cursor = cursor;
-        }
+        else known.history.push({ at_us: refusal.at_us, what: "refused" });
       }
       for (const owner of owners.values()) {
-        if (owner.written_us !== null) continue;
-        const probe = livenessProbe(owner.site, owner.owner, owner.cursor);
+        const latest = owner.history[owner.history.length - 1];
+        const probe =
+          latest?.what === "refused" ? livenessProbe(owner.site, owner.owner, latest.at_us) : null;
+        if (probe === null) continue;
         try {
           const rows: { ok: boolean }[] = await sql.unsafe(probe.sql, probe.params);
-          if (rows[0]?.ok === true) owner.written_us = nowMicros();
+          if (rows[0]?.ok === true) owner.history.push({ at_us: nowMicros(), what: "written" });
           delete owner.probe_error;
         } catch (error) {
           owner.probe_error = messageOf(error);
         }
       }
-      samples.push(await readBacklog(sql));
+      const sample = await readBacklog(sql);
+      await followCohorts(sql, sample, cohorts, samples.length === 0);
+      samples.push(sample);
     };
     await read();
     if (ready !== undefined) writeFileSync(ready, `${nowMicros()}\n`);
@@ -28960,13 +29569,14 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
     }
     await read();
     const record: RefusalBacklogRecord = {
-      schema: "short-transactions/refusal-backlog/v2",
+      schema: "short-transactions/refusal-backlog/v3",
       every_s: everyS,
       started_us: startedUs,
       ended_us: nowMicros(),
       samples,
+      cohorts,
       refusals,
-      owners: [...owners.values()].map(({ cursor: _cursor, ...owner }) => owner),
+      owners: [...owners.values()],
     };
     writeFileSync(out, canonical(record));
     return 0;
@@ -28978,18 +29588,16 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
 /** RefusalBacklogSection is the analysis's and the summary's section on the turned tries' backlogs. */
 export interface RefusalBacklogSection {
   every_s: number | null;
-  /** Each turned try's refusals and each NOWAIT writer's rewrites by site, null where unlogged. */
-  refusals_by_site: Record<string, number | null>;
-  rewrites_pending: string | null;
+  /** Each turned try's refusals and each NOWAIT writer's writes again, by site. */
+  refusals_by_site: Record<string, number>;
   backlog: Record<
     BacklogFigure,
     {
       start: number | null;
       end: number | null;
       grew: boolean;
-      start_age_s: number | null;
-      end_age_s: number | null;
-      oldest_drained: boolean | null;
+      /** The cohort owed at the start: how many, how many followed, and those owed at the end. */
+      cohort: { owed: number; followed: number; stuck: number; stuck_ids: string[] } | null;
       samples: (number | null)[];
       ages_s: (number | null)[];
     }
@@ -29000,6 +29608,7 @@ export interface RefusalBacklogSection {
     refused_at: string[];
     written_at: string | null;
     age_s: number;
+    followed: boolean;
   }[];
   stuck: { site: string; owner: string; refused_at: string[]; written_at: string | null }[];
   failures: string[];
@@ -29008,46 +29617,39 @@ export interface RefusalBacklogSection {
 /**
  * refusalBacklogSection judges refusal-backlog.json over the window fromUs to toUs. Each turned
  * try's refusal lines in it count by site. Each backlog is followed from the sampler's first
- * read, at or before the window's start, to its last, at or after its end: its counts, and its
- * oldest row's age, so a cohort the window never drained shows, whatever the count did. Each row
- * or owner refused in the window is listed with its refusals, its transition to written and how
- * long it stayed owed. Its failures, which the head counts, are a missing record, a backlog not
- * read at both ends, one that grew from start to end, one whose oldest row at the start still
- * waited at the end, and a row or owner refused STUCK_REFUSALS times or more in the window whose
- * work no probe found written after its latest refusal before the window's end, or whose probe
- * failed.
+ * read, at or before the window's start, to its first read at or after its end: its counts, and
+ * its cohort, the rows it owed at the first read, each by identity. Each row or owner refused in
+ * the window is listed with its refusals in it and the first write of its own debt after its
+ * latest one in the window, a later refusal leaving that write standing. Its failures, which the
+ * head counts, are a missing record, a backlog not read at both ends, one that grew from start to
+ * end, a cohort not identified or still owing any row at the end read, and a row or owner refused
+ * STUCK_REFUSALS times or more in the window whose debt no probe found written after its latest
+ * refusal there by the window's end, or whose probe failed. A refusal naming no owner has no debt
+ * a read can follow: it is listed and counted, never stuck.
  */
 export function refusalBacklogSection(
   record: RefusalBacklogRecord | null,
   fromUs: number,
   toUs: number
 ): RefusalBacklogSection {
-  const refusalsBySite: Record<string, number | null> = Object.fromEntries([
-    ...MAIN_WAITS_TRY_SITES.map((site) => [site, 0]),
-    ...NOWAIT_REWRITE_WRITERS.map((writer) => [writer, NOWAIT_REWRITE_LINE === null ? null : 0]),
-  ]);
-  const rewritesPending =
-    NOWAIT_REWRITE_LINE === null
-      ? `PENDING: the server logs no line for a NOWAIT writer's write again on 55P03 (${NOWAIT_REWRITE_WRITERS.join(", ")}), so their counts are null (NOWAIT_REWRITE_LINE)`
-      : null;
+  const refusalsBySite: Record<string, number> = Object.fromEntries(
+    [...MAIN_WAITS_TRY_SITES, ...NOWAIT_REWRITE_WRITERS].map((site) => [site, 0])
+  );
   const nothing: RefusalBacklogSection["backlog"][BacklogFigure] = {
     start: null,
     end: null,
     grew: false,
-    start_age_s: null,
-    end_age_s: null,
-    oldest_drained: null,
+    cohort: null,
     samples: [],
     ages_s: [],
   };
   const empty = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => [figure, nothing])
   ) as RefusalBacklogSection["backlog"];
-  if (record === null || record.schema !== "short-transactions/refusal-backlog/v2")
+  if (record === null || record.schema !== "short-transactions/refusal-backlog/v3")
     return {
       every_s: null,
       refusals_by_site: refusalsBySite,
-      rewrites_pending: rewritesPending,
       backlog: empty,
       refused: [],
       stuck: [],
@@ -29062,18 +29664,15 @@ export function refusalBacklogSection(
     if (refusal.at_us >= fromUs && refusal.at_us <= toUs)
       refusalsBySite[refusal.site] = (refusalsBySite[refusal.site] ?? 0) + 1;
   const first = record.samples[0];
-  const last = record.samples[record.samples.length - 1];
-  if (first === undefined || last === undefined || first.at_us > fromUs || last.at_us < toUs)
+  const last = record.samples.find((sample) => sample.at_us >= toUs);
+  if (first === undefined || last === undefined || first.at_us > fromUs)
     failures.push(
       "the backlogs were not read both at or before the window's start and at or after its end (refusal-backlog.json)"
     );
-  const spanS = first === undefined || last === undefined ? 0 : (last.at_us - first.at_us) / 1e6;
   const backlog = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => {
       const start = first?.figures[figure] ?? null;
       const end = last?.figures[figure] ?? null;
-      const startAge = first?.ages_s[figure] ?? null;
-      const endAge = last?.ages_s[figure] ?? null;
       for (const [where, sample] of [
         ["start", first],
         ["end", last],
@@ -29089,26 +29688,35 @@ export function refusalBacklogSection(
         failures.push(
           `the ${figure} backlog grew from ${start} at the window's start to ${end} at its end`
         );
-      // The oldest row waiting at the start, still waiting at the end, is the whole span between
-      // the two reads older (a second's slack for the two clocks): the window drained none of the
-      // cohort it began with.
-      const oldestDrained =
-        start === null || start === 0 || startAge === null
-          ? null
-          : endAge === null || endAge < startAge + spanS - 1;
-      if (oldestDrained === false)
+      const followed = record.cohorts[figure];
+      let cohort: RefusalBacklogSection["backlog"][BacklogFigure]["cohort"] = null;
+      if (start !== null && start > 0 && followed === null)
         failures.push(
-          `the oldest ${figure} row at the window's start (${Math.round(startAge ?? 0)} s owed) still waited at its end (${Math.round(endAge ?? 0)} s owed): the window drained none of its cohort`
+          `the ${figure} backlog's ${start} rows at the window's start were not identified, so whether the window drained them is not known`
         );
+      else if (followed !== null) {
+        const stuckIds = followed.ids.filter((_, index) => {
+          const left = followed.left_us[index] ?? null;
+          return left === null || last === undefined || left > last.at_us;
+        });
+        cohort = {
+          owed: followed.owed,
+          followed: followed.ids.length,
+          stuck: stuckIds.length,
+          stuck_ids: stuckIds.slice(0, 20),
+        };
+        if (stuckIds.length > 0)
+          failures.push(
+            `${stuckIds.length} of the ${followed.ids.length} ${figure} rows owed at the window's start still owed at its end (${stuckIds.slice(0, 5).join(", ")})${followed.error === undefined ? "" : `; the latest read of them failed: ${followed.error}`}`
+          );
+      }
       return [
         figure,
         {
           start,
           end,
           grew,
-          start_age_s: startAge,
-          end_age_s: endAge,
-          oldest_drained: oldestDrained,
+          cohort,
           samples: record.samples.map((sample) => sample.figures[figure]),
           ages_s: record.samples.map((sample) => sample.ages_s[figure]),
         },
@@ -29118,34 +29726,37 @@ export function refusalBacklogSection(
   const refused: RefusalBacklogSection["refused"] = [];
   const stuck: RefusalBacklogSection["stuck"] = [];
   for (const owner of record.owners) {
-    const inWindow = owner.refused_us.filter((at) => at >= fromUs && at <= toUs);
+    const inWindow = owner.history
+      .filter((event) => event.what === "refused" && event.at_us >= fromUs && event.at_us <= toUs)
+      .map((event) => event.at_us);
     if (inWindow.length === 0) continue;
-    const lastRefusal = Math.max(...owner.refused_us);
+    const latest = Math.max(...inWindow);
     const written =
-      owner.written_us !== null && owner.written_us >= lastRefusal && owner.written_us <= toUs
-        ? owner.written_us
-        : null;
+      owner.history.find(
+        (event) => event.what === "written" && event.at_us >= latest && event.at_us <= toUs
+      )?.at_us ?? null;
     const refusedAt = inWindow.map((at) => isoOf(at));
+    const followedOwner = owner.owner !== "";
     refused.push({
       site: owner.site,
       owner: owner.owner,
       refused_at: refusedAt,
       written_at: written === null ? null : isoOf(written),
       age_s: ((written ?? toUs) - Math.min(...inWindow)) / 1e6,
+      followed: followedOwner,
     });
-    if (inWindow.length < STUCK_REFUSALS || written !== null) continue;
+    if (!followedOwner || inWindow.length < STUCK_REFUSALS || written !== null) continue;
     stuck.push({ site: owner.site, owner: owner.owner, refused_at: refusedAt, written_at: null });
-    const named = `${owner.site} ${owner.owner === "" ? "(no owner)" : owner.owner}`;
+    const named = `${owner.site} ${owner.owner}`;
     failures.push(
       owner.probe_error !== undefined
-        ? `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and whether it was written could not be read: ${owner.probe_error}`
-        : `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found it written after its latest refusal before the window's end`
+        ? `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and whether its debt was written could not be read: ${owner.probe_error}`
+        : `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found its debt written after its latest refusal there before the window's end`
     );
   }
   return {
     every_s: record.every_s,
     refusals_by_site: refusalsBySite,
-    rewrites_pending: rewritesPending,
     backlog,
     refused,
     stuck,
