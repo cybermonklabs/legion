@@ -37,8 +37,10 @@ Default sizes, for `browser` and `census` those of each shard's Job; each is a c
 | --- | --- | --- | --- | --- | --- |
 | `web` | 3 | 8Gi | 20Gi | 2400 | 7200 |
 | `browser` | 2 | 6Gi | 20Gi | 3300 | 10800 |
-| `compare` | 4 | 10Gi | 20Gi | 3600 | 21600 |
+| `compare` | 4 | 20Gi | 20Gi | 14400 | 21600 |
 | `census` | 2 | 6Gi | 20Gi | 3600 | 10800 |
+
+A whole-set `compare` run peaks near 17 GiB and runs near 13,200 seconds, so with less memory its four collect processes end at the memory limit.
 
 ## How a Job runs
 
