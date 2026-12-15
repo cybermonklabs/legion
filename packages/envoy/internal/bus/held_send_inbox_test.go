@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -34,7 +35,10 @@ func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) 
 	conn := client.Connection()
 	before := conn.NumSubscriptions()
 	inbox := conn.NewInbox()
-	sending := make(chan struct{})
+	// The request goes to a subject of its own: a request published into its own inbox would be
+	// the first message the caller reads there, where the row reads the reply the server sent.
+	subject := fmt.Sprintf("held-send.inbox.%d", time.Now().UnixNano())
+	sending, finished := make(chan struct{}), make(chan struct{})
 	release := make(chan struct{})
 	t.Cleanup(func() {
 		select {
@@ -46,11 +50,12 @@ func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) 
 	send := client.startHeldSend(conn,
 		func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) },
 		func(publish func(*nats.Msg) error) error {
-			if err := publish(&nats.Msg{Subject: inbox, Data: []byte("sent")}); err != nil {
+			if err := publish(&nats.Msg{Subject: subject, Reply: inbox, Data: []byte("sent")}); err != nil {
 				return err
 			}
 			close(sending)
 			<-release
+			close(finished)
 			return nil
 		})
 	testwait.Receive(t, "the held send's publish to pass its gate", sending)
@@ -75,8 +80,9 @@ func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) 
 		t.Fatalf("the caller read %v from the inbox it was left, want the queued reply: the sender ended the inbox first", reply)
 	}
 	close(release)
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the sender to finish without ending the caller's inbox",
-		func() bool { return send.owner.Load() == inboxCaller })
+	// The sender's goroutine has ended, so whatever it does with the inbox it has done (done).
+	testwait.Receive(t, "the held send's sender to finish its send", finished)
+	testwait.Receive(t, "the held send's sender goroutine to end", send.done)
 	if conn.NumSubscriptions() != before+1 {
 		t.Fatalf("the connection holds %d subscriptions, want the caller's inbox still subscribed (%d before it): the sender ended it", conn.NumSubscriptions(), before)
 	}

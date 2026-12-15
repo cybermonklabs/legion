@@ -61,8 +61,11 @@ type heldSend struct {
 	// inbox is the reply inbox once subscribed: a caller that stopped waiting after the publish began
 	// reads a reply already queued there (readyReply) without owning it.
 	inbox atomic.Pointer[nats.Subscription]
-	// publishing is closed as the publish passes the gate.
+	// publishing is closed as the publish passes the gate, and done once the sender's goroutine
+	// has ended, its answer handed over or its own end of the inbox made: a row that reads what
+	// the sender did with the inbox waits on it.
 	publishing chan struct{}
+	done       chan struct{}
 	result     chan heldResult
 }
 
@@ -77,7 +80,7 @@ type heldResult struct {
 // send makes the rest of the send, publishing with the func it is handed, which passes the gate
 // before it calls conn.PublishMsg and publishes nothing once the caller has shut the gate.
 func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscription, error), send func(publish func(*nats.Msg) error) error) *heldSend {
-	s := &heldSend{publishing: make(chan struct{}), result: make(chan heldResult, 1)}
+	s := &heldSend{publishing: make(chan struct{}), done: make(chan struct{}), result: make(chan heldResult, 1)}
 	publish := func(msg *nats.Msg) error {
 		if !s.gate.CompareAndSwap(gateOpen, gatePublishing) {
 			return errSendShut
@@ -91,6 +94,7 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		return conn.PublishMsg(msg)
 	}
 	go func() {
+		defer close(s.done)
 		inbox, err := subscribe()
 		if err == nil {
 			s.inbox.Store(inbox)
