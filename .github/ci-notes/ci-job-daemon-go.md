@@ -65,7 +65,7 @@ Missing programs or extensions fail those tests on GitHub Actions rather than sk
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
 daemon-go ran the plain step, the race-impossible step and the Stage 1 proof. The plain step's
-package list is every package of the module less the race step's five (and the text checks), so
+package list is every package of the module less the race steps' (and the text checks), so
 the two steps share no package and nothing orders them. Each now runs in legs
 ([below](#why-the-daemons-tests-run-in-legs)).
 
@@ -111,14 +111,17 @@ measurements:
   440.4 s and internal/api 244.3 s; with cmd/legion alone beside three packages that need neither
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
-- **The race step takes four legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one, whose
-  time is internal/launcher's: 292 s, where internal/intake took 134 s with its tests beside each
-  other.
+- **The race step takes five legs.** internal/daemon takes three, a group of its tests each
+  ([below](#why-internaldaemons-tests-run-in-three-legs)), cmd/legion a fourth of the same unit
+  ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)), and the other race
+  packages one, whose time is internal/launcher's: 292 s, where internal/intake took 134 s with
+  its tests beside each other.
 
 The rules the legs keep under Bazel:
 
-- **Each target runs once, in one unit.** A package added under `packages/daemon` lands in
+- **Each target runs once, in one unit**, but internal/rolefile's, which runs plain in a leg a pull
+  request runs and under the detector in the merge group
+  ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)). A package added under `packages/daemon` lands in
   `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
   edit; `bazel/test-inventory.sh` holds every test file to a test target, and
   `.github/scripts/ci-bazel-jobs.test.sh` every test target to a configured population.
@@ -217,7 +220,7 @@ These parts remove no test from the ordinary package targets.
 `record_test`, `intake_test` and `daemon_group2_test` still run them.
 The plain legs subtract the record part from their patterns.
 They already subtract the intake and daemon packages, and the race units name their own targets.
-Each target therefore belongs to one unit.
+Each check-state part target therefore belongs to one unit.
 
 The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
 Inside it, the job runs when `bazel_units` lists either of its units, or when `changes` did not succeed, as every sub-job of the file does.
@@ -234,6 +237,50 @@ An empty label expansion fails planning, as it does for any unit.
 
 A skipped job or a pass at an earlier head proves nothing at the current head.
 The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.
+
+## Why cmd/legion and internal/rolefile run under the race detector
+
+Both ran only in the plain legs until a local `go test -race` of each found a defect no CI run
+could: a data race in `legion gh`'s call record, where a visibility read's relay read the call's
+kind while the read was recorded (`packages/daemon/cmd/legion/gh_visibility.go#guardReads`), and
+`TestRemoveTreeOfADeepTreeHoldsItsMemoryBound` allocating 46 MB against its 32 MiB bound, because
+`os`'s directory-buffer pool drops one return in four under the detector
+(`packages/daemon/internal/rolefile/rolefile.go#walk`).
+`TestARequestTheRelayObservesWhileTheReadIsRecordedIsNoDataRace` reproduces the race in every run
+under the detector, and in none without it. The memory bound failed only under the detector at the
+walk before `walk`, and catches a buffer made for every directory with or without it. So both run
+under the detector. Neither carries a `!race` test.
+
+cmd/legion left the plain unit: it ran in plain leg 1, which `.github/ci/pull-request-held-back.json`
+holds for the merge group, so a pull request ran none of its tests before the move either.
+internal/rolefile stays in the plain unit too, the one target of the job in two units: it runs in
+plain leg 2, which a pull request runs (run 49052256439 of #9320, job 150884372273,
+`rolefile_test PASSED in 3.9s`), so a pull request keeps its result, and its race run in the merge
+group costs about 6 s more. Leg 1 lost cmd/legion and the split by count went from 35, 34 and 34
+targets to 34 each, so each plain leg holds what it held before, less cmd/legion.
+
+internal/rolefile joined `.github/ci/configurations.json#daemon-go/race`, run by
+`daemon-go-race-rest`. cmd/legion first joined it too, and in the first run with both
+(dispatched run [49050196560](https://github.com/cybermonklabs/legion/actions/runs/49050196560),
+job 150878515503) the race step took 654 s: legion_test 421.2 s, rolefile_test 6.0 s, and
+launcher_test 572.4 s, where main's daily runs of 2026-12-09 to 12 took 433.4 to 488.1 s. That left
+the job 0.6 of its 45 minutes by the workflow's limit derivation, and a merge group that ran past
+it would hold the queue. So cmd/legion runs instead in a leg of its own of
+`.github/ci/configurations.json#daemon-go/race-daemon`, whose job, `daemon-go-race-legs`, has the
+setup its tests need and a 75-minute limit: its label sorts before internal/daemon's three, and
+`bazel-shards plan` gives each of the unit's four labels a leg of its own
+(`tools/bazelci/cmd/bazel-shards/plan.go#share`). It costs one more runner a merge group. In the
+run that measured it (dispatched run
+[49056737079](https://github.com/cybermonklabs/legion/actions/runs/49056737079)), that leg's race
+step took 524 s (legion_test 429.8 s, job 150899253753) and `daemon-go-race-rest`'s 507 s
+(launcher_test 431.0 s, rolefile_test 6.3 s, job 150899253470), within the 502 to 562 s of main's
+four daily runs; the workflow gives each job's limit derivation.
+
+The step can fail for both defects: in dispatched run
+[49047795209](https://github.com/cybermonklabs/legion/actions/runs/49047795209) (job
+150870000577), of a throwaway branch with both fixes reverted and the move kept, legion_test failed
+with the race report of `guardReads` against `countRequest`, and rolefile_test failed its bound,
+allocating 45,605,704 heap bytes and growing the stack 8,454,144 bytes.
 
 ## The held-merge-close proof
 

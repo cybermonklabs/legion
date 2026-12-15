@@ -202,9 +202,9 @@ jobs:
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
-  # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
-  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go.
+  # -run. So internal/daemon's untagged tests run in "Test internal/daemon and cmd/legion under
+  # the race detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through
+  # ci.yaml's daemon-go.
   step-models-chain:
     if: inputs.job == 'step-models-chain'
     # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone.

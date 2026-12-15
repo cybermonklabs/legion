@@ -517,6 +517,11 @@ for name in $every_hosted_script; do
   check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
   check "  with every key the matrix reads" \
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  case "$name" in
+    claim-compaction.sh | late-completion.sh | live-rig-cleanup-order.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
+    *) omp=false ;;
+  esac
+  check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"
   case " $head_image_rows " in
     *" $name "*) head=true ;;
     *) head=false ;;

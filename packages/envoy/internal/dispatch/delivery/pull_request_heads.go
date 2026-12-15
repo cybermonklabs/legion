@@ -1595,7 +1595,7 @@ var headsAttributedQuery = `
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
-	order by greatest(checked_at, event_at) desc nulls last, number desc`
+	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
 
 // headWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
@@ -1617,9 +1617,9 @@ func headsAttributedRead() headsStatement {
 // names as what a `before_merge` check's results are compared with (R3). The two reads keep one
 // rule, so a commit HeadAttributedTo answers yes for is a commit this list holds.
 //
-// The order is by the later of the two times either way, with a row carrying neither last and
-// the pull request's own number breaking a tie, so the list does not turn on whichever row the
-// planner returned first. A reader taking the first head takes the one Dispatch learned last.
+// The order is by the later of the two times either way, with a row carrying neither last; ties
+// use the pull request's number, then its repository. A reader taking the first head takes the
+// one Dispatch learned last.
 //
 // The attributed rows are read through pull_request_heads_issue_head's leading column, as
 // MergeOfIssue's are: the rows one issue's key holds are the handful of pull requests
