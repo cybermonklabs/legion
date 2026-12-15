@@ -463,6 +463,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             cases = (
                 ("missing", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80)], False),
                 ("over", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 301)], False),
+                ("boundary", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 300)], True),
                 ("within", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 299)], True),
             )
             for label, rows, succeeds in cases:
@@ -471,6 +472,12 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                         "".join(f"{name}\t{start}\t{end}\n" for name, start, end in rows))
                     result = subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", stage["run"]],
                                             cwd=REPO, env=env, capture_output=True, text=True)
+                    if label == "boundary":
+                        mutant = stage["run"].replace("elapsed > limit", "elapsed >= limit")
+                        self.assertNotEqual(mutant, stage["run"], "the boundary mutation did not apply")
+                        broken = subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", mutant],
+                                                cwd=REPO, env=env, capture_output=True, text=True)
+                        self.assertNotEqual(broken.returncode, 0, "the boundary control missed the >= fault")
                     self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
 
     def test_comparison_base_and_real_migration_base_handoff(self):
