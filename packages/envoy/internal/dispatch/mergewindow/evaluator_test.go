@@ -1636,7 +1636,10 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 
 func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 	t.Parallel()
-	const invalidAppID = `{"message":"Invalid app_id"}`
+	// GitHub's documented responses: https://github.com/ianlintner/caretaker/issues/585
+	// and https://github.com/probot/probot/issues/1065.
+	const invalidAppID = "{\"message\":\"Invalid app_id `2` - check run can only be modified by the GitHub App that created it.\",\"documentation_url\":\"https://docs.github.com/rest/checks/runs#update-a-check-run\"}"
+	const invalidAppIDShort = "{\"message\":\"Invalid app_id `2`\",\"documentation_url\":\"https://developer.github.com/v3/checks/runs/#update-a-check-run\"}"
 	for _, row := range []struct {
 		name       string
 		body       string
@@ -1645,6 +1648,7 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 		forget     bool
 	}{
 		{name: "foreign app", body: invalidAppID, appID: 2, forget: true},
+		{name: "foreign app short response", body: invalidAppIDShort, appID: 2, forget: true},
 		{name: "same app", body: invalidAppID, appID: 1},
 		{name: "readback fails", body: invalidAppID, appID: 2, readStatus: http.StatusBadGateway},
 		{name: "missing app identity", body: invalidAppID},
@@ -1667,7 +1671,7 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 			if h.GitHub.Attempts() != attempts+1 {
 				t.Fatal("the expected patch did not reach GitHub")
 			}
-			if row.body == invalidAppID && h.GitHub.RunReads() == 0 {
+			if (row.body == invalidAppID || row.body == invalidAppIDShort) && h.GitHub.RunReads() == 0 {
 				t.Fatal("the refused run was not read back")
 			}
 			var count int
