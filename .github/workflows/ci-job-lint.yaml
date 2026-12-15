@@ -505,6 +505,22 @@ jobs:
           export -f pooled_bazel_tree
           .github/scripts/harness-pool.sh start bazel-tree bash -e -c pooled_bazel_tree
 
+      # The comment citation check compares the tree with the commit it lands onto, which the
+      # one-commit checkout lacks; the diff fetches the blobs it reads through the partial clone.
+      - name: Fetch the commit this run's tree lands onto
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: |
+          if [ -z "$BASE" ]; then echo "::error::the changes job named no base commit, so the comment citation check has nothing to compare with"; exit 1; fi
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+
+      - name: Check no comment line the change adds cites a Dispatch issue or a pull request
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: .github/scripts/harness-pool.sh start check-comment-citations bun scripts/check-comment-citations.ts "$BASE" HEAD
+
       # Check the whole tree, including fixtures and configuration files. The script also fails
       # if Biome skips a file for its size.
       - name: Check the whole tree with Biome

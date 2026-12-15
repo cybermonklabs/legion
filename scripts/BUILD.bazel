@@ -129,6 +129,21 @@ bun_test(
     script = None,
 )
 
+# Job test (unit test/test): the comment citation check's test (`bun test
+# scripts/check-comment-citations.test.ts` from the root), which spawns the check over scratch
+# repositories that hold the root .gitattributes.
+bun_test(
+    name = "bun_test_check_comment_citations",
+    srcs = ["check-comment-citations.test.ts"],
+    bun_args = ["scripts/check-comment-citations.test.ts"],
+    data = [
+        "check-comment-citations.ts",
+        "//:.gitattributes",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
 # test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(

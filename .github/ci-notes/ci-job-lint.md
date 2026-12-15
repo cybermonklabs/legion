@@ -18,13 +18,14 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast queues its twenty-five commands the same way, in two groups.
-Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
+lint-fast queues its twenty-six commands the same way, in two groups.
+Twenty-five are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
 The first of them runs the image trigger check and then `bazel/test-inventory.sh`, the job's only
 Bazel command, and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout`
 from its own start. The ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
+On a pull request and a merge group, a plain step after that first command fetches the commit the change lands onto, one commit deep without blobs, and the comment citation check, queued next, compares the change with it.
 gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 

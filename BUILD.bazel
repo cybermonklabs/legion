@@ -369,6 +369,7 @@ exports_files(
         ".gitattributes",
     ],
     visibility = [
+        "//scripts:__pkg__",
         "//tools/quality/internal/census:__pkg__",
     ],
 )
