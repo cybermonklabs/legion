@@ -305,6 +305,17 @@ export interface WitnessCase {
    *  ended (`placementOf`, `placement.ts`), held after the judge's verdict (`witnessRow`). An
    *  order it names no placement for is held to the verdict alone. */
   readonly placement?: Readonly<Partial<Record<OrderId, PlacementExpectation>>>;
+  /** For a case of the API's move: what each order leaves when the API writes on a process of the
+   *  previous release, whose move rewrites the items in place as `main`'s does (R5's fourth
+   *  limit), and whether that server refuses the move. */
+  readonly previousApi?: Readonly<Partial<Record<OrderId, PreviousApiResult>>>;
+}
+
+/** A previous-release API move's result: the document on every surface, after the server's
+ *  refusal where it refuses the move. */
+export interface PreviousApiResult {
+  readonly placement: PlacementExpectation;
+  readonly refused?: true;
 }
 
 /** The kinds of list item: plain, checked and unchecked. */
@@ -1389,6 +1400,7 @@ function listScenario(spec: {
   readonly uses?: readonly string[];
   readonly placement: PlacementExpectation;
   readonly alone: WriterPlacements;
+  readonly previousApi?: WitnessCase["previousApi"];
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
@@ -1405,6 +1417,7 @@ function listScenario(spec: {
       line: 5,
       orders,
       placement: inEveryOrder(orders, spec.placement),
+      ...(spec.previousApi === undefined ? {} : { previousApi: spec.previousApi }),
       seed: seed.name,
       steps: spec.steps,
       uses: spec.uses ?? [],
@@ -1441,12 +1454,19 @@ function deleteUndoScenarios(
   ];
 }
 
+/** `placement` as the previous-release API result of both API orders. */
+function inBothApiOrders(placement: PlacementExpectation): WitnessCase["previousApi"] {
+  return { "api-while-held": { placement }, "page-before-api": { placement } };
+}
+
 /** R7: the other page's delete of a word or of the item, and its toggle of the item's box, hold
- *  in the item `move` writes, which `shape` places. */
+ *  in the item `move` writes, which `shape` places. `previous` gives each variant's result where
+ *  a previous-release API makes the move. */
 function deliberateScenarios(
   id: string,
   move: WitnessStep,
-  shape: (target: string, boxes?: Boxes) => ListShape
+  shape: (target: string, boxes?: Boxes) => ListShape,
+  previous?: Readonly<Record<"word" | "item" | "toggle", WitnessCase["previousApi"]>>
 ): Scenario[] {
   return [
     listScenario({
@@ -1456,6 +1476,7 @@ function deliberateScenarios(
       },
       id: `${id}-delete-word`,
       placement: itemTwo(shape, untouchedTarget),
+      previousApi: previous?.word,
       seed: dropSeed,
       steps: [move, cutDropWord],
     }),
@@ -1463,6 +1484,7 @@ function deliberateScenarios(
       alone: { [move.writer]: itemTwo(shape, untouchedTarget), B: withoutItemTwo() },
       id: `${id}-delete-item`,
       placement: withoutItemTwo(),
+      previousApi: previous?.item,
       steps: [move, deleteTargetItem],
     }),
     listScenario({
@@ -1475,6 +1497,7 @@ function deliberateScenarios(
         (target) => shape(target, { others: true, target: true }),
         untouchedTarget
       ),
+      previousApi: previous?.toggle,
       seed: taskSeed(false, false),
       steps: [move, toggleTargetBox],
     }),
@@ -1571,7 +1594,22 @@ const listScenarios: readonly Scenario[] = [
     uses: ["witness-K-ordered-rewritten"],
   }),
   ...deliberateScenarios("K-tab", tabTarget, nestedList),
-  ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown),
+  // The previous release's move rewrites item 2 as KLAST and the last item as KTARGET in place, as
+  // main's does, so the page's cut, delete and toggle meet KLAST's element: KDROP comes back; the
+  // delete takes KLAST, or, with the page's delete applied first, that server refuses the move;
+  // and the toggle lands on KLAST, already checked.
+  ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown, {
+    item: {
+      "api-while-held": { placement: itemTwo(withoutLast, untouchedTarget) },
+      "page-before-api": { placement: withoutItemTwo(), refused: true },
+    },
+    toggle: inBothApiOrders(
+      itemTwo((target) => movedDown(target, tasksOf(false)), untouchedTarget)
+    ),
+    word: inBothApiOrders(
+      itemTwo(movedDown, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
+    ),
+  }),
   listScenario({
     after: [undoTyping],
     alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },
@@ -1609,6 +1647,19 @@ const listScenarios: readonly Scenario[] = [
       },
       id,
       placement: itemTwo(shape, typedTarget),
+      // The previous release's move rewrites item 2 as KLAST in place, so KEPT stays in it.
+      ...(move.writer === "api"
+        ? {
+            previousApi: inBothApiOrders({
+              item: "KTARGET",
+              list: {
+                items: [item("KFIRST"), item("KLASTKEPT"), item("KTARGET")],
+                type: "bullet_list",
+              },
+              words: untouchedTarget,
+            }),
+          }
+        : {}),
       steps: [move, typeKeptInTarget],
     })
   ),

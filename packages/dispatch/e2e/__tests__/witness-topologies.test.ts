@@ -162,9 +162,8 @@ test("table line 2: the old replacing page on a new server keeps IDs and the new
   expect(misplaced(typed(fixture("witness-K-bullet").pm_json), wanted)).not.toEqual([]);
 });
 
-test("table line 3: an old process carries a move but R4's API retype loses exactly main's KEPT", () => {
+test("table line 3: an old page's move is carried, but R4's API retype loses exactly main's KEPT", () => {
   expect(rowExpectation(plan("K-tab", "a-first", "replacer-b")).class).toBe("preserved");
-  expect(rowExpectation(plan("K-api-move", "api-while-held", "api-b")).class).toBe("preserved");
   const row = plan("K-markdown-replace", "api-while-held", "api-b");
   const wanted = rowExpectation(row);
   expect(wanted.class).toBe("lost as at main");
@@ -193,6 +192,32 @@ test("table line 4: an old page's Undo of its own delete is no typed text, so th
   const wanted = rowExpectation(row);
   expect(wanted.class).toBe("typed-word loss asserted; rest recorded");
   expect(resultFailures(wanted, judged(row.case, fixture("witness-K-nested").pm_json))).toEqual([]);
+});
+
+test("R5's fourth limit: a previous-release API's move is held to main's document, and to main's refusal where main refuses it", () => {
+  const row = plan("K-api-move", "api-while-held", "api-b");
+  const wanted = rowExpectation(row);
+  expect(wanted.class).toBe("placed as at main");
+  // main's move rewrites item 2 as KLAST and the last item as KTARGET; the typing stays in item 2.
+  const atMain = (tree: DocumentJSON): DocumentJSON => {
+    const text = { KLAST: "KTARGET", KTARGET: "KLASTKEPT" }[tree.text ?? ""];
+    return {
+      ...tree,
+      ...(text === undefined ? {} : { text }),
+      ...(tree.content === undefined ? {} : { content: tree.content.map(atMain) }),
+    };
+  };
+  const seed = fixture("witness-K-bullet").pm_json;
+  expect(misplaced(atMain(seed), wanted)).toEqual([]);
+  expect(misplaced(typed(seed), wanted)).not.toEqual([]);
+  const deleteItem = named("K-api-move-delete-item");
+  for (const variant of ["api-b", rollbackTopologyOf(deleteItem)] as const) {
+    const refused = rowExpectation(plan(deleteItem.id, "page-before-api", variant));
+    expect(refused.class, variant).toBe("refused as at main");
+  }
+  expect(rowExpectation(plan("K-api-move", "api-while-held", "api-b", false)).class).toBe(
+    "preserved"
+  );
 });
 
 test("table line 5: a new promoter dedupes matching runs beside the old page or the API", () => {
