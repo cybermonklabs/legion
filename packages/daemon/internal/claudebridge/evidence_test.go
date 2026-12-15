@@ -427,30 +427,25 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 }
 
 // A2: a result that names the delivery with num_turns 0 and a prompt_check error is answered not
-// taken at once, with no read of the transcript to wait for, and the redelivery is written once
-// more.
-func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryIsWritten(t *testing.T) {
-	r := newRigOn(t, &stopClock{}, "-p", "--session-id", sessionID)
-	held := r.holdTranscript()
+// taken at once, with no read of the transcript to wait for. Claude Code read the line, and skips a
+// line whose uuid it has read, answering it with its echo alone, so Envoy's redelivery of it, a
+// line of the current claude-envoy marked rehand_uuid, goes to Claude Code under a row id of the
+// bridge's own, announced to the plugin and acknowledged before the write: it runs once, under that
+// id, its transcript holds that one row, and it is answered taken naming the row. A head that
+// writes the redelivery under its own uuid leaves it unrun behind its echo.
+func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	receipts := r.rehandReceipts("receipts")
 	inbox := r.dialInbox()
-	line := InboxDelivery{ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Content: "script queued,started,init,result:self:0:pc,cancelled"}
-	inbox.writeLine(line)
-	finishTranscript(t, r.transcriptRead(held), "")
-	r.expect("agent_start", nil)
-	r.expect("message_end", nil)
-	r.expect("agent_end", nil)
-	if answer := inbox.answer(); answer != notTaken("send") {
-		t.Fatalf("answer = %+v, want %+v", answer, notTaken("send"))
+	inbox.writeLine(rehanded("send", dispatchUUID, "script queued,started,init,result:self:0:pc,cancelled"))
+	if got := inbox.lineFor("the answer of send"); got.ID != "send" || got.OK || got.Error != errNotTaken.Error() {
+		t.Fatalf("answer = %+v, want not taken", got)
 	}
-	line.Content = "say taken the second time"
-	inbox.writeLine(line)
-	r.stepEnds()
-	if answer := inbox.answer(); answer != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("the redelivery was answered %+v, want taken", answer)
-	}
-	if n := r.writes(dispatchUUID); n != 2 {
-		t.Fatalf("the bridge wrote the delivery %d times, want twice:\n%s", n, r.recorded())
-	}
+	inbox.writeLine(rehanded("send", dispatchUUID, "say taken the second time"))
+	row := handedAgain(t, r, receipts, "send", dispatchUUID)
+	takenUnder(t, r, inbox, receipts, "send", row)
+	writtenInOrder(t, r, dispatchUUID, row)
+	ranOnceUnder(t, r, dispatchUUID, row)
 }
 
 // A1(b) on the recorded fold (Claude Code 2.1.310's transcript, fold-310 line 28): its
