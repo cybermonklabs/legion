@@ -204,7 +204,6 @@ func (r ciParityRig) issue(t *testing.T, title string) string {
 	return issueOfProject(t, r.handler, ciParityProject, title, ciEachHeadVerification)
 }
 
-// open stores pull request number of ciParityRepo, open at sha, attributed to issue.
 func (r ciParityRig) open(t *testing.T, issue string, number int, sha string) {
 	t.Helper()
 	writeHead(t, r.database, ciParityRepo, number, sha, "open", issue)
@@ -221,7 +220,6 @@ func (r ciParityRig) merged(t *testing.T, issue string, number int, sha string, 
 	}
 }
 
-// lists sets the check runs GitHub lists at sha in ciParityRepo.
 func (r ciParityRig) lists(sha string, runs ...map[string]any) {
 	r.github.runs.set(ciParityRepo, sha, runs...)
 }
@@ -256,8 +254,6 @@ func ciParityRevision(sha string, number int64, checks ...delivery.CopiedCheck) 
 	}
 }
 
-// revise applies rev to the copy in a transaction of its own (applyCIRevision), and answers what
-// it did.
 func (r ciParityRig) revise(t *testing.T, rev delivery.CIHeadRevision) delivery.CIHeadApplied {
 	t.Helper()
 	return applyCIRevision(t, r.database.Pool, rev)

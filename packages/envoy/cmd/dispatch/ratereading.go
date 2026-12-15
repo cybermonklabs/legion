@@ -240,15 +240,12 @@ func (r *rateReading) newestCore(installation int64) (githubrate.Bucket, bool) {
 	return core, ok
 }
 
-// keepCore makes core installation's newest core counter (newestCore).
 func (r *rateReading) keepCore(installation int64, core githubrate.Bucket) {
 	r.coresMu.Lock()
 	defer r.coresMu.Unlock()
 	r.cores[installation] = core
 }
 
-// forgetUnlistedCores forgets the core counter of each installation the reading no longer holds,
-// as a pass forgets the rest of what it held of an installation the list no longer holds.
 func (r *rateReading) forgetUnlistedCores() {
 	r.coresMu.Lock()
 	defer r.coresMu.Unlock()
@@ -342,8 +339,6 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			listed[installation.ID] = repository
 		}
 	}
-	// An installation no longer listed is forgotten with its repository, what the reading held and
-	// its core counter.
 	r.repositories = listed
 	r.installations = known
 	r.forgetUnlistedCores()

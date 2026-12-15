@@ -118,7 +118,6 @@ type ciBackfillPass struct {
 	line   map[string]any
 }
 
-// ciBackfillPassLine is line decoded (decodedLine), and whether it is the line a pass logs.
 func ciBackfillPassLine(line string) (map[string]any, bool) {
 	decoded, ok := decodedLine(line)
 	return decoded, ok && decoded["msg"] == ciHeadBackfillPassLine

@@ -9,13 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciHeadRows is how many rows each table of the copy holds of one head.
 type ciHeadRows struct {
 	heads, checks, statuses int
 }
 
-// ciRowsOfARevision is what writeCIHeadRevision leaves of a head: its row, two check runs and two
-// commit statuses.
 var ciRowsOfARevision = ciHeadRows{heads: 1, checks: 2, statuses: 2}
 
 // newerCIObservation is the decision the retention tests apply revisions by: each of their heads

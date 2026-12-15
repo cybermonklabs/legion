@@ -20,33 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// ciParityOutcome is the one outcome of the comparison of one check CI proves at one head.
 type ciParityOutcome int
 
 const (
-	// ciParityMatched: each compared field is equal.
 	ciParityMatched ciParityOutcome = iota
-	// ciParityMismatched: one or more fields differ, each with a row of its own.
 	ciParityMismatched
-	// ciParityCopyBehind: GitHub's chosen run of the name is newer than the copy's (ciCopyBehind),
-	// so the copy has not yet received the revision that holds it.
 	ciParityCopyBehind
-	// ciParityHeadAbsent: the copy holds no revision of the head, which the read enrolls where the
-	// copy has no row of it.
 	ciParityHeadAbsent
-	// ciParityIncomplete: the head's newest revision is not complete, and it holds no run of the name.
 	ciParityIncomplete
-	// ciParityUnresolved: the copy's chosen run is unresolved, and the copy derives no pass from it.
 	ciParityUnresolved
-	// ciParityCopyUnreadable: the read of the copy failed or ran out of time.
 	ciParityCopyUnreadable
-	// ciParityGitHubUnreadable: the read of GitHub failed (ciCaseUnreadable), and nothing is compared.
 	ciParityGitHubUnreadable
 	ciParityOutcomes
 )
 
-// ciParityOutcomeNames is each outcome as the counter's label, the hour's line and a row of
-// ci_parity_mismatches name it.
 var ciParityOutcomeNames = [ciParityOutcomes]string{
 	"match", "mismatch", "copy_behind", "head_absent", "incomplete", "unresolved", "copy_unreadable", "github_unreadable",
 }
@@ -124,7 +111,6 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 	return ciCopyRead{keys: keys, heads: copies, runs: runs}
 }
 
-// ciRunOfCopy is check, a run as the copy holds it, as the read of GitHub reads a run (ciRunOf).
 func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 	return ciRun{
 		id: check.ID, name: check.Name, status: string(check.Status), conclusion: string(check.Conclusion),
@@ -240,8 +226,6 @@ func ciCopyBehind(held, run *ciRun) bool {
 	return newerCIRun(held, run) || cievidence.CompareRun(ciEvidenceRun(held), ciEvidenceRun(run)) == cievidence.Newer
 }
 
-// ciEvidenceRun is run as the CI evidence contract orders it (cievidence.CompareRun): the fields a
-// ciRun holds of its id, name, status, conclusion and completion time.
 func ciEvidenceRun(run *ciRun) cievidence.CheckRun {
 	return cievidence.CheckRun{
 		ID: run.id, Name: run.name, Status: cievidence.RunStatus(run.status),
@@ -249,8 +233,6 @@ func ciEvidenceRun(run *ciRun) cievidence.CheckRun {
 	}
 }
 
-// ciParityRunValue is a run as a row of an outcome names it: its check-run id, status and
-// conclusion, and "" where there is no run.
 func ciParityRunValue(run *ciRun) string {
 	if run == nil {
 		return ""

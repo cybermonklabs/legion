@@ -61,22 +61,16 @@ const (
 // ciNotARevisionMetric counts each message on the durable that is no revision.
 const ciNotARevisionMetric = "envoy_dispatch_ci_not_a_revision_total"
 
-// ciRevisionOutcome is what the reader did with one message.
 type ciRevisionOutcome int
 
 const (
-	// ciRevisionApplied: a revision newer than the head's stored one, written.
 	ciRevisionApplied ciRevisionOutcome = iota
-	// ciRevisionNotNewer: a revision at or below the head's stored one, which wrote nothing.
 	ciRevisionNotNewer
-	// ciNotARevision: a message the contract's revision type refuses (cievidence.DecodeRevision).
 	ciNotARevision
-	// ciRevisionFailed: a revision whose write failed, given back to the stream.
 	ciRevisionFailed
 	ciRevisionOutcomes
 )
 
-// ciRevisionOutcomeNames is each outcome as the hour's line names its count.
 var ciRevisionOutcomeNames = [ciRevisionOutcomes]string{"applied", "not_newer", "not_revisions", "failed"}
 
 // ciRevisionHandled is what the reader did with the message on subject at streamSeq, as a test
@@ -370,9 +364,6 @@ func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevision
 	}
 }
 
-// ciHeadRevisionOf is rev as the copy stores it: its head keyed by CIHeadOf, its number and
-// flags, at, its stream time, as the time of the head's newest revision, and each check run and
-// status of its record as the contract holds it.
 func ciHeadRevisionOf(rev cievidence.Revision, at time.Time) CIHeadRevision {
 	head := rev.Head()
 	checks := make([]CopiedCheck, len(rev.Record.CheckRuns))
