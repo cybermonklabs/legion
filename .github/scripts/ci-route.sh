@@ -16,7 +16,7 @@
 #                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
 #                 refs/heads/gh-readonly-queue/main/ ref (a merge group's final tree) that sets
-#                 merge-bot-staging or merge-bot-intent and names neither a job nor
+#                 merge-bot-staging and names neither a job nor
 #                 two-builds-previous. A merge-bot dispatch that carries merge-bot-intent must
 #                 also carry merge-bot-staging true; ci-route.sh refuses one that does not (below);
 #                 first attempt or re-run: every required test, slow included, without the targets

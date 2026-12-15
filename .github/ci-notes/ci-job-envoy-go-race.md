@@ -44,10 +44,9 @@ Two waits made most of that time, and both now end on the server's own fact.
 - A Raft group a server recovers at its start votes first when its 4 to 9 s election timeout runs out, and every row restarts each cluster twice.
   `forcedorder.Servers.Restart` now has each recovered group that knows no leader campaign from its least-ID peer, once a second until the stream's consumers are led (`packages/envoy/internal/testnats/testdata/hooked/zz_measure.go#MeasureCampaign`), as nats-server has a new group campaign.
 
-Bazel runs the four targets one after another, since each is `exclusive` (below).
 On an empty Go cache, in a four-CPU build Job, the four took 461, 458, 179 and 33 s (linked, v2.15.3, v2.10.29 and the harness).
 Measured when the three builds still ran at once, before each target was `exclusive`: each compiled the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way, and their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
-A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last, so the targets build at once.
+A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
 Each of the six forced-order targets is `exclusive`, so Bazel runs it alone in its leg, with no other test beside it.

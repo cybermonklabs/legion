@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (.github/workflows/ci.yaml's targets job runs this, in its step "Check every test file is
-# in a Bazel test target"). A test file that no target holds would stop running with no failure,
+# reason. A test file that no target holds would stop running with no failure,
 # so such a file fails this check with its path and the target it joins.
 #
 # A test file is one of:
