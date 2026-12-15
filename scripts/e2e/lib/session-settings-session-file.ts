@@ -32,6 +32,7 @@ export interface Entry {
     readonly stopReason?: string;
     readonly errorMessage?: string;
     readonly isError?: boolean;
+    readonly toolName?: string;
     readonly tag?: string;
     /** When the host started the message, in milliseconds. */
     readonly timestamp?: number;

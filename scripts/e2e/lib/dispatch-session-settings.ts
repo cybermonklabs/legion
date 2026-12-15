@@ -614,7 +614,12 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   );
   expect(
     results.length > 0 && results.every((entry) => entry.message?.isError === false),
-    "the running turn's command ended in no result or in an error, want a result that is no error"
+    `the long prompt's tool results: ${results.map((entry) => `${entry.message?.toolName} ${entry.message?.isError === false ? "ok" : `error: ${text(entry.message?.content).slice(0, 200)}`}`).join("; ") || "none"}, want at least one and each with no error`
+  );
+  const commandResultAt = results[0]?.message?.timestamp;
+  expect(
+    commandResultAt !== undefined && switchedAt < commandResultAt,
+    `the session recorded the switch at ${new Date(switchedAt).toISOString()} and the command's result at ${commandResultAt === undefined ? "no time" : new Date(commandResultAt).toISOString()}, want the switch while the command ran`
   );
   expect(
     later.length > 0,
