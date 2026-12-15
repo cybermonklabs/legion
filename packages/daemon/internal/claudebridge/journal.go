@@ -36,11 +36,15 @@ package claudebridge
 // and drops the rest; it keeps each capture_start that the handover of an unsettled delivery
 // names, and the newest capture_start, whose capture may still be running and hand over later. A
 // delivery is settled for good when a read of the transcript that succeeded found its row (the
-// predicate answers true), a decided record says taken or not_taken, or a withdrawn record names
-// its message. A take settles nothing, even in a sealed turn, since Claude Code can drop a
-// transcript append that fails: the journal keeps it taken but not yet saved until its row is
-// found. An owed record settles nothing. A withdrawn record stays. A held record goes with its
-// settled delivery, and once a withdrawn record names its message.
+// predicate answers true), a decided record says not_taken, a decided record says taken with
+// row_found (the restart's read found the take's own row), or a withdrawn record names its
+// message. A take settles nothing, even in a sealed turn, since Claude Code can drop a transcript
+// append that fails: the journal keeps it taken but not yet saved until its row is found. Nor does
+// a decided take without row_found, which a restart recorded with the turn incomplete or with only
+// a descendant of the take found: its handover and output records stay for the next restart to
+// judge. An owed record settles nothing.
+// A withdrawn record stays. A held record goes with its settled delivery, and once a withdrawn
+// record names its message.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -100,7 +104,8 @@ const (
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
-	// JournalDecided is a recorded decision: ID, UUID and Outcome.
+	// JournalDecided is a recorded decision: ID, UUID, Outcome, and RowFound where the restart's
+	// read found the take's own row or a fold naming it.
 	JournalDecided JournalKind = "decided"
 	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
@@ -158,9 +163,10 @@ const (
 	JournalEvidenceEcho   = "echo"
 	JournalEvidenceResult = "result"
 
-	// JournalOutcomeTaken settles its delivery. JournalOutcomeNotTaken does too: this build
-	// records none, but an older build of this branch recorded it once a refusal reached its
-	// requester, and compaction still reads such a record so that its journal compacts.
+	// JournalOutcomeTaken settles its delivery only with RowFound. JournalOutcomeNotTaken does:
+	// this build records none, but an older build of this branch recorded it once a refusal
+	// reached its requester, and compaction still reads such a record so that its journal
+	// compacts.
 	JournalOutcomeTaken    = "taken"
 	JournalOutcomeNotTaken = "not_taken"
 
@@ -607,7 +613,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
 		switch r.Kind {
 		case JournalDecided:
-			if r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken {
+			if r.Outcome == JournalOutcomeTaken && r.RowFound || r.Outcome == JournalOutcomeNotTaken {
 				decided[a] = true
 			}
 		case JournalHandover, JournalHeld:
