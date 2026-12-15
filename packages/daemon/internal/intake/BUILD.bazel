@@ -94,6 +94,7 @@ go_test(
         "hash_gate_test.go",
         "head_repository_test.go",
         "intake_test.go",
+        "kept_hold_delivery_test.go",
         "kept_test.go",
         "label_setter_test.go",
         "lag_test.go",

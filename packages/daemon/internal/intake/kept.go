@@ -89,11 +89,12 @@ type streamMessageKey struct{}
 // (record.IntakeMessage), which a kept row keeps so a kept review GitHub reports gone is given up
 // whole: a function, so a delivery that keeps nothing builds no header block.
 type streamMessage struct {
-	project string
-	point   StreamPoint
-	renames ghrepo.Renames
-	at      time.Time
-	message func() record.IntakeMessage
+	project   string
+	point     StreamPoint
+	renames   ghrepo.Renames
+	at        time.Time
+	message   func() record.IntakeMessage
+	clearHold func(context.Context) error
 }
 
 func withStreamMessage(ctx context.Context, m streamMessage) context.Context {
@@ -155,6 +156,8 @@ type KeptReviewHold struct {
 	Err error
 	// names is PullRequest's repository under each name of its rename pair.
 	names []string
+	// rowID is the kept review whose read failed, or zero for a review kept after the pre-read.
+	rowID int64
 }
 
 func (e *KeptReviewHold) Error() string {
@@ -518,7 +521,7 @@ func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullReques
 				continue
 			}
 			if err != nil {
-				return resolution, &KeptReviewHold{PullRequest: of.pr, Source: row.Source, EventID: row.EventID, Err: err, names: of.names}
+				return resolution, &KeptReviewHold{PullRequest: of.pr, Source: row.Source, EventID: row.EventID, Err: err, names: of.names, rowID: row.ID}
 			}
 			resolution.reviews[row.ID] = resolved
 		}

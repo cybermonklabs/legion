@@ -3866,6 +3866,11 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
 			return Result{}, err
 		}
+		if message, ok := streamMessageOf(ctx); ok && message.clearHold != nil && len(recorders) != 0 {
+			if err := message.clearHold(ctx); err != nil {
+				return Result{}, fmt.Errorf("clear the recorder's kept-review hold before applying: %w", err)
+			}
+		}
 		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
 			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
 		}

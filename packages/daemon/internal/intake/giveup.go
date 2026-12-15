@@ -208,8 +208,17 @@ func (r consumerRun) streamMessage(ctx context.Context, message jetstream.Msg, m
 	if metadata == nil {
 		return ctx
 	}
-	return withStreamMessage(ctx, streamMessage{project: r.spec.Project, point: StreamPoint{Created: r.created, Seq: metadata.Sequence.Stream},
-		renames: r.spec.Renames, at: r.spec.Now(), message: func() record.IntakeMessage { return r.intakeMessage(message, metadata, "", "") }})
+	m := streamMessage{project: r.spec.Project, point: StreamPoint{Created: r.created, Seq: metadata.Sequence.Stream},
+		renames: r.spec.Renames, at: r.spec.Now(), message: func() record.IntakeMessage { return r.intakeMessage(message, metadata, "", "") }}
+	if r.mayHaveFailed(metadata) {
+		m.clearHold = func(ctx context.Context) error {
+			return store.Transact(store.ForConcurrentWorker(ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.ClearIntakeHeldReview(ctx, tx, record.IntakeMessage{Project: r.spec.Project, Consumer: metadata.Consumer,
+					StreamSeq: metadata.Sequence.Stream, StoredAt: metadata.Timestamp})
+			})
+		}
+	}
+	return withStreamMessage(ctx, m)
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
@@ -302,14 +311,10 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 	return err == nil, err
 }
 
-// noteRedelivery notes a redelivery of a decoded message before its handling (NoteRedelivery)
-// and decides from the record whether the handler runs. decided is true when it does not: the
-// record was given up already, a termination that was lost, and the message is terminated with
-// no handling; or the delivery before this one did not end in a recorded failure and the bound is
-// reached, and the message is given up now, or naked at the delay when that give-up does not
-// commit, since the handler that did not end would end the daemon again. handled is then whether
-// the termination was sent. A note that fails decides nothing, and the handler runs. A record
-// given up already writes nothing, so its message is terminated however its transaction ends.
+// noteRedelivery notes a redelivery before its handling (NoteRedelivery) and decides from the
+// record whether the handler runs. A given-up record terminates its message. An unended delivery
+// at the bound is given up as did-not-end, unless its durable hold still names an unexpired kept
+// review. A failed note leaves the decision to the handler.
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
@@ -325,8 +330,18 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 		case failure.GivenUp():
 			givenUp = true
 		case uint64(failure.EndedDelivery) < delivered-1 && giveUpDue(delivered-1, failure.FirstFailedAt, now, spec):
-			givingUp = true
-			return r.giveUpOpen(ctx, tx, metadata, failure.ID, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
+			bound := r.maxAge
+			if bound <= 0 {
+				bound = KeptFactsBoundWithoutMaxAge
+			}
+			held, err := record.IntakeHeldReviewWithinBound(ctx, tx, failure.ID, now.Add(-bound))
+			if err != nil {
+				return err
+			}
+			if !held {
+				givingUp = true
+				return r.giveUpOpen(ctx, tx, metadata, failure.ID, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
+			}
 		}
 		return nil
 	})
@@ -345,17 +360,11 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	return false, false
 }
 
-// failed decides what becomes of a decoded message whose handling asked for a nak: outcome names
-// the failure. A delivery a daemon stop ended (ctx done) is naked at the delay with no write, so
-// the next delivery finds it did not end; but a message the stream would delete before its next
-// delivery is given up all the same, on a context the stop does not end, bounded at
-// stopGiveUpBound. Any other failure is recorded (NoteFailure), and the message given up in the
-// same transaction once the bound is reached or the stream would delete it before its next
-// delivery (a recorder a kept review holds back only by the latter, recordFailure), and naked at
-// the delay otherwise. A record given up already is a message a consumer made again at an older
-// stored time delivers once more: it is terminated with the record left as it is. A write that
-// fails naks the message at the delay. It answers whether the message left its consumer:
-// terminated, with the termination sent.
+// failed decides what becomes of a decoded message whose handling asked for a nak. A delivery
+// ended by a daemon stop is naked with no write, except for a held review or a message the stream
+// would delete before its next delivery: those are recorded on a detached, bounded context. Other
+// failures are recorded and may be given up by the bound or retention (recordFailure).
+// A failed write leaves the message to its nak.
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -367,8 +376,10 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	wait, _ := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
 	stopping := ctx.Err() != nil
+	var held *KeptReviewHold
+	keptReviewHold := errors.As(outcome.err, &held) && held.Err != nil
 	if stopping {
-		if !retention {
+		if !retention && !keptReviewHold {
 			nakResolve(spec, message, delivered, decoded.EventID, outcome)
 			return false
 		}
@@ -392,15 +403,13 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 // the bound or the retention says so, and answers whether the message is to be terminated, given
 // up now or given up already. The termination follows the transaction's end. A give-up that does
 // not commit takes the failure's write back with it, so the failure is recorded again alone
-// (noteFailureAlone): the next delivery then reads this one as ended with its error, rather than
-// giving the message up as a delivery that did not end. A delivery a stop ended is left with no
-// write, as failed leaves such a delivery when the stream keeps its message. A record given up
-// already writes nothing, so its message is terminated however its transaction ends.
+// (noteFailureAlone), so the next delivery reads this one as ended. A stop leaves no failure
+// except when failed passes it a held review or a message near retention. A record given up
+// already writes nothing.
 //
-// A recorder a kept review holds back (KeptReviewHold: the review's read failed) is recorded as
-// failing, so the state shows it, and is never given up at the bound: spec v21 R6 has it try again
-// until the kept facts' bound deletes the review, after which nothing holds it back. Only the
-// stream's deletion of its message (the retention) gives it up, so it is never lost unrecorded.
+// A failed kept-review read records the held review's id with the failure, so an interrupted
+// retry can be recognized by noteRedelivery. Its next successful pre-read clears the marker
+// before applying; deleting the kept review also clears it (the foreign key).
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
 	outcome messageOutcome, now time.Time, retention, stopping bool) (bool, error) {
 	spec := r.spec
@@ -414,6 +423,11 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
 		if err != nil {
 			return err
+		}
+		if keptReviewHold && held.rowID != 0 {
+			if err := record.SetIntakeHeldReview(ctx, tx, failure.ID, held.rowID, spec.Project); err != nil {
+				return err
+			}
 		}
 		var reason record.IntakeGiveUpReason
 		switch {

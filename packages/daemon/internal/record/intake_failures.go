@@ -370,6 +370,40 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
 }
 
+// SetIntakeHeldReview marks failure as waiting on the kept review, if that review is still present.
+// Deleting the review clears the marker through its foreign key.
+func SetIntakeHeldReview(ctx context.Context, tx pgx.Tx, failureID, reviewID int64, project string) error {
+	_, err := tx.Exec(ctx, `update intake_failures set held_review_id =
+		(select id from kept_pull_request_facts where id = $2 and project = $3 and kind = 'review')
+		where id = $1 and project = $3 and given_up_at is null`, failureID, reviewID, project)
+	if err != nil {
+		return fmt.Errorf("mark intake failure %d held by review %d: %w", failureID, reviewID, err)
+	}
+	return nil
+}
+
+// IntakeHeldReviewWithinBound reports whether failure still names a kept review newer than before.
+func IntakeHeldReviewWithinBound(ctx context.Context, tx pgx.Tx, failureID int64, before time.Time) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from intake_failures f join kept_pull_request_facts k
+		on k.id = f.held_review_id where f.id = $1 and k.kept_at > $2)`, failureID, before).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("read the kept review holding intake failure %d: %w", failureID, err)
+	}
+	return held, nil
+}
+
+// ClearIntakeHeldReview clears the hold of a delivery once its kept-review reads succeed.
+func ClearIntakeHeldReview(ctx context.Context, tx pgx.Tx, message IntakeMessage) error {
+	_, err := tx.Exec(ctx, `update intake_failures set held_review_id = null where project = $1 and consumer = $2
+		and stream_seq = $3 and stored_at = $4 and held_review_id is not null`,
+		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond))
+	if err != nil {
+		return fmt.Errorf("clear the kept review holding %s's message %d: %w", message.Consumer, message.StreamSeq, err)
+	}
+	return nil
+}
+
 // GiveUpIntakeMessage is the whole of a give-up's step in the record, in the transaction that
 // decides it: the open failure id of project is marked given up at now for reason, with lastError
 // as storetext.FarSideError keeps it, and, where a controller is registered, counted in a notice
