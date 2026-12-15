@@ -381,7 +381,7 @@ type heldLanding struct {
 	attempt func() error
 }
 
-// seedRoleStep writes LEGION-208's plan at generation 1: task a, waiting, of the one step of role,
+// seedRoleStep writes the test issue's plan at generation 1: task a, waiting, of the one step of role,
 // of the type typ. An issue at step stands there only on a plan that names that step, which the
 // issue's seed (runnerOn) then places, opening its run.
 func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role claim.Role, typ stepplan.Type) {

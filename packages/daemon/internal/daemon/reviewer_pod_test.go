@@ -205,7 +205,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 }
 
-// reviewStepRunner is runnerIn at the step of role, of the type review: LEGION-208's plan holds that
+// reviewStepRunner is runnerIn at the step of role, of the type review: the test issue's plan holds that
 // one step (seedRoleStep), which the issue's seed then places (runnerOn).
 func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
