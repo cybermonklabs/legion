@@ -257,11 +257,12 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	// A 422 to a keyed dispatch may be the key's fault. The relay reads the workflow again: where
 	// it still takes the key, the 422 is the agent's own and goes to gh as it is. Otherwise that
 	// send started no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's
-	// answer to it, which also settles the attempt below. The 422's body is closed before that
-	// send, whose failure ends the handler.
+	// answer to it, or, where that answer is lost or a 5xx, the relay's own that its outcome is
+	// unknown, which carries the 422's message: its body is read for that, then closed.
 	if write.refusedForKey(response.StatusCode) && write.staleKey(r, upstream) {
+		refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
 		response.Body.Close()
-		response = write.refused(r, upstream)
+		response = write.refused(r, upstream, refusal)
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)

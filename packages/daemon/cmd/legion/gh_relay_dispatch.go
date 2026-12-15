@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -45,10 +45,7 @@ type ghWorkflowRead struct {
 // repository, the workflow, the ref and the inputs, where the workflow declares the input
 // request_id at the ref (declares) and the inputs name none themselves. It answers what makes the
 // body to send, with request_id the attempt's id, or nil: a dispatch it does not key is sent as it
-// is, since GitHub refuses one that carries an input its workflow does not declare. A dispatch
-// whose workflow takes no key, but that has an earlier attempt sent as written whose answer was
-// lost (lostResend), keeps its key with its body as written, so its run finds that attempt
-// (begin) and is told where to look (recover) rather than start a second run.
+// is, since GitHub refuses one that carries an input its workflow does not declare.
 func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []byte) func() []byte {
 	var document map[string]json.RawMessage
 	var ref string
@@ -77,10 +74,7 @@ func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []by
 		return nil
 	}
 	if !declared {
-		if !k.writes.lostResend(request.Context(), k.key) {
-			return nil
-		}
-		return func() []byte { return body }
+		return nil
 	}
 	return func() []byte {
 		var err error
@@ -194,25 +188,15 @@ func (k *ghKeyedWrite) staleKey(r *ghRelay, upstream *http.Request) bool {
 }
 
 // refused answers a 422 to a keyed dispatch whose key may be its fault (staleKey), whose send
-// started no run. It sends the agent's own body once, unkeyed, answering with GitHub's answer to
-// it, which the relay gives gh in place of the 422: the dispatch goes through, or GitHub answers
-// the agent's own fault. The attempt stays open until that send's own answer (answered), marked
-// Unkeyed and stamped as sent now: a run of the dispatch again after a lost answer is told that a
-// run may have started that no look can find (recover), and starts no second one. A send of its
-// own that fails before GitHub answers ends the handler, as the relay ends it for a transport
-// failure of its own: that send may have reached GitHub, and gh must see the call fail rather than
-// a 422 that may name an input the agent never wrote.
-func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Response {
-	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, now time.Time) {
-		attempts := journal.Writes[k.key]
-		for i := range attempts {
-			if attempts[i].ID == k.attempt.ID {
-				attempts[i].Unkeyed, attempts[i].Sent = true, now
-			}
-		}
-	}); err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: the refused dispatch could not be journaled, so a run of it again after a lost answer may start a second run: %v\n", err)
-	}
+// started no run. It marks the attempt answered (answered), so nothing the relay records holds a
+// later identical dispatch, and sends the agent's own body once, unkeyed, answering with GitHub's
+// answer to it in place of the 422: the dispatch goes through, or GitHub answers the agent's own
+// fault. That send carries no request_id, so no look could tell its run from another agent's.
+// Where its answer is lost, or GitHub answers it with a 5xx, its outcome is unknown, and gh is told
+// so (ghUnknownDispatch), never handed a 422 that may name an input the agent never wrote, or a run
+// that may be another agent's. refusal is the 422's body.
+func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, refusal []byte) *http.Response {
+	k.answered(upstream.Context(), http.StatusUnprocessableEntity)
 	request, err := http.NewRequestWithContext(upstream.Context(), http.MethodPost, upstream.URL.String(), bytes.NewReader(k.original))
 	if err != nil {
 		r.failed(upstream, err)
@@ -223,28 +207,42 @@ func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Respons
 	request.ContentLength = int64(len(k.original))
 	response, err := r.transport.RoundTrip(request)
 	r.owner.call.observe(r.kind, request, response, err)
-	if err != nil {
+	switch {
+	case err != nil:
 		r.failed(request, err)
-		panic(http.ErrAbortHandler)
+		return ghUnknownDispatch(refusal, http.StatusBadGateway, "that send's answer was lost")
+	case response.StatusCode >= http.StatusInternalServerError:
+		response.Body.Close()
+		return ghUnknownDispatch(refusal, response.StatusCode, "GitHub answered that send with "+strconv.Itoa(response.StatusCode))
 	}
 	return response
 }
 
-// ghLostUnkeyedAnswer is the answer a run of a dispatch again gets where an earlier send of it went
-// out with no key and its answer was lost (recover): GitHub's answers name no such case, so the
-// relay says it, with a 409, and names no value of the agent's.
-var ghLostUnkeyedAnswer = []byte(`{"message":"legion gh: GitHub refused the relay's key on an earlier send of this dispatch, which then went out as written, and that send's answer was lost, so a run of it may have started that the relay cannot find. Look for it with gh run list --event workflow_dispatch on this workflow and ref; run this command again to dispatch anyway."}`)
+// ghRefusalBound bounds the read of a 422's body for its message (refused).
+const ghRefusalBound = 64 << 10
 
-// lostResend says whether the journal holds an attempt of key that went out with no key after
-// GitHub refused it (refused), has no answer, and was sent within ghKeyedWindow.
-func (w *ghKeyedWrites) lostResend(ctx context.Context, key string) bool {
-	lost := false
-	_ = w.update(ctx, false, func(journal *ghKeyedJournal, now time.Time) {
-		for _, attempt := range journal.Writes[key] {
-			lost = lost || attempt.Unkeyed && !attempt.Answered && now.Sub(attempt.Sent) < ghKeyedWindow
-		}
-	})
-	return lost
+// ghUnknownDispatchText is gh's message for a dispatch sent again without its key whose answer the
+// relay does not have: GitHub's message in the 422, then what became of the send again.
+const ghUnknownDispatchText = "legion gh: GitHub refused this dispatch with 422 (%s), where the relay had added a request_id input, " +
+	"so the relay sent it again as written, without request_id, and %s. Its outcome is unknown: a run may have started. " +
+	"Check gh run list --workflow <w> --event workflow_dispatch, with <w> the workflow you dispatched, before you dispatch it again. " +
+	"To have this workflow's dispatches keyed, declare request_id in it as a string input and carry inputs.request_id in its run-name."
+
+// ghUnknownDispatch is gh's answer to a dispatch the relay sent again without its key and has no
+// answer for (refused): status, and a JSON message that says the outcome is unknown, where to look,
+// and GitHub's own message in refusal, the 422, which names the request_id input the workflow
+// would need. It names the workflow by its place, as legion gh prints no value a person gave it
+// (ghroute.Shown).
+func ghUnknownDispatch(refusal []byte, status int, what string) *http.Response {
+	var refused struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(refusal, &refused) != nil || refused.Message == "" {
+		refused.Message = "GitHub gave no message"
+	}
+	body, _ := json.Marshal(map[string]string{"message": fmt.Sprintf(ghUnknownDispatchText, refused.Message, what)})
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
+		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}
 }
 
 // ghDeclaresRequestID says whether workflow, a workflow file, takes a keyed dispatch: it declares
