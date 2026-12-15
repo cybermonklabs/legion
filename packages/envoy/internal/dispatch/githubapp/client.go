@@ -800,6 +800,16 @@ func (p installationPermissions) granted() map[string]string {
 // maxInstallationEntries bounds memory for either installation listing, not its deadline.
 const maxInstallationEntries = 100_000
 
+// installationListingPages bounds the pages of either installation listing: full pages pass
+// maxInstallationEntries at the last of them, so short pages that each name a next page end there
+// too, and not after maxInstallationEntries requests.
+const installationListingPages = maxInstallationEntries/installationsPerPage + 1
+
+var (
+	errInstallationPages           = fmt.Errorf("%w: the App's installations did not end within %d pages", ErrInstallationListingTooLarge, installationListingPages)
+	errInstallationRepositoryPages = fmt.Errorf("%w: the installation's repositories did not end within %d pages", ErrInstallationListingTooLarge, installationListingPages)
+)
+
 // installationsPerPage is the page size listInstallations asks GET /app/installations for.
 const installationsPerPage = 100
 
@@ -838,7 +848,8 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	err = c.walkPages("/app/installations", pageWalk{perPage: installationsPerPage}, func(target string, page int) (*github.Response, bool, error) {
+	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages}
+	err = c.walkPages("/app/installations", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
 			err = checkStatus(status, body)
@@ -858,7 +869,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 			installation.AccountLogin = entry.Account.Login
 			installations = append(installations, installation)
 		}
-		return response, false, nil
+		return response, len(payload) == 0, nil
 	})
 	if err != nil {
 		return nil, err
@@ -969,7 +980,8 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
 	var names []string
-	err := c.walkPages("/installation/repositories", pageWalk{perPage: installationRepositoriesPerPage}, func(target string, page int) (*github.Response, bool, error) {
+	walk := pageWalk{perPage: installationRepositoriesPerPage, maxPages: installationListingPages, capped: errInstallationRepositoryPages}
+	err := c.walkPages("/installation/repositories", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
 		if err == nil {
 			err = checkStatus(status, body)
@@ -991,7 +1003,7 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 		for _, repository := range payload.Repositories {
 			names = append(names, repository.FullName)
 		}
-		return response, false, nil
+		return response, len(payload.Repositories) == 0, nil
 	})
 	if err != nil {
 		return nil, err

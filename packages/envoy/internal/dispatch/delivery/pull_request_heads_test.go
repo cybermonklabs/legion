@@ -848,17 +848,17 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		t.Fatalf("mint a token: %v", err)
 	}
 
-	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "6666666666666666666666666666666666666666")
+	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "widgets", "6666666666666666666666666666666666666666")
 	if err != nil {
 		t.Fatalf("fetch the pull requests of a commit: %v", err)
 	}
 	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" {
 		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main", pulls)
 	}
-	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
+	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
 		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none and no error", none, err)
 	}
-	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("the pull requests of a commit of an unreadable repository = %v, want ErrRepositoryUnreadable", err)
 	}
 
@@ -909,12 +909,7 @@ func TestCommitPullsReadEveryPageTheLinkNames(t *testing.T) {
 			"head": map[string]any{"ref": "topic", "sha": sha}, "base": map[string]any{"ref": "main"},
 		}})
 	})
-	client := fake.newTestClient()
-	token, err := client.RepositoryToken(t.Context(), "acme", "widgets")
-	if err != nil {
-		t.Fatalf("mint a token: %v", err)
-	}
-	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), client, token, "acme", "widgets", sha)
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", sha)
 	if err != nil || len(pulls) != 2 || pulls[0].Number != 3 || pulls[1].Number != 4 || pages.Load() != 2 {
 		t.Fatalf("the pull requests of a commit = %+v after %d pages, %v; want #3 and #4 from 2 pages", pulls, pages.Load(), err)
 	}

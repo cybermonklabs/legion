@@ -62,10 +62,10 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		if err != nil {
 			return err
 		}
-		if stop {
+		if stop || !hasNext {
 			return nil
 		}
-		if walk.consecutive && hasNext {
+		if walk.consecutive {
 			if response.NextPage < 2 {
 				return fmt.Errorf("the next page link names no page after the first")
 			}
@@ -75,12 +75,12 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		}
 		if walk.cursor {
 			if response.Cursor == "" {
-				return nil
+				return errors.New("the next page link names no cursor")
 			}
 			q.Set("cursor", response.Cursor)
 		} else {
 			if response.NextPage == 0 {
-				return nil
+				return errors.New("the next page link names no page number")
 			}
 			q.Set("page", strconv.Itoa(response.NextPage))
 		}
@@ -102,10 +102,10 @@ func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, rea
 	if err != nil {
 		return err
 	}
-	if _, err := c.checkPageRelation(response.Header, "last"); err != nil {
+	page, err := c.linkedPage(response.Header, "last", response.LastPage)
+	if err != nil {
 		return err
 	}
-	page := response.LastPage
 	if page == 0 {
 		next, err := c.checkPageRelation(response.Header, "next")
 		if err != nil {
@@ -128,17 +128,18 @@ func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, rea
 		if stop || err != nil {
 			return err
 		}
-		if _, err := c.checkPageRelation(response.Header, "prev"); err != nil {
+		page, err = c.linkedPage(response.Header, "prev", response.PrevPage)
+		if err != nil {
 			return err
 		}
-		page = response.PrevPage
 		if page == 0 {
 			return nil
 		}
-		if _, err := c.checkPageRelation(response.Header, "first"); err != nil {
+		first, err := c.linkedPage(response.Header, "first", response.FirstPage)
+		if err != nil {
 			return err
 		}
-		if page == response.FirstPage {
+		if page == first {
 			_, err := visit(firstBody)
 			return err
 		}
@@ -220,6 +221,20 @@ func (c *Client) checkPageRelation(header http.Header, relation string) (bool, e
 		}
 	}
 	return found, nil
+}
+
+// linkedPage is page, the page go-github read from the Link header's relation, or 0 where the
+// header names no such relation. go-github reads only the first Link header and only a numeric
+// page, so a relation it read no page from is an error: the listing cannot follow it.
+func (c *Client) linkedPage(header http.Header, relation string, page int) (int, error) {
+	found, err := c.checkPageRelation(header, relation)
+	if err != nil || !found {
+		return 0, err
+	}
+	if page == 0 {
+		return 0, fmt.Errorf("the %s page link names no page number", relation)
+	}
+	return page, nil
 }
 
 // ActionsPageDecode keeps the items a caller reads and returns the page's count
@@ -316,7 +331,10 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 			total = pageTotal
 		}
 		listed += count
-		return response, page == 1 && splitAt >= 0 && total > splitAt, nil
+		split := page == 1 && splitAt >= 0 && total > splitAt
+		// GitHub's count and an empty page end the listing too: a Link that repeats a page or
+		// goes back would never end it.
+		return response, split || count == 0 || listed >= pageTotal, nil
 	})
 	if err == nil && whole && listed < total {
 		err = fmt.Errorf("list %s (page %d): the listing ended with %d of the %d items GitHub counts listed", what, lastPage, listed, total)
@@ -347,6 +365,41 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 		}
 		if err := visit(body); err != nil {
 			return nil, false, fmt.Errorf("decode the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, ShownErr(err))
+		}
+		return response, false, nil
+	})
+}
+
+// commitPullsPerPage is GitHub's default page size for a commit's pull requests: each carries its
+// body and both its repositories, so a page of 100 can pass the 1 MiB bound of a read.
+const commitPullsPerPage = 30
+
+// ListCommitPullRequests visits each page of the pull requests GitHub associates with commit sha,
+// following GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
+// installation token. GitHub's 422 for a commit the repository lacks ends the listing with no page
+// visited; any other refusal ends it with CheckRepositoryResponse's error.
+func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/pulls"
+	return c.walkPages(path, pageWalk{perPage: commitPullsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, page int) (*github.Response, bool, error) {
+		token, err := c.RepositoryToken(ctx, owner, repo)
+		if err != nil {
+			return nil, false, fmt.Errorf("mint installation token for the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
+		}
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		if err == nil {
+			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("list the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
+		}
+		if status == http.StatusUnprocessableEntity {
+			return nil, true, nil
+		}
+		if err := visit(body); err != nil {
+			return nil, false, fmt.Errorf("decode the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, ShownErr(err))
 		}
 		return response, false, nil
 	})

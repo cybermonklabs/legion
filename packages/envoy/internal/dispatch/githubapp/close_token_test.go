@@ -85,9 +85,9 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 				t.Error("an Actions listing did not use the read token")
 			}
 			_, _ = fmt.Fprint(w, `{"total_count":0}`)
-		case "GET /repos/acme/web/pulls/1/files":
+		case "GET /repos/acme/web/pulls/1/files", "GET /repos/acme/web/commits/c0ffee/pulls":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
-				t.Error("the pull request files listing did not use the read token")
+				t.Error("a pull request listing did not use the read token")
 			}
 			_, _ = fmt.Fprint(w, `[]`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
@@ -267,6 +267,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })
+		}},
+		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
 		}},
 	}
 	// The merge-group cancel's client mints its two repository-scoped tokens by the repository's

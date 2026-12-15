@@ -14,11 +14,12 @@ import (
 // Speculative fetches can run before a claim, so this cache does not bound their total cost.
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
-// claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls, and
-// one to five more, pages of 100 commits (maxCommitPages), per pull request GitHub names whose
-// head is in the pull request's own repository and whose links, cited GitHub issue, branch and
-// body `Dispatch:` trailer name no issue Dispatch holds, whatever its title or body mentions,
-// since that one's commit messages are paged too (attributeHead). The
+// claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
+// each page GitHub lists, at most commitPullPages, and one to five more, pages of 100 commits
+// (maxCommitPages), per pull request GitHub names whose head is in the pull request's own
+// repository and whose links, cited GitHub issue, branch and body `Dispatch:` trailer name no
+// issue Dispatch holds, whatever its title or body mentions, since that one's commit messages are
+// paged too (attributeHead). The
 // Verification tab refetches an issue's results on every result.recorded, so without a bound
 // every refetch would spend those calls again for every result at a commit heading no pull
 // request Dispatch knows — for ever, since nothing about such a commit is stored. Five minutes
