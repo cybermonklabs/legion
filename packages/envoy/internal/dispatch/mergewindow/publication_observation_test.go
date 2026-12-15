@@ -419,8 +419,8 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 // GitHub's check-run API takes no idempotency key, so each create names its attempt in the run's
 // external_id (<head>:<attempt id>), and the read of a head whose create went unanswered looks for
 // that id before anything is created again. A create whose answer is lost and the next pass make
-// one run: the pass takes the lost create's run as the head's posted run, retires its attempt and
-// creates no second run of the same verdict.
+// one run: the pass takes the lost create's run as the head's posted run, confirmed, retires its
+// attempt and writes nothing to GitHub, neither a second run of the same verdict nor a patch.
 func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -431,20 +431,19 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	h.Pass()
 	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 	h.Clock.Advance(time.Minute)
+	writes, posted := h.GitHub.Attempts(), len(h.Posted())
 
 	h.Pass()
 
-	var successes []int64
-	for _, p := range h.Posted() {
-		if p.Method == http.MethodPost && p.Head == x.p && p.Conclusion == "success" {
-			successes = append(successes, p.ID)
-		}
+	if got := h.GitHub.Attempts(); got != writes {
+		t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-writes, h.Posted()[posted:])
 	}
-	if len(successes) != 1 {
-		t.Fatalf("success runs created at P = %v, want the lost create's %d alone", successes, lost.ID)
-	}
-	if conclusion, title, id, ok := published(t, h, x.p); !ok || id != lost.ID || conclusion != "success" || title != freeTitle(1) {
-		t.Fatalf("P's posted run = %d %s %q (%t), want the lost create's run %d", id, conclusion, title, ok, lost.ID)
+	var id int64
+	var conclusion, title string
+	var confirmed bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+		mergewindowtest.Repo, x.p).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != "success" || title != freeTitle(1) || !confirmed {
+		t.Fatalf("P's posted run = %d %s %q confirmed %t (%v), want the lost create's run %d, confirmed", id, conclusion, title, confirmed, err, lost.ID)
 	}
 	var unresolved int
 	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
