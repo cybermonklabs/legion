@@ -90,6 +90,8 @@ The task's repository is the public `octocat/Hello-World`, cloned with no creden
 
 The run's Dispatch is this checkout's `cmd/dispatch`, built static by the script and started by `startScratchDispatchOn` in the driver's container on its own database, as `controller_exchange_live_test.go` starts one.
 It serves on loopback, and the `dispatch_url` of both boots, every pod's `DISPATCH_URL`, is a front on the kind network: the daemon's own calls, which carry the `legion-daemon/` user agent, reach the run's board as the role-profile proofs' Dispatch answers them, and every other call reaches the real Dispatch unchanged, logged in `dispatch-pod-calls.log`.
+Dispatch presents an identity of its own to the listener, as a deployment gives it one and as [`lib/dispatch-identity.sh`](../lib/dispatch-identity.sh) gives the tmux rigs theirs: `dev-oidc-issuer`, built static by the script, keeps Dispatch's token for the audience `envoy-listener-e2e` in a file (`ENVOY_ACCOUNT_TOKEN_FILE`), and the listener verifies it against that issuer and takes `system:serviceaccount:e2e:dispatch` as Dispatch's principal (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL`).
+A Dispatch with no identity refuses every person's Send before it calls the listener.
 
 The model is the stand-in, an Anthropic Messages endpoint every pod's Claude Code reaches through `ANTHROPIC_BASE_URL`.
 It answers each request with `OK <tokens>`, records every request whole, and holds a request whose newest user message names a token the driver holds, writing a ping every fifteen seconds, until the driver lets it go or the client goes.

@@ -139,6 +139,8 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/upgrade-
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "fixturebuckets did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head" -o "$work/bin/dispatch" ./cmd/dispatch || fail "Dispatch did not build"
+# Dispatch's own identity at the listener, which the driver mints with it (rowKDispatchIdentity).
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer || fail "dev-oidc-issuer did not build"
 goroot=$(go env GOROOT) || fail "go env GOROOT failed"
 CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
   fail "could not install nats-server $nats_version"
@@ -146,7 +148,7 @@ CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
   fail "the host's kubectl does not run in the driver's container"
-note "static driver, listener, fixturebuckets, Dispatch and nats-server $nats_version in $work/bin"
+note "static driver, listener, fixturebuckets, Dispatch, dev-oidc-issuer and nats-server $nats_version in $work/bin"
 pass
 
 begin cluster
