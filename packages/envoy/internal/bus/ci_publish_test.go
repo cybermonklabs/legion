@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // nats-server answers a full DiscardNew stream and a closed store with the same code, 10077, and
@@ -48,5 +50,43 @@ func TestACIPublishTellsAFullStreamFromAClosedStore(t *testing.T) {
 				t.Errorf("%v: no longer matches the server's *nats.APIError", got)
 			}
 		})
+	}
+}
+
+// A CI-lane publish the server answers "no response from stream" while CIEventsStream is there and
+// captures its subject, as during that stream's leader change, is sent again and stored. The read
+// after the answer is of the stream the publish expects, CIEventsStream; the notification stream,
+// which captures no CI subject, would stop it after one send, so every workflow_job delivered during
+// the change would be answered 503. offSubjectClient sends the first send where no stream captures
+// it, and its switch is turned off inside that send, so the next one reaches the CI stream.
+func TestACIPublishNoStreamTookIsSentAgainWhileTheCIStreamCapturesIt(t *testing.T) {
+	t.Parallel()
+	client, counted := offSubjectClient(t)
+	if _, err := client.JS().AddStream(&nats.StreamConfig{
+		Name: CIEventsStream, Subjects: []string{contracts.CITopicPrefix + ">"}, Storage: nats.MemoryStorage,
+	}, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("make %s: %v", CIEventsStream, err)
+	}
+	counted.after = func(n int, err error) {
+		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+			counted.off.Store(false)
+		}
+	}
+	item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
+		Event: contracts.GithubWorkflowJob, Delivery: "d-leader-change",
+		Body:    map[string]any{"repository": map[string]any{"full_name": "acme/widgets"}},
+		EventID: "event-leader-change", TraceID: "trace-leader-change",
+	}, []byte(`{"repository":{"full_name":"acme/widgets"}}`))
+	ack, err := client.PublishCI(rowWait(t), item)
+	sent := counted.messages()
+	if err != nil {
+		t.Fatalf("a CI publish no stream took, then sent to its own subject = %v (messages a send %v)", err, sent)
+	}
+	if ack.Sequence == 0 || ack.Duplicate || len(sent) < 2 {
+		t.Fatalf("the CI publish was acknowledged %+v after %d sends, want a new message stored by a send after the first", ack, len(sent))
+	}
+	stored, err := client.JS().GetMsg(CIEventsStream, ack.Sequence, nats.Context(rowWait(t)))
+	if err != nil || stored.Subject != item.Topic {
+		t.Fatalf("%s at %d holds %v (%v), want the publish on %s", CIEventsStream, ack.Sequence, stored, err, item.Topic)
 	}
 }

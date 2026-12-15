@@ -12,7 +12,7 @@ import (
 )
 
 // sentAgainWhileNoStream is what send, one write to a stream (a key's put, create, update, delete
-// or purge, or a publish to the notification stream), answers, sent again while that answer is
+// or purge, or a stored publish), answers, sent again while that answer is
 // "no response from stream", a read of the stream after it says the write may still be taken
 // (willNotTake answers false: the stream is there and captures the write's subject), and ctx
 // lasts. Its callers are the bucket handle's writes (writtenOn, writtenWithin) and the stored
@@ -129,7 +129,8 @@ func streamGone(ctx context.Context, owner *Client, read func() error, listed fu
 	return !streamAssigned(ctx, limit, owner, listed)
 }
 
-// streamWillNotTake reports whether read, one read of the notification stream's info, made within
+// streamWillNotTake reports whether read, one read of the info of the stream a stored publish
+// expects (the notification stream, or CIEventsStream for a CI publish; sendStored), made within
 // ctx and its run's read limit (limitedRead), says a publish to subject that no stream took will
 // not be taken by sending it again (sentAgainWhileNoStream): the read is answered with the
 // stream's configuration, none of whose subjects captures subject (subjectsCapture), or with
