@@ -304,9 +304,9 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
   refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
   exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
 
-theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (waitAgent st t step claim mb c reason) := by
+theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
+    (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (waitAgent st t step start since) := by
   have hid : (st.s.tasks.getD j default).id = t.id := by
     have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
     rw [hti] at h
@@ -766,7 +766,7 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     · frame_split
       all_goals
         refine Frame.same ?_ (same_tellEnded _ _)
-        refine Frame.trans ?_ (frame_waitAgent _ _ _ _ _ _ _ _ ?_)
+        refine Frame.trans ?_ (frame_waitAgent _ _ _ _ _ _ ?_)
         · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
         · simpa only [mootOwed_tasks] using hti'
     · exact hH.trans (frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti')
