@@ -162,7 +162,6 @@ import {
 import {
   claudeTranscriptRowSync,
   createClaudePromptFrames,
-  type NativeRowSync,
   readClaudeNativeUserRows,
 } from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
@@ -251,6 +250,7 @@ import {
 import {
   HANDLED_ATTEMPTS_MAX,
   lateRowsUnread,
+  type NativeRowSync,
   pruneStaleSessionTurns,
   readUserTurnState,
   restoredNativeCandidates,
@@ -568,8 +568,7 @@ export interface ChannelSessionOptions {
   readonly nativeUserRows?: (sessionId: string) => Promise<ReadonlySet<string>>
   /** Makes the transcript row of a Send of the session id it is given durable before its write is
    *  saved and its receipt posted (`NativeRowSync`): Claude Code's, for its native transcript
-   *  (`claudeTranscriptRowSync`). A host with no such transcript passes none. The session makes
-   *  one per record it restores and closes each at its end (`shutdown`). */
+   *  (`claudeTranscriptRowSync`). A host with no such transcript passes none. */
   readonly nativeRowSync?: (sessionId: string) => NativeRowSync
   readonly client: Pick<
     EnvoyClient,
@@ -2231,10 +2230,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * the record is loaded, and for a session the owner gave no router.
    */
   let routing: UserTurnRouting | undefined
-  /** The transcript row syncs this session made, one per restored record, each closed only at the
-   *  session's end: a record a `/clear` left behind still serves the relay that closes on it, and
-   *  a sync's open handle must be closed, never left to the collector. */
-  const rowSyncs = new Set<NativeRowSync>()
   /** The program these replies name, and how the router answers a frame it handed off. */
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
   const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
@@ -2502,9 +2497,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
     if (identity.id !== sessionId) return
-    const rowSync = options.nativeRowSync?.(sessionId)
-    if (rowSync !== undefined) rowSyncs.add(rowSync)
-    const state = userTurnState(file, restored, undefined, nativeRows, rowSync)
+    const state = userTurnState(
+      file,
+      restored,
+      undefined,
+      nativeRows,
+      options.nativeRowSync?.(sessionId),
+    )
     // A file an earlier release wrote holds no time of its withdrawals: this restore gives each
     // its own time, which is saved before the router can owe any of their answers, so a restart
     // after this one keeps that time. A save that fails leaves them owed nothing, and every
@@ -4053,15 +4052,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // before the process goes.
       await stateWriter?.idle()
       await routing?.state.idle()
-      await Promise.all(
-        Array.from(rowSyncs, (sync) =>
-          sync.close().catch((error: unknown) => {
-            process.stderr.write(
-              `envoy-channel: could not close the transcript's sync handle — ${messageFor(error)}\n`,
-            )
-          }),
-        ),
-      )
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes
