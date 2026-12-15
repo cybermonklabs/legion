@@ -370,26 +370,34 @@ func notices() []sequence {
 		s.Pending = []Pending{{ID: 6, Kind: EffectPublish}}
 	})
 
-	// The death case: agentA's launch 1 ends after it accepted the notice.
+	// The death case: agentA's launch 1 ends after it accepted the notice. Its launch 2 holds the
+	// relaunch record beside the notice, since launch 1 ended.
+	const deathRecord = "relaunch:" + agentA + ":2"
 	deathStart := publishedTo([]Session{idle(agentA, "implementer", 1)}, agentA, NoticeAccepted)
 	voided := with(deathStart, func(s *State) {
 		s.Now, s.LastEffect = 2000, 7
 		a := &s.Sessions[0]
 		a.Up, a.Activity, a.Needs, a.Told = false, ActivityUnknown, []string{noticeA}, Work{Busy: true}
+		a.EndToTell = "stopped" // the down names no cause: its launch ended, told as stopped
 		n := &s.Notices[0]
 		n.Phase, n.Attempt = NoticeWaiting, Attempt{}
 	})
 	up2 := with(voided, func(s *State) {
-		s.Now, s.LastEffect = 3000, 8
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 3000, 9, 2, 2
 		a := &s.Sessions[0]
-		a.Launch, a.Up, a.Activity, a.Told = 2, true, ActivityIdle, Work{Quiet: true}
+		a.Launch, a.Up, a.Activity, a.Told = 2, true, ActivityIdle, Work{Owes: true, Queued: true, Quiet: true}
+		s.Tasks = []Task{{ID: deathRecord, Agent: agentA, Seq: 2, Phase: TaskQueued}}
+		s.Owed = append([]Owed{owedDeliver(deathRecord, 2, deathRecord)}, s.Owed...)
 	})
 	republished := with(up2, func(s *State) {
-		s.LastEffect = 9
-		s.Sessions[0].Facts = readyFacts("implementer", 2)
+		s.LastEffect = 12
+		a := &s.Sessions[0]
+		a.Facts, a.Told = readyFacts("implementer", 2), Work{Busy: true, Owes: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Inv = TaskRendering, 10, Invocation{ID: 1, Launch: 2}
 		n := &s.Notices[0]
-		n.Phase, n.Attempts, n.Attempt = NoticePublishing, 2, Attempt{N: 2, Recipient: agentA, Launch: 2, Effect: 9}
-		s.Pending = []Pending{{ID: 9, Kind: EffectPublish}}
+		n.Phase, n.Attempts, n.Attempt = NoticePublishing, 2, Attempt{N: 2, Recipient: agentA, Launch: 2, Effect: 11}
+		s.Pending = []Pending{{ID: 10, Kind: EffectRender}, {ID: 11, Kind: EffectPublish}}
 	})
 
 	// The episode case: the composed step's telling notice of episode 2 to the architect.
@@ -723,13 +731,16 @@ func notices() []sequence {
 			},
 		},
 		{
-			name:    "a recipient whose launch ends after it accepted the notice is asked for again and gets it on its next launch",
+			name: "a recipient whose launch ends after it accepted the notice is asked for again and gets it on its next " +
+				"launch, beside the relaunch record that launch's end owes",
 			control: "a down leaves the attempt it ended accepted, so the notice waits for a turn of a dead launch",
 			start:   deathStart,
 			steps: []step{
 				{NewDown(2000, Down{Agent: agentA, Launch: 1, Cut: true}), voided, []Effect{need(6, agentA, noticeA), work(7, agentA, Work{Busy: true})}},
-				{NewUp(3000, Up{Agent: agentA, Launch: 2}), up2, []Effect{work(8, agentA, Work{Quiet: true})}},
-				{NewFacts(3000, agentA, readyFacts("implementer", 2)), republished, []Effect{publish(9, noticeA, 2, agentA, 2)}},
+				{NewUp(3000, Up{Agent: agentA, Launch: 2}), up2, []Effect{openDeliver(8, deathRecord, 2, core.DeliverBound),
+					work(9, agentA, Work{Owes: true, Queued: true, Quiet: true})}},
+				{NewFacts(3000, agentA, readyFacts("implementer", 2)), republished, []Effect{render(10, agentA, deathRecord, 1),
+					publish(11, noticeA, 2, agentA, 2), work(12, agentA, Work{Busy: true, Owes: true})}},
 			},
 		},
 		{
