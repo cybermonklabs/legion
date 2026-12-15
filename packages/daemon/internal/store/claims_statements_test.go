@@ -167,16 +167,23 @@ func (f *planFixture) inTx(ctx context.Context, body func(ctx context.Context, t
 	return Transact(ctx, f.st.pool, body)
 }
 
+// planBound holds a statement's scan limits and whether the planner may remove
+// every claims relation from its plan.
+type planBound struct {
+	pgplan.Bound
+	claimsMayBePruned bool
+}
+
 // planRow is one row of the store's plan rows: the inventory lines its call holds, in the order the
 // call sends their statements, and the bound of each statement.
 type planRow struct {
 	keys   []string
 	call   func(ctx context.Context, f *planFixture) error
-	bounds []pgplan.Bound
+	bounds []planBound
 }
 
 func one(key string, bound pgplan.Bound, call func(ctx context.Context, f *planFixture) error) planRow {
-	return planRow{keys: []string{key}, call: call, bounds: []pgplan.Bound{bound}}
+	return planRow{keys: []string{key}, call: call, bounds: []planBound{{Bound: bound}}}
 }
 
 // The bounds of the kinds of claims-statements.txt.
@@ -229,15 +236,11 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 			}
 			for i, statement := range statements {
 				key := row.keys[min(i, len(row.keys)-1)]
-				pgplan.Require(t, key, statement, "claims", row.bounds[i])
+				pgplan.Require(t, key, statement, "claims", row.bounds[i].Bound)
 				if row.bounds[i].SeqRows == 0 && len(row.bounds[i].Scans) > 0 {
 					for _, measured := range statement.Measured {
 						if len(pgplan.IndexScans(t, measured.Plan, "claims")) == 0 {
-							// issueRelease's outbox read requires kind='supervise'. Its only
-							// claims subquery is inside a kind IN (hook_prompt, cap_prompt,
-							// phase_ended) branch, which PostgreSQL eliminates as impossible.
-							// Fail if a claims relation remains in that plan.
-							if key == "internal/store Store.issueRelease 1" &&
+							if row.bounds[i].claimsMayBePruned &&
 								!slices.ContainsFunc(pgplan.Nodes(t, measured.Plan), func(node pgplan.Node) bool {
 									return node.Relation == "claims"
 								}) {
@@ -468,7 +471,7 @@ func fixtureRows(t *testing.T) []planRow {
 		{
 			keys: []string{"internal/store readReleaseMark 1", "internal/store releaseOvertaken 1",
 				"internal/store Store.IssueReleaseStop 1"},
-			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release)},
+			bounds: []planBound{{Bound: mark}, {Bound: byIssue(2)}, {Bound: scans(byTokenScan(), release)}},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.IssueReleaseStop(ctx, "legion", "LEGION-45", 5)
 				return err
@@ -480,7 +483,7 @@ func fixtureRows(t *testing.T) []planRow {
 		}),
 		{
 			keys:   []string{"internal/store Store.IssueSuspension 1", "internal/store Store.IssueSuspension 2", "internal/store issueStopFences 1"},
-			bounds: []pgplan.Bound{byIssue(2), byIssue(2), byIssue(2)},
+			bounds: []planBound{{Bound: byIssue(2)}, {Bound: byIssue(2)}, {Bound: byIssue(2)}},
 			call: func(ctx context.Context, f *planFixture) error {
 				turn := at
 				_, err := f.st.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-44", Tree: planTree, IssueGeneration: 1,
@@ -542,7 +545,7 @@ func fixtureRows(t *testing.T) []planRow {
 		// The wake reads the stop of a pause first (StoppingPauseTx), then the claim by its token.
 		{
 			keys:   []string{"internal/store StoppingPauseTx 1", "internal/store Store.TakeDeliveryWake 1"},
-			bounds: []pgplan.Bound{byToken(), byToken()},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.TakeDeliveryWake(ctx, "legion", planIssue, planToken, claim.RoleImplementer, 1, at, 0)
 				return err
@@ -557,7 +560,16 @@ func fixtureRows(t *testing.T) []planRow {
 		{
 			keys: []string{"internal/store readReleaseMark 1", "internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1",
 				"internal/store issueStopFences 1", "internal/store Store.issueRelease 2"},
-			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release), byIssue(2), byIssue(2)},
+			// The outbox read requires kind='supervise'. Its only claims subquery is inside
+			// a disjoint kind IN (hook_prompt, cap_prompt, phase_ended) branch, so PostgreSQL
+			// can remove every claims relation from the third statement's plan.
+			bounds: []planBound{
+				{Bound: mark},
+				{Bound: byIssue(2)},
+				{Bound: scans(byTokenScan(), release), claimsMayBePruned: true},
+				{Bound: byIssue(2)},
+				{Bound: byIssue(2)},
+			},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
 					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
@@ -569,7 +581,7 @@ func fixtureRows(t *testing.T) []planRow {
 		})),
 		{
 			keys:   []string{"internal/store holdKeptDecisions 1", "internal/store holdKeptDecisions 2"},
-			bounds: []pgplan.Bound{byToken(), byToken()},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 				return holdKeptDecisions(ctx, tx, planToken, "delivery-1", kept)
 			}),
@@ -579,7 +591,7 @@ func fixtureRows(t *testing.T) []planRow {
 		})),
 		{
 			keys:   []string{"internal/store tellKeptDecisions 1", "internal/store tellKeptDecisions 1"},
-			bounds: []pgplan.Bound{byToken(), byToken()},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 				return tellKeptDecisions(ctx, tx, planToken, "delivery-1")
 			}),
@@ -590,7 +602,7 @@ func fixtureRows(t *testing.T) []planRow {
 		})),
 		{
 			keys:   []string{"internal/store lockedClaim 1", "internal/store lockedClaim 2"},
-			bounds: []pgplan.Bound{byToken(), byIssue(0)},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byIssue(0)}},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 				_, err := lockedClaim(ctx, tx, supervise.Claim{Token: "legion-legion-legion-999-implementer", Project: "legion", Issue: "LEGION-999"},
 					&statePublication{project: "LEGION"})
@@ -606,7 +618,7 @@ func fixtureRows(t *testing.T) []planRow {
 		{
 			keys: []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3",
 				"internal/store readIdleView 4"},
-			bounds: []pgplan.Bound{byIssue(5), byIssue(5), scans(byTokenScan(), byIssueScan(5)), scans(byIssueScan(5), byTokenScan())},
+			bounds: []planBound{{Bound: byIssue(5)}, {Bound: byIssue(5)}, {Bound: scans(byTokenScan(), byIssueScan(5))}, {Bound: scans(byIssueScan(5), byTokenScan())}},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 				_, err := readIdleView(ctx, tx, "legion", planIssue, nil)
 				return err
@@ -717,7 +729,7 @@ func writeRows() []planRow {
 	return []planRow{
 		{
 			keys:   []string{"internal/store advancePhaseWork 1", "internal/store advancePhaseWork 2"},
-			bounds: []pgplan.Bound{byToken(), byToken()},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
 			call: func(ctx context.Context, f *planFixture) error {
 				c := supervise.Claim{Token: planToken, WorkRevision: 1, WorkAdvance: supervise.WorkAdvance{IDs: []string{"plan-operation"}}}
 				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return advancePhaseWork(ctx, tx, c) })
