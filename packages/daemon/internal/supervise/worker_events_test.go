@@ -326,6 +326,7 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	const planned claim.Role = "code-checker"
 	h := newBareHarness(t)
 	events := workerFacts(h)
+	h.deps.WorkerRelease = "v1"
 	h.token = claim.Token("legion-legion-legion-209-" + planned)
 	h.specs.runsPlanRole("claude-opus-4-5")
 	c := queuedClaim()
@@ -335,7 +336,7 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	}
 	h.start(c)
 	h.reach(StateReady)
-	if run := h.claim().SessionRun; run.WorkerModel != "claude-opus-4-5" || run.WorkerRelease != h.deps.WorkerRelease {
+	if run := h.claim().SessionRun; run.WorkerModel != "claude-opus-4-5" || run.WorkerRelease != "v1" {
 		t.Fatalf("the launch kept %+v, want the plan's model claude-opus-4-5 and the daemon's release", run)
 	}
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})

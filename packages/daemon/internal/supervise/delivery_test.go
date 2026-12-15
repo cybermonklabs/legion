@@ -2196,7 +2196,7 @@ func TestAnAnswerDuringTheLanesWriteOfTheResendLeavesItsPromptUnsent(t *testing.
 
 			first := road.resend(t, h, gated, handle)
 			gated.release <- struct{}{}
-			resend := <-held
+			resend := waitFor(t, "the resend's lane write", held)
 			road.answer(handle, first)
 			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
 				t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
@@ -2288,7 +2288,7 @@ func TestAnAnswerDuringAFailedLaneWriteLeavesTheForgottenResendUnsent(t *testing
 
 	first := resendUnderANewID(t, h, gated, handle)
 	gated.release <- struct{}{}
-	<-held
+	waitFor(t, "the resend's lane write", held)
 	rebuilt := rebuildOverARefusedMark(t, h, handle, first)
 
 	gated.release <- struct{}{} // a send of the task again adopts at once, so the wait below ends
@@ -2331,7 +2331,7 @@ func TestAFailedLaneWriteOfAPromptIsLoggedWhateverAnswersItsSend(t *testing.T) {
 			}
 
 			gated.release <- struct{}{}
-			<-held
+			waitFor(t, "the resend's lane write", held)
 			var answered error
 			if tc.afterTheAsk {
 				var once sync.Once

@@ -41,6 +41,15 @@ func TestWorkerEventWaitsForAnEarlierFailedEvent(t *testing.T) {
 			t.Fatalf("worker events due while their predecessor is delayed: %+v", due)
 		}
 	})
+	// The control: once the delay has passed, the delayed event is due and its successor still is
+	// not, so the empty read above is the order rule's and not a read that offers no worker event.
+	inTx(t, st, func(tx pgx.Tx) {
+		due, err := records.DueRows(ctx, tx, "LEGION", "", []OutboxKind{OutboxKindWorkerEvent}, now.Add(2*time.Minute))
+		must(t, err)
+		if len(due) != 1 || due[0].ID != first {
+			t.Fatalf("after the delay the due worker events are %+v, want the delayed event %d alone", due, first)
+		}
+	})
 }
 
 func queueWorkerOrderEvent(t *testing.T, ctx context.Context, records *Postgres, tx pgx.Tx, project, kind string, now time.Time) int64 {

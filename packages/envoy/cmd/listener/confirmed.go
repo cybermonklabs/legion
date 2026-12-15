@@ -149,7 +149,7 @@ func forwardRefused(err error) bool {
 func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequence uint64) {
 	key := bus.MsgIDKey(item)
 	d.confirmed.RecordStored(key, sessionID, sequence)
-	d.confirmed.RecordForward(forwardRequest(item), sessionID, sequence)
+	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
 	d.delivery.dedupeCache.Record(key, sessionID)
 }
 
@@ -159,7 +159,13 @@ func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequen
 // (bus.MsgIDKey) - so a repeat reads the forward of its own request and never one another sender,
 // or the same sender to another role, made under the same key.
 func forwardRequest(item contracts.Envelope) string {
-	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, bus.MsgIDKey(item).String()}, "\x00")
+	return forwardRequestOf(item, bus.MsgIDKey(item))
+}
+
+// forwardRequestOf is forwardRequest for a caller that already holds item's message key, which
+// for an outbox key is a hash of the message's content, so the route hashes it once.
+func forwardRequestOf(item contracts.Envelope, key bus.MsgKey) string {
+	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, key.String()}, "\x00")
 }
 
 // roleSend is one role message through the publish route. The route does not publish on the role

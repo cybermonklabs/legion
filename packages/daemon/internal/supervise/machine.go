@@ -2811,8 +2811,9 @@ type Machine struct {
 // lateRefused), or a result that reports a turn of an earlier prompt of the same task
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
 // task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
-// (startSend). An unawaited refusal of this send's own prompt can come first too, once its wait
-// ran out; it is kept for the outcome to read (Machine.refusedEarly).
+// (startSend). An unawaited refusal of this send's own prompt can come first too, once its wait ran
+// out, or as the shim's replay on a later connection of Oh My Pi's refusal of a prompt it
+// acknowledged; it is kept for the outcome to read (Machine.refusedEarly).
 type sending struct {
 	id         string
 	request    string

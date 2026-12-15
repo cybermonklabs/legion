@@ -3654,11 +3654,18 @@ func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal
 // heldPrompt is the delivery id of the outstanding prompt a send the compaction held left with no
 // acknowledgement (keepHeldPrompt), and whether there is one.
 func (m *Machine) heldPrompt() (string, bool) {
+	held, ok := m.heldEntry()
+	return held.id, ok
+}
+
+// heldEntry is the held prompt's entry among the outstanding prompts (heldPrompt), with the
+// request id of the send the handoff held, and whether there is one.
+func (m *Machine) heldEntry() (awaitedPrompt, bool) {
 	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.held })
 	if at < 0 {
-		return "", false
+		return awaitedPrompt{}, false
 	}
-	return m.outstanding[at].id, true
+	return m.outstanding[at], true
 }
 
 // answersEarlierSend is whether r, a refusal no request of this machine's waits on
@@ -3677,8 +3684,8 @@ func (m *Machine) answersEarlierSend(r StreamLateRefusal) bool {
 	if !r.Unawaited {
 		return false
 	}
-	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.held })
-	return at < 0 || r.DeliveryID != m.outstanding[at].id || r.SendID != m.outstanding[at].send
+	held, ok := m.heldEntry()
+	return !ok || r.DeliveryID != held.id || r.SendID != held.send
 }
 
 // forgetOutstanding ends the wait for every prompt of the pending task at once

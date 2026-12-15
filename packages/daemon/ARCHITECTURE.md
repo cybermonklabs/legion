@@ -124,7 +124,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
-- Worker launches, prompts, releases and ends go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+- Worker launches, prompts, releases and ends go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane, so the state lane's readers read it unchanged; no consumer of the daemon subscribes to the worker lane.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

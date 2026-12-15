@@ -19,7 +19,8 @@ type PodRelease struct {
 	// Project and Issue name the pod.
 	Project string
 	Issue   string
-	PodUID  string
+	// PodUID is the uid of the released pod, "" where the runtime could not read its identity.
+	PodUID string
 	// Generation is the issue's generation at the release.
 	Generation uint64
 	// Roles are the roles of the claims the release suspended, each once, sorted.

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // migrateLock is the advisory lock two daemons migrating the same database take
@@ -76,8 +77,12 @@ type Store struct {
 	leftSessionsQueued atomic.Pointer[func(issue string)]
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
-	stateQueued  atomic.Pointer[statePublication]
-	workerEvents atomic.Pointer[workerPublication]
+	stateQueued atomic.Pointer[statePublication]
+	// workerEvents is PublishWorkerEvents' switch, the queue of the worker lane, read at each claim
+	// write and release record. It is nil until the daemon turns the worker events on, and while it
+	// is nil no write queues one. The queue's own write wakes the worker lane on commit (the
+	// daemon's projectRecords.Enqueue), so the store wakes nothing.
+	workerEvents atomic.Pointer[func(context.Context, pgx.Tx, supervise.WorkerEvent) error]
 	// workerClaim reads the claim that works a role's step, the one rule the cancel and the arm of
 	// a role's backstop read to act on the step's worker alone (WorkerClaimReader). It is nil until
 	// the daemon hands it in (ReadWorkerClaimWith), and while it is nil a role's worker reads as its

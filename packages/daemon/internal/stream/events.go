@@ -146,7 +146,8 @@ type LateRefusal struct {
 	// connection's acknowledged one: a prompt an earlier connection sent, read from the shim's
 	// backlog, or one this connection sent whose wait ran out with no answer (Prompt's
 	// runtime.ErrPromptUnanswered). It answers a send made before the one the daemon may be
-	// waiting on now.
+	// waiting on now, or the very send the daemon still holds in flight, whose outcome it has not
+	// yet read.
 	Unawaited bool
 	// ConnSequence is the registration sequence of the connection the refusal arrived on
 	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery

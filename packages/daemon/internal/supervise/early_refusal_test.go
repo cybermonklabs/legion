@@ -1,14 +1,12 @@
 package supervise
 
 import (
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // An early refusal is an unawaited refusal of the send in flight, named by its request id, that
@@ -99,11 +97,7 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 			before := h.claim().Budgets
 			// The send's wait runs out under the handoff; every later send goes at once.
 			gated.release <- struct{}{}
-			go func() {
-				for range gated.entered {
-					gated.release <- struct{}{}
-				}
-			}()
+			releaseEverySend(t, gated)
 			waitAsked()
 			if !tc.compactionRuns {
 				endCompaction()
@@ -144,9 +138,7 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 				t.Fatalf("a row moved the claim outside its ends:\n%s", logs)
 			}
 			busy := tc.outcome == runtime.OutcomeAgentBusy || tc.compactionRuns
-			if charged := c.Budgets != before; charged == busy {
-				t.Fatalf("budgets %+v after the refusal, were %+v; want a charge only for a refusal that is not busy", c.Budgets, before)
-			}
+			wantTakenBack(t, c, before, busy)
 			if busy && !tc.compactionRuns {
 				if got := h.state(); got != StateWorking {
 					t.Fatalf("the claim is %s after the busy refusal, want working for the turn the agent is in", got)
@@ -158,12 +150,11 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 				}
 			}
 			// No wait for the held prompt's turn is left: running it out sends nothing under the
-			// refused prompt's id.
+			// refused prompt's id, and takes the task back no second time.
+			sends := len(gated.Prompts())
 			h.advance(2 * testRPC)
 			h.m.Wait()
-			if prompts := gated.Prompts(); slices.ContainsFunc(prompts[1:], func(p fake.Prompt) bool { return p.DeliveryID == sent }) {
-				t.Fatalf("the prompts are %+v, want none after the first under the refused prompt's id %s", prompts, sent)
-			}
+			wantNoSecondTakeBack(t, h, gated, sent, c, sends)
 		})
 	}
 }

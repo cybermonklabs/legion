@@ -130,15 +130,37 @@ func takeCompactionWithDelivery(t *testing.T, h *harness, req RequestDeliver, fa
 func sendRunsOutUnderTheHandoff(t *testing.T, h *harness, gated *gatedConn, sent string) {
 	t.Helper()
 	gated.release <- struct{}{}
-	go func() {
-		for range gated.entered {
-			gated.release <- struct{}{}
-		}
-	}()
+	releaseEverySend(t, gated)
 	h.m.Wait()
 	if p := h.pending(); p.ID != sent || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the send ran out the claim holds %+v, want %s owed and unconfirmed", p, sent)
 	}
+}
+
+// releaseEverySend lets every send the gated connection is given from now on go at once, until
+// the test ends: its cleanup stops the goroutine that releases them and waits for it to return.
+func releaseEverySend(t *testing.T, gated *gatedConn) {
+	t.Helper()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-gated.entered:
+			case <-stop:
+				return
+			}
+			select {
+			case gated.release <- struct{}{}:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
 }
 
 // The send's wait runs out while Oh My Pi holds its prompt behind the handoff, and the turn that
@@ -277,9 +299,7 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 				t.Fatalf("after the refusal the claim holds %+v, want the task taken back unread under a new id", c.Pending)
 			}
 			busy := tc.outcome == runtime.OutcomeAgentBusy
-			if charged := c.Budgets != before; charged == busy {
-				t.Fatalf("budgets %+v after the refusal, were %+v; want a charge only for a refusal that is not busy", c.Budgets, before)
-			}
+			wantTakenBack(t, c, before, busy)
 			if busy {
 				if got := h.state(); got != StateWorking {
 					t.Fatalf("the claim is %s after the busy refusal, want working for the turn the agent is in", got)
@@ -291,13 +311,47 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 				}
 			}
 			// The wait for the held prompt's turn is over: running it out sends nothing under the
-			// refused prompt's id.
+			// refused prompt's id, and takes the task back no second time.
+			sends := len(gated.Prompts())
 			h.advance(2 * testRPC)
 			h.m.Wait()
-			if prompts := gated.Prompts(); slices.ContainsFunc(prompts[1:], func(p fake.Prompt) bool { return p.DeliveryID == sent }) {
-				t.Fatalf("the prompts are %+v, want none after the first under the refused prompt's id %s", prompts, sent)
-			}
+			wantNoSecondTakeBack(t, h, gated, sent, c, sends)
 		})
+	}
+}
+
+// wantTakenBack fails t unless the refusal's take-back, which left the claim as c, charged the
+// budgets it found (before) exactly once: one prompt failure for a refusal that is not busy, and
+// nothing for a busy one.
+func wantTakenBack(t *testing.T, c Claim, before Budgets, busy bool) {
+	t.Helper()
+	want := before
+	if !busy {
+		want.PromptFailures++
+	}
+	if c.Budgets != want {
+		t.Fatalf("budgets %+v after the refusal, were %+v; want %+v: one prompt failure for a refusal that is not busy, nothing for a busy one",
+			c.Budgets, before, want)
+	}
+}
+
+// wantNoSecondTakeBack fails t unless running out the held prompt's wait took the task back no
+// second time after the refusal's take-back, which left the claim as takenBack with sends prompts
+// made. No later prompt carries the refused prompt's id (sent), the claim keeps the take-back's id
+// and budgets, and no prompt went out since.
+func wantNoSecondTakeBack(t *testing.T, h *harness, gated *gatedConn, sent string, takenBack Claim, sends int) {
+	t.Helper()
+	prompts := gated.Prompts()
+	if slices.ContainsFunc(prompts[1:], func(p fake.Prompt) bool { return p.DeliveryID == sent }) {
+		t.Fatalf("the prompts are %+v, want none after the first under the refused prompt's id %s", prompts, sent)
+	}
+	if later := prompts[sends:]; len(later) != 0 {
+		t.Fatalf("the prompts made after the take-back are %+v, want none: the task was taken back a second time", later)
+	}
+	c := h.claim()
+	if c.Pending == nil || c.Pending.ID != takenBack.Pending.ID || c.Budgets != takenBack.Budgets {
+		t.Fatalf("after the held prompt's wait ran out the claim holds %+v, budgets %+v; want %s and %+v as the take-back left them",
+			c.Pending, c.Budgets, takenBack.Pending.ID, takenBack.Budgets)
 	}
 }
 
