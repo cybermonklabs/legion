@@ -1,18 +1,18 @@
-Records and settlements as main's listener build writes them, captured from main's own code at the base of the pull request's forward merge of main, for this change's mixed-build tests (t-fold).
+Records and settlements as main's listener build writes them, captured from main's own code at the base of the pull request's forward merge of main, for this change's mixed-build tests and its concluded-run rows, which compare with these records rather than with a fold this change computes.
 
-Merge base: 11a11906838f22c78780bb55b87d02e3c75d1db0, main's "docs(dispatch): say test hooks and test settings belong to test processes (#9372)": the main commit that pull request #8560's forward merge into head 936a3f17d10e86fdbaa6162c97cb3b19afc6274d takes in (dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670, plan v63), so the merge base of main and the head once that merge is committed.
-Checkout: /work/src, the builds Job's clone of cybermonklabs/legion at 11a11906838f22c78780bb55b87d02e3c75d1db0, made by agent-infra's legion/remote-test/legion-remote-test.sh --ref 11a11906838f22c78780bb55b87d02e3c75d1db0, whose pod checks that the checkout's HEAD is that commit. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go (46476 bytes, sha256 6a2fd98a85aca3bb02f31a539419ed02ee2779b1f47773d58aca352620e33225), whose whole source closes this file: the Job's command copied it from the Job's pinned input; it is committed nowhere.
+Merge base: 11a11906838f22c78780bb55b87d02e3c75d1db0, main's "docs(dispatch): say test hooks and test settings belong to test processes (#9372)": the main commit that pull request #8560's forward merge into head 936a3f17d10e86fdbaa6162c97cb3b19afc6274d takes in, so the merge base of main and the head once that merge is committed.
+Checkout: /work/src, the builds Job's clone of cybermonklabs/legion at 11a11906838f22c78780bb55b87d02e3c75d1db0, made by agent-infra's legion/remote-test/legion-remote-test.sh --ref 11a11906838f22c78780bb55b87d02e3c75d1db0, whose pod checks that the checkout's HEAD is that commit. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go (67439 bytes, sha256 6be1c87b53740e75cf167cc1e5b6d0654b33fe36232f15804b5040947b9c9da5), whose whole source closes this file: the Job's command copied it from the Job's pinned input; it is committed nowhere.
 Command, run by the Job from /work/src/packages/envoy with the pod's environment (CGO_ENABLED=, GOCACHE=/work/gocache, GOMAXPROCS=7):
   MAIN_BUILD_CAPTURE_DIR=/work/capture-artifacts/main-build go test -count=1 -timeout 10m -v -run '^TestCaptureMainBuildRecords$' ./internal/cistore/
-Run at: 2026-12-13T18:10:20Z (UTC, in date -u +%FT%TZ's form, read when the test started).
-Job (added after the run): one command invocation with --one-shot, exit 0. The artifact archive holds 37281 bytes, sha256 321e9af110f693947f275508de4210624da821a702405107308040944f75971e. The runner's sha256 is e9dded29674540ec881d0130fe1bce27acefead3687abcc8ac88e3358f31fda7. It received --ref 11a11906838f22c78780bb55b87d02e3c75d1db0 --one-shot --artifacts /work/capture-artifacts and the capture source as a pinned input (46476 bytes, sha256 6a2fd98a85aca3bb02f31a539419ed02ee2779b1f47773d58aca352620e33225). Deployment-specific Job, storage and input references are kept in the private work record, not in this public fixture.
+Run at: 2026-12-15T04:52:27Z (UTC, in date -u +%FT%TZ's form, read when the test started).
+Job (added after the run): one command invocation of agent-infra's legion/remote-test/legion-remote-test.sh with --ref 11a11906838f22c78780bb55b87d02e3c75d1db0 --one-shot --artifacts /work/capture-artifacts and the capture source as a pinned input (67439 bytes, sha256 6be1c87b53740e75cf167cc1e5b6d0654b33fe36232f15804b5040947b9c9da5), exit 0. The artifact archive holds 56505 bytes, sha256 6cf83f00c93ef7433eedb22f959cd2ce10b14a5035ac2e0fcc4a88511249af7f. Deployment-specific Job, storage and input references are kept in the private work record, not in this public fixture.
 The Job's whole command (legion-remote-test.sh --sh, as the pod's RT_CMD holds it): test "$(git rev-parse HEAD)" = 11a11906838f22c78780bb55b87d02e3c75d1db0 && cp "$RT_INPUTS/capture_main_build_test.go" packages/envoy/internal/cistore/capture_main_build_test.go && mkdir -p /work/capture-artifacts/main-build && cp "$RT_INPUTS/capture_main_build_test.go" /work/capture-artifacts/capture_main_build_test.go && cd packages/envoy && MAIN_BUILD_CAPTURE_DIR=/work/capture-artifacts/main-build go test -count=1 -timeout 10m -v -run '^TestCaptureMainBuildRecords$' ./internal/cistore/
-Commits: every file of this directory but render.go.txt comes from this capture at 11a11906838f22c78780bb55b87d02e3c75d1db0. render.go.txt is from 843acbaa181a3a27152f30c7c6799c7d97766d39, sha256 bd676f15b7b785e9861d7beaa06306e8c72b6949c1491feeff6b650c684aa2c1, and was not recaptured (render.go.txt, below, says why). Four parts of this file were written by hand after the Job ended: the Job line above, this Commits line, the next line (these two replace the two lines the capture wrote here), and the note on the App-only replay under every-field-set.json. The capture wrote every other line, and the embedded capture source is the staged input that ran (sha256 6a2fd98a85aca3bb02f31a539419ed02ee2779b1f47773d58aca352620e33225).
-The Job stored /work/capture-artifacts/main-build in its --artifacts archive. Every record and envelope file, state-fields.txt and state.go.txt were copied from that archive into packages/envoy/internal/cistore/testdata/main-build/ byte for byte; capture.txt was copied and then given the hand-written parts named above.
+Commits: every file of this directory comes from this capture at 11a11906838f22c78780bb55b87d02e3c75d1db0, except render.go.txt, which is from 843acbaa181a3a27152f30c7c6799c7d97766d39 and was not recaptured (render.go.txt, below, says why). The Job line above was added to this file by hand after the Job ended, since the test cannot read its Job's name or run.
+The Job stored /work/capture-artifacts/main-build in its --artifacts archive, and the files were copied from that archive into packages/envoy/internal/cistore/testdata/main-build/ unchanged.
 
 How. Each case starts its own NATS server (testnats.Start) and provisions it as the operator's `envoy-infra buckets` create does: bustest.ProvisionURL runs bus.CreateCopiedBucket for every bucket a listener copies, at one copy, the CI bucket with its 7-day age, since at this base no listener creates a bucket it copies (#6699). The case then opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL), which opens the provisioned bucket and creates none, and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at 2026-12-01T10:00:00Z until the case moves it (WithClock and WithWriterClock of stampsOn). Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. Each record file holds the exact bytes the bucket envoy_ci_state held at Key("acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567") = acme.widgets.pr7.0123456789abcdef0123456789abcdef01234567, and each envelope file the exact body of the message main published on notifications.github.acme.widgets.pr.7.checks, each followed by one newline and nothing else. Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.
 
-Identities: owner acme, repository widgets, pull request 7, head 0123456789abcdef0123456789abcdef01234567; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). Lint's runs 4002 (completed failure at 2026-12-01T09:56:00Z) and 4004 (completed skipped at 2026-12-01T09:57:00Z) are both App 57789's; run 4004 is a test input, not a GitHub record. The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.
+Identities: owner acme, repository widgets, pull request 7, head 0123456789abcdef0123456789abcdef01234567; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). Lint's runs 4002 (completed failure at 2026-12-01T09:56:00Z) and 4004 (completed skipped at 2026-12-01T09:57:00Z) are both App 57789's; run 4004 is a test input, not a GitHub record. The concluded-run files (concluded-*) hold lint runs 100 to 400, each App 57789's but run 250 of concluded-read-two-apps, which is App 15368's, linked https://github.com/acme/widgets/runs/<id>, of suite 9001, started at 2026-12-01T09:51:00Z and completed at 2026-12-01T09:56:00Z where completed (captureLint, the shape of this change's concludedObservation), but the runs in progress of the masked-primary oracles, started at 2026-12-01T09:56:00Z; they too are test inputs. A records file (*.records.jsonl) holds one record a line, each the exact bytes the bucket held after one write. The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.
 
 Main's build and #7974's, #7838's and #9288's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, checks.<name>.concluded with its four fields, claim.id and settled_hash. At this base main writes each on its own: applyCheckRun keeps the newest concluded run of a check's name below its own run while that run has not concluded (cistore.go:1360-1381), ClaimSettlement mints a claim id where verify is on (cistore.go:1706-1718), MarkSettled writes settled_hash for a verified claim and clears the claim (cistore.go:1911-1920), and a store marks a merge-window run only when given that App (WithMergeWindowApp, mergeWindowRun, cistore.go:1430-1435), which this capture does not give. So skipped-above-failure.json and every-field-set.json hold the concluded run main wrote, settled-with-claim.json, written with verify off, holds no claim id and no settled_hash, verified-and-marked.json holds the settled_hash main wrote and no claim, no record of this capture holds a merge-window mark that main wrote, and every-field-set.json holds the merge-window mark, claim id and settled_hash seeded beside main's App ids.
 
@@ -46,8 +46,8 @@ settled-with-claim.json
 settled-with-claim.envelope.json
   The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks in that pass: the settled checks envelope of settled-with-claim.json's claimed snapshot, dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
   Moments and minted values:
-  - issued_at 1797185420414 (2026-12-13T18:10:20.414Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
-  - event_id 6d2a1e24d0125a057a1fcb0e7a034c33, source_event_id 2c9a84df9366eb1874f4610cb576ff91, trace_id 4456502e3cd0e66f18461836f8561974: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+  - issued_at 1797310347391 (2026-12-15T04:52:27.391Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 07d5114588597e098e3651a5e857c3d2, source_event_id 0022bd7d4922f2599024e7ba409b52a7, trace_id 1076afae95c45f3e216e76694957ca16: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
 
 skipped-above-failure.json
   Store.Record of lint run 4002 (App 57789 other-app, completed failure at 2026-12-01T09:56:00Z), then lint run 4004 (the same name and App, completed skipped at 2026-12-01T09:57:00Z), and no build run. This is the unclaimed record as main stored it after those two writes, generation 1. Main's applyCheckRun kept the failed run 4002 as checks.lint.concluded below the skipped run 4004 (cistore.go:1360-1381): its id, conclusion, link and time came from the failed observation, and no field was seeded.
@@ -58,31 +58,326 @@ skipped-above-failure.json
 skipped-above-failure.envelope.json
   The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass with ENVOY_CI_VERIFY off and the clock advanced by the 5s debounce. The pass claimed skipped-above-failure.json's snapshot, authorized and published it, then marked it settled and cleared the claim. The test checked the record inside Publish and after MarkSettled. check_runs and the skipped group name lint 4004; concluded_runs names lint 4002, conclusion failure, group failed. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
   Moments and minted values:
-  - issued_at 1797185420429 (2026-12-13T18:10:20.429Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
-  - event_id cdb1d86326ba2b898125c867b6900334, source_event_id c04c57dcc99e07205d0807c156077bbf, trace_id 4542ff6b28c2f5f2da2a3ac74aa4104f: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+  - issued_at 1797310347407 (2026-12-15T04:52:27.407Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id e4d055609692784352e1058d716ba920, source_event_id 8bf968dc821237b561a71ed9991dacde, trace_id 9275fe0cc9aa70700460450431bcaafd: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
 
 verified-and-marked.json
   ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true, with a claim id ClaimSettlement minted, cistore.go:1706-1718) and wrote its verify request at revision 4; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(4, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev 4, verified_stream, settled_emitted true, emitted_count 1, settled_hash the verified snapshot (cistore.go:1911-1912), and the claim cleared (cistore.go:1920). verified_rev is a revision of this run's bucket.
   Moments and minted values:
   - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
   - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
-  - verified_stream 1797185420449828747 (2026-12-13T18:10:20.449828747Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; main's MarkVerified wrote it and the file keeps it
+  - verified_stream 1797310347427560987 (2026-12-15T04:52:27.427560987Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; main's MarkVerified wrote it and the file keeps it
 
 verified-and-marked.envelope.json
   The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks in the second pass: the settled checks envelope of verified-and-marked.json's snapshot, dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
   Moments and minted values:
-  - issued_at 1797185420456 (2026-12-13T18:10:20.456Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
-  - event_id d8143f24dc99a26571dfb3aaf8b647d2, source_event_id d16e57e5c96a31055b0efdbf27e46bd3, trace_id fe01c6c557e68e2345e32785c0a6c5db: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+  - issued_at 1797310347434 (2026-12-15T04:52:27.434Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 0acb76733e8856921d4c7e7602a5f444, source_event_id 3c8ed52d588808a05a7a28fef50d177e, trace_id 51b555b26919a64d8a8aca0119c86656: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-order-100-200-300.records.jsonl
+  the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders: Store.Record of lint runs 100 completed failure, 200 completed success, 300 completed skipped, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 success, generation 2.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-order-100-200-300.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-order-100-200-300.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 2, snapshot a6ff789223f6e34e4bf028687f200a8dc20485ff3e17dbbe40770a301e16edf3, concluded_runs [{Name:lint ID:200 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g2.
+  Moments and minted values:
+  - issued_at 1797310347461 (2026-12-15T04:52:27.461Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 5831ea3b2f1da5cc4ad670888dab0930, source_event_id 33e02633226b140d8da2236e368c52f9, trace_id a00a10521d75102dce45d8a648d86be0: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-order-100-300-200.records.jsonl
+  the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders: Store.Record of lint runs 100 completed failure, 300 completed skipped, 200 completed success, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 success, generation 2.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-order-100-300-200.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-order-100-300-200.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 2, snapshot a6ff789223f6e34e4bf028687f200a8dc20485ff3e17dbbe40770a301e16edf3, concluded_runs [{Name:lint ID:200 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g2.
+  Moments and minted values:
+  - issued_at 1797310347487 (2026-12-15T04:52:27.487Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 8ed0f669a58dff07b7745df78c8b82b8, source_event_id 141d0f77ee655ad98df44c770068b992, trace_id 4e46b4afdcfba2c466061dde1d0faff0: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-order-200-100-300.records.jsonl
+  the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders: Store.Record of lint runs 200 completed success, 100 completed failure, 300 completed skipped, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 success, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-order-200-100-300.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-order-200-100-300.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot a6ff789223f6e34e4bf028687f200a8dc20485ff3e17dbbe40770a301e16edf3, concluded_runs [{Name:lint ID:200 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347513 (2026-12-15T04:52:27.513Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 9c9dc709e5b3aadd4f19a0015bbc333b, source_event_id 3a1d834528d4607e6a7c56ee4c9affd0, trace_id a8f5e8503e105bb3a1333db0fb246770: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-order-200-300-100.records.jsonl
+  the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders: Store.Record of lint runs 200 completed success, 300 completed skipped, 100 completed failure, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 success, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-order-200-300-100.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-order-200-300-100.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot a6ff789223f6e34e4bf028687f200a8dc20485ff3e17dbbe40770a301e16edf3, concluded_runs [{Name:lint ID:200 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347531 (2026-12-15T04:52:27.531Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 5444a736cfb96f0cd0125e52e4610c9b, source_event_id fd2fe12a02393ea01ada2098948fa3da, trace_id c66ba06346d275937134ce66f0dcc8cb: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-order-300-100-200.records.jsonl
+  the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders: Store.Record of lint runs 300 completed skipped, 100 completed failure, 200 completed success, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 success, generation 2.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-order-300-100-200.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-order-300-100-200.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 2, snapshot a6ff789223f6e34e4bf028687f200a8dc20485ff3e17dbbe40770a301e16edf3, concluded_runs [{Name:lint ID:200 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g2.
+  Moments and minted values:
+  - issued_at 1797310347546 (2026-12-15T04:52:27.546Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 480d5776b55aed1c67d9c00e2563221a, source_event_id 6fc00f035057b8f09ad2daf95ccb88d4, trace_id c345b5531e32b5d764217e71b31a4741: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-order-300-200-100.records.jsonl
+  the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders: Store.Record of lint runs 300 completed skipped, 200 completed success, 100 completed failure, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 success, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-order-300-200-100.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-order-300-200-100.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot a6ff789223f6e34e4bf028687f200a8dc20485ff3e17dbbe40770a301e16edf3, concluded_runs [{Name:lint ID:200 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347571 (2026-12-15T04:52:27.571Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id bbbf8205ca8e01fca0d261c46fb8510e, source_event_id db47b2bbf5164c5d5799e603a92ffa44, trace_id 579bfc170b9d27d79f770a9c7d11f6b8: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rerun-failed-below-skipped.records.jsonl
+  a failed run arriving below a skipped run, and again: Store.Record of lint runs 300 completed skipped, 200 completed failure, 200 completed failure, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-rerun-failed-below-skipped.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-rerun-failed-below-skipped.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347597 (2026-12-15T04:52:27.597Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id a2a50bc006e0101e4bbf4a820d8d0370, source_event_id bb88b9c9d4a30bbcbf981ae25f7be824, trace_id 2161c64db54aa279a57e1fdf657fa388: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rerun-skipped-above-failed.records.jsonl
+  a skipped run arriving above a failed run, then the failed run again: Store.Record of lint runs 200 completed failure, 300 completed skipped, 200 completed failure, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-rerun-skipped-above-failed.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-rerun-skipped-above-failed.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347611 (2026-12-15T04:52:27.611Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 59168197748c57cc91c5757e4881b8d0, source_event_id f149b48e665a696d05cf5d6a443782a8, trace_id 56f63ed603140f6145b48eb88cde7def: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rerun-passes.records.jsonl
+  a rerun that concludes above a skipped run and a failed run: a concluding primary keeps no concluded run: Store.Record of lint runs 300 completed skipped, 200 completed failure, 400 completed success, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 400 completed success with no concluded run, generation 2.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-rerun-passes.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-rerun-passes.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 2, snapshot 3b3f32f74bbdf1ed84c51ca6d229fbbc6dafb7d7ca5a9ef43d6a4d968e91e787, concluded_runs []. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g2.
+  Moments and minted values:
+  - issued_at 1797310347638 (2026-12-15T04:52:27.638Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 0436273a35ddd0de4f6592588f5b946f, source_event_id 697371d1444a7761e89578ba41853a9f, trace_id 6b78d48f084ba0fa8a2073110ad634b4: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rerun-neutral-decides-alone.records.jsonl
+  a neutral run above a failed run: neutral concludes, though its group is skipped: Store.Record of lint runs 200 completed failure, 300 completed neutral, 200 completed failure, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed neutral with no concluded run, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-rerun-neutral-decides-alone.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-rerun-neutral-decides-alone.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot 8e7177c5961e84519634900dbd111c5d7ea6911f338cab9d352c40eb96e855e9, concluded_runs []. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347652 (2026-12-15T04:52:27.652Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 81456f95fb6e4f2e3b798c10ef40cabc, source_event_id add47ed76f08f125336f1fe22dda77a1, trace_id 4a85e3458f1702a5190c775bb8d27f2d: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rerun-neutral-first.records.jsonl
+  a neutral run, then a failed run below it: Store.Record of lint runs 300 completed neutral, 200 completed failure, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed neutral with no concluded run, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-rerun-neutral-first.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-rerun-neutral-first.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 8e7177c5961e84519634900dbd111c5d7ea6911f338cab9d352c40eb96e855e9, concluded_runs []. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347677 (2026-12-15T04:52:27.677Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id f11af9306279b818e7df73210ee117e7, source_event_id 3372a7fe5891a61c620ff0628102ebb3, trace_id c3a40e549a75d3e73ed1c6472ae6868b: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rerun-older-not-concluding.records.jsonl
+  older runs below a skipped run that do not conclude: queued, in progress, completed with no conclusion, and skipped: Store.Record of lint runs 300 completed skipped, 100 queued (started 2026-12-01T09:51:00Z), 150 in_progress (started 2026-12-01T09:51:00Z), 200 completed with no conclusion, 250 completed skipped, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with no concluded run, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 4: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 5: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-rerun-older-not-concluding.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-rerun-older-not-concluding.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 33bfdd4b866cb3287a843b179407da26496f65b2f64fa0af7da7c9bf70f9631b, concluded_runs []. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347704 (2026-12-15T04:52:27.704Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id f71ac219d9db6820999500eac2251fd6, source_event_id f915e7a99574095beff5955fc49646c0, trace_id 13d824e19cb5b073b56fb3912a166468: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-queued-primary.records.jsonl
+  a queued primary above a concluding run, then in progress, then completed skipped: Store.Record of lint runs 200 completed failure, 300 queued (started 2026-12-01T09:51:00Z), 300 in_progress (started 2026-12-01T09:51:00Z), 300 completed skipped, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 3.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+  - line 4: last_event_at 1796119204000 (2026-12-01T10:00:04Z), webhook_at 1796119204000 (2026-12-01T10:00:04Z): main's stamps on the store's clock, which the test moved
+
+concluded-queued-primary.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-queued-primary.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 3, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g3.
+  Moments and minted values:
+  - issued_at 1797310347721 (2026-12-15T04:52:27.721Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 13c7ebeb48bea91bc66043a74d45e5fe, source_event_id c07e815717c3bf84b2b04cdc6b96b445, trace_id 2246e951287935a84a438a134992664f: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-older-last-under-queued.records.jsonl
+  an older concluding run arriving last below a queued primary, which then completes skipped: Store.Record of lint runs 300 queued (started 2026-12-01T09:51:00Z), 200 completed failure, 300 completed skipped, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 2.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-older-last-under-queued.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-older-last-under-queued.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 2, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g2.
+  Moments and minted values:
+  - issued_at 1797310347747 (2026-12-15T04:52:27.747Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id cfbdf1dbccefc1309a8e42b2070c42b5, source_event_id 5e37006453653b8e6c61497fe23bbdc5, trace_id f9aa36100603744fa778dacc20b86070: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-masked-primary.records.jsonl
+  the oracle of a masked primary: the readable runs 100 success and 200 failure, with the primary 300 in progress since its completion time, as this change projects a run it holds unresolved: Store.Record of lint runs 100 completed success, 200 completed failure, 300 in_progress (started 2026-12-01T09:56:00Z), in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 in_progress with concluded run 200 failure, generation 2.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119203000 (2026-12-01T10:00:03Z), webhook_at 1796119203000 (2026-12-01T10:00:03Z): main's stamps on the store's clock, which the test moved
+
+concluded-shared-name-masked.records.jsonl
+  the oracle of a readable concluding primary of a name two Apps share, masked because the other App's newest run of the name is unresolved: App 57789's readable run 100 failure, with its primary 300 in progress since its completion time: Store.Record of lint runs 100 completed failure, 300 in_progress (started 2026-12-01T09:56:00Z), in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 in_progress with concluded run 100 failure, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-sparse-candidate.records.jsonl
+  a concluding run below a rerun that completed skipped: the oracle of an older writer's completed entry that stays a candidate below the rerun: Store.Record of lint runs 200 completed failure, 300 completed skipped, in that order, the clock a second on before each; one line for each write, the record main stored after it. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 1.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119202000 (2026-12-01T10:00:02Z), webhook_at 1796119202000 (2026-12-01T10:00:02Z): main's stamps on the store's clock, which the test moved
+
+concluded-sparse-candidate.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-sparse-candidate.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 1, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347804 (2026-12-15T04:52:27.804Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 1ea2f70c62eb22ed2a432bb01caa308b, source_event_id f86bc8f6f1873fe8371cfba238d4b834, trace_id 1e6c8367272e585587a9a7e2d5ab7ccc: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-read-200f-300k.records.jsonl
+  a read of the head that lists lint 200 failure and 300 skipped (the settling read of the equal-id rows, and runs 200 and 300 of the row where an unresolved run below the highest readable concluding run holds nothing): One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs 200 completed failure, 300 completed skipped, the clock a second on; one line, the record main stored. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-read-200f-300k.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-read-200f-300k.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347830 (2026-12-15T04:52:27.83Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 40859a8ecfd3c2fc9ac36f8d8013f3eb, source_event_id a5560863cae0f814755ee08196294b89, trace_id e32e35e8cd23ef2f4547e5bbfcec6a62: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-read-100s-200f-300k.records.jsonl
+  a read of the head that lists lint 100 success, 200 failure and 300 skipped (the old-writer hidden-run row, the release rows and the third 843acbaa-shape run): One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs 100 completed success, 200 completed failure, 300 completed skipped, the clock a second on; one line, the record main stored. At the last line checks.lint is run 300 completed skipped with concluded run 200 failure, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-read-100s-200f-300k.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-read-100s-200f-300k.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347855 (2026-12-15T04:52:27.855Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 086e0c936618d7e72868f61231d59afd, source_event_id 1f062ddf68a23681d5948d1f38e0b263, trace_id b6afcf43c8b6ba53a102324174833f7e: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-read-100s-200f-250f-300k.records.jsonl
+  a read of the head that lists lint 100 success, 200 failure, 250 failure and 300 skipped (the releasing answer of the second-expiry row): One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs 100 completed success, 200 completed failure, 250 completed failure, 300 completed skipped, the clock a second on; one line, the record main stored. At the last line checks.lint is run 300 completed skipped with concluded run 250 failure, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-read-100s-200f-250f-300k.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-read-100s-200f-250f-300k.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 37484678f455ed557e7a9ec964e7af5d49f6e318ca915ad8076b12cd9a128798, concluded_runs [{Name:lint ID:250 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347879 (2026-12-15T04:52:27.879Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 466d41cb51e5f57c8e20677b70812cc3, source_event_id 914e2e782ed0cff68bd4e65a8caa99ab, trace_id 88c326f226edb2ba26848ab161f800b0: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-read-100s-300k.records.jsonl
+  a read of the head that lists lint 100 success and 300 skipped (the first 843acbaa-shape run): One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs 100 completed success, 300 completed skipped, the clock a second on; one line, the record main stored. At the last line checks.lint is run 300 completed skipped with concluded run 100 success, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-read-100s-300k.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-read-100s-300k.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot a4df6c9ad2f264bb5020147a3002c2fd6c09d2fe7abba8d328ad21409eeedffc, concluded_runs [{Name:lint ID:100 Conclusion:success Group:passed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347893 (2026-12-15T04:52:27.893Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id e7c57d9e11033f695f9e457daa36a78d, source_event_id 9a819e1e20ec2c1ae653a87abd19b701, trace_id d171204e37f671a6cbfa77b9e390b79a: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-read-100s-250f-300k.records.jsonl
+  a read of the head that lists lint 100 success, 250 failure and 300 skipped (the fourth 843acbaa-shape run): One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs 100 completed success, 250 completed failure, 300 completed skipped, the clock a second on; one line, the record main stored. At the last line checks.lint is run 300 completed skipped with concluded run 250 failure, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-read-100s-250f-300k.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-read-100s-250f-300k.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 37484678f455ed557e7a9ec964e7af5d49f6e318ca915ad8076b12cd9a128798, concluded_runs [{Name:lint ID:250 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347917 (2026-12-15T04:52:27.917Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id a5af2e0cfd0fe91471d3557d7482c655, source_event_id f48daee1f74f61f2a76b138859d29c32, trace_id c2f7b308330a82cc660cbe80bda2e767: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-read-two-apps.records.jsonl
+  a read of the head that lists lint 250 failure of App 15368 and lint 300 skipped of App 57789 (the two-App row of the carried concluded run, whose concluded run keeps no App): One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs 250 completed failure, App 15368, 300 completed skipped, the clock a second on; one line, the record main stored. At the last line checks.lint is run 300 completed skipped with concluded run 250 failure, generation 0.
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+
+concluded-read-two-apps.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass over the last record of concluded-read-two-apps.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation 0, snapshot 37484678f455ed557e7a9ec964e7af5d49f6e318ca915ad8076b12cd9a128798, concluded_runs [{Name:lint ID:250 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347932 (2026-12-15T04:52:27.932Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id ac512104d10f731768d1dfa0f0ad4696, source_event_id 4cf378d8471286df487b39b42294c45b, trace_id 3eee385e04bb4c1330c7bf026f9179fa: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rearm.records.jsonl
+  A concluded run arriving below a settled skipped check: Store.Record of lint 300 skipped (line 1); one summary pass with ENVOY_CI_VERIFY off, the clock past the debounce, which published concluded-rearm.envelope.json and marked the record (line 2); a second on, Store.Record of lint 200 failure, which moved the concluded run alone and re-armed the record at generation 1 with settled_emitted false (line 3); one more pass, which published concluded-rearm.rearmed.envelope.json and marked it (line 4).
+  Moments and minted values:
+  - line 1: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 2: last_event_at 1796119201000 (2026-12-01T10:00:01Z), webhook_at 1796119201000 (2026-12-01T10:00:01Z): main's stamps on the store's clock, which the test moved
+  - line 3: last_event_at 1796119207000 (2026-12-01T10:00:07Z), webhook_at 1796119207000 (2026-12-01T10:00:07Z): main's stamps on the store's clock, which the test moved
+  - line 4: last_event_at 1796119207000 (2026-12-01T10:00:07Z), webhook_at 1796119207000 (2026-12-01T10:00:07Z): main's stamps on the store's clock, which the test moved
+
+concluded-rearm.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks at the first pass of concluded-rearm.records.jsonl: generation 0, snapshot 33bfdd4b866cb3287a843b179407da26496f65b2f64fa0af7da7c9bf70f9631b, no concluded_runs. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g0.
+  Moments and minted values:
+  - issued_at 1797310347956 (2026-12-15T04:52:27.956Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id a0cf4f384dd810804d9892aa4fa97c6f, source_event_id 4c61f2c45458f0d989b71889ac2365d2, trace_id 496571388b1ef323f8738d911b299a22: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+concluded-rearm.rearmed.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks at the second pass of concluded-rearm.records.jsonl: generation 1, snapshot 7894eed068996957d4dc2e57e1e690f0ad3995bc65196d33d161f57f1ac84a54, concluded_runs [{Name:lint ID:200 Conclusion:failure Group:failed}]. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797310347958 (2026-12-15T04:52:27.958Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id b4b304518b9f34d9b6a91483d15d579a, source_event_id c1fd4d8177d6c9283c066759f995f9d9, trace_id a8ee287aab21db76eda08f6620d27eea: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
 
 every-field-set.json
   A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. Written by main first: Store.Record of build (run 4001, App 15368, completed success), lint (run 4002, App 57789, completed failure) and lint (run 4004, App 57789, completed skipped), so checks.lint is run 4004 and main's applyCheckRun wrote checks.lint.concluded from run 4002: its id, conclusion, link and time (cistore.go:1360-1381); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks (checks.lint.concluded among them), suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:265-272 seeds a record's merge-window mark, claim id and settled hash: checks.lint.merge_window true, claim {id "holder-identity", hash (the snapshot of the record main wrote, read before the seed), generation 4 (the record's own, main's), claimed_at, verify true}, settled_hash (that snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (that snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. The seed keeps checks.lint.concluded as main wrote it. Since the seed marks lint as a merge-window run, main's snapshot (Hash) of the seeded record leaves lint and its concluded run out, so it is not the snapshot the seeded claim, settled_hash and verify_stopped hold. Main writes claim.id, settled_hash and a run's merge_window on its own paths (cistore.go:1430-1435, 1706-1718, 1911-1912), but no one run of its code writes them all on one record. The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint run 4004 with its App 57789, an App-only change (applyCheckRun, cistore.go:1385-1390), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, checks.lint.concluded and checks.lint.merge_window among them, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:156-177); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.
-  Why the App-only replay (written by hand after the run): it sets no State path that Store.Record leaves zero. Store.Record already wrote checks.lint.app_id 57789 and checks.lint.concluded with its four fields; the seed clears checks.lint.app_id, as an earlier writer drops it, and Writer.RecordRuns of the same skipped run 4004 writes it back. The replay is there so this file holds bytes main wrote over the seeded fields (checks.lint.merge_window, claim.id and settled_hash among them): putRecord's own encoding carries the retired suite field run_count, which main's State does not hold, so those bytes would not decode and encode back to themselves. The test held main's write to drop run_count, keep the generation, last_event_at, claim, settled_hash, snapshot and checks.lint.concluded of the seeded record, and leave every path of state-fields.txt set. A replay of run 4002 would not do this: by main's applyCheckRun (cistore.go:1362-1368) an older run changes the record only by offering a new concluded run, so it would restore no App on run 4004 (read from the code; this capture did not run it). skipped-above-failure.json has no seed and no replay: it is the record main stored after lint 4002 and then lint 4004, unclaimed and before any summary pass; its envelope comes from the pass that followed.
+  Why the App-only replay: it sets no State path that Store.Record leaves zero. Store.Record already wrote checks.lint.app_id 57789 and checks.lint.concluded with its four fields; the seed clears checks.lint.app_id, as an earlier writer drops it, and Writer.RecordRuns of the same skipped run 4004 writes it back. The replay is there so this file holds bytes main wrote over the seeded fields (checks.lint.merge_window, claim.id and settled_hash among them): putRecord's own encoding carries the retired suite field run_count, which main's State does not hold, so those bytes would not decode and encode back to themselves. The test held main's write to drop run_count, keep the generation, last_event_at, claim, settled_hash, snapshot and checks.lint.concluded of the seeded record, and leave every path of state-fields.txt set. A replay of run 4002 would not do this: by main's applyCheckRun (cistore.go:1362-1368) an older run changes the record only by offering a new concluded run, so it would restore no App on run 4004 (read from the code; this capture did not run it). skipped-above-failure.json has no seed and no replay: it is the record main stored after lint 4002 and then lint 4004, unclaimed and before any summary pass; its envelope comes from the pass that followed.
   Moments and minted values:
   - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
   - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
   - claim.claimed_at 1796119200000 (2026-12-01T10:00:00Z): seeded, the fixed clock's moment
   - statuses.ci/legacy.observed_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the writer's clock (recordStatus), which the test fixed
-  - verified_stream 1797185420466250800 (2026-12-13T18:10:20.4662508Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; seeded from main's streamIdentity of this run's bucket and the file keeps it
+  - verified_stream 1797310347977938700 (2026-12-15T04:52:27.9779387Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; seeded from main's streamIdentity of this run's bucket and the file keeps it
   - verify_retry_at 1796119500000 (2026-12-01T10:05:00Z): seeded, the fixed clock's moment plus main's verifyBackoffAfter(1)
 
 state-fields.txt
@@ -94,7 +389,7 @@ state.go.txt
 
 render.go.txt
   packages/envoy/internal/cistore/render.go:8-50 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's check groups (category) and classify, which groups each check of the settlements main published before main took the contract's conclusion classes.
-  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. This capture test writes no file of it, and the capture at 11a11906838f22c78780bb55b87d02e3c75d1db0 left it unchanged (plan v60, kept by dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670): a settlement a release before main took the contract's conclusion classes published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.
+  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. This capture test writes no file of it, and the capture at 11a11906838f22c78780bb55b87d02e3c75d1db0 left it unchanged: a settlement a release before main took the contract's conclusion classes published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.
 
 The capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:
 ----- begin capture_main_build_test.go -----
@@ -296,6 +591,139 @@ type publishingRead struct {
 func (p publishingRead) Publish(env contracts.Envelope) error {
 	p.read()
 	return p.next.Publish(env)
+}
+
+// captureApp is a GitHub App as a check_run object names it.
+type captureApp struct {
+	id   int
+	slug string
+}
+
+var (
+	captureOtherApp   = captureApp{57789, "other-app"}
+	captureActionsApp = captureApp{15368, "github-actions"}
+)
+
+// captureLint is a check_run object of the name lint, in the shape this change's concluded-run
+// rows write theirs (evidence_concluded_test.go's concludedObservation): run id of app, its status
+// and conclusion, started at started, completed at 09:56 where completed, its link
+// https://github.com/acme/widgets/runs/<id> and its suite 9001.
+func captureLint(t *testing.T, app captureApp, id uint64, status, conclusion, started string) contracts.CIObservation {
+	t.Helper()
+	completed := ""
+	if status == "completed" {
+		completed = "2026-12-01T09:56:00Z"
+	}
+	return captureRun(t, fmt.Sprintf(`{"id": %d, "name": "lint", "head_sha": %q,
+		"status": %q, "conclusion": %q, "started_at": %q, "completed_at": %q,
+		"html_url": "https://github.com/acme/widgets/runs/%d", "check_suite": {"id": 9001}, "app": {"id": %d, "slug": %q}}`,
+		id, captureSHA, status, conclusion, started, completed, id, app.id, app.slug))
+}
+
+// steps writes each observation through main's Store.Record, the clock a second on before each,
+// and answers the record main stored after each, each decoded whole with main's State.
+func (r *captureRig) steps(what string, observations ...contracts.CIObservation) [][]byte {
+	r.t.Helper()
+	var records [][]byte
+	for i, observation := range observations {
+		r.fake.Advance(time.Second)
+		r.record(observation)
+		raw, _ := r.stored()
+		captureDecode(r.t, fmt.Sprintf("%s step %d", what, i+1), raw)
+		records = append(records, raw)
+	}
+	return records
+}
+
+// read writes observations in one Writer.RecordRuns, as Dispatch's reconcile writes its read of the
+// head, the clock a second on, and answers the record main stored, decoded whole with main's State.
+func (r *captureRig) read(what string, observations ...contracts.CIObservation) []byte {
+	r.t.Helper()
+	r.fake.Advance(time.Second)
+	if changed, err := r.writer.RecordRuns(r.t.Context(), observations); err != nil || !changed {
+		r.t.Fatalf("Writer.RecordRuns of %s: changed %v, %v", what, changed, err)
+	}
+	raw, _ := r.stored()
+	captureDecode(r.t, what, raw)
+	return raw
+}
+
+// settle runs one pass of main's summary loop with ENVOY_CI_VERIFY off, the clock moved past the
+// debounce, and answers the envelope it published, decoded whole, and the record after its mark.
+// The settlement is the snapshot and generation the record stood at before the pass, and the mark
+// leaves the record settled with no claim.
+func (r *captureRig) settle(what string) ([]byte, contracts.Envelope, Summary, []byte) {
+	r.t.Helper()
+	before, _ := r.stored()
+	st := captureDecode(r.t, what+" before its settlement", before)
+	r.cachedAtStored()
+	r.fake.Advance(captureDebounce)
+	testSummarizer(r.store, captureDebounce).pass(r.client, logging.New("capture"), r.fake.Now().UnixMilli())
+	env := r.envelope()
+	decoded, sum := captureDecodeEnvelope(r.t, what+" envelope", env)
+	if sum.Generation != st.Generation || sum.Snapshot != st.Hash() {
+		r.t.Fatalf("%s: the settlement is generation %d snapshot %s, the record stood at %d %s", what, sum.Generation, sum.Snapshot, st.Generation, st.Hash())
+	}
+	marked, _ := r.stored()
+	if after := captureDecode(r.t, what+" marked", marked); !after.SettledEmitted || after.Claim != nil || !reflect.DeepEqual(after.Checks, st.Checks) {
+		r.t.Fatalf("%s: main did not mark the settlement it published: %s", what, marked)
+	}
+	r.cachedAtStored()
+	return env, decoded, sum, marked
+}
+
+// captureConcluded names a record's check of lint and its concluded run, as the about text of a
+// file says what main kept.
+func captureConcluded(st State) string {
+	check := st.Checks["lint"]
+	kept := fmt.Sprintf("checks.lint is run %d %s", check.CheckRunID, check.Status)
+	if check.Conclusion != "" {
+		kept += " " + check.Conclusion
+	}
+	if check.Concluded == (ConcludedRun{}) {
+		return kept + " with no concluded run"
+	}
+	return kept + fmt.Sprintf(" with concluded run %d %s", check.Concluded.CheckRunID, check.Concluded.Conclusion)
+}
+
+// captureNamedRuns names each observation by its id, its status or conclusion and, where it is not
+// lint's usual App 57789, its App, in order.
+func captureNamedRuns(observations []contracts.CIObservation) string {
+	names := make([]string, len(observations))
+	for i, o := range observations {
+		state := o.Status
+		if o.Status == "completed" {
+			state = "completed " + o.Conclusion
+			if o.Conclusion == "" {
+				state = "completed with no conclusion"
+			}
+		} else {
+			state += " (started " + o.ObservedAt + ")"
+		}
+		names[i] = fmt.Sprintf("%d %s", o.CheckRunID, state)
+		if o.AppID != "57789" {
+			names[i] += ", App " + o.AppID
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// captureLineStamps names the last_event_at main stamped on each line of a records file.
+func captureLineStamps(t *testing.T, records [][]byte) []string {
+	t.Helper()
+	var stamps []string
+	for i, raw := range records {
+		var st State
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode line %d: %v", i+1, err)
+		}
+		line := fmt.Sprintf("line %d: last_event_at %s", i+1, captureMillis(st.LastEventAt))
+		if st.WebhookAt != 0 {
+			line += ", webhook_at " + captureMillis(st.WebhookAt)
+		}
+		stamps = append(stamps, line+": main's stamps on the store's clock, which the test moved")
+	}
+	return stamps
 }
 
 // captureDecode decodes raw with main's State and fails unless encoding the result again gives
@@ -707,6 +1135,169 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 			captureEnvelopeStamps(decoded)})
 	})
 
+	// The concluded-run rows of this change compare their records and settlements with main's of
+	// the same runs, never with a fold this change computes. Each case is one check name, lint.
+	lint := func(t *testing.T, id uint64, status, conclusion string) contracts.CIObservation {
+		return captureLint(t, captureOtherApp, id, status, conclusion, "2026-12-01T09:51:00Z")
+	}
+	// running is a run in progress since 09:56, the completion time at which this change projects
+	// in progress a run it holds unresolved: main's record of the readable runs with the primary in
+	// progress is the oracle of a masked primary.
+	running := func(t *testing.T, id uint64) contracts.CIObservation {
+		return captureLint(t, captureOtherApp, id, "in_progress", "", "2026-12-01T09:56:00Z")
+	}
+	type concludedCase struct {
+		name   string
+		why    string
+		runs   func(t *testing.T) []contracts.CIObservation
+		read   bool
+		settle bool
+		want   string
+	}
+	threeRuns := map[uint64][2]string{100: {"completed", "failure"}, 200: {"completed", "success"}, 300: {"completed", "skipped"}}
+	var concludedCases []concludedCase
+	for _, order := range [][3]uint64{{100, 200, 300}, {100, 300, 200}, {200, 100, 300}, {200, 300, 100}, {300, 100, 200}, {300, 200, 100}} {
+		concludedCases = append(concludedCases, concludedCase{
+			name: fmt.Sprintf("concluded-order-%d-%d-%d", order[0], order[1], order[2]),
+			why:  "the three-run case (lint 100 failure, 200 success and 300 skipped) in one of its six arrival orders",
+			runs: func(t *testing.T) []contracts.CIObservation {
+				var runs []contracts.CIObservation
+				for _, id := range order {
+					runs = append(runs, lint(t, id, threeRuns[id][0], threeRuns[id][1]))
+				}
+				return runs
+			},
+			settle: true,
+			want:   "checks.lint is run 300 completed skipped with concluded run 200 success",
+		})
+	}
+	concludedCases = append(concludedCases,
+		concludedCase{"concluded-rerun-failed-below-skipped", "a failed run arriving below a skipped run, and again",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 300, "completed", "skipped"), lint(t, 200, "completed", "failure"), lint(t, 200, "completed", "failure")}
+			}, false, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-rerun-skipped-above-failed", "a skipped run arriving above a failed run, then the failed run again",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 200, "completed", "failure"), lint(t, 300, "completed", "skipped"), lint(t, 200, "completed", "failure")}
+			}, false, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-rerun-passes", "a rerun that concludes above a skipped run and a failed run: a concluding primary keeps no concluded run",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 300, "completed", "skipped"), lint(t, 200, "completed", "failure"), lint(t, 400, "completed", "success")}
+			}, false, true, "checks.lint is run 400 completed success with no concluded run"},
+		concludedCase{"concluded-rerun-neutral-decides-alone", "a neutral run above a failed run: neutral concludes, though its group is skipped",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 200, "completed", "failure"), lint(t, 300, "completed", "neutral"), lint(t, 200, "completed", "failure")}
+			}, false, true, "checks.lint is run 300 completed neutral with no concluded run"},
+		concludedCase{"concluded-rerun-neutral-first", "a neutral run, then a failed run below it",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 300, "completed", "neutral"), lint(t, 200, "completed", "failure")}
+			}, false, true, "checks.lint is run 300 completed neutral with no concluded run"},
+		concludedCase{"concluded-rerun-older-not-concluding", "older runs below a skipped run that do not conclude: queued, in progress, completed with no conclusion, and skipped",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 300, "completed", "skipped"), lint(t, 100, "queued", ""), lint(t, 150, "in_progress", ""),
+					lint(t, 200, "completed", ""), lint(t, 250, "completed", "skipped")}
+			}, false, true, "checks.lint is run 300 completed skipped with no concluded run"},
+		concludedCase{"concluded-queued-primary", "a queued primary above a concluding run, then in progress, then completed skipped",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 200, "completed", "failure"), lint(t, 300, "queued", ""), lint(t, 300, "in_progress", ""), lint(t, 300, "completed", "skipped")}
+			}, false, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-older-last-under-queued", "an older concluding run arriving last below a queued primary, which then completes skipped",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 300, "queued", ""), lint(t, 200, "completed", "failure"), lint(t, 300, "completed", "skipped")}
+			}, false, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-masked-primary", "the oracle of a masked primary: the readable runs 100 success and 200 failure, with the primary 300 in progress since its completion time, as this change projects a run it holds unresolved",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 100, "completed", "success"), lint(t, 200, "completed", "failure"), running(t, 300)}
+			}, false, false, "checks.lint is run 300 in_progress with concluded run 200 failure"},
+		concludedCase{"concluded-shared-name-masked", "the oracle of a readable concluding primary of a name two Apps share, masked because the other App's newest run of the name is unresolved: App 57789's readable run 100 failure, with its primary 300 in progress since its completion time",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 100, "completed", "failure"), running(t, 300)}
+			}, false, false, "checks.lint is run 300 in_progress with concluded run 100 failure"},
+		concludedCase{"concluded-sparse-candidate", "a concluding run below a rerun that completed skipped: the oracle of an older writer's completed entry that stays a candidate below the rerun",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 200, "completed", "failure"), lint(t, 300, "completed", "skipped")}
+			}, false, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-read-200f-300k", "a read of the head that lists lint 200 failure and 300 skipped (the settling read of the equal-id rows, and runs 200 and 300 of the row where an unresolved run below the highest readable concluding run holds nothing)",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 200, "completed", "failure"), lint(t, 300, "completed", "skipped")}
+			}, true, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-read-100s-200f-300k", "a read of the head that lists lint 100 success, 200 failure and 300 skipped (the old-writer hidden-run row, the release rows and the third 843acbaa-shape run)",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 100, "completed", "success"), lint(t, 200, "completed", "failure"), lint(t, 300, "completed", "skipped")}
+			}, true, true, "checks.lint is run 300 completed skipped with concluded run 200 failure"},
+		concludedCase{"concluded-read-100s-200f-250f-300k", "a read of the head that lists lint 100 success, 200 failure, 250 failure and 300 skipped (the releasing answer of the second-expiry row)",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 100, "completed", "success"), lint(t, 200, "completed", "failure"), lint(t, 250, "completed", "failure"), lint(t, 300, "completed", "skipped")}
+			}, true, true, "checks.lint is run 300 completed skipped with concluded run 250 failure"},
+		concludedCase{"concluded-read-100s-300k", "a read of the head that lists lint 100 success and 300 skipped (the first 843acbaa-shape run)",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 100, "completed", "success"), lint(t, 300, "completed", "skipped")}
+			}, true, true, "checks.lint is run 300 completed skipped with concluded run 100 success"},
+		concludedCase{"concluded-read-100s-250f-300k", "a read of the head that lists lint 100 success, 250 failure and 300 skipped (the fourth 843acbaa-shape run)",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{lint(t, 100, "completed", "success"), lint(t, 250, "completed", "failure"), lint(t, 300, "completed", "skipped")}
+			}, true, true, "checks.lint is run 300 completed skipped with concluded run 250 failure"},
+		concludedCase{"concluded-read-two-apps", "a read of the head that lists lint 250 failure of App 15368 and lint 300 skipped of App 57789 (the two-App row of the carried concluded run, whose concluded run keeps no App)",
+			func(t *testing.T) []contracts.CIObservation {
+				return []contracts.CIObservation{captureLint(t, captureActionsApp, 250, "completed", "failure", "2026-12-01T09:51:00Z"), lint(t, 300, "completed", "skipped")}
+			}, true, true, "checks.lint is run 300 completed skipped with concluded run 250 failure"},
+	)
+	for _, c := range concludedCases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newCaptureRig(t, false)
+			runs := c.runs(t)
+			var records [][]byte
+			how := "Store.Record of lint runs " + captureNamedRuns(runs) + ", in that order, the clock a second on before each; one line for each write, the record main stored after it"
+			if c.read {
+				records = [][]byte{r.read(c.name, runs...)}
+				how = "One Writer.RecordRuns, as Dispatch's reconcile writes its read of the head, of lint runs " + captureNamedRuns(runs) + ", the clock a second on; one line, the record main stored"
+			} else {
+				records = r.steps(c.name, runs...)
+			}
+			last := captureDecode(t, c.name, records[len(records)-1])
+			if got := captureConcluded(last); got != c.want {
+				t.Fatalf("%s: main kept %q, want %q", c.name, got, c.want)
+			}
+			keep(captureFile{c.name + ".records.jsonl", bytes.Join(records, []byte("\n")),
+				fmt.Sprintf("%s: %s. At the last line %s, generation %d.", c.why, how, captureConcluded(last), last.Generation),
+				captureLineStamps(t, records)})
+			if !c.settle {
+				if settlementReady(last) {
+					t.Fatalf("%s: the record is ready, but the case keeps no settlement", c.name)
+				}
+				return
+			}
+			env, decoded, sum, _ := r.settle(c.name)
+			keep(captureFile{c.name + ".envelope.json", env,
+				fmt.Sprintf("The body of the message main's bus client published on %s after one summary pass over the last record of %s.records.jsonl, with ENVOY_CI_VERIFY off and the clock moved past the 5s debounce: generation %d, snapshot %s, concluded_runs %+v. Dedupe key %s.", decoded.Topic, c.name, sum.Generation, sum.Snapshot, sum.ConcludedRuns, decoded.DedupeKey),
+				captureEnvelopeStamps(decoded)})
+		})
+	}
+
+	t.Run("concluded rearm", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		const name = "concluded-rearm"
+		records := r.steps(name, lint(t, 300, "completed", "skipped"))
+		first, firstDecoded, firstSum, marked := r.settle(name + " first settlement")
+		records = append(records, marked)
+		records = append(records, r.steps(name, lint(t, 200, "completed", "failure"))...)
+		rearmed := captureDecode(t, name+" rearmed", records[len(records)-1])
+		if rearmed.SettledEmitted || rearmed.Generation != firstSum.Generation+1 || captureConcluded(rearmed) != "checks.lint is run 300 completed skipped with concluded run 200 failure" {
+			t.Fatalf("main did not re-arm the settled skipped check for its new concluded run: %s", records[len(records)-1])
+		}
+		second, secondDecoded, secondSum, marked := r.settle(name + " second settlement")
+		records = append(records, marked)
+		keep(captureFile{name + ".records.jsonl", bytes.Join(records, []byte("\n")),
+			fmt.Sprintf("A concluded run arriving below a settled skipped check: Store.Record of lint 300 skipped (line 1); one summary pass with ENVOY_CI_VERIFY off, the clock past the debounce, which published %s.envelope.json and marked the record (line 2); a second on, Store.Record of lint 200 failure, which moved the concluded run alone and re-armed the record at generation %d with settled_emitted false (line 3); one more pass, which published %s.rearmed.envelope.json and marked it (line 4).", name, rearmed.Generation, name),
+			captureLineStamps(t, records)})
+		keep(captureFile{name + ".envelope.json", first,
+			fmt.Sprintf("The body of the message main's bus client published on %s at the first pass of %s.records.jsonl: generation %d, snapshot %s, no concluded_runs. Dedupe key %s.", firstDecoded.Topic, name, firstSum.Generation, firstSum.Snapshot, firstDecoded.DedupeKey),
+			captureEnvelopeStamps(firstDecoded)})
+		keep(captureFile{name + ".rearmed.envelope.json", second,
+			fmt.Sprintf("The body of the message main's bus client published on %s at the second pass of %s.records.jsonl: generation %d, snapshot %s, concluded_runs %+v. Dedupe key %s.", secondDecoded.Topic, name, secondSum.Generation, secondSum.Snapshot, secondSum.ConcludedRuns, secondDecoded.DedupeKey),
+			captureEnvelopeStamps(secondDecoded)})
+	})
+
 	var statePaths []string
 	captureStatePaths(t, reflect.TypeOf(State{}), "", &statePaths)
 	sort.Strings(statePaths)
@@ -798,15 +1389,16 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 			"A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. " +
 				"Written by main first: Store.Record of build (run 4001, App 15368, completed success), lint (run 4002, App 57789, completed failure) and lint (run 4004, App 57789, completed skipped), so checks.lint is run 4004 and main's applyCheckRun wrote checks.lint.concluded from run 4002: its id, conclusion, link and time (cistore.go:1360-1381); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks (checks.lint.concluded among them), suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. " +
 				fmt.Sprintf("Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:265-272 seeds a record's merge-window mark, claim id and settled hash: checks.lint.merge_window true, claim {id \"holder-identity\", hash (the snapshot of the record main wrote, read before the seed), generation %d (the record's own, main's), claimed_at, verify true}, settled_hash (that snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (that snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. The seed keeps checks.lint.concluded as main wrote it. Since the seed marks lint as a merge-window run, main's snapshot (Hash) of the seeded record leaves lint and its concluded run out, so it is not the snapshot the seeded claim, settled_hash and verify_stopped hold. Main writes claim.id, settled_hash and a run's merge_window on its own paths (cistore.go:1430-1435, 1706-1718, 1911-1912), but no one run of its code writes them all on one record. The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. ", base.Generation) +
-				"Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint run 4004 with its App 57789, an App-only change (applyCheckRun, cistore.go:1385-1390), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, checks.lint.concluded and checks.lint.merge_window among them, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:156-177); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.",
+				"Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint run 4004 with its App 57789, an App-only change (applyCheckRun, cistore.go:1385-1390), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, checks.lint.concluded and checks.lint.merge_window among them, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:156-177); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set." +
+				"\n  Why the App-only replay: it sets no State path that Store.Record leaves zero. Store.Record already wrote checks.lint.app_id 57789 and checks.lint.concluded with its four fields; the seed clears checks.lint.app_id, as an earlier writer drops it, and Writer.RecordRuns of the same skipped run 4004 writes it back. The replay is there so this file holds bytes main wrote over the seeded fields (checks.lint.merge_window, claim.id and settled_hash among them): putRecord's own encoding carries the retired suite field run_count, which main's State does not hold, so those bytes would not decode and encode back to themselves. The test held main's write to drop run_count, keep the generation, last_event_at, claim, settled_hash, snapshot and checks.lint.concluded of the seeded record, and leave every path of state-fields.txt set. A replay of run 4002 would not do this: by main's applyCheckRun (cistore.go:1362-1368) an older run changes the record only by offering a new concluded run, so it would restore no App on run 4004 (read from the code; this capture did not run it). skipped-above-failure.json has no seed and no replay: it is the record main stored after lint 4002 and then lint 4004, unclaimed and before any summary pass; its envelope comes from the pass that followed.",
 			captureStamps(st, true)})
 	})
 
 	if t.Failed() {
 		t.Fatal("a case failed; nothing written")
 	}
-	if len(files) != 10 {
-		t.Fatalf("captured %d files, want 10", len(files))
+	if len(files) != 57 {
+		t.Fatalf("captured %d files, want 57", len(files))
 	}
 	clone, err := os.Getwd()
 	if err != nil {
@@ -827,8 +1419,8 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 	}
 
 	var doc strings.Builder
-	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the base of the pull request's forward merge of main, for this change's mixed-build tests (t-fold).\n\n")
-	fmt.Fprintf(&doc, "Merge base: %s, main's \"docs(dispatch): say test hooks and test settings belong to test processes (#9372)\": the main commit that pull request #8560's forward merge into head 936a3f17d10e86fdbaa6162c97cb3b19afc6274d takes in (dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670, plan v63), so the merge base of main and the head once that merge is committed.\n", captureMergeBase)
+	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the base of the pull request's forward merge of main, for this change's mixed-build tests and its concluded-run rows, which compare with these records rather than with a fold this change computes.\n\n")
+	fmt.Fprintf(&doc, "Merge base: %s, main's \"docs(dispatch): say test hooks and test settings belong to test processes (#9372)\": the main commit that pull request #8560's forward merge into head 936a3f17d10e86fdbaa6162c97cb3b19afc6274d takes in, so the merge base of main and the head once that merge is committed.\n", captureMergeBase)
 	fmt.Fprintf(&doc, "Checkout: %s, the builds Job's clone of cybermonklabs/legion at %s, made by agent-infra's legion/remote-test/legion-remote-test.sh --ref %s, whose pod checks that the checkout's HEAD is that commit. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go (%d bytes, sha256 %x), whose whole source closes this file: the Job's command copied it from the Job's pinned input; it is committed nowhere.\n", clone, captureMergeBase, captureMergeBase, len(source), sha256.Sum256(source))
 	fmt.Fprintf(&doc, "Command, run by the Job from %s/packages/envoy with the pod's environment (CGO_ENABLED=%s, GOCACHE=%s, GOMAXPROCS=%s):\n  %s=%s %s\n", clone, os.Getenv("CGO_ENABLED"), os.Getenv("GOCACHE"), os.Getenv("GOMAXPROCS"), captureDirEnv, dir, captureCommand)
 	fmt.Fprintf(&doc, "Run at: %s (UTC, in date -u +%%FT%%TZ's form, read when the test started).\n", ranAt)
@@ -839,7 +1431,7 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 	fmt.Fprintf(&doc, "Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. ")
 	fmt.Fprintf(&doc, "Each record file holds the exact bytes the bucket %s held at Key(%q, %q, %q, %q) = %s, and each envelope file the exact body of the message main published on %s, each followed by one newline and nothing else. ", bus.CIStateBucket, captureOwner, captureRepo, captureNumber, captureSHA, captureKey(), contracts.GithubSubject(captureOwner, captureRepo, "pr."+captureNumber+".checks"))
 	fmt.Fprintf(&doc, "Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.\n\n")
-	fmt.Fprintf(&doc, "Identities: owner %s, repository %s, pull request %s, head %s; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). Lint's runs 4002 (completed failure at 2026-12-01T09:56:00Z) and 4004 (completed skipped at 2026-12-01T09:57:00Z) are both App 57789's; run 4004 is a test input, not a GitHub record. The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.\n\n", captureOwner, captureRepo, captureNumber, captureSHA)
+	fmt.Fprintf(&doc, "Identities: owner %s, repository %s, pull request %s, head %s; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). Lint's runs 4002 (completed failure at 2026-12-01T09:56:00Z) and 4004 (completed skipped at 2026-12-01T09:57:00Z) are both App 57789's; run 4004 is a test input, not a GitHub record. The concluded-run files (concluded-*) hold lint runs 100 to 400, each App 57789's but run 250 of concluded-read-two-apps, which is App 15368's, linked https://github.com/acme/widgets/runs/<id>, of suite 9001, started at 2026-12-01T09:51:00Z and completed at 2026-12-01T09:56:00Z where completed (captureLint, the shape of this change's concludedObservation), but the runs in progress of the masked-primary oracles, started at 2026-12-01T09:56:00Z; they too are test inputs. A records file (*.records.jsonl) holds one record a line, each the exact bytes the bucket held after one write. The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.\n\n", captureOwner, captureRepo, captureNumber, captureSHA)
 	fmt.Fprintf(&doc, "Main's build and #7974's, #7838's and #9288's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, checks.<name>.concluded with its four fields, claim.id and settled_hash. At this base main writes each on its own: applyCheckRun keeps the newest concluded run of a check's name below its own run while that run has not concluded (cistore.go:1360-1381), ClaimSettlement mints a claim id where verify is on (cistore.go:1706-1718), MarkSettled writes settled_hash for a verified claim and clears the claim (cistore.go:1911-1920), and a store marks a merge-window run only when given that App (WithMergeWindowApp, mergeWindowRun, cistore.go:1430-1435), which this capture does not give. So skipped-above-failure.json and every-field-set.json hold the concluded run main wrote, settled-with-claim.json, written with verify off, holds no claim id and no settled_hash, verified-and-marked.json holds the settled_hash main wrote and no claim, no record of this capture holds a merge-window mark that main wrote, and every-field-set.json holds the merge-window mark, claim id and settled_hash seeded beside main's App ids.\n\n")
 	fmt.Fprintf(&doc, "Files:\n")
 	for _, file := range files {
@@ -851,7 +1443,7 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 	fmt.Fprintf(&doc, "\nstate-fields.txt\n  The json name of every field of main's State and of every struct it holds (Check, ConcludedRun, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map, pointer or struct field is listed itself too (checks, checks.<name>.concluded, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.\n")
 	fmt.Fprintf(&doc, "\nstate.go.txt\n  %s  Its first line names the file and lines; the rest is copied verbatim by the test from the clone's cistore.go, and the test checked that every type State nests, found by reflection, is declared in those lines.\n", strings.SplitN(string(stateSource), "\n", 2)[0]+".\n")
 	fmt.Fprintf(&doc, "\nrender.go.txt\n  packages/envoy/internal/cistore/render.go:8-50 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's check groups (category) and classify, which groups each check of the settlements main published before main took the contract's conclusion classes.\n")
-	fmt.Fprintf(&doc, "  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. This capture test writes no file of it, and the capture at %s left it unchanged (plan v60, kept by dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670): a settlement a release before main took the contract's conclusion classes published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.\n", captureMergeBase)
+	fmt.Fprintf(&doc, "  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. This capture test writes no file of it, and the capture at %s left it unchanged: a settlement a release before main took the contract's conclusion classes published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.\n", captureMergeBase)
 	fmt.Fprintf(&doc, "\nThe capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:\n----- begin capture_main_build_test.go -----\n%s----- end capture_main_build_test.go -----\n", source)
 	if err := os.WriteFile(filepath.Join(dir, "capture.txt"), []byte(doc.String()), 0o644); err != nil {
 		t.Fatalf("write capture.txt: %v", err)
