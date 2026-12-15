@@ -1,0 +1,715 @@
+name: scratch INFRA-7414 keyed guard
+
+# A scratch branch's own check, deleted with the branch. Pull requests run no Dispatch test that
+# needs a database for these packages, so this runs every test of each package the keyed-guard
+# change touches (api, access, decisionread, delivery, docs, refs), and the scratch-only pin tests
+# (zz_keyed_guard_pin_test.go in each, TestPinStatements*), which hold every statement the change
+# names or moves to the text and arguments main sent.
+#
+# Each unit is one job, so a test that hangs takes down its own shard and no other. A package's
+# Bazel test targets are its shards, each with its target's own -test.run or -test.skip and env,
+# read from the package's BUILD.bazel and test_groups.bzl at the tree under test: api's as E2a's
+# scratch check ran them (scratch/infra-7414-e2a-check), docs' race groups and its alone and
+# norace parts, delivery's race target and its alone part. access and refs run as the native
+# envoy-go legs run them: plain, -timeout 20m each. The coverage job then holds the union of the
+# shards' tests to every test either build of each package lists, and requires each package's
+# pin tests to be listed and taken.
+
+on:
+  push:
+    branches: ['scratch/infra-7414-keyed-guard']
+
+permissions:
+  contents: read
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  vet:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Vet the packages the change touches
+        working-directory: packages/envoy
+        run: go vet ./internal/dispatch/api ./internal/dispatch/access ./internal/dispatch/decisionread ./internal/dispatch/delivery ./internal/dispatch/docs ./internal/dispatch/refs
+
+  # The guard's change since aca4c178 (direct-call resolution in lockGraph, the interface analysis
+  # and its controls in sibling files, and a passed site for each function a reached call is handed
+  # as a value) against the guard as aca4c178 held it: on main (b8d58194) the two guards' offences
+  # are listed side by side; on this tree each mutation shared by both versions must fail both, and
+  # every message the old guard fails with must be one the new guard fails with; each mutation of
+  # the new code alone must fail the new guard; and the unmutated guards pass.
+  guard-acceptance:
+    name: guard acceptance (${{ matrix.mutation }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mutation: [main-verdict, none, runs-inside-always, interface-judge-dropped, named-reassign, start-reassign, carrier-reassign, reassign-blind, call-sites-empty, passed-unrecorded, passed-unjudged, passed-unforwarded, parameter-calls-blind, handed-stored-blind, generic-blind]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Compare the two versions of the guard
+        env:
+          MUTATION: ${{ matrix.mutation }}
+        run: |
+          set -uo pipefail
+          old=aca4c178ded183e03c76b4f29791bcc006a5ee6c
+          base=b8d5819464c5977c9f4d0c0fa59c2c2935afe957
+          api=packages/envoy/internal/dispatch/api
+          guard_files="$api/copy_lock_order_test.go $api/keyed_write_guard_test.go $api/keyed_write_guard_interface_test.go $api/keyed_write_guard_interface_controls_test.go"
+          # tree DIR COMMIT GUARD: a worktree of COMMIT with the guard's files as GUARD holds them.
+          tree() {
+            git worktree add -q --detach "$1" "$2"
+            for f in $guard_files; do
+              rm -f "$1/$f"
+              if git cat-file -e "$3:$f" 2>/dev/null; then git show "$3:$f" > "$1/$f"; fi
+            done
+          }
+          # messages FILE: each assertion line of a go test -v log with its file:line taken off, and
+          # each continuation line, sorted.
+          messages() {
+            awk '/^    [a-z_]+_test\.go:[0-9]+: /{sub(/^    [a-z_]+_test\.go:[0-9]+: /, ""); print; next} /^        /{print}' "$1" | sort -u
+          }
+          run() {
+            (cd "$1/packages/envoy" && go test -count=1 -v -timeout 40m \
+              -run '^(TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks|TestTheKeyedWriteGuardSeesWhatItGuards)$' ./internal/dispatch/api) > "$2" 2>&1
+            echo "$?"
+          }
+          mutate() {
+            local dir=$1 expression=$2
+            local before after
+            before=$(cat $(for f in $guard_files; do [ -f "$dir/$f" ] && echo "$dir/$f"; done) | sha256sum)
+            for f in $guard_files; do [ -f "$dir/$f" ] && sed -i -E "$expression" "$dir/$f"; done
+            after=$(cat $(for f in $guard_files; do [ -f "$dir/$f" ] && echo "$dir/$f"; done) | sha256sum)
+            if [ "$before" = "$after" ]; then echo "::error::UNKNOWN: the mutation $MUTATION changes nothing in $dir"; exit 1; fi
+          }
+          if [ "$MUTATION" = main-verdict ]; then
+            tree "$RUNNER_TEMP/main-old" "$base" "$old"
+            tree "$RUNNER_TEMP/main-new" "$base" HEAD
+            for v in old new; do
+              (cd "$RUNNER_TEMP/main-$v/packages/envoy" && go test -count=1 -v -timeout 40m \
+                -run '^TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks$' ./internal/dispatch/api) > "$RUNNER_TEMP/main-$v.log" 2>&1 || true
+              grep -E '^(--- (PASS|FAIL)|FAIL|ok) ' "$RUNNER_TEMP/main-$v.log" || true
+              grep -E '^[[:space:]]+internal/dispatch/[^ ]+:[0-9]+ in ' "$RUNNER_TEMP/main-$v.log" | sed -E 's/^[[:space:]]+//' | sort -u > "$RUNNER_TEMP/main-$v.offences"
+              echo "== main ($base) under the guard of $v: $(wc -l < "$RUNNER_TEMP/main-$v.offences") offences"
+              cat "$RUNNER_TEMP/main-$v.offences"
+            done
+            if [ ! -s "$RUNNER_TEMP/main-old.offences" ]; then echo "::error::UNKNOWN: the old guard reports no offence on main"; exit 1; fi
+            diff -u "$RUNNER_TEMP/main-old.offences" "$RUNNER_TEMP/main-new.offences" && echo "the two guards report the same offences on main"
+            exit $?
+          fi
+          tree "$RUNNER_TEMP/old" HEAD "$old"
+          tree "$RUNNER_TEMP/new" HEAD HEAD
+          # old_expression and new_expression are the mutation as each version's code spells it;
+          # an empty old_expression with a new one is a mutation of the new code alone.
+          old_expression=''
+          new_expression=''
+          case "$MUTATION" in
+            none) ;;
+            runs-inside-always) old_expression='s/return commit != nil/_ = commit; return true/' ;;
+            interface-judge-dropped) old_expression='s/judge\(statement\.fn, statement\.at, statement\.sql, statement\.what\)/_ = statement/' ;;
+            named-reassign) old_expression='s/carried \&\& !g\.reassigned\(site\.fn, index\) \{/carried {/' ;;
+            start-reassign) old_expression='s/g\.parameter\(fn, sql\); carried \&\& !g\.reassigned\(fn, index\)/g.parameter(fn, sql); carried/' ;;
+            carrier-reassign) old_expression='s/g\.parameter\(fn, call\.Args\[1\]\); carried \&\& !g\.reassigned\(fn, index\)/g.parameter(fn, call.Args[1]); carried/' ;;
+            reassign-blind) old_expression='s/found = found \|\| slices\.ContainsFunc\(n\.Lhs, names\)/found = found || false \&\& slices.ContainsFunc(n.Lhs, names)/' ;;
+            call-sites-empty)
+              old_expression='s/sites\[callee\] = append\(sites\[callee\], callSite\{fn, call\}\)/sites[callee] = sites[callee]/'
+              new_expression='s/sites\[callee\] = append\(sites\[callee\], callSite\{fn: fn, call: call\}\)/sites[callee] = sites[callee]/' ;;
+            passed-unrecorded) new_expression='s/sites\[value\] = append\(sites\[value\], callSite\{fn: fn, call: call, passed: true\}\)/sites[value] = sites[value]/' ;;
+            passed-unjudged) new_expression='s/judged = append\(judged, next\.sent\.judgment\)/_ = next/' ;;
+            passed-unforwarded) new_expression='/case site\.passed:/{n;s/judged = append\(judged, statement\.judgment\)/_ = statement/}' ;;
+            parameter-calls-blind) new_expression='s/^(func \(g \*keyedWriteGuard\) parameterCalls\(.*\{)$/\1 if true { return nil, false }/' ;;
+            handed-stored-blind) new_expression='s/values = append\(slices\.Clone\(values\), g\.graph\.stored\[variable\.Origin\(\)\]\.\.\.\)/_ = variable/' ;;
+            generic-blind) new_expression='s/return g\.functionValue\(v\.X\)/return nil/' ;;
+          esac
+          versions="old new"
+          if [ "$MUTATION" != none ] && [ -z "$old_expression" ]; then
+            versions=new
+          elif [ -z "$new_expression" ]; then
+            new_expression=$old_expression
+          fi
+          status=0
+          for v in $versions; do
+            expression=$old_expression
+            if [ "$v" = new ]; then expression=$new_expression; fi
+            if [ -n "$expression" ]; then mutate "$RUNNER_TEMP/$v" "$expression"; fi
+            code=$(run "$RUNNER_TEMP/$v" "$RUNNER_TEMP/$v.log")
+            messages "$RUNNER_TEMP/$v.log" > "$RUNNER_TEMP/$v.messages"
+            echo "== $MUTATION under the guard of $v: go test exited $code, $(wc -l < "$RUNNER_TEMP/$v.messages") message lines"
+            grep -E '^(--- (PASS|FAIL)|FAIL|ok) ' "$RUNNER_TEMP/$v.log" || true
+            grep -E '^[[:space:]]*--- FAIL: ' "$RUNNER_TEMP/$v.log" | sed -E 's/^[[:space:]]*--- FAIL: ([^ ]+).*/\1/' | sort -u > "$RUNNER_TEMP/$v.failed"
+            cat "$RUNNER_TEMP/$v.messages"
+            if [ "$MUTATION" = none ] && [ "$code" != 0 ]; then echo "::error::the unmutated guard of $v fails"; status=1; fi
+            if [ "$MUTATION" != none ] && { [ "$code" = 0 ] || [ ! -s "$RUNNER_TEMP/$v.messages" ]; }; then
+              echo "::error::the mutation $MUTATION leaves the guard of $v passing: no control caught it"; status=1
+            fi
+          done
+          # Each control picks its subject among the reached functions, so the two guards' messages
+          # may name different functions; what must hold is that every test the old guard fails
+          # under the mutation, the new guard fails too.
+          if [ "$versions" = "old new" ]; then
+            lost=$(comm -23 "$RUNNER_TEMP/old.failed" "$RUNNER_TEMP/new.failed")
+            if [ -n "$lost" ]; then
+              echo "::error::under $MUTATION the old guard fails tests the new guard passes: $lost"
+              status=1
+            else
+              echo "every test the old guard fails under $MUTATION ($(tr '\n' ' ' < "$RUNNER_TEMP/old.failed")), the new guard fails too"
+            fi
+          fi
+          exit "$status"
+
+  packages:
+    name: packages (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The pin tests of every package, on a job of their own so their result never waits on a
+          # long leg. The packages' own shards take them too.
+          - shard: zz pin tests
+            target: ''
+            run: ^TestPinStatements
+            packages: internal/dispatch/api internal/dispatch/refs internal/dispatch/access internal/dispatch/decisionread internal/dispatch/delivery internal/dispatch/docs
+            race: false
+            timeout: 10m
+            minutes: 40
+            runner: ubuntu-24.04-arm
+            env: ''
+          # The three legs of envoy-go-race-api: a job's 90 minutes hold about 2 of setup, the
+          # Bun install's 5, the race compile's 5, the PostgreSQL 18 client's 5 and the step's 70.
+          # Only these legs keep the service's data on a 4 GB tmpfs and trust every login, as main's
+          # legs do; every other unit's service keeps its data on the runner's disk.
+          - shard: api_group1_test (race leg)
+            target: api_group1_test
+            packages: internal/dispatch/api
+            race: true
+            legs: true
+            timeout: 70m
+            minutes: 90
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_group2_test (race leg)
+            target: api_group2_test
+            packages: internal/dispatch/api
+            race: true
+            legs: true
+            timeout: 70m
+            minutes: 90
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_test (race leg, the rest)
+            target: api_test
+            packages: internal/dispatch/api
+            race: true
+            legs: true
+            timeout: 70m
+            minutes: 90
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_no_database_test (race)
+            target: api_no_database_test
+            packages: internal/dispatch/api
+            race: true
+            timeout: 30m
+            minutes: 45
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_alone_test
+            target: api_alone_test
+            packages: internal/dispatch/api
+            race: false
+            timeout: 10m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_norace_test
+            target: api_norace_test
+            packages: internal/dispatch/api
+            race: false
+            timeout: 8m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_pg_stat_test
+            target: api_pg_stat_test
+            packages: internal/dispatch/api
+            race: false
+            timeout: 8m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+          - shard: api_claim_model_test (x86-64)
+            target: api_claim_model_test
+            packages: internal/dispatch/api
+            race: false
+            timeout: 40m
+            minutes: 55
+            runner: ubuntu-24.04
+            env: ''
+          - shard: api_source_guards_test
+            target: api_source_guards_test
+            packages: internal/dispatch/api
+            race: false
+            timeout: 15m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: api_repository_walk_test
+            target: api_repository_walk_test
+            packages: internal/dispatch/api
+            race: false
+            timeout: 15m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: ''
+          # The document service's race groups (test_groups.bzl) and the rest, at the 60 minutes
+          # main's envoy-go-race-docs legs give each, then its alone and norace parts.
+          - shard: docs_group1_test (race)
+            target: docs_group1_test
+            packages: internal/dispatch/docs
+            race: true
+            timeout: 60m
+            minutes: 80
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: docs_group2_test (race)
+            target: docs_group2_test
+            packages: internal/dispatch/docs
+            race: true
+            timeout: 60m
+            minutes: 80
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: docs_test (race, the rest)
+            target: docs_test
+            packages: internal/dispatch/docs
+            race: true
+            timeout: 60m
+            minutes: 80
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: docs_alone_test
+            target: docs_alone_test
+            packages: internal/dispatch/docs
+            race: false
+            timeout: 10m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: docs_norace_test
+            target: docs_norace_test
+            packages: internal/dispatch/docs
+            race: false
+            timeout: 15m
+            minutes: 35
+            runner: ubuntu-24.04-arm
+            env: ''
+          # delivery_test is a race target (race = "on"), with its deadline of 1800 s.
+          - shard: delivery_test (race)
+            target: delivery_test
+            packages: internal/dispatch/delivery
+            race: true
+            timeout: 30m
+            minutes: 50
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: delivery_alone_test
+            target: delivery_alone_test
+            packages: internal/dispatch/delivery
+            race: false
+            timeout: 10m
+            minutes: 30
+            runner: ubuntu-24.04-arm
+            env: ''
+          - shard: access and refs
+            target: ''
+            packages: internal/dispatch/access internal/dispatch/refs
+            race: false
+            timeout: 20m
+            minutes: 55
+            runner: ubuntu-24.04-arm
+            env: DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    services:
+      postgres:
+        # main's service: envoy-go-race-api's for the legs, every other unit's for the rest.
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_HOST_AUTH_METHOD: ${{ matrix.legs && 'trust' || '' }}
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1038 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g ${{ matrix.legs && '--tmpfs /var/lib/postgresql:rw,size=4g' || '' }}
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      SHARD: ${{ matrix.shard }}
+      SHARD_TARGET: ${{ matrix.target }}
+      SHARD_PACKAGES: ${{ matrix.packages }}
+      SHARD_RACE: ${{ matrix.race }}
+      SHARD_TIMEOUT: ${{ matrix.timeout }}
+      SHARD_ENV: ${{ matrix.env }}
+      SHARD_RUN: ${{ matrix.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ matrix.race && 'race' || 'test' }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-{2}-', matrix.race && 'race' || 'test', runner.os, runner.arch) }}
+      # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
+      # and fails with no bun on PATH (runDispatchCLI); api_test's with-tools.sh gives Bazel's legs
+      # the declared Bun and node_modules.
+      - if: startsWith(matrix.target, 'api_')
+        uses: ./.github/actions/setup-bun
+      - if: startsWith(matrix.target, 'api_')
+        timeout-minutes: 5
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the test binaries and list the shard's tests
+        id: enumerate
+        working-directory: packages/envoy
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/shard"
+          mkdir -p "$out"
+          export LC_ALL=C
+          race=()
+          build=plain
+          if [ "$SHARD_RACE" = true ]; then
+            race=(-race)
+            build=race
+          fi
+          printf '%s\n' "$SHARD" > "$out/shard.txt"
+          # The target's args (Bazel writes `$` as `$$`) and env, from the BUILD file and
+          # test_groups.bzl of its package in this tree; a part that gives no env takes its `of`'s,
+          # as go_test_part does (bazel/go/defs.bzl). A shard with no target takes the matrix's run
+          # pattern, if any. The matrix's env goes last.
+          python3 - "$out" <<'PY'
+          import os, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          target = os.environ["SHARD_TARGET"]
+          args, env = [], {}
+          if os.environ["SHARD_RUN"]:
+              args = ["-test.run", os.environ["SHARD_RUN"]]
+          if target:
+              package = pathlib.Path(os.environ["SHARD_PACKAGES"].split()[0])
+              groups = {}
+              if (package / "test_groups.bzl").exists():
+                  exec(compile((package / "test_groups.bzl").read_text(), "test_groups.bzl", "exec"), groups)
+              rules = {}
+              def rule(*_, **kw):
+                  rules[kw.get("name", "#%d" % len(rules))] = kw
+              build = {
+                  "load": lambda *a, **k: None,
+                  "anchored": lambda names: "^(" + "|".join(names) + ")$$",
+                  "glob": lambda *a, **k: [],
+                  "select": lambda *a, **k: [],
+                  "go_library": rule, "go_test": rule, "go_test_part": rule, "filegroup": rule, "go_srcs": rule,
+                  "exports_files": rule,
+              }
+              build.update({name: value for name, value in groups.items() if name.isupper()})
+              exec(compile((package / "BUILD.bazel").read_text(), "BUILD.bazel", "exec"), build)
+              if target not in rules:
+                  sys.exit(f"{package}/BUILD.bazel holds no target {target}")
+              rule_ = rules[target]
+              args = [arg.replace("$$", "$") for arg in rule_.get("args", [])]
+              env = dict(rule_["env"] if "env" in rule_ else rules.get(rule_.get("of"), {}).get("env") or {})
+          for pair in os.environ["SHARD_ENV"].split():
+              key, _, value = pair.partition("=")
+              env[key] = value
+          (out / "args0").write_bytes(b"".join(arg.encode() + b"\0" for arg in args))
+          (out / "env0").write_bytes(b"".join(f"{k}={v}".encode() + b"\0" for k, v in env.items()))
+          for arg in args:
+              print("arg:", arg if len(arg) <= 200 else f"{arg[:120]}... ({len(arg)} bytes, {arg.count('|') + 1} names)")
+          for key, value in env.items():
+              print(f"env: {key}={value}")
+          PY
+          mapfile -d '' args < "$out/args0"
+          run=''
+          skip=''
+          for ((i = 0; i < ${#args[@]}; i++)); do
+            case "${args[i]}" in
+              -test.run) run=${args[i + 1]} ;;
+              -test.skip) skip=${args[i + 1]} ;;
+            esac
+          done
+          pg18=false
+          for pkg in $SHARD_PACKAGES; do
+            slug=${pkg//\//-}
+            bin="$out/$slug.test"
+            go test -c -vet=off "${race[@]}" -o "$bin" "./$pkg"
+            # The binary lists its own names, under the same regexp package -test.run matches
+            # with; the shard takes what the run pattern lists, less what the skip pattern lists.
+            (cd "$pkg" && "$bin" -test.list '.*') > "$out/all-$slug.raw"
+            grep -E '^(Test|Example|Fuzz)' "$out/all-$slug.raw" | sort -u > "$out/listed-$slug-$build.txt" || true
+            if [ -n "$run" ]; then
+              (cd "$pkg" && "$bin" -test.list "$run") | sort -u > "$out/run-$slug.txt"
+            else
+              cp "$out/listed-$slug-$build.txt" "$out/run-$slug.txt"
+            fi
+            if [ -n "$skip" ]; then
+              (cd "$pkg" && "$bin" -test.list "$skip") | sort -u > "$out/skip-$slug.txt"
+            else
+              : > "$out/skip-$slug.txt"
+            fi
+            comm -12 "$out/listed-$slug-$build.txt" "$out/run-$slug.txt" | comm -23 - "$out/skip-$slug.txt" > "$out/selected-$slug.txt"
+            listed=$(wc -l < "$out/listed-$slug-$build.txt")
+            taken=$(wc -l < "$out/selected-$slug.txt")
+            echo "$pkg ($build build): the binary lists $listed tests; this shard takes $taken"
+            if [ "$taken" -eq 0 ]; then
+              echo "::error::UNKNOWN: $SHARD enumerated no test of $pkg (the $build binary lists $listed), so a run of it proves nothing"
+              exit 1
+            fi
+            if grep -qx TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce "$out/selected-$slug.txt"; then
+              pg18=true
+            fi
+          done
+          echo "pg18=$pg18" >> "$GITHUB_OUTPUT"
+      # main's step of the same name (.github/workflows/ci-job-envoy-go-race-api.yaml), in the shard
+      # that takes the restore test: pg_dump and pg_restore of the service's major, 18.
+      - name: Install the PostgreSQL 18 client (the API's restore test)
+        if: steps.enumerate.outputs.pg18 == 'true'
+        timeout-minutes: 5
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex> (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          for tool in pg_dump pg_restore; do
+            version=$("/usr/lib/postgresql/18/bin/$tool" --version)
+            echo "$version"
+            [[ $version =~ \(PostgreSQL\)\ 18\. ]]
+          done
+      # main's envoy-go-race-impossible step of the same name, for api_pg_stat_test.
+      - name: Start a Postgres that preloads pg_stat_statements
+        if: matrix.target == 'api_pg_stat_test'
+        timeout-minutes: 3
+        run: |
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+          for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
+          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
+          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show pg_textsearch.compress_segments' | grep -qx off
+      # Each top-level result as it lands; every event is kept for the report and the artifact.
+      - name: Run the shard's tests
+        working-directory: packages/envoy
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/shard"
+          mapfile -d '' args < "$out/args0"
+          mapfile -d '' envs < "$out/env0"
+          status=0
+          for pkg in $SHARD_PACKAGES; do
+            slug=${pkg//\//-}
+            (cd "$pkg" && env "${envs[@]}" "$out/$slug.test" -test.paniconexit0 -test.timeout "$SHARD_TIMEOUT" "${args[@]}" -test.v=test2json 2>&1) \
+              | go tool test2json -t -p "$pkg" \
+              | tee "$out/events-$slug.jsonl" \
+              | jq -r --unbuffered 'select(.Test != null and (.Test | contains("/") | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | "\(.Time[11:19]) \(.Action | ascii_upcase) \(.Test) \(.Elapsed)s"'
+            codes=("${PIPESTATUS[@]}")
+            echo "$pkg: the test binary exited ${codes[0]}"
+            if [ "${codes[0]}" -ne 0 ]; then
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Report the shard's tests
+        if: always() && steps.enumerate.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP/shard" <<'PY'
+          import collections, json, os, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          shard = os.environ["SHARD"]
+          verdicts = []
+          summary = [f"### {shard}", "", "| package | taken | pass | fail | skip | no result | verdict |", "|---|---|---|---|---|---|---|"]
+          for pkg in os.environ["SHARD_PACKAGES"].split():
+              slug = pkg.replace("/", "-")
+              taken = (out / f"selected-{slug}.txt").read_text().split()
+              results, elapsed, outputs, package_output, package_action = {}, {}, collections.defaultdict(list), [], None
+              events = out / f"events-{slug}.jsonl"
+              for line in events.read_text(errors="replace").splitlines() if events.exists() else []:
+                  try:
+                      event = json.loads(line)
+                  except ValueError:
+                      package_output.append(line + "\n")
+                      continue
+                  test, action = event.get("Test"), event.get("Action")
+                  if action == "output":
+                      (outputs[test] if test else package_output).append(event.get("Output", ""))
+                  elif action in ("pass", "fail", "skip"):
+                      if test:
+                          results[test] = action
+                          elapsed[test] = event.get("Elapsed", 0)
+                      else:
+                          package_action = action
+              top = {test: action for test, action in results.items() if "/" not in test}
+              counts = collections.Counter(top.values())
+              missing = [test for test in taken if test not in top]
+              extra = sorted(set(top) - set(taken))
+              failed = sorted(test for test, action in results.items() if action == "fail")
+              print(f"== {pkg}: {len(taken)} taken, {counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped, {len(missing)} with no result; the binary's own result: {package_action or 'none'}")
+              for test, seconds in sorted(((t, elapsed[t]) for t in top), key=lambda item: -item[1])[:10]:
+                  print(f"   slowest: {test} {seconds}s")
+              skipped = sorted(test for test, action in top.items() if action == "skip")
+              for test in skipped[:60]:
+                  reason = next((line.strip() for line in reversed(outputs[test]) if line.strip() and not line.lstrip().startswith("---")), "")
+                  print(f"   SKIP {test}: {reason[:200]}")
+              if len(skipped) > 60:
+                  print(f"   ... and {len(skipped) - 60} more skips")
+              # A pin that did not pass proves nothing, a skip included.
+              pins = sorted(t for t in taken if t.startswith("TestPinStatements"))
+              unpassed = [t for t in pins if top.get(t) != "pass"]
+              for test in pins:
+                  print(f"   pin {test}: {top.get(test, 'no result').upper()}")
+              if extra:
+                  print(f"   ran {len(extra)} tests the enumeration did not take: {' '.join(extra[:20])}")
+              for test in failed[:40]:
+                  lines = "".join(outputs[test]).splitlines()
+                  print(f"::group::FAIL {test} ({len(lines)} lines of output)")
+                  print("\n".join(lines[:400]))
+                  if len(lines) > 400:
+                      print(f"... {len(lines) - 400} more lines in the artifact")
+                  print("::endgroup::")
+              if len(failed) > 40:
+                  print(f"   ... and {len(failed) - 40} more failures: {' '.join(failed[40:140])}")
+              if missing:
+                  print(f"   no result for {len(missing)} taken tests: {' '.join(missing[:40])}")
+              if package_action != "pass":
+                  tail = "".join(package_output).splitlines()[-300:]
+                  print(f"::group::{pkg}: the binary's own output, its last {len(tail)} lines")
+                  print("\n".join(tail))
+                  print("::endgroup::")
+              if not taken or not top:
+                  verdict = f"UNKNOWN: {len(taken)} taken, {len(top)} with a result"
+              elif failed or missing or unpassed or package_action != "pass":
+                  verdict = "FAIL"
+              else:
+                  verdict = "PASS"
+              verdicts.append(verdict)
+              print(f"{shard}, {pkg}: {verdict}")
+              summary.append(f"| {pkg} | {len(taken)} | {counts['pass']} | {counts['fail']} | {counts['skip']} | {len(missing)} | {verdict} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+              handle.write("\n".join(summary) + "\n")
+          sys.exit(0 if verdicts and all(verdict == "PASS" for verdict in verdicts) else 1)
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: packages-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/shard/*.txt
+            ${{ runner.temp }}/shard/*.jsonl
+          if-no-files-found: ignore
+
+  # Every test either build of each package lists is a test some shard took: a name no shard takes
+  # fails the job, and a package no shard listed reads UNKNOWN. Each package's pin tests must be
+  # listed and taken.
+  coverage:
+    name: packages (coverage)
+    needs: packages
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: packages-*
+          path: ${{ runner.temp }}/shards
+      - name: Hold the shards' tests to every listed test
+        run: |
+          python3 - "$RUNNER_TEMP/shards" <<'PY'
+          import collections, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          listed, taken = collections.defaultdict(set), collections.defaultdict(set)
+          packages = tuple("internal-dispatch-" + name for name in ("api", "access", "decisionread", "delivery", "docs", "refs"))
+          for directory in sorted(p for p in root.glob("packages-*") if p.is_dir()):
+              shard = (directory / "shard.txt").read_text().strip() if (directory / "shard.txt").exists() else directory.name
+              for path in sorted(directory.glob("listed-*.txt")):
+                  slug, build = path.stem[len("listed-"):].rsplit("-", 1)
+                  listed[slug] |= set(path.read_text().split())
+                  print(f"{shard}: {slug} {build} build lists {len(path.read_text().split())}")
+              for path in sorted(directory.glob("selected-*.txt")):
+                  slug = path.stem[len("selected-"):]
+                  taken[slug] |= set(path.read_text().split())
+                  print(f"{shard}: takes {len(path.read_text().split())} of {slug}")
+          ok = True
+          for slug in packages:
+              if not listed[slug]:
+                  print(f"::error::UNKNOWN: no shard listed the tests of {slug}")
+                  ok = False
+                  continue
+              missing = sorted(listed[slug] - taken[slug])
+              print(f"{slug}: {len(listed[slug])} tests listed, {len(taken[slug] & listed[slug])} taken by some shard, {len(missing)} by none")
+              if missing:
+                  print(f"::error::{len(missing)} tests of {slug} are in no shard: {' '.join(missing)}")
+                  ok = False
+              pins = sorted(t for t in listed[slug] if t.startswith("TestPinStatements"))
+              untaken = [t for t in pins if t not in taken[slug]]
+              print(f"{slug}: pin tests: {len(pins)} listed, {len(pins) - len(untaken)} taken: {' '.join(pins)}")
+              if not pins or untaken:
+                  print(f"::error::UNKNOWN: the pin tests of {slug} are {'not listed' if not pins else 'in no shard: ' + ' '.join(untaken)}")
+                  ok = False
+          sys.exit(0 if ok else 1)
+          PY
