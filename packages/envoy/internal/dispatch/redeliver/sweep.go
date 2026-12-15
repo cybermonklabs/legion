@@ -525,7 +525,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	// still leaves the records it indexed, and the listing decides each such record with its entry
 	// in place.
 	if run.continuous {
-		filled, err := s.backfillIndex(run.decided, now, opts.DryRun, olderBuild)
+		filled, err := s.backfillIndex(now, opts.DryRun, olderBuild)
 		if err != nil {
 			return Report{}, err
 		}
@@ -538,8 +538,8 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		return run.report, err
 	}
 	// The running sweep reads the records the index says are due in its window; a sweep given a
-	// window of its own reads every record of its hook, as it always has, since an operator asking
-	// what the sweep would do with a delivery must be answered for one not due for an hour too.
+	// window of its own reads every record of its hook, since an operator asking what the sweep
+	// would do with a delivery must be answered for one not due for an hour too.
 	var unlisted []openRecord
 	if run.continuous {
 		unlisted, run.report.IndexEntries, err = s.openDue(run.decided, floor, now, opts.DryRun)
@@ -963,8 +963,8 @@ func (s *Sweeper) keyRefusal(guid string, now time.Time) error {
 	return bucketErr(s.state.RefusesWrite(pendingKey(s.pendingPrefix(), now, guid)))
 }
 
-// hookAttrs is the hook a named hook's lines carry, and nothing for the App hook, whose lines read
-// as they always have.
+// hookAttrs is the hook a named hook's lines carry, and nothing for the App hook, whose lines keep
+// the attributes their readers know.
 func (s *Sweeper) hookAttrs() []any {
 	if s.Hook == "" {
 		return nil

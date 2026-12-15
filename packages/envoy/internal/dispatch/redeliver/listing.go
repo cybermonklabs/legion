@@ -71,7 +71,7 @@ type segment struct {
 // the end of a page and leaves the rest of its listing to the next sweep (Sweeper.MaxDecisions).
 // The sweep keeps every delivery it decided, so that one listed on two pages is decided once,
 // and this is what bounds that set however many deliveries fail. A sweep given a window of its own
-// cannot leave its listing to another and decides every delivery its window holds.
+// has no such cap: its window bounds what it decides.
 const defaultDecisions = 10_000
 
 // appBudgetReserve sets the part of the App's budget a sweep leaves to the App's other calls
@@ -363,14 +363,14 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, bound time.Time) (r
 		if r.halted() {
 			return reached, false, false, nil
 		}
-		open, found, err := r.s.openRedelivered(guid, r.now)
+		delivery, found, err := r.s.openRedelivered(guid, r.now)
 		if err != nil {
 			return reached, false, false, err
 		}
 		if !found {
 			continue
 		}
-		left, limited, err := r.act(guid, []githubapp.Delivery{open.record.Delivery}, true)
+		left, limited, err := r.act(guid, []githubapp.Delivery{delivery}, true)
 		if limited || err != nil {
 			return reached, false, limited, err
 		}
@@ -429,26 +429,26 @@ func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered boo
 }
 
 // openRedelivered reads the record of a delivery whose OK redelivery the listing returned and no
-// failed attempt of, and answers it when it is still open, so the sweep closes it
-// then (decide): its index entry may not be due for most of an hour, by when a listing back to the
-// cursor no longer returns that attempt, and a record left to its entry would be asked for again
-// and again until it expired. A delivery has a record only because an attempt of it failed, so
-// the only OK attempt it can have after that is a redelivery, the sweep's own or one a person asked
-// GitHub for; a read for every OK attempt would cost the bucket a read for nearly every delivery
-// the hook receives. A GUID the bucket cannot key holds no record, since no write of one can land,
-// and is passed over unread (keyRefusal).
-func (s *Sweeper) openRedelivered(guid string, now time.Time) (openRecord, bool, error) {
+// failed attempt of, and answers the attempt the record holds when the record is still open, so the
+// sweep closes it then (decide): its index entry may not be due for most of an hour, by when a
+// listing back to the cursor no longer returns that attempt, and a record left to its entry would
+// be asked for again and again until it expired. A delivery has a record only because an attempt
+// of it failed, so the only OK attempt it can have after that is a redelivery, the sweep's own or
+// one a person asked GitHub for; a read for every OK attempt would cost the bucket a read for
+// nearly every delivery the hook receives. A GUID the bucket cannot key holds no record, since no
+// write of one can land, and is passed over unread (keyRefusal).
+func (s *Sweeper) openRedelivered(guid string, now time.Time) (githubapp.Delivery, bool, error) {
 	if s.keyRefusal(guid, now) != nil {
-		return openRecord{}, false, nil
+		return githubapp.Delivery{}, false, nil
 	}
 	current, revision, err := s.readRecord(guid)
 	if err != nil {
-		return openRecord{}, false, err
+		return githubapp.Delivery{}, false, err
 	}
 	if revision == 0 || !current.open() {
-		return openRecord{}, false, nil
+		return githubapp.Delivery{}, false, nil
 	}
-	return openRecord{guid: guid, record: current, revision: revision}, true, nil
+	return current.Delivery, true, nil
 }
 
 // advance moves the listing's progress past a page the running sweep read: next is the page after

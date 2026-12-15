@@ -178,7 +178,8 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 	// value, and the keys are taken first: a Get for each inside the watch's loop would hold the
 	// watch open for as long as the records take to read.
 	var keys []string
-	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(s.pendingPrefix(), floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+	prefix := s.pendingPrefix()
+	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(prefix, floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
 		keys = append(keys, entry.Key)
 		return nil
 	}, kvwatch.ScanMetaOnly())
@@ -191,7 +192,7 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 	// name now.
 	repairable := now.Add(-strayMargin)
 	for _, key := range keys {
-		at, guid, ok := parsePendingKey(s.pendingPrefix(), key)
+		at, guid, ok := parsePendingKey(prefix, key)
 		if !ok {
 			continue
 		}
@@ -253,7 +254,7 @@ type indexMarker struct {
 // it could not index leaves the marker unwritten and the sweep incomplete (Sweep), so the next
 // sweep reads every record again and repairs what this one left. A build that writes entries meets
 // a bucket an older one filled with records that have none at all, and an index read would never
-// return them. A record this sweep decided from its listing has its entry already.
+// return them.
 //
 // A record counts as indexed only when its write landed. A write the bucket refused wrote no entry
 // a record names, and one that lost its compare-and-set may have lost it to a build that writes no
@@ -276,7 +277,7 @@ type indexMarker struct {
 // back-fills at once rather than within the hour. The records that build rewrote rather than
 // created keep the entry that names them, which openDue adopts rather than deletes (decide). A
 // dry run writes neither the entries nor the marker.
-func (s *Sweeper) backfillIndex(decided map[string]bool, now time.Time, dryRun, olderBuild bool) (bool, error) {
+func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, error) {
 	if dryRun {
 		return true, nil
 	}
@@ -289,7 +290,7 @@ func (s *Sweeper) backfillIndex(decided map[string]bool, now time.Time, dryRun, 
 			return true, nil
 		}
 	}
-	open, err := s.scanOpenRecords(decided)
+	open, err := s.scanOpenRecords(nil)
 	if err != nil {
 		return false, err
 	}
