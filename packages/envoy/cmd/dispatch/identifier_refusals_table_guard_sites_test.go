@@ -291,7 +291,7 @@ func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEff
 func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
-	snap, err := captureEffectSnapshotResult(ctx, w.pool, w.stack.Probes, nil, true)
+	snap, err := captureEffectSnapshotResult(identifierAgentRelayCaseContext(ctx, t), w.pool, w.stack.Probes, nil, true)
 	if err != nil {
 		t.Fatalf("%s R4 window calls: %v", w.label, err)
 	}
