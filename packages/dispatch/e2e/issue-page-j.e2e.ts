@@ -161,7 +161,7 @@ import { asUser } from "./users";
 // neither and this test never asserts an author.
 // SLOW(>=2s): two seeded issues and thirteen loads of the page, the five views' loads of each
 // width at once, each read for its head and the page's own draw.
-test("the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone", async ({
+test("the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet", async ({
   browser,
 }) => {
   // Twelve loads of the page, each read for its head and the page's own draw.
@@ -554,6 +554,8 @@ test("a Contents entry writes an issue its words cite by its key alone, where it
 const FACE_MOVING_QUESTION =
   "Roll 1.1.11, 1.11.1, 11.1.1, 1.1.1, 11.11, 1.111, 111.1, 11.1.11 and 1.11.11 to the hosts first?";
 
+// It carries `@phone` because its `chromium` run reads the cut in the pane at 1440 px alone: only
+// the `iphone` run reads it at a phone's width, in the Outline sheet at 390 px.
 // SLOW(>=2s): two readers load the page, the second with the typeface's file held until its list
 // is drawn in the fallback, and each cut is waited for as the face arrives.
 test("a Contents entry is cut again in the typeface once its file arrives @phone", async ({
@@ -642,7 +644,7 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
 // Conversation does not.
 // SLOW(>=2s): the whole seeded issue, two loads of the page, and eight moves of the focus and the
 // toggle, each waited on until the outline redraws.
-test("a Contents entry goes to its node, and Focus branch draws that branch alone @phone", async ({
+test("a Contents entry goes to its node, and Focus branch draws that branch alone", async ({
   browser,
 }) => {
   await phase(browser, seedWholeIssue, async (page, seeded) => {
@@ -1730,7 +1732,9 @@ const LONG_BLOCK_ID = "r-long";
 // one it reaches below the view's sticky heads. Where the sticky heads stand after a scroll,
 // against the header's `--issue-identity-height`, is the next row's (reading (l)). At 390 px, as
 // `page-v3-spec-390.png` draws it, a run is one column, each cell above its first statement, and
-// the page fits its viewport.
+// the page fits its viewport. It carries `@phone` because its `chromium` run reads 1440 px alone:
+// only the `iphone` run reads 390 px, where a run is one column (`SpecFilterBody.tsx`'s
+// `max-[901px]:` grid).
 // SLOW(>=2s): the whole seeded issue and a statement of 200 words written into its spec, two loads
 // of the page, the view's chord and the moves up its statements, each waited on until the page
 // redraws.
@@ -2039,7 +2043,7 @@ test("the Spec view's column heads stay under the header's band after a scroll",
 // 390, 1440 and 1920 px.
 // SLOW(>=2s): four loads of the Spec view, one at each width, each measured once its statement
 // is drawn.
-test("a requirement whose words hold an unbroken run keeps the page inside its viewport @phone", async ({
+test("a requirement whose words hold an unbroken run keeps the page inside its viewport", async ({
   browser,
 }) => {
   await phase(browser, seedUnbrokenWords, async (page, seeded) => {

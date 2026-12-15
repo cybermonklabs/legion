@@ -146,7 +146,7 @@ const BLOCK_HEADER_AT: Readonly<Record<number, Record<string, unknown>>> = {
   1280: { ...BLOCK_HEADER_ROWS, height: 80, rows: 3 },
 };
 
-test("a read-only decision block's header is one wrapping row where its line fits and rows of their own where it does not, as tall as main's from 768 to 1280 px @phone", async ({
+test("a read-only decision block's header is one wrapping row where its line fits and rows of their own where it does not, as tall as main's from 768 to 1280 px", async ({
   browser,
 }) => {
   const { answeredAt, issue } = await seedAnsweredBlock();
@@ -167,10 +167,9 @@ test("a read-only decision block's header is one wrapping row where its line fit
     await expect(header.locator("time")).toHaveText(["just now", "just now"]);
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("the page has no viewport");
-    // The header picks its layout by its own width, not the viewport's. A desktop project reads
-    // it from 1280 down to a phone's 390 px, a phone project at its own width.
-    const widths = viewport.width < 768 ? [viewport.width] : [1280, 1024, 768, 390];
-    for (const width of widths) {
+    // The header picks its layout by its own width, not the viewport's, read from 1280 down to a
+    // phone's 390 px with touch on.
+    for (const width of [1280, 1024, 768, 390]) {
       const expected = BLOCK_HEADER_AT[width];
       if (expected === undefined) throw new Error(`no layout is written down for ${width} px`);
       await page.setViewportSize({ height: viewport.height, width });
@@ -404,7 +403,7 @@ async function textBox(field: Locator): Promise<{ content: number; line: number 
   });
 }
 
-test("on a phone the Inbox card's copy control is on the label's line above the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is @phone", async ({
+test("on a phone the Inbox card's copy control is on the label's line above the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is", async ({
   browser,
 }) => {
   const { turns } = await seedTurns();

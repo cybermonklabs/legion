@@ -93,7 +93,8 @@ function offsetInThread(turn: Locator): Promise<number> {
   });
 }
 
-// The phone case exercises the same prepend and scroll limit in a 390 px viewport.
+// It carries `@phone` because its `chromium` run reads the thread at 1280 px alone: only the
+// `iphone` run reads the prepend's held place and the thread's scroll limit at 390 px.
 // SLOW(>=2s): two page reads, each with a pixel check of the kept turns, and two smaller replays.
 test("earlier turns load one page at a time and stay on screen after a smaller replay @phone", async ({
   browser,
@@ -202,6 +203,8 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
   }
 });
 
+// It carries `@phone` because its `chromium` run reads the thread at 1280 px alone: only the
+// `iphone` run reads at 390 px that the gap's fill and its retry keep the reader's turn in place.
 // SLOW(>=2s): two replays, a failed page read and its retry, each drawn before the next step.
 test("a disjoint replay fills its gap and retries a failed page at that gap @phone", async ({
   browser,
@@ -337,7 +340,8 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
   }
 });
 
-// At 390 px the top button must fit in the thread viewport when scrolled to the top.
+// It carries `@phone` because its `chromium` run reads the thread at 1280 px alone: only the
+// `iphone` run reads at 390 px that the top button fits the thread's view scrolled to its top.
 // SLOW(>=2s): a first turn live before any replay, a reconnect replay, a refused gap read and two page loads.
 test("earlier turns load after reconnect when the view saw its first live turn before any replay @phone", async ({
   browser,
@@ -423,9 +427,9 @@ test("earlier turns load after reconnect when the view saw its first live turn b
 });
 
 // SLOW(>=2s): two page reads, a Send, and a branch notice that rebuilds the whole transcript.
-test("a live branch notice replaces the transcript and its cursor without losing Send or draft @phone", async ({
+test("a live branch notice replaces the transcript and its cursor without losing Send or draft", async ({
   browser,
-}, testInfo) => {
+}) => {
   await setLiveSessions([session]);
   await publishAgentStreamFrame(
     sessionId,
@@ -448,7 +452,6 @@ test("a live branch notice replaces the transcript and its cursor without losing
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
     await page.goto(`/agents/${sessionId}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
@@ -525,9 +528,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
 });
 
 // SLOW(>=2s): the refused history probe, then a real Send read back from what the fake listener received.
-test("a session without earlier turns support still accepts Send @phone", async ({
-  browser,
-}, testInfo) => {
+test("a session without earlier turns support still accepts Send", async ({ browser }) => {
   await setLiveSessions([session]);
   await publishAgentStreamFrame(
     sessionId,
@@ -537,7 +538,6 @@ test("a session without earlier turns support still accepts Send @phone", async 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
     await page.goto(`/agents/${sessionId}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
@@ -554,6 +554,8 @@ test("a session without earlier turns support still accepts Send @phone", async 
   }
 });
 
+// It carries `@phone` because its `chromium` run reads the thread at 1280 px alone: only the
+// `iphone` run reads at 390 px that the reconnect's rebuild keeps the reader's turn in place.
 // SLOW(>=2s): a reconnect whose cursorless replay is drawn beside the kept turns, the reader's place held.
 test("a cursorless reconnect marks an unavailable gap between retained and replayed turns @phone", async ({
   browser,
@@ -609,9 +611,9 @@ test("a cursorless reconnect marks an unavailable gap between retained and repla
 });
 
 // SLOW(>=2s): a reconnect with an empty replay, then a live turn drawn after the gap line.
-test("a cursorless reconnect with no replayed turns marks the gap before the first live turn @phone", async ({
+test("a cursorless reconnect with no replayed turns marks the gap before the first live turn", async ({
   browser,
-}, testInfo) => {
+}) => {
   await setLiveSessions([session]);
   await publishAgentStreamFrame(
     sessionId,
@@ -625,7 +627,6 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
     await page.goto(`/agents/${sessionId}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
@@ -673,11 +674,9 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
   }
 });
 
-// The top control must remain usable after both inline attempts fail, even on the phone.
+// The top control must remain usable after both inline attempts fail.
 // SLOW(>=2s): two failed inline reads at the reconnect gap, then the top page that closes it.
-test("a top history page proves adjacency before the reconnect gap @phone", async ({
-  browser,
-}, testInfo) => {
+test("a top history page proves adjacency before the reconnect gap", async ({ browser }) => {
   const id = crypto.randomUUID();
   const stale = "before turn 2 on old publisher";
   const beforeThree = "before turn 3";
@@ -697,7 +696,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
     const historyPath = `/api/v1/agents/${id}/stream/history`;
     const cursorFrom = (rawUrl: string) => {
       const url = new URL(rawUrl);
@@ -785,9 +783,9 @@ const socketRebuilds = [
 
 for (const rebuild of socketRebuilds) {
   // SLOW(>=2s): a real socket reconnect, the new replay and the kept turns' render must finish.
-  test(`${rebuild.name} keeps every turn the view showed, in order, with no line between them @phone`, async ({
+  test(`${rebuild.name} keeps every turn the view showed, in order, with no line between them`, async ({
     browser,
-  }, testInfo) => {
+  }) => {
     const id = crypto.randomUUID();
     const conversation = {
       id: "socket chain",
@@ -812,7 +810,6 @@ for (const rebuild of socketRebuilds) {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
       const closes: (number | undefined)[] = [];
       await page.routeWebSocket(isLiveSocketUrl, (route) =>
         connect(route, (code) => closes.push(code))

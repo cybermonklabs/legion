@@ -123,7 +123,10 @@ async function writerFramesPass(page: Page): Promise<void> {
   for (let passed = 0; passed < WRITER_FRAMES; passed += 2) await nextFrames(page);
 }
 
-// c-row-layout: every row at both widths, read off the page's own layout (R1, R4, R5, R8).
+// c-row-layout: every row at both widths, read off the page's own layout (R1, R4, R5, R8). It
+// carries `@phone` because touch puts the 44 px floor on a row's bullet and Reply below 1280 px and
+// the row's exemption (`styles.css`'s `[data-node-row]` rule) takes it off again: only the `iphone`
+// run reads Reply's height and the one left edge at 390 px with that exemption in force.
 // SLOW(>=2s): a seeded issue of every kind of node, loaded at two widths with each load waited
 // out to a 1.5 s quiet window, the 1440 px load read row by row as well, and a picture opened.
 test("a node draws its kind at the right of its row and every node starts at one left edge @phone", async ({
@@ -793,12 +796,10 @@ async function middleRow(page: Page, rows: readonly string[], where: string): Pr
 // the foot of the words of the row that holds the page's middle: that row crosses the view's
 // top, and the one under it is the first row wholly in view. Once the row above them draws its
 // cut, the first row wholly in view stands where it stood, within a pixel, and both rows in view
-// are still whole (decision 261). It carries `@phone` because the phone project lays the page
-// out at three device pixels to the CSS pixel, where the scroll that holds the row snaps to a
-// device pixel.
+// are still whole (decision 261).
 // SLOW(>=2s): sixty-six long rows seeded, loaded at two widths, scrolled to their foot and to
 // their middle, each scroll waited out until the rows above the view are cut.
-test("a long jump into the middle of the page keeps the first row wholly in view where it stood as the rows there are cut @phone", async ({
+test("a long jump into the middle of the page keeps the first row wholly in view where it stood as the rows there are cut", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -837,11 +838,10 @@ test("a long jump into the middle of the page keeps the first row wholly in view
 // words of the planner's row right above the reader's own run of long rows, which no cut ever
 // shortens: the planner's row crosses the view's top, and the reader's rows alone stand in view
 // under it. Once the planner's row above it draws its cut, the reader's first row stands where
-// it stood, within a pixel, and both rows are whole. It carries `@phone` for the reason the row
-// above gives.
+// it stood, within a pixel, and both rows are whole.
 // SLOW(>=2s): sixty-six long rows seeded, loaded at two widths, and each jump into them waited
 // out until the planner's row above the view is cut.
-test("a long jump that lands on the reader's own rows keeps the first of them where it stood as the row above them is cut @phone", async ({
+test("a long jump that lands on the reader's own rows keeps the first of them where it stood as the row above them is cut", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -888,11 +888,10 @@ interface FirstViewFrame {
 // frames later. The row is drawn from the spec's blocks before the coverage read brings its
 // words, and a row with no words has nothing to cut, so it is read from the first frame it draws
 // its words in: CI run 44547033390 read it at 390 px with none for two frames, and then whole,
-// 472 px tall, for the 59 after. It carries `@phone` because the phone's first view is another
-// set of rows, laid out at three device pixels to the CSS pixel.
+// 472 px tall, for the 59 after.
 // SLOW(>=2s): sixty-six long rows seeded, and the page loaded at two widths, each watched over
 // 61 frames.
-test("a long row in the first view is drawn cut on the first frame it is drawn in, and its height holds 60 frames later @phone", async ({
+test("a long row in the first view is drawn cut on the first frame it is drawn in, and its height holds 60 frames later", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -943,7 +942,7 @@ test("a long row in the first view is drawn cut on the first frame it is drawn i
 // c-author: R3 at 1440 px with every branch unfolded, and at 390 px.
 // SLOW(>=2s): a seeded issue of every kind of node, loaded and read at two widths with its rows
 // and their names waited for each time, then two rows focused.
-test("an author is drawn by name and shape, and an agent's decision by its uncertainty @phone", async ({
+test("an author is drawn by name and shape, and an agent's decision by its uncertainty", async ({
   browser,
 }) => {
   test.setTimeout(120_000);

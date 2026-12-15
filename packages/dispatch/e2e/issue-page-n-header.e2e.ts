@@ -196,7 +196,9 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // census's 45,738 blocks, and the drain the SQL-written comments waited for, cost no reading of
 // the load). The sum is read at network idle (`expectLoadSettled`) and one
 // second more, and printed; then the line, at rest, holds no chip past its first line or its end,
-// and its count names every chip it leaves out.
+// and its count names every chip it leaves out. It carries `@phone` because its `chromium` run
+// reads 1440 px alone: only the `iphone` run reads the reading's cost and the line at rest, every
+// chip it holds drawn whole and the count naming the rest, at 390 px.
 // The row slows Chromium's CPU four times (`Emulation.setCPUThrottlingRate`) from before the
 // cold load until it has read the sum. It uses the same rate as Lighthouse's mobile run, as
 // `e2e/issue-page-i.e2e.ts` does for a busy page. Slowing only adds time, so a sum of at most
@@ -567,7 +569,10 @@ function expectLinkAddsNothing(
 // least room left, and with an approval request waiting too, the worst header. Each is at 1440 px
 // inside R13's sizes and at 390 px inside `WORST_HEADER_AT_390`, and the link takes no line and
 // no pixel of the header the issue draws without it. A pass does not show a state change while
-// the page stays open (the field comes with the issue's read).
+// the page stays open (the field comes with the issue's read). It carries `@phone` because touch
+// puts the 44 px floor on the header's controls below 1280 px and the header's exemption
+// (`styles.css`'s `[data-issue-header]` rule) gives their sizes back: only the `iphone` run reads
+// the header's lines and height at 390 px with that exemption in force.
 // SLOW(>=2s): 14.1 s on chromium and 8.2 s on iphone (one worker, the pod): a project and
 // the header's seed, four pull request rows written and deleted, a title, 20 labels and an
 // approval request written, and six loads at each width: the plain seed and both long-title

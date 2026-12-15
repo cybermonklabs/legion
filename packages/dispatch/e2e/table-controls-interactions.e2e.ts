@@ -6286,7 +6286,7 @@ test("at 390 an upward scroll after Clear selection keeps the reading strip show
 // list. The `webkit` project includes this case (e2e/README.md, "The Playwright configuration")
 // because that engine removes the focused Clear selection control without firing `focusout`.
 // SLOW(>=2s): six asks seeded, and a reading view opened before the press.
-test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @webkit", async ({
+test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -6400,7 +6400,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
 // The bar's hand-off lands on the next row itself, wholly in sight on the list's side of the bar.
 // SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
 // two widths.
-test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands clear of the bar at 390 and 1440 @phone", async ({
+test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands clear of the bar at 390 and 1440", async ({
   page,
 }) => {
   test.setTimeout(180_000);

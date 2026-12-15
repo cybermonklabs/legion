@@ -277,7 +277,7 @@ test("a bar Comment while the collapsed margin's send is out shows the margin an
 
 // On a phone a margin thread opens over the margin's own tabs, which stay mounted under it with
 // the composer; Back finds the composer where it was.
-test("on a phone, a margin thread opened while the margin's send is out keeps the composer and its refusal @phone", async ({
+test("on a phone, a margin thread opened while the margin's send is out keeps the composer and its refusal", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

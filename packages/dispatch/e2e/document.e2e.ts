@@ -307,6 +307,9 @@ test("a document's connection dot stays beside its version actions on a narrow s
   }
 });
 
+// It carries `@phone` because the row reads the title at its project's own width: its `chromium`
+// run reads 1280 px alone, and only the `iphone` run reads 390 px, where the unbroken word wraps
+// only by the heading's own `min-w-0` (`ArtifactHeader.tsx`).
 test("a document's whole title wraps at every width, whether prose or one unbroken word @phone", async ({
   browser,
 }, testInfo) => {

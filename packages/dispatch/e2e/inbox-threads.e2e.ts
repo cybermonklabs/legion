@@ -114,7 +114,9 @@ async function clampedParts(turn: Locator): Promise<string[]> {
   });
 }
 
-// It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none.
+// It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none. It
+// carries `@phone` because its `chromium` run reads 1280 px alone: only the `iphone` run reads
+// the reply at 390 px, in the reading view and the drawer, whole and with its last line in reach.
 // SLOW(>=2s): it seeds an issue and a thread with a forty-line reply, signs in, loads the Inbox and
 // then the Agents page with the Inbox drawer open, reads the whole reply in each and walks every
 // element of it for a clamp.
