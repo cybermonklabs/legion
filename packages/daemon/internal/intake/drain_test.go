@@ -104,14 +104,22 @@ type warnings = testlog.Buffer
 // other pull requests opened and pushed to, their reviews and CI settlements, and every workflow
 // its CI runs. Every event waits behind the ones before it on the GitHub consumer, so a backlog of
 // other pull requests' events holds Legion's own back for as long as the consumer takes over them.
-// Here a project runs 350 trees and keeps 10,000 records, its Postgres is a 3 ms round trip away,
-// and 5,000 events that are not Legion's wait on the stream with 50 of Legion's among them. The
-// daemon's consumer, with the handlers the daemon runs, drains them: every Legion event is applied
-// and every other one is acknowledged with no read-write transaction. With
-// LEGION_TEST_DRAIN_MEASURE=1 the drain must also take under a minute from the first publish; the
+// Here a project runs 350 trees and keeps 10,000 records, and 5,000 events that are not Legion's
+// wait on the stream with 50 of Legion's among them. The daemon's consumer, with the handlers the
+// daemon runs, drains them: every Legion event is applied and every other one is acknowledged with
+// no read-write transaction. With LEGION_TEST_DRAIN_MEASURE=1 the consumer's Postgres is also
+// drainRoundTrip, 3 ms, away and the drain must take under a minute from the first publish; the
 // time is logged either way.
+//
+// The round trip is the measure's alone. The consumer handles one event at a time and pays the
+// round trip once for each statement it sends, about 22,700 statements for this backlog, so at
+// 3 ms the round trip alone was about 68 s: it set the row's time (a drain of 63.4 s of its 64.4 s
+// under the race detector in CI run 49587526865) while every count the row asserts is a count of
+// statements, deliveries and acknowledgements, which a slower network does not change, and the
+// time it bought was only logged.
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
+	measure := os.Getenv("LEGION_TEST_DRAIN_MEASURE") == "1"
 	ctx := context.Background()
 	// requests bounds the row's own NATS requests (publishes, consumer info) by the row's deadline,
 	// the test binary's deadline less 30 s (testwait.Remaining), in place of the five seconds the
@@ -124,14 +132,20 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	seedDrainProject(t, direct)
 
 	counter := &transactions{}
-	delayed, err := pgxpool.ParseConfig(testdb.Delayed(t, dsn, drainRoundTrip))
-	if err != nil {
-		t.Fatalf("parse the delayed database URL: %v", err)
+	// The consumer's pool reaches Postgres through the delay under the measure alone, and directly
+	// otherwise; the seed and the assertions reach it directly either way (drainPool).
+	consumerDSN, roundTrip := dsn, time.Duration(0)
+	if measure {
+		consumerDSN, roundTrip = testdb.Delayed(t, dsn, drainRoundTrip), drainRoundTrip
 	}
-	delayed.ConnConfig.Tracer = counter
-	pool, err := pgxpool.NewWithConfig(ctx, delayed)
+	config, err := pgxpool.ParseConfig(consumerDSN)
 	if err != nil {
-		t.Fatalf("open the pool through the delay: %v", err)
+		t.Fatalf("parse the consumer's database URL: %v", err)
+	}
+	config.ConnConfig.Tracer = counter
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the consumer's pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
@@ -233,8 +247,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	}
 	drained := time.Since(started)
 	stop()
-	t.Logf("a backlog of %d events, %d of them Legion's, drained in %s with Postgres %s away", len(backlog), drainLegion, drained.Round(time.Millisecond), drainRoundTrip)
-	if os.Getenv("LEGION_TEST_DRAIN_MEASURE") == "1" && drained >= drainBound {
+	t.Logf("a backlog of %d events, %d of them Legion's, drained in %s with Postgres %s away", len(backlog), drainLegion, drained.Round(time.Millisecond), roundTrip)
+	if measure && drained >= drainBound {
 		t.Errorf("the backlog drained in %s, want under %s", drained.Round(time.Millisecond), drainBound)
 	}
 
@@ -242,7 +256,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// last was acknowledged, so none was left waiting for its acknowledgement. The window the
 	// ConsumerSpec above takes is what makes this exact count sound: a handling here is a decode,
 	// for a review or a checks settlement the store read of whether its pull request is recorded,
-	// and for a Legion event one transaction against a Postgres drainRoundTrip - 3 ms - away, and a
+	// and for a Legion event one transaction against the consumer's Postgres, and a
 	// redelivery the count would see needs the whole window to pass before that handling's
 	// acknowledgement reaches the server. A fixed window let the machine decide that count: a store
 	// read of 61 s was cut at the 30 s this row used to set, and its message naked and delivered
