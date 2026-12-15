@@ -170,7 +170,7 @@ func typeScope(fact Fact) treelock.Scope {
 		// key too: its tree's, or its own issue key where it is not recorded (the design_gates
 		// fence).
 		if f.Basis != nil && f.Basis.Issue != "" && f.Basis.Issue != f.Issue {
-			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Basis.Issue}, IssueKeys: []string{f.Basis.Issue}}
+			return treelock.ForIssueWithAncestor(f.Issue, f.Basis.Issue)
 		}
 		return treelock.ForIssues(f.Issue)
 	case SignOff:
@@ -181,7 +181,7 @@ func typeScope(fact Fact) treelock.Scope {
 		// The read of an ancestor's approval request ends or opens a step resting on it, so it holds
 		// the ancestor's key as a registration does.
 		if f.Ancestor != "" && f.Ancestor != f.Issue {
-			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Ancestor}, IssueKeys: []string{f.Ancestor}}
+			return treelock.ForIssueWithAncestor(f.Issue, f.Ancestor)
 		}
 		return treelock.ForIssues(f.Issue)
 	case ClaimReady:
@@ -197,8 +197,9 @@ func typeScope(fact Fact) treelock.Scope {
 		// basisArtifact), which the ancestor guard allows under the key of the document's issue:
 		// its tree's, or its own issue key where it is not recorded. It writes onto those steps
 		// (their pending-basis seeds and notices), so it holds their trees, read before its take.
-		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key},
-			Resting: &treelock.RestingRef{Artifacts: []string{f.ArtifactID}}}
+		scope := treelock.ForIssueKey(f.Key)
+		scope.Resting = &treelock.RestingRef{Artifacts: []string{f.ArtifactID}}
+		return scope
 	case BasisChangesRead:
 		// Its handler tells the architect of the step's basis ancestor, an issue of another tree
 		// (workflow's tellBasisChanges): it holds that tree, read before the take.
@@ -209,8 +210,9 @@ func typeScope(fact Fact) treelock.Scope {
 		// their trees, read before its take, and its root's tree where the record holds the root.
 		// It holds the request's issue's own key too, under which the ancestor guard allows that
 		// read where the issue is not recorded, as a document event's scope does.
-		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key},
-			Resting: &treelock.RestingRef{Asks: []string{f.Ask}}}
+		scope := treelock.ForIssueKey(f.Key)
+		scope.Resting = &treelock.RestingRef{Asks: []string{f.Ask}}
+		return scope
 	case DispatchAskOpened:
 		return treelock.ForIssueIfRecorded(f.Key)
 	case DispatchAskRestored:
@@ -227,7 +229,7 @@ func typeScope(fact Fact) treelock.Scope {
 			// An issue without the legion label may have no record: its update takes its tree
 			// where it is recorded and its own issue key, under which the leave cue's read of the
 			// steps resting on it (workflow's readBasisOnCue) is allowed.
-			scope = treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
+			scope = treelock.ForIssueKey(f.Key)
 		} else {
 			// A labelled issue with no record is admission's to record (an admission grant): the
 			// take reads that before it takes anything and begins exclusive with that reason
@@ -272,7 +274,9 @@ func claimScope(issue string) treelock.Scope {
 	if issue == "" {
 		return treelock.ForIssues(issue)
 	}
-	return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, ClaimsOfIssues: []string{issue}, IssueKeys: []string{issue}}
+	scope := treelock.ForIssueKey(issue)
+	scope.ClaimsOfIssues = []string{issue}
+	return scope
 }
 
 // ShowsLeave says whether the update shows its issue leaving R1's first condition, the condition

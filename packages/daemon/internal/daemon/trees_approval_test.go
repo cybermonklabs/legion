@@ -123,30 +123,19 @@ func TestAnApprovalReadsItsConditionAgainUnderItsTreesKey(t *testing.T) {
 	useTakeHolds(t, takes.hook, moving)
 	fallbacks := fallbackLines(t)
 	lines := censusLines(t)
-	moved := make(chan error, 1)
+	moved := make(chan factOutcome, 1)
 	go func() {
-		moved <- store.TransactScoped(markHold(context.Background(), "mover"), secondPool(t, pool, w.pool.Project()), "move to reviewing",
+		moved <- factOutcome{err: store.TransactScoped(markHold(context.Background(), "mover"), secondPool(t, pool, w.pool.Project()), "move to reviewing",
 			treelock.ForIssues(tree), func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `update issues set phase = 'reviewing' where key = $1`, tree)
 				return err
-			})
+			})}
 	}()
 	moving.await(t, "the move to reviewing")
-	approved := make(chan error, 1)
-	go func() {
-		review := intake.PullRequestReview{Repo: "acme/widgets", Number: 1, ID: 1, SubmittedAt: time.Now().UTC(),
-			State: "approved", CommitID: "aaaa" + tree, HeadSHA: "aaaa" + tree, Author: "legion-reviewer[bot]"}
-		_, err := intake.ApplyFact(markHold(context.Background(), "approval"), w.pool, "github", "approval-stale", review, w.handlers...)
-		approved <- err
-	}()
-	testwait.Eventually(t, "the approval to wait on the tree's key", func() bool {
-		var waits bool
-		if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks where not granted and locktype = 'advisory'
-			and classid = 1208003)`).Scan(&waits); err != nil {
-			t.Fatalf("read the tree keys' waiters: %v", err)
-		}
-		return waits
-	})
+	approved := applyingOutcome(markHold(context.Background(), "approval"), w.pool, "github", "approval-stale",
+		intake.PullRequestReview{Repo: "acme/widgets", Number: 1, ID: 1, SubmittedAt: time.Now().UTC(),
+			State: "approved", CommitID: "aaaa" + tree, HeadSHA: "aaaa" + tree, Author: "legion-reviewer[bot]"}, w.handlers...)
+	testwait.Eventually(t, "the approval to wait on the tree's key", func() bool { return treeKeyWaiting(t, pool, tree) })
 	moving.let()
 	if err := receive(t, "the move to reviewing", moved); err != nil {
 		t.Fatalf("the move to reviewing: %v", err)

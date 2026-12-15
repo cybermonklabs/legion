@@ -38,16 +38,22 @@ var guardsOutsideTheSweep = map[string]string{
 // readCall calls one function of the daemon in tx, under ctx, and answers its error.
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
-// scopeGuarded are the reads of tree state across the project whose guard admits them under a tree
-// scope that holds what they read (sqlcheck's allowed table), so the trace does not judge them,
-// with that guard: each must answer ErrNeedsExclusive under ForTrees("A"), which holds none of it.
-var scopeGuarded = map[string]string{
-	"record Postgres.TreeTold":               "treelock.ProjectReadOfNews",
-	"record Postgres.OpenPullRequestsOnBase": "treelock.ProjectReadOfBase",
-	"record Postgres.StackedCheckWaits":      "treelock.ProjectReadOfBase",
-	"record Postgres.GatesRestingOn":         "treelock.ProjectReadOfAncestors",
-	"record Postgres.GatesByPendingAsk":      "treelock.ProjectReadOfAncestors",
-	"record Postgres.GatesForBasisArtifact":  "treelock.ProjectReadOfAncestors",
+// scopeGuarded is each read of this package that sqlcheck's allow table admits under a tree scope
+// that holds what the read names, by the test's name for it, with the treelock guard that admits
+// it: the trace does not judge such a read, so this test holds each one to ErrNeedsExclusive under
+// ForTrees("A"), which holds none of it. It is derived from the allow table, so a read admitted
+// there and held to nothing here cannot exist. The table's entries with no guard are the reads one
+// key binds that the classifier does not read as keyed; those never refuse, and are not here.
+func scopeGuardedReads() map[string]string {
+	guarded := map[string]string{}
+	for sender, allowance := range sqlcheck.Allowed() {
+		method, ours := strings.CutPrefix(sender, "internal/record.(*Postgres).")
+		if !ours || allowance.Guard == "" {
+			continue
+		}
+		guarded["record Postgres."+method] = allowance.Guard
+	}
+	return guarded
 }
 
 // listedFencedReads are the functions the plan names as reads of tree state across the project:
@@ -405,6 +411,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := NewStore()
+	scopeGuarded := scopeGuardedReads()
 	calls := argumentCalls(records, st, pods)
 	for _, receiver := range []struct {
 		pkg   string

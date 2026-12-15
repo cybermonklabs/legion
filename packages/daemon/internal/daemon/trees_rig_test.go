@@ -369,6 +369,32 @@ const barrierWhere = `locktype = 'advisory' and classid = 1208004 and objsubid =
 const applyFactWhere = `locktype = 'advisory' and objsubid = 1
 	and objid::bigint = (hashtext('legion.apply_fact')::bigint & 4294967295)`
 
+// thisDatabase is the lock's own database as pg_locks shows it: a wait of another test's database
+// on the same server is no wait of this test's.
+const thisDatabase = `database = (select oid from pg_database where datname = current_database())`
+
+// barrierWaiting says whether a backend of pool's database waits on project's barrier in mode.
+func barrierWaiting(t *testing.T, pool *store.Pool, project, mode string) bool {
+	t.Helper()
+	var waits bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks where not granted and mode = $2
+		and `+thisDatabase+` and `+barrierWhere+`)`, project, mode).Scan(&waits); err != nil {
+		t.Fatalf("read the waits on %s's barrier: %v", project, err)
+	}
+	return waits
+}
+
+// treeKeyWaiting says whether a backend of pool's database waits on root's tree key.
+func treeKeyWaiting(t *testing.T, pool *store.Pool, root string) bool {
+	t.Helper()
+	var waits bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks where not granted
+		and `+thisDatabase+` and `+treeLockWhere+`)`, root).Scan(&waits); err != nil {
+		t.Fatalf("read the waits on %s's key: %v", root, err)
+	}
+	return waits
+}
+
 // treeHolder is the backend that holds root's tree key granted, 0 for none.
 func (r *treesRig) treeHolder(root string) int32 {
 	r.t.Helper()
