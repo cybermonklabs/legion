@@ -1034,9 +1034,11 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 // ghReadBound inside a caller's 15 s (the bound `legion gh` gives the shared check's own read),
 // here shortened to 1 s; or the caller's deadline less curlReserve where that is sooner, here a
 // deadline of 12 s and a reserve of 9 s, so gh is stopped 3 s in. In that case ghReadBound is a
-// minute, longer than the caller's whole bound: only the reserve can stop gh before the caller's
-// deadline, so a guard that ignored the reserve would leave gh to the caller's stop, and the call
-// would be refused.
+// minute, longer than the caller's whole bound: only a reserve stops gh before the caller's
+// deadline. The package's own 5 s reserve would also stop gh before that deadline, so a third case
+// tells the guard's reserve from the package's: a deadline of 16 s and a reserve of 13 s, where a
+// guard that ignored its reserve for the package's 5 s would stop gh 11 s in and leave curl at
+// most 4.5 s, which the --max-time check below refuses.
 //
 // What each case bounds is the product's: the call answers inside the caller's deadline. The time
 // between the stop and the answer is a stop of the hanging shell, a token read through the
@@ -1045,7 +1047,10 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 // deadline, beside cmd/legion's tests on the same runner. So its deadline is 9 s after the stop,
 // about three times the longest post-stop time seen, and the stop stays at 3 s, which is what the
 // case is about: the --max-time check below reads the stop, and a guard that answered late would
-// still fail the deadline.
+// still fail the deadline. curl's --max-time is what the caller's bound has left when curl starts,
+// less curlMargin: it must be less than what was left at gh's stop, and more than that less
+// curlMargin and postStopAllowance, about twice the longest time from a stop to curl's start seen,
+// so a guard that stopped gh late fails it.
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1056,6 +1061,7 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	}{
 		{name: "the read's own cap", caller: 15 * time.Second, ghBound: time.Second, reserve: curlReserve, stoppedAt: time.Second},
 		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second, stoppedAt: 3 * time.Second},
+		{name: "the caller's deadline less a reserve longer than the package's", caller: 16 * time.Second, ghBound: time.Minute, reserve: 13 * time.Second, stoppedAt: 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1087,13 +1093,17 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("curl ran with --max-time %q: %v", word, err)
 			}
-			if left := tc.caller - tc.stoppedAt; maxTime < curlLeast || maxTime >= left {
-				t.Errorf("curl ran with --max-time %s, want at least %s and less than the %s the caller's bound has left after gh's stop",
-					maxTime, curlLeast, left)
+			if left := tc.caller - tc.stoppedAt; maxTime < curlLeast || maxTime >= left || maxTime <= left-curlMargin-postStopAllowance {
+				t.Errorf("curl ran with --max-time %s, want at least %s, less than the %s the caller's bound has left after gh's stop at %s, and more than that less %s and %s: a guard that stopped gh later left curl less",
+					maxTime, curlLeast, left, tc.stoppedAt, curlMargin, postStopAllowance)
 			}
 		})
 	}
 }
+
+// postStopAllowance is how long TestTransportBoundStopsAHangingGhAndCurlAnswers allows from the
+// guard's stop of gh to curl's start: about twice the 3.185 s a loaded daemon-go leg took.
+const postStopAllowance = 6 * time.Second
 
 // A gh REST read that heard GitHub's status line and then hung is no transport failure when the
 // guard's own bound stops it: GitHub answered, so the call is refused as gh's stop, and neither
