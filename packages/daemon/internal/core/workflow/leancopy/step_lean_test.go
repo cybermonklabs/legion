@@ -412,14 +412,23 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	if gated {
 		// LEGION's gated (step_settle_test.go): task c, which implements nothing, waits for attestation at
 		// its review step, approved at the head its pull request stands at; settle's first pass passes it.
+		// By chance its row has not completed and holds no own approval, or there is no row at all
+		// (settle_workstands_test.go): either way the task's work has not stood and the settle waits.
 		reviewer := genClaim(workflow.Reviewer)
 		s.Tasks = append(s.Tasks, workflow.Task{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Reviewing,
 			Role: workflow.Reviewer, Claim: reviewer, Attests: true}}, At: 1, State: workflow.TaskRunning,
 			Wait: workflow.WaitAttestation, PullState: workflow.PullRequestOpen, PullHead: "c1"})
 		s.Runs = append(s.Runs, caseRun("c", 1, workflow.Reviewer, 1))
-		s.Rows = append(s.Rows, workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: reviewer, Commit: "c1",
+		row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: reviewer, Commit: "c1",
 			Summary: "reviewed", Record: "rec-c-review", Version: 1, Report: `{"head":"c1"}`, Session: "s-reviewer",
-			Completed: 150, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}})
+			Completed: 150, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}}
+		switch r.IntN(3) {
+		case 0:
+			s.Rows = append(s.Rows, row)
+		case 1:
+			row.Completed, row.Decision = 0, workflow.ReviewDecision{}
+			s.Rows = append(s.Rows, row)
+		}
 	}
 	runAt := func(gen, place int64, role string, entry int64) workflow.OpenRun {
 		return workflow.OpenRun{Generation: gen, Task: "a", Place: place, Role: role, Claim: line[place-1].Claim, Entry: entry}
@@ -2113,6 +2122,7 @@ var stepRules = []string{
 	"busy entry into a retro with a nonempty told record", "agent available while a child of the waiting task is open",
 	"taken failing report for a task waiting for attestation",
 	"settle moves a task waiting for attestation on", "settle ends a run that is over",
+	"settle keeps a task whose row has not completed waiting", "settle keeps a task with no row waiting",
 	"settle releases a retro held for children", "settle carries an unqueued join",
 	"settle before a start ends an earlier generation's run at its place",
 	"settle before a start ends an open retro's run at its place",
@@ -2268,6 +2278,22 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			u := after.Tasks[i]
 			if t.Wait == workflow.WaitAttestation && (u.At != t.At || u.Wait != t.Wait || u.State != t.State) {
 				seen["settle moves a task waiting for attestation on"] = true
+			}
+			// The settle waits on any step's work that has not stood (attest.go:850-855): a row of any
+			// role not completed and without a reviewer's own approval, and a missing row.
+			if t.Wait == workflow.WaitAttestation && u.Wait == workflow.WaitAttestation && u.At == t.At &&
+				t.At >= 1 && t.At <= int64(len(t.Line)) {
+				step := t.Line[t.At-1]
+				i := slices.IndexFunc(before.Rows, func(r workflow.Row) bool {
+					return r.Task == t.ID && r.Place == t.At && r.Role == step.Role
+				})
+				switch {
+				case i < 0:
+					seen["settle keeps a task with no row waiting"] = true
+				case before.Rows[i].Completed == 0 && (before.Rows[i].Decision.State != workflow.DecisionApproved ||
+					before.Rows[i].Decision.Person):
+					seen["settle keeps a task whose row has not completed waiting"] = true
+				}
 			}
 			if t.State == workflow.TaskHeldForChildren && u.State == workflow.TaskRunning {
 				seen["settle releases a retro held for children"] = true
@@ -3334,6 +3360,41 @@ func resentFlagDropped(s workflow.State, e workflow.Event) (workflow.State, []wo
 	return next, effects
 }
 
+// runEndSkipsSecond is the Go step with the run-end defect co-b2-core 1b1dd497 fixed: a settle before a
+// start ends only the first over run of the starting place, so the second keeps its run open.
+func runEndSkipsSecond(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if e.Kind != workflow.EventSettleStart {
+		return next, effects
+	}
+	ends := 0
+	for i, f := range effects {
+		if f.Kind != workflow.EffectEndStep {
+			continue
+		}
+		if ends++; ends == 2 {
+			kept := s.OpenRuns[slices.IndexFunc(s.OpenRuns, func(o workflow.OpenRun) bool { return o.Claim == f.Step.Claim })]
+			next.OpenRuns = append(slices.Clone(next.OpenRuns), kept)
+			next.LastEffect--
+			return next, slices.Delete(slices.Clone(effects), i, i+1)
+		}
+	}
+	return next, effects
+}
+
+// gen0Start is LEGION's settle_gen0_test.go: task a at its one testing step, with two open runs of
+// that place of the issue's generation 0.
+func gen0Start() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner,
+		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)}}}},
+		OpenRuns: []workflow.OpenRun{
+			{Task: "a", Place: 1, Role: workflow.Tester, Claim: "t"},
+			{Task: "a", Place: 1, Role: workflow.Tester, Claim: "u"},
+		},
+	}
+}
+
 func agentWaitSinceDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 	next, effects := workflow.Step(s, e)
 	effects = slices.Clone(effects)
@@ -3414,6 +3475,10 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
 		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
 	}
+	settleStart := []workflow.Event{workflow.NewSettleStart(300, "a", 1)}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, gen0Start(), settleStart, nil); err != nil || d != nil {
+		t.Fatalf("Go and the copy disagree on the settle before a start before any fault: %v %v", d, err)
+	}
 	cases := stepCases()
 	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
@@ -3444,6 +3509,8 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			"effects[1].Owe.FromAgentWait"},
 		{"go_started_waiter_kept", leancopy.Copy, goCore{startedWaiterKept, workflow.Recorded}, agentWaitStart(), available, 0,
 			"State.AgentWaiters[0]"},
+		{"go_run_end_skips_second", leancopy.Copy, goCore{runEndSkipsSecond, workflow.Recorded}, gen0Start(), settleStart, 0,
+			"State.LastEffect"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

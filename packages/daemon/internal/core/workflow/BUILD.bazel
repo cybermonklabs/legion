@@ -35,6 +35,8 @@ go_test(
         "busy_reentry_hold_test.go",
         "resting_root_test.go",
         "return_while_waiting_test.go",
+        "settle_gen0_test.go",
+        "settle_workstands_test.go",
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
