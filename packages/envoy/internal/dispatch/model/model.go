@@ -3292,7 +3292,7 @@ const DeclineDispatchWords = "The person chose not to answer this question. " +
 // AskID, so both thread forms remain flat.
 // Mention is one canonical session or role target resolved when its comment is created.
 type Mention struct {
-	Target    string  `json:"target"`
+	Target    string  `json:"target" sight:"target"`
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id" sight:"session"`
 }
@@ -3738,7 +3738,7 @@ func MentionSessionSQL(row string) string {
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
 type CommentDelivery struct {
 	CommentID  string  `json:"comment_id"`
-	Target     string  `json:"target"`
+	Target     string  `json:"target" sight:"target"`
 	Attempt    int     `json:"attempt"`
 	Delivery   string  `json:"delivery"`
 	SessionID  *string `json:"session_id" sight:"session"`
@@ -3770,7 +3770,7 @@ type CommentDeliveryEventPayload struct {
 	// (the Inbox row, the ask card) sees a receipt that changes the thread it renders.
 	// Nil when the comment belongs to no ask.
 	AskID     *string `json:"ask_id"`
-	Target    string  `json:"target"`
+	Target    string  `json:"target" sight:"target"`
 	Attempt   int     `json:"attempt"`
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id" sight:"session"`
@@ -4131,7 +4131,7 @@ type Message struct {
 	IssueKey  *string `json:"issue_key"`
 	Author    Actor   `json:"author"`
 	Body      string  `json:"body"`
-	Target    *string `json:"target"`
+	Target    *string `json:"target" sight:"target"`
 	InReplyTo *string `json:"in_reply_to"`
 	// BroadcastID names the broadcast this message is one recipient's copy of, and is null for
 	// every other message.
@@ -4299,7 +4299,7 @@ type MessageDeliveryEventPayload struct {
 	Attempt   int    `json:"attempt"`
 	Delivery  string `json:"delivery"`
 	SessionID string `json:"session_id" sight:"session"`
-	Target    string `json:"target"`
+	Target    string `json:"target" sight:"target"`
 	Title     string `json:"title"`
 	// State is how the attempt settled, which the dashboard renders verbatim: "sent", "queued"
 	// or "failed" (MessageDelivery.State). A receipt carries no "pending": the sender that
@@ -4321,7 +4321,7 @@ type MessageAcceptedEventPayload struct {
 	Attempt    int    `json:"attempt"`
 	SessionID  string `json:"session_id" sight:"session"`
 	AcceptedAs string `json:"accepted_as"`
-	Target     string `json:"target"`
+	Target     string `json:"target" sight:"target"`
 }
 
 // MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
