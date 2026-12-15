@@ -64,7 +64,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // created_at is there because an issue key comes back, and neither counter tells the issue that
 // held it from the one that holds it now. The browser harness empties issues between scenarios
 // and restarts each project's numbering, under a server process that keeps running
-// (packages/dispatch/e2e/seed.ts), and it leaves comment_watermarks in place: a new issue under
+// (packages/dispatch/e2e/reset.ts), and it leaves comment_watermarks in place: a new issue under
 // an old key with no comment of its own stands at the old list's count, and the two validators
 // meet once its last_seq reaches the one the old list was read at. Its reader would be answered
 // 304, or written the old issue's comments this server kept. The feed hashes the same stamp for

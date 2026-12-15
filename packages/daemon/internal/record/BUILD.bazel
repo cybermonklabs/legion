@@ -115,6 +115,7 @@ go_test(
         "clear_newest_merge_test.go",
         "close_wait_document_test.go",
         "close_wait_pull_requests_test.go",
+        "close_wait_repository_test.go",
         "close_wait_test.go",
         "closed_by_record_test.go",
         "closed_check_failed_test.go",

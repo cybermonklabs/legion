@@ -82,8 +82,8 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		}
 	}
 	if len(check.Branches) == 0 {
-		if parts := c.partBranches[issueKey]; len(parts) != 0 && slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
-			return head.Open && parts.Matches(head.Repo, head.HeadRef)
+		if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+			return head.Open && c.isPartHead(issueKey, head)
 		}) {
 			return noBases(model.ReasonNotYetDue)
 		}
@@ -151,6 +151,16 @@ func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
 			branches[branch] = struct{}{}
 		}
 	}
+}
+
+// isPartHead is whether head is a part of issueKey: a pull request on a branch some check of the
+// issue names, of any `when`, within that check's `ci_repo` repository (learnPartBranches). The
+// results read holds a check of the whole issue not yet due while such a head is open, and the
+// merge bot's gate takes a pull request at such a head as a part's (gateResultsOf), by this one
+// rule.
+func (c *comparisonReader) isPartHead(issueKey string, head delivery.AttributedHead) bool {
+	parts := c.partBranches[issueKey]
+	return len(parts) != 0 && parts.Matches(head.Repo, head.HeadRef)
 }
 
 // comparisonKeyFor keeps part checks out of the whole-issue memo entry, including

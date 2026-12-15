@@ -167,7 +167,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // apart: a reader of the new issue would be answered 304, or written the bytes this server kept
 // for the old one. That is what the browser harness does between scenarios - it empties `issues`
 // and restarts each project's numbering, so every scenario's issues take the keys of the last
-// one's (packages/dispatch/e2e/seed.ts) - and it is the reading a restored database gives a
+// one's (packages/dispatch/e2e/reset.ts) - and it is the reading a restored database gives a
 // process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
@@ -383,7 +383,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
 // it read with created_at afterAt (0 and the zero time before the first): the page holds rows only
 // while that row still carries that created_at, in the statement's own snapshot. A reset of the log
-// (e2e/seed.ts's delete with the table's sequence restarted, or `truncate events restart
+// (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
 // identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
