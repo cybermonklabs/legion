@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -25,7 +26,9 @@ const (
 
 // The next-release fixture seeds ci_repo while creation is staged, then restores this build's
 // manifest before every reader and settlement assertion. Once the manifest permits creation,
-// the seed uses that manifest directly.
+// the seed uses that manifest directly. An ordinary check carries ci_repo only in a release after
+// every build that holds ci_repo's first rule (docs' ciRepoRule), so each test here reads what
+// such a release writes (seedRepositoryApplicability).
 func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 	// Not parallel: seeding temporarily swaps the process-global schema manifest.
 	t.Run("native writes and required heads", func(t *testing.T) {
@@ -81,15 +84,17 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			}
 		})
 		requireScope("rebuild")
-		// A malformed CI derivation must not take independently valid scope with it.
+		// A check whose CI derivation breaks a rule loses its ci_repo with its ci_check, as every
+		// earlier release repairs it (docs' deleteJudgedCICheck); the ordinary check beside it
+		// keeps its scope.
 		writeBrowserDocument(t, documents, id, documentMarkdown(t, handler, id)+"\n"+
 			ciCheckBlock("repaired", ciCheckKept+` ci_repo="acme/legion" run="Read it."`))
 		if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 			t.Fatal(err)
 		}
 		requireScope("settlement")
-		if repaired := checkOf(t, read(), "repaired"); repaired.CIRepo != applicabilitySource || repaired.CICheck != "" || repaired.CI != nil {
-			t.Fatalf("settlement erased ordinary scope with broken CI derivation: %+v", repaired)
+		if repaired := checkOf(t, read(), "repaired"); repaired.CIRepo != "" || repaired.CICheck != "" || repaired.CI != nil {
+			t.Fatalf("settlement left broken CI derivation or the ci_repo naming where it runs: %+v", repaired)
 		}
 		// This SHA is held in both repositories, but no source head is known yet. The
 		// native record therefore belongs to the primary repository, and stays there.
@@ -201,10 +206,14 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 	standsAt(t, read, "default", defaultResult.ID, "a source-owned default-branch pass before any merge", model.CommitAtBasis, false)
 }
 
-// A manifest with ci_repo creation staged needs the next-release fixture only for seeding.
-// Once creation is enabled, the seed must exercise the build's own writable manifest.
+// seedRepositoryApplicability runs seed, which writes a check carrying ci_repo, as the release
+// that writes ordinary repository scope will. A manifest with ci_repo creation staged needs the
+// next-release fixture only for seeding; once creation is enabled, the seed exercises the build's
+// own writable manifest. The process keeps a ci_repo without ci_check for the rest of the test
+// (keepCIRepoWithoutCICheck), so its writes and settlements keep the scope the seed wrote.
 func seedRepositoryApplicability(t *testing.T, seed func()) {
 	t.Helper()
+	keepCIRepoWithoutCICheck(t)
 	ciRepo := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "check", Name: "ci_repo"}
 	versions, declared := ciRepo.Versions()
 	if !declared {
@@ -215,6 +224,14 @@ func seedRepositoryApplicability(t *testing.T, seed func()) {
 		defer restore()
 	}
 	seed()
+}
+
+// keepCIRepoWithoutCICheck lets a check of this process carry ci_repo without ci_check for the
+// rest of the test, as the release that writes ordinary repository scope will
+// (docs.KeepCIRepoWithoutCICheckForTest). The switch is process-wide, so the test runs alone.
+func keepCIRepoWithoutCICheck(t *testing.T) {
+	t.Helper()
+	testcleanup.Add(t, docs.KeepCIRepoWithoutCICheckForTest())
 }
 
 func applicabilityBranchGitHub() *linkedGitHub {

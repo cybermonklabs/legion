@@ -74,11 +74,13 @@ func (startup *startupState) openDatabase() {
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
-	// A test process told to creates the elements its manifest stages for the next version. The
-	// switch is set before the first install and is apart from the manifest, so no reinstall
-	// clears it.
+	// A test process told to creates the elements its manifest stages for the next version, and
+	// lets a check carry ci_repo without ci_check, as the release that writes such a check will.
+	// The switches are set before the first install and are apart from the manifest, so no
+	// reinstall clears them.
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
+		docs.KeepCIRepoWithoutCICheckForTest()
 		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
 	}
 	// A type is a node of the store, and the schema this process validates writes against and

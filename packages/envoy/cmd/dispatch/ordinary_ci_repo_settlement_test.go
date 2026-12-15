@@ -16,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestStageOneSettlementPreservesOrdinaryRepositoryScope seeds an ordinary check carrying
-// ci_repo through the live browser-peer path because API creation is staged by the manifest.
-// A real Dispatch process settles the document without erasing scope or recording block.invalid.
-func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
+// A browser peer can give an ordinary check ci_repo, which no write path creates yet: the room
+// takes the update, and a real Dispatch process's settlement holds the check to the rule every
+// earlier release holds, that a check carrying ci_repo carries ci_check. It deletes that ci_repo
+// from the version it writes, the results serve the check without one, and one block.invalid
+// names the block and the rule (twobuild_ci_repo_test.go runs the same write through both builds
+// of a roll).
+func TestSettlementDeletesTheCIRepoOfAnOrdinaryCheckABrowserPeerWrote(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 
@@ -49,8 +52,8 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 	waitForSettlementOwed(t, database, artifactID, false)
 	_, initialMarkdown, _ := latestVersion(t, database, artifactID)
 
-	// The live browser peer adds ordinary ci_repo without using the staged API create path.
-	// A second paragraph ensures settlement writes version 2 even if scope is lost.
+	// The live browser peer adds ci_repo to the ordinary check, and a paragraph, so settlement
+	// writes version 2 whatever it repairs.
 	editor := process.openEditor(t, artifactID, initialMarkdown)
 	defer editor.Close()
 	fragment := editor.Doc.GetXmlFragment("prosemirror")
@@ -86,8 +89,8 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 	})
 	waitForSettlementOwed(t, database, artifactID, false)
 
-	if !strings.Contains(settledMarkdown, `ci_repo="acme/legion"`) {
-		t.Errorf("settled version %d lost ordinary ci_repo (old semantic repair stripped it):\n%s", settledVersion, settledMarkdown)
+	if strings.Contains(settledMarkdown, "ci_repo=") {
+		t.Errorf("settled version %d kept the ci_repo of a check carrying no ci_check:\n%s", settledVersion, settledMarkdown)
 	}
 
 	resultsRaw := process.call(t, http.MethodGet, "/api/v1/issues/"+key+"/results", "", http.StatusOK)
@@ -108,32 +111,34 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 			continue
 		}
 		foundCheck = true
-		if check.CIRepo != "acme/legion" || check.CICheck != "" || len(check.CI) != 0 {
-			t.Errorf("c-ordinary read back %+v, want ci_repo=\"acme/legion\" with no ci_check or derived ci", check)
+		if check.CIRepo != "" || check.CICheck != "" || len(check.CI) != 0 {
+			t.Errorf("c-ordinary read back %+v, want neither ci_repo nor ci_check nor derived ci", check)
 		}
 	}
 	if !foundCheck {
 		t.Fatalf("results for %s hold no check c-ordinary: %s", key, resultsRaw)
 	}
 
-	rows, err := database.Pool.Query(context.Background(),
-		`select coalesce(payload::text, '') from events where issue_key = $1 and type = 'block.invalid' order by seq`, key)
+	rows, err := database.Pool.Query(context.Background(), `
+		select coalesce(payload->>'block_id', '') || ': ' || coalesce(payload->>'reason', '')
+		from events where issue_key = $1 and type = 'block.invalid' order by seq`, key)
 	if err != nil {
 		t.Fatalf("read block.invalid events: %v", err)
 	}
 	defer rows.Close()
 	var invalid []string
 	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
+		var event string
+		if err := rows.Scan(&event); err != nil {
 			t.Fatalf("scan block.invalid event: %v", err)
 		}
-		invalid = append(invalid, payload)
+		invalid = append(invalid, event)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate block.invalid events: %v", err)
 	}
-	if len(invalid) != 0 {
-		t.Errorf("settlement emitted %d block.invalid event(s) for ordinary ci_repo, want 0: %v", len(invalid), invalid)
+	const want = "c-ordinary: ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check"
+	if len(invalid) != 1 || invalid[0] != want {
+		t.Errorf("settlement posted block.invalid %q, want one, %q", invalid, want)
 	}
 }
