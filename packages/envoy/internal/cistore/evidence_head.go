@@ -855,17 +855,18 @@ type sourceChange struct {
 // (sourceTransition), unless its head owes two revisions already, where it waits for a slot and at
 // ctx's end fails with ErrRevisionSlotsFull, its refusal counted and logged (refuseChange). The head
 // fence runs apply once for each attempt it decides, and what changeSource answers is the last
-// attempt's: the one that committed, where one did. A committed change that began the head's
-// episode of live guards, its LegacyGuardAt moved from 0, is logged (logGuardSeeded). It renews no
-// read request (changeEvidence).
+// attempt's: the one that committed, where one did. A committed change that moved LegacyGuardAt
+// (settleGuards' dated) is logged (logGuardSeeded), and so is one that set or cleared the series'
+// LegacyGuardUnreadable (logGuardUnreadable). It renews no read request (changeEvidence).
 func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply func(value *evidenceValue, seq, before uint64) bool) (sourceChange, error) {
 	var change sourceChange
 	var before uint64
-	var stored string
-	var guardAt int64
+	var stored, series string
+	var unreadable bool
 	attempt := func(value *evidenceValue, seq uint64) bool { return apply(value, seq, before) }
 	committed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
-		before, stored, guardAt = snap.sourceSeq(), snap.source.AskReason, snap.source.LegacyGuardAt
+		before, stored = snap.sourceSeq(), snap.source.AskReason
+		series, unreadable = snap.source.Series, snap.source.LegacyGuardUnreadable
 		return s.sourceTransition(snap, op, attempt, &change.value)
 	})
 	if errors.Is(err, ErrRevisionSlotsFull) {
@@ -877,8 +878,14 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 	change.committed, change.owed = committed, stored
 	if committed {
 		change.owed = change.value.AskReason
-		if guardAt == 0 && change.value.LegacyGuardAt != 0 {
+		if change.value.dated != nil {
 			s.logGuardSeeded(head, change.value)
+		}
+		if change.value.Series != series {
+			unreadable = false
+		}
+		if change.value.LegacyGuardUnreadable != unreadable {
+			s.logGuardUnreadable(head, change.value)
 		}
 	}
 	return change, nil

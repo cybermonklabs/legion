@@ -1,6 +1,8 @@
 package cistore
 
 import (
+	"cmp"
+	"maps"
 	"slices"
 	"sort"
 	"time"
@@ -25,9 +27,9 @@ import (
 //   - Only a read answer that returns the run, with a boundary at or above the guard's version,
 //     clears the guard (clearGuard).
 
-// The reasons a head's episode of constraints begins, which the line that logs it names
-// (logGuardSeeded): a guard of a run is seeded (seedGuard), or the whole-read hold first holds a
-// primary (settleGuards).
+// The reasons of a head's standing constraints, which the line logging the start LegacyGuardAt
+// dates names (logGuardSeeded): a guard's seed (seedGuard), the whole-read hold, and an unresolved
+// run.
 const (
 	// guardByMarker: a pull request's record this build wrote names the run in its marker.
 	guardByMarker = "a pull request's record marks the run unresolved"
@@ -39,6 +41,8 @@ const (
 	guardByLateRecord = "a record the build before wrote, first bridged after the series' first change"
 	// heldByWholeRead: the whole-read hold holds a completed skipped primary (heldPrimary).
 	heldByWholeRead = "whole-read hold"
+	// heldUnresolved: two completions of a run differ, and no read settled it.
+	heldUnresolved = "unresolved"
 )
 
 // askGuarded is the read a head owes while it holds a live guard (askForHeldRuns).
@@ -115,7 +119,7 @@ func (value *evidenceValue) seedGuard(id int64, seq uint64, reason string, versi
 	if value.Guards == nil {
 		value.Guards = map[int64]runGuard{}
 	}
-	value.Guards[id] = runGuard{Seq: seq}
+	value.Guards[id] = runGuard{Seq: seq, Why: reason}
 	value.guardSeeded = reason
 	return true
 }
@@ -129,9 +133,10 @@ func (value *evidenceValue) clearGuard(id int64, boundary uint64) {
 	}
 }
 
-// constraintsCoveredBy reports whether value holds a standing constraint -- a live guard or a
-// standing whole-read hold -- and boundary, an unreadable answer's, covers the version of every
-// one: each live guard's, and S1 (BridgedAt) for the hold (RecordUnreadable).
+// constraintsCoveredBy reports whether value holds a standing constraint -- a live guard, an
+// unresolved run or a standing whole-read hold -- and boundary, an unreadable answer's, covers the
+// version of every one: each live guard's, each unresolved run's (its Seq, the version that made
+// it so), and S1 (BridgedAt) for the hold (RecordUnreadable).
 func (value evidenceValue) constraintsCoveredBy(boundary uint64) bool {
 	covered := false
 	if value.holdStands() {
@@ -149,28 +154,87 @@ func (value evidenceValue) constraintsCoveredBy(boundary uint64) bool {
 		}
 		covered = true
 	}
+	for _, run := range value.Record.CheckRuns {
+		if !run.Unresolved {
+			continue
+		}
+		if run.Seq > boundary {
+			return false
+		}
+		covered = true
+	}
 	return covered
 }
 
-// settleGuards sets the head's constraint state after a change at now: HoldAt where the whole-read
-// hold first holds a primary, LegacyGuardAt where a live guard or that hold begins an episode, and,
-// where neither stands, neither LegacyGuardAt nor LegacyGuardUnreadable. A hold that begins with no
-// guard seeded in the same change names the episode's line (guardSeeded); one that begins beside a
-// guard leaves the guard's reason.
+// standing is one standing constraint of a head: when it began, in Unix nanoseconds on the store's
+// clock, and the reason its line names.
+type standing struct {
+	at     int64
+	reason string
+}
+
+// settleGuards sets the head's constraint state after a change at now. It dates each constraint
+// that begins in the change -- a live guard (runGuard.At), the whole-read hold where it first holds
+// a primary (HoldAt), an unresolved run (UnresolvedAt) -- at now, and lets go the start of each that
+// ended. LegacyGuardAt is then the earliest standing start: where that moves it, from 0 as an
+// episode begins or past a constraint that ended while another stands, the change names that
+// constraint for its line (dated); a constraint that begins while an earlier one stands moves
+// nothing. Where none stands, neither LegacyGuardAt nor LegacyGuardUnreadable stays.
 func (value *evidenceValue) settleGuards(now time.Time) {
+	at := max(now.UnixNano(), 1)
 	if value.HoldAt == 0 && value.holdsWholeRead() {
-		value.HoldAt = max(now.UnixNano(), 1)
-		if value.LegacyGuardAt == 0 && value.guardSeeded == "" {
-			value.guardSeeded = heldByWholeRead
+		value.HoldAt = at
+	}
+	for id, guard := range value.Guards {
+		if guard.live() && guard.At == 0 {
+			guard.At = at
+			value.Guards[id] = guard
 		}
 	}
-	if !value.hasLiveGuard() && value.HoldAt == 0 {
+	unresolved := map[int64]int64{}
+	for _, run := range value.Record.CheckRuns {
+		if run.Unresolved {
+			unresolved[run.ID] = cmp.Or(value.UnresolvedAt[run.ID], at)
+		}
+	}
+	value.UnresolvedAt = nil
+	if len(unresolved) > 0 {
+		value.UnresolvedAt = unresolved
+	}
+	earliest, ok := value.earliestStanding()
+	if !ok {
 		value.LegacyGuardAt, value.LegacyGuardUnreadable = 0, false
 		return
 	}
-	if value.LegacyGuardAt == 0 {
-		value.LegacyGuardAt = max(now.UnixNano(), 1)
+	if value.LegacyGuardAt != earliest.at {
+		value.LegacyGuardAt = earliest.at
+		value.dated = &earliest
 	}
+}
+
+// earliestStanding is value's standing constraint of the earliest start, false where none stands.
+// Of constraints that began together, a guard names the line before the hold, and the hold before
+// an unresolved run; of guards, the run of lowest id.
+func (value evidenceValue) earliestStanding() (standing, bool) {
+	var earliest standing
+	found := false
+	take := func(at int64, reason string) {
+		if !found || at < earliest.at {
+			earliest, found = standing{at, reason}, true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(value.Guards)) {
+		if guard := value.Guards[id]; guard.live() {
+			take(guard.At, guard.Why)
+		}
+	}
+	if value.HoldAt != 0 {
+		take(value.HoldAt, heldByWholeRead)
+	}
+	for _, id := range slices.Sorted(maps.Keys(value.UnresolvedAt)) {
+		take(value.UnresolvedAt[id], heldUnresolved)
+	}
+	return earliest, found
 }
 
 // holdStands reports whether value's whole-read hold stands: it held a primary since its last
@@ -316,9 +380,23 @@ func (value evidenceValue) gatesPublish(st State) bool {
 	return false
 }
 
-// logGuardSeeded logs the change of head that began its episode of live guards (changeSource):
-// LegacyGuardAt went from 0 to a time. A crash between its commit and this line loses the line,
-// as it loses any line logged after a commit; the head's LegacyGuardAt stays.
+// logGuardSeeded logs the change of head that moved LegacyGuardAt (changeSource): from 0, as the
+// head's episode of standing constraints began, or to the start of the earliest constraint still
+// standing once the one it dated ended. The line names that constraint's reason and its start
+// (since), so a head's latest line dates its oldest standing constraint. A crash between the commit
+// and this line loses the line, as it loses any line logged after a commit; LegacyGuardAt stays.
 func (s *Store) logGuardSeeded(head cievidence.Head, value evidenceValue) {
-	s.logger.Slog().Info("ci legacy guard seeded", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "reason", value.guardSeeded, "series", value.Series)
+	s.logger.Slog().Info("ci legacy guard seeded", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "reason", value.dated.reason,
+		"series", value.Series, "since", time.Unix(0, value.dated.at).UTC().Format(time.RFC3339Nano))
+}
+
+// logGuardUnreadable logs the change of head that set or cleared LegacyGuardUnreadable
+// (changeSource), from the listener or Dispatch, whichever committed it, with the sequence of the
+// change: these lines, with each series' end, give the set of unreadable heads.
+func (s *Store) logGuardUnreadable(head cievidence.Head, value evidenceValue) {
+	state := "clear"
+	if value.LegacyGuardUnreadable {
+		state = "set"
+	}
+	s.logger.Slog().Info("ci legacy guard unreadable", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "series", value.Series, "seq", value.Seq, "state", state)
 }

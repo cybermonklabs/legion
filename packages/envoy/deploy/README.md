@@ -411,26 +411,37 @@ The revision loop of the GitHub webhook listener logs these lines (`internal/cis
 - `ci revision expired` at INFO, once for each expiry receipt the watch applies after that first complete read, with `repo`, `sha`, `series`, `expiry_transition`, `source_seq`, `revisions`, the owed ranges it expired, `count`, `last_change_at`, `expired_at` and `recorded_at`.
   Every loop, whatever its setting, looks each minute for the heads whose source series is due, seven days after the head's last source change, and writes each one's expiry receipt under the head fence.
   A receipt not written logs `ci revision expiry not written`, after `ci revision expiry refused` where the bucket refused it, at WARN, and is tried again at the next look.
-  A series the bucket's MaxAge removed with no receipt logs `ci revision expiry outcome missing` at WARN, with `repo`, `sha`, `series` and `owed`, the revisions it owed, which leave the owed count uncounted and make that hour's line incomplete.
+  A series the bucket no longer holds, with no receipt, logs `ci revision expiry outcome missing` at WARN, with `repo`, `sha`, `series`, `owed`, the revisions it owed, which leave the owed count uncounted and make that hour's line incomplete, and `expired_at`, the series' logical deadline: whether the look found it gone, a read of the bucket did not find it, or the watch delivered its delete or purge marker.
+  `ci revision expired` and this line are the end of a series: a head's lines after it are of its next series.
 
 Each other line of the loop is a WARN that names one step that failed: `ci revision send not started`, `ci revision acknowledgement not marked`, `ci revision acknowledged after the lease moved`, `ci revision failure not recorded`, `ci revision lease not kept`, `ci revision lease not let go`, `ci publishing state not read`, `ci publishing state does not decode`, `ci publishing state not written`, `ci publishing state not refreshed`, `ci revisions checkpoint not written` and `ci revisions index passed over a value`.
 `ci revision does not decode` is an ERROR, and the loop sends that head again 5 minutes later at the soonest.
 
-When the fold seeds a head's legacy CI guard, it logs one INFO line `ci legacy guard seeded` with `repo`, `sha`, `reason` and `series` (`internal/cistore/evidence_guard.go`, `logGuardSeeded`).
-It logs once per guard episode, after the winning write commits.
-A crash between that commit and the log can lose the line, but the guard's timestamp and unreadable flag remain in the evidence bucket.
+A head waits on a standing constraint while one of these stands in its series (`internal/cistore/evidence_guard.go`):
 
-The GitHub webhook listener exposes three unlabelled gauges on `/metrics` from the revision loop's index (`RevisionLoop.LegacyGuardStats`):
+- a live guard of a run: a pull request's record names the run in its marker, or the build before wrote the record last where the head had no active evidence or where the series first bridged it after its first change (Option X);
 
-- `envoy_ci_legacy_guard_heads`: heads with an actionable guard, waiting for a read that clears it.
+- a whole-read hold: the series bridged a pull request's record that predates it, and a completed skipped check stays in progress until a whole or partial read at or above the series' first version;
 
-- `envoy_ci_legacy_guard_oldest_age_seconds`: whole seconds since the oldest actionable guard began, or `0` when none remain.
+- an unresolved run: two different completions of one run, until a read settles it.
 
-- `envoy_ci_legacy_guard_unreadable_heads`: unreadable guarded heads, excluded from the actionable count and age.
+The series keeps each constraint's start, and `LegacyGuardAt` is the earliest standing start.
+When the head goes from no standing constraint to one, the winning write logs `ci legacy guard seeded` at INFO with `repo`, `sha`, `series`, `reason` (the constraint's: a marker, a record of the build before, `whole-read hold` or `unresolved`) and `since`, the start it dates.
+When the constraint `LegacyGuardAt` dates ends while another stands, that write moves `LegacyGuardAt` to the earliest standing start and logs one more such line, whose `since` is that start; a constraint that starts while another stands logs nothing.
+A head whose read GitHub refuses (`RecordUnreadable`) is marked unreadable only where the answer's boundary covers the version of every standing constraint, and each winning write that sets or clears that mark logs `ci legacy guard unreadable` at INFO with `repo`, `sha`, `series`, `seq` and `state` (`set` or `clear`), from the listener or from Dispatch, whichever wrote it.
+Each line is logged after its write commits: a crash between the two can lose the line, but the constraint's start and the unreadable mark stay in the evidence bucket.
+
+The GitHub webhook listener exposes three unlabelled gauges on `/metrics` from the revision loop's index (`RevisionLoop.LegacyGuardStats`), each from the heads' `LegacyGuardAt` and unreadable mark alone:
+
+- `envoy_ci_legacy_guard_heads`: heads waiting on a standing constraint and not marked unreadable, each waiting for a read.
+
+- `envoy_ci_legacy_guard_oldest_age_seconds`: whole seconds since the earliest standing start among those heads, or `0` when none remain.
+
+- `envoy_ci_legacy_guard_unreadable_heads`: heads marked unreadable, which wait until their series expires and are left out of the other two gauges.
 
 The gauges are absent on a listener with no GitHub webhook route, before the revision loop starts, and while its evidence watcher cannot serve its copy.
 Once the watcher can serve, an empty count is `0`, not an absent sample.
-The index reconstructs the guard statistics from the bucket after a restart and removes expired series from the counts.
+The index reconstructs the statistics from the bucket after a restart and removes ended series from the counts.
 
 ## Recreating a listener's durable
 

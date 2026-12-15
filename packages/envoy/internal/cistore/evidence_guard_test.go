@@ -294,11 +294,12 @@ func (g *guardRig) seededLines() []map[string]any {
 	return loggedLines(g.logs, "ci legacy guard seeded")
 }
 
-// assertSeeded fails t unless the rig logged n episodes of guards, the last of o's head, of series,
-// for reason.
+// assertSeeded fails t unless the rig logged n lines of guards' and holds' episodes, the last of o's
+// head, of series, for reason. A line dating an unresolved run is no guard's: row (g) of
+// TestAHiddenLowerRunHoldsASkippedCheck counts those.
 func (g *guardRig) assertSeeded(t *testing.T, n int, o contracts.CIObservation, series, reason string) {
 	t.Helper()
-	lines := g.seededLines()
+	lines := slices.DeleteFunc(g.seededLines(), func(line map[string]any) bool { return line["reason"] == heldUnresolved })
 	if len(lines) != n {
 		t.Fatalf("%d lines logged a guard episode, want %d:\n%s", len(lines), n, g.logs.String())
 	}
@@ -1142,8 +1143,8 @@ func TestAStaleMarkerIsInertWithinItsSeries(t *testing.T) {
 			}
 			observeEvidence(t, g.store, failed)
 			after := evidenceOf(t, g.store, failed)
-			if after.Seq != answered.Seq || len(after.Guards) != 0 || after.LegacyGuardAt != 0 {
-				t.Fatalf("the stale marker committed %d over %d, or guarded %+v", after.Seq, answered.Seq, after.Guards)
+			if after.Seq != answered.Seq || len(after.Guards) != 0 || after.LegacyGuardAt != answered.LegacyGuardAt {
+				t.Fatalf("the stale marker committed %d over %d, guarded %+v or moved LegacyGuardAt from %d to %d", after.Seq, answered.Seq, after.Guards, answered.LegacyGuardAt, after.LegacyGuardAt)
 			}
 			assertEvidenceAsk(t, g.store, failed, false)
 			g.assertSeeded(t, 0, failed, "", "")
@@ -1382,15 +1383,17 @@ func TestTheMarkerAndTheGuardsStayWithinTheRecordBounds(t *testing.T) {
 		o := capturedEvidenceRun(t)
 		random := rand.New(rand.NewPCG(8376, 5))
 		value := evidenceValue{Kind: evidenceKind, Series: "0123456789abcdefghijklmnopqrstuv", Seq: math.MaxUint64, LowestSeq: math.MaxUint64,
-			Record: cievidence.Record{Head: evidenceHeadOf(o)}, Guards: map[int64]runGuard{},
-			LegacyGuardAt: math.MaxInt64, LegacyGuardUnreadable: true, AskReason: askGuarded}
+			Record: cievidence.Record{Head: evidenceHeadOf(o)}, Guards: map[int64]runGuard{}, UnresolvedAt: map[int64]int64{},
+			LegacyGuardAt: math.MaxInt64, LegacyGuardUnreadable: true, AskReason: askGuarded,
+			FirstSeq: math.MaxUint64, BridgedAt: math.MaxUint64, WholeReadAt: math.MaxUint64, HoldAt: math.MaxInt64}
 		for i := range 300 {
 			run := evidenceRun(o)
 			run.ID += int64(i)
 			run.Output = cievidence.CutOutput("", randomText(random, cievidence.OutputRunes))
 			run.Unresolved, run.Seq = true, math.MaxUint64
 			value.Record.CheckRuns = append(value.Record.CheckRuns, run)
-			value.Guards[run.ID] = runGuard{Seq: math.MaxUint64, Covered: math.MaxUint64}
+			value.Guards[run.ID] = runGuard{Seq: math.MaxUint64, Covered: math.MaxUint64, At: math.MaxInt64, Why: guardByLateRecord}
+			value.UnresolvedAt[run.ID] = math.MaxInt64
 		}
 		data, err := s.encodeEvidence(&value)
 		if err != nil {
@@ -1407,8 +1410,9 @@ func TestTheMarkerAndTheGuardsStayWithinTheRecordBounds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(read.Guards, value.Guards) || len(read.Guards) != len(read.Record.CheckRuns) || read.LegacyGuardAt != value.LegacyGuardAt || !read.LegacyGuardUnreadable {
-			t.Fatalf("the stored value read back %d guards of %d runs, at %d unreadable %t", len(read.Guards), len(read.Record.CheckRuns), read.LegacyGuardAt, read.LegacyGuardUnreadable)
+		if !reflect.DeepEqual(read.Guards, value.Guards) || !reflect.DeepEqual(read.UnresolvedAt, value.UnresolvedAt) || len(read.Guards) != len(read.Record.CheckRuns) ||
+			read.LegacyGuardAt != value.LegacyGuardAt || !read.LegacyGuardUnreadable || read.HoldAt != value.HoldAt {
+			t.Fatalf("the stored value read back %d guards and %d unresolved starts of %d runs, at %d unreadable %t", len(read.Guards), len(read.UnresolvedAt), len(read.Record.CheckRuns), read.LegacyGuardAt, read.LegacyGuardUnreadable)
 		}
 		t.Logf("compressed: the record of %d guarded runs %d bytes, the stored value %d", len(value.Record.CheckRuns), len(frame.record), len(data))
 	})

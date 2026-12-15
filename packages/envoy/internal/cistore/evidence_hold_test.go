@@ -397,6 +397,7 @@ func TestASkippedPrimaryWaitsForAWholeReadAfterABridge(t *testing.T) {
 		})
 	}
 	t.Run("(i) late records of the build before", testLateLegacyRecords)
+	t.Run("(h) the hold's telemetry", testHoldTelemetry)
 }
 
 // owesSeq reports whether value's ledger owes a revision carrying the change seq: its change owes

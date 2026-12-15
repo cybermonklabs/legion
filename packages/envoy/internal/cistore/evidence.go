@@ -80,21 +80,30 @@ type evidenceValue struct {
 	// series committed, as the series' written key held it when the value was read (writtenKey). It is
 	// kept apart from the value: a change of the evidence would move the series' deadline.
 	written []string
-	// LegacyGuardAt is when, in Unix nanoseconds on the store's clock, the head's current episode of
-	// standing constraints began -- a live guard or a standing whole-read hold -- 0 where none
-	// stands (settleGuards).
+	// LegacyGuardAt is, in Unix nanoseconds on the store's clock, the earliest start of the head's
+	// standing constraints -- a live guard (runGuard.At), an unresolved run (UnresolvedAt) or a
+	// standing whole-read hold (HoldAt) -- 0 where none stands (settleGuards). It moves to the next
+	// earliest start once the constraint it dates ends while another stands, so the oldest age a
+	// gauge reads is never measured from a constraint that ended.
 	LegacyGuardAt int64 `json:"legacy_guard_at,omitempty"`
 	// LegacyGuardUnreadable says a RecordUnreadable answer whose boundary covers the version of every
 	// standing constraint of the head found it standing (constraintsCoveredBy): no read of GitHub
-	// returns what it waits on, so the head stays held, asks no read for those constraints
+	// returns what it waits on, so the head stays held, asks no read for its guards and its hold
 	// (askForHeldRuns) and waits for its series' expiry. RecordAnswer and RecordPartialAnswer clear
 	// it, and so does the end of the head's last constraint. Unreadable, which RecordPartialAnswer
 	// sets too, never stands for it.
 	LegacyGuardUnreadable bool `json:"legacy_guard_unreadable,omitempty"`
-	// guardSeeded is why the transition that made this value seeded a guard (seedGuard) or began
-	// the whole-read hold (settleGuards), "" where it began neither: the reason of the line that
-	// logs a head's new episode of constraints (changeSource).
+	// UnresolvedAt is when, in Unix nanoseconds on the store's clock, each run the record holds
+	// unresolved became so in the series (settleGuards), one entry per such run, gone once a read
+	// settles it.
+	UnresolvedAt map[int64]int64 `json:"unresolved_at,omitempty"`
+	// guardSeeded is why the transition that made this value seeded a guard (seedGuard), "" where it
+	// seeded none.
 	guardSeeded string
+	// dated is the standing constraint whose start the transition that made this value moved
+	// LegacyGuardAt to, from 0 or from a constraint that ended (settleGuards), nil where it moved
+	// none: the line logged once the transition commits (changeSource).
+	dated *standing
 	// FirstSeq is the version of the series' first change, S1: no read begun before it read
 	// anything this series holds.
 	FirstSeq uint64 `json:"first_seq,omitempty"`
@@ -156,6 +165,10 @@ type evidenceValue struct {
 type runGuard struct {
 	Seq     uint64 `json:"seq"`
 	Covered uint64 `json:"covered,omitempty"`
+	// At is when, in Unix nanoseconds on the store's clock, the guard began standing
+	// (settleGuards), and Why the reason it was seeded for (guardByMarker and the others).
+	At  int64  `json:"at,omitempty"`
+	Why string `json:"why,omitempty"`
 }
 
 // keptRevision is a revision a source series keeps besides its current one: its inclusive range

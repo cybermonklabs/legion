@@ -68,6 +68,7 @@ go_test(
         "evidence_recovery_regression_test.go",
         "evidence_settings_test.go",
         "evidence_shared_name_regression_test.go",
+        "evidence_telemetry_test.go",
         "evidence_test.go",
         "expiry_test.go",
         "failed_checks_running_test.go",

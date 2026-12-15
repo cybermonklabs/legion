@@ -432,10 +432,17 @@ func (l *RevisionLoop) applyReceiptLocked(entry kvwatch.Entry, row *revisionRow,
 // loseLocked lets go the row of a head whose state the bucket no longer holds, with no receipt the
 // watch applied (a read that found none of it, a marker, or a sweep that found its source missing): its
 // owed revisions leave the owed index, uncounted, and the segment is incomplete where it owed any.
+// A series that no receipt ended logs its end here (ci revision expiry outcome missing), with its
+// logical deadline, as a receipt's logs ci revision expired: the unreadable heads' set closes each
+// series by one of the two.
 func (l *RevisionLoop) loseLocked(key string, row *revisionRow) {
 	repo := l.repoLocked(row.head.Owner + "/" + row.head.Repo)
 	if row.count > 0 && !row.expired && l.acct.counting {
 		repo.seg.reasons |= incompleteLost
+	}
+	if !row.expired {
+		l.log.Warn("ci revision expiry outcome missing", "repo", row.head.Owner+"/"+row.head.Repo, "sha", row.head.SHA, "series", row.series,
+			"owed", row.count, "expired_at", time.Unix(0, row.deadline).UTC().Format(time.RFC3339Nano))
 	}
 	repo.owed -= int64(row.count)
 	repo.rows--
@@ -680,8 +687,6 @@ func (l *RevisionLoop) sweepDue(ctx context.Context, now time.Time) {
 		case outcome == expiryMissing:
 			l.mu.Lock()
 			if row := l.rows[head.key]; row != nil && !row.expired {
-				l.log.Warn("ci revision expiry outcome missing", "repo", head.head.Owner+"/"+head.head.Repo, "sha", head.head.SHA, "series", row.series,
-					"owed", row.count)
 				l.loseLocked(head.key, row)
 			}
 			l.mu.Unlock()

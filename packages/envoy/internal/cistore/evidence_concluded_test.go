@@ -202,6 +202,8 @@ func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 		})
 	}
 	t.Run("(j) below the highest readable concluding run", testAHiddenRunBelowAConcludingRun)
+	t.Run("(g) an unresolved run's telemetry", testUnresolvedTelemetry)
+	t.Run("(l) overlapping writes", testOverlappingWrites)
 }
 
 // After expiry the bridge learns a concluded run's App from the other runs, never from the skipped
