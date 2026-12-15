@@ -54,18 +54,17 @@ var errSendShut = errors.New("bus: the request's caller stopped waiting before i
 // waiting keeps its answer.
 //
 // The reply inbox has one owner, who ends it once: the caller from the moment the sender hands it
-// the send's answer, and otherwise the sender, off any caller, once it is done.
+// the send's answer, and from the moment the publish passes the gate, since a reply can be queued
+// in it from then on; the sender, off any caller, for a send its caller left before the publish,
+// which published nothing and can draw no reply.
 type heldSend struct {
 	gate  atomic.Int32
 	owner atomic.Int32
-	// inbox is the reply inbox once subscribed: a caller that stopped waiting after the publish began
-	// reads a reply already queued there (readyReply) without owning it.
+	// inbox is the reply inbox once subscribed: the caller of a send it left once the publish had
+	// begun is handed it there (leave), and owns it from then on.
 	inbox atomic.Pointer[nats.Subscription]
-	// publishing is closed as the publish passes the gate, and done once the sender's goroutine
-	// has ended, its answer handed over or its own end of the inbox made: a row that reads what
-	// the sender did with the inbox waits on it.
+	// publishing is closed as the publish passes the gate.
 	publishing chan struct{}
-	done       chan struct{}
 	result     chan heldResult
 }
 
@@ -80,7 +79,7 @@ type heldResult struct {
 // send makes the rest of the send, publishing with the func it is handed, which passes the gate
 // before it calls conn.PublishMsg and publishes nothing once the caller has shut the gate.
 func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscription, error), send func(publish func(*nats.Msg) error) error) *heldSend {
-	s := &heldSend{publishing: make(chan struct{}), done: make(chan struct{}), result: make(chan heldResult, 1)}
+	s := &heldSend{publishing: make(chan struct{}), result: make(chan heldResult, 1)}
 	publish := func(msg *nats.Msg) error {
 		if !s.gate.CompareAndSwap(gateOpen, gatePublishing) {
 			return errSendShut
@@ -94,7 +93,6 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		return conn.PublishMsg(msg)
 	}
 	go func() {
-		defer close(s.done)
 		inbox, err := subscribe()
 		if err == nil {
 			s.inbox.Store(inbox)
@@ -116,8 +114,8 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 // wait waits for s's answer within watched, the context the request's watch ends at its
 // connection's loss (connWatch.bound), which ctx's end ends too, and within ConnLockWait while the
 // gate is open (heldSend). answered is false when the caller stopped waiting first: unsent then says
-// nothing was or will be published, and result.inbox is the reply inbox when it was subscribed,
-// which the sender ends.
+// nothing was or will be published, which the sender's inbox ends, and result.inbox is the inbox of
+// a send the publish had begun, which the caller owns and ends (leave).
 func (s *heldSend) wait(watched context.Context) (result heldResult, answered, unsent bool) {
 	budget := time.NewTimer(ConnLockWait)
 	defer budget.Stop()

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,18 +29,24 @@ import (
 // (watched) once the reply is in the inbox. The caller must be handed that inbox, own it, and read
 // the reply from it.
 //
-// The control is the commit before this fix: the sender's unsubscribe runs first and the caller's
-// read of the inbox answers nats.ErrBadSubscription, so the reply is lost.
+// On the commit before this fix the row fails twice over: the sender owns the inbox once the
+// caller has left, so it unsubscribes as soon as its send returns, and the caller's read of the
+// inbox answers nats.ErrBadSubscription where the row reads the reply; and the count of the
+// connection's subscriptions, which the row reads once the sender's goroutine has ended, is the
+// one it held before the inbox was subscribed rather than one above it.
 func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) {
 	t.Parallel()
 	client, _ := proxiedClient(t, withLossAtOnce())
 	conn := client.Connection()
 	before := conn.NumSubscriptions()
 	inbox := conn.NewInbox()
-	// The request goes to a subject of its own: a request published into its own inbox would be
-	// the first message the caller reads there, where the row reads the reply the server sent.
+	// The send's publish goes to a subject of its own and names no reply subject: a request into
+	// its own inbox would be the first message the caller reads there, and one that named the
+	// inbox on a subject nothing subscribes would draw the server's no-responders answer into it
+	// (nats.go asks for those at its CONNECT). The row publishes the reply itself.
 	subject := fmt.Sprintf("held-send.inbox.%d", time.Now().UnixNano())
-	sending, finished := make(chan struct{}), make(chan struct{})
+	sending := make(chan struct{})
+	var sender atomic.Uint64
 	release := make(chan struct{})
 	t.Cleanup(func() {
 		select {
@@ -50,12 +58,12 @@ func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) 
 	send := client.startHeldSend(conn,
 		func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) },
 		func(publish func(*nats.Msg) error) error {
-			if err := publish(&nats.Msg{Subject: subject, Reply: inbox, Data: []byte("sent")}); err != nil {
+			sender.Store(goroutinetest.ID())
+			if err := publish(&nats.Msg{Subject: subject, Data: []byte("sent")}); err != nil {
 				return err
 			}
 			close(sending)
 			<-release
-			close(finished)
 			return nil
 		})
 	testwait.Receive(t, "the held send's publish to pass its gate", sending)
@@ -80,15 +88,71 @@ func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) 
 		t.Fatalf("the caller read %v from the inbox it was left, want the queued reply: the sender ended the inbox first", reply)
 	}
 	close(release)
-	// The sender's goroutine has ended, so whatever it does with the inbox it has done (done).
-	testwait.Receive(t, "the held send's sender to finish its send", finished)
-	testwait.Receive(t, "the held send's sender goroutine to end", send.done)
+	// The sender's goroutine has ended, so whatever it does with the inbox it has done.
+	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the held send's sender goroutine to end",
+		func() bool { return !goroutinetest.Live(sender.Load()) })
 	if conn.NumSubscriptions() != before+1 {
 		t.Fatalf("the connection holds %d subscriptions, want the caller's inbox still subscribed (%d before it): the sender ended it", conn.NumSubscriptions(), before)
 	}
 	// The caller's own end of the inbox, off its goroutine, is the one cleanup it gets.
 	endReplies(result.inbox, false)
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the caller's inbox to be gone once it ended it",
+		func() bool { return conn.NumSubscriptions() == before })
+}
+
+// A held send its caller left before its publish passed the gate is the sender's to end: nothing
+// was published, so no reply can be queued in its inbox, and the caller answers the loss, unsent
+// (heldSend.wait at the watch's end with the gate still open). The row holds the send before its
+// publish, ends the caller's wait, and requires the loss, unsent, with no inbox handed to the
+// caller; then it lets the sender go and requires the connection to hold no inbox of that send.
+//
+// On the commit that gave the caller every inbox, the row fails at the subscription count: the
+// inbox stays subscribed with nobody to end it.
+func TestAHeldSendLeftBeforeItsPublishIsEndedByItsSender(t *testing.T) {
+	t.Parallel()
+	client, _ := proxiedClient(t, withLossAtOnce())
+	conn := client.Connection()
+	before := conn.NumSubscriptions()
+	inbox := conn.NewInbox()
+	subject := fmt.Sprintf("held-send.unsent.%d", time.Now().UnixNano())
+	subscribed := make(chan struct{})
+	var sender atomic.Uint64
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	send := client.startHeldSend(conn,
+		func() (*nats.Subscription, error) {
+			replies, err := conn.SubscribeSync(inbox)
+			if err == nil {
+				sender.Store(goroutinetest.ID())
+				close(subscribed)
+			}
+			return replies, err
+		},
+		func(publish func(*nats.Msg) error) error {
+			<-release
+			return publish(&nats.Msg{Subject: subject, Data: []byte("sent")})
+		})
+	testwait.Receive(t, "the held send's inbox to be subscribed", subscribed)
+
+	watched, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, answered, unsent := send.wait(watched)
+	if answered || !unsent {
+		t.Fatalf("the caller's wait answered %t (unsent %t), want it left before the publish, with nothing sent", answered, unsent)
+	}
+	if result.inbox != nil {
+		t.Fatal("the caller was handed the inbox of a send that published nothing, which its sender ends")
+	}
+	close(release)
+	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the held send's sender goroutine to end",
+		func() bool { return !goroutinetest.Live(sender.Load()) })
+	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the sender to end the inbox of the send the caller left",
 		func() bool { return conn.NumSubscriptions() == before })
 }
 
