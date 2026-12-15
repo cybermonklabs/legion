@@ -1014,6 +1014,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
 
 - `recorded only`: every other row, including other unmeasured variants, records its verdict and passes.
   Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
+  Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the order events keep the refusal, and the row records the document as the page left it.
   Any other harness error still fails the row.
 
 Build the merge base's server and dashboard, but run this checkout's harness and tests:
