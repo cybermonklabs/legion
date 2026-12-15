@@ -713,10 +713,12 @@ cmd_service() {
       --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
-  # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above,
+  # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above
+  # (a Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them),
   # and target data, tools, arguments and execution configuration by Bazel itself. Do not hash
   # the caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
-  # browser-payload, Docker/kernel and test-owned service inputs keep their targets external.
+  # Docker/kernel and test-owned service inputs keep their targets external.
   local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
