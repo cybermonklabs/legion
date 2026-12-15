@@ -101,7 +101,7 @@ func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 	spec := runtime.SpawnSpec{
 		Claim: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: claim.RoleImplementer,
 		Generation: 1, BootToken: "boot-implementer", Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
-		Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main",
+		Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main", PhaseCommits: builtinCommits(claim.RoleImplementer),
 	}
 	if _, err := builder.Spawn(buildCtx, spec); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("the launch that builds the pod = %v, want it to set the Sandbox Running and wait out a pod the stand-in never made", err)

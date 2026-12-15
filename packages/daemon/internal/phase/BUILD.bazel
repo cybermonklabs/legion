@@ -13,7 +13,6 @@ go_test(
     srcs = ["phase_test.go"],
     embed = [":phase"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/claim"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

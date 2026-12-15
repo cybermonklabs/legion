@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -370,7 +371,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), direct, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
-			if err := record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 				Key: seed.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: seed.key, Tree: seed.key, Phase: phase.Admitted,
 				Generation: 1, Status: "todo", Rank: seed.rank, HandedOver: true, LastDispatchSeq: 1,
 			}); err != nil {

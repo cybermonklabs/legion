@@ -116,9 +116,9 @@ run_check() {
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 drop_path() {
-  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
-  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
-  mv "$root/tmp.yaml" "$file"
+  local root=$1 pattern=$2
+  grep -vF -- "- \"$pattern\"" "$root/.github/workflows/image.yaml" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$root/.github/workflows/image.yaml"
 }
 
 # undeclare <root> <path>: takes <path> out of the data of the stand-in's image target.
@@ -2551,79 +2551,6 @@ run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
 
-results_pair() {
-  local root=$1 file=$2 uses=$3
-  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
-name: CI results
-on:
-  workflow_call:
-jobs:
-  docker:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile
-YAML
-  cat > "$root/.github/workflows/$file" <<YAML
-name: CI results push
-on:
-  push:
-    paths:
-      - "package.json"
-      - "packages/app/**"
-      - "docker/**"
-      - ".dockerignore"
-      - ".github/workflows/ci-results.yaml"
-      - ".github/workflows/$file"
-jobs:
-  ci-results:
-    uses: $uses
-YAML
-}
-
-echo "case: ci-results-push.yaml's call of ci-results.yaml at main is read as the local call"
-root=$(fixture results-call-main)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "checks the called build against the caller's push" \
-  "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results)')"
-
-echo "case: through that call, a caller's push that leaves an input out is refused"
-root=$(fixture results-call-main-uncovered)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-drop_path "$root" "docker/**" ci-results-push.yaml
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  naming the caller's push paths and the input" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results) does not cover docker/Dockerfile')"
-
-echo "case: another workflow file calling ci-results.yaml at main is refused"
-root=$(fixture results-call-other-file)
-results_pair "$root" other.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/other.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
-
-echo "case: ci-results-push.yaml calling another file of this repository at main is refused"
-root=$(fixture results-call-other-workflow)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/image.yaml@main
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/image.yaml@main, a workflow outside this repository')"
-
-echo "case: ci-results-push.yaml calling ci-results.yaml at another ref is refused"
-root=$(fixture results-call-other-ref)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@develop
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@develop, a workflow outside this repository')"
-
 echo "case: a github.event_name conjunct narrows which events trigger the build"
 two_events() {
   local root=$1 condition=$2
@@ -2810,6 +2737,38 @@ check "the router's shape passes" "$(is "$status" 0)"
 check "  checks merge_group through the call's gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image)')"
 check "  and not pull_request" "$(contains "$out" 'ci.yaml on.pull_request: not checked, since jobs.worker-image.if admits no pull_request run')"
 check "  nor push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
+
+staging_arm() {
+  local root=$1 event=$2 input=$3
+  python3 - "$root/.github/workflows/ci.yaml" "$event" "$input" <<'PY'
+import sys
+path, event, name = sys.argv[1:]
+text = open(path).read()
+old = "github.event_name == 'schedule') && needs.changes.outputs.worker_image"
+new = ("github.event_name == 'schedule' || (github.event_name == '" + event +
+       "' && inputs." + name + " == 'true')) && needs.changes.outputs.worker_image")
+if text.count(old) != 1:
+    raise SystemExit("worker-image condition not found exactly once")
+open(path, "w").write(text.replace(old, new, 1))
+PY
+}
+echo "case: staging dispatch adds no path-triggered image event"
+root=$(fixture router-staging-dispatch)
+ci_router "$root"
+staging_arm "$root" workflow_dispatch merge-bot-staging
+run_check "$root"
+check "the staging arm passes" "$(is "$status" 0)"
+check "merge group coverage is still checked" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image)')"
+root=$(fixture router-unknown-dispatch-input)
+ci_router "$root"
+staging_arm "$root" workflow_dispatch unknown
+run_check "$root"
+check "another input is refused" "$(is "$status" 1)"
+root=$(fixture router-staging-pull-request)
+ci_router "$root"
+staging_arm "$root" pull_request merge-bot-staging
+run_check "$root"
+check "the same input cannot narrow a pull-request trigger" "$(is "$status" 1)"
 
 echo "case: a gate on the changes job's pull_request output admits pull_request alone, as the event term does"
 # The planner's caller exposes the native pull-request event expression, not a selector's

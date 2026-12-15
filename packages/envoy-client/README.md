@@ -1009,8 +1009,9 @@ The body is encoded once
 for the whole call, a multipart form under a boundary of its own, since a retry whose bytes differ
 from the first attempt's is a different request to Dispatch and its key is refused.
 A transport
-failure, any 5xx, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT` (`retriesUnderKey`, the rule
-the page shares from `@legion/contracts`) are asked again under that key, `DISPATCH_WRITE_RETRY`'s
+failure, any 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT`
+(`retriesUnderKey`, the rule the page shares from `@legion/contracts`) are asked again under that
+key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
 attempt started more than 30 s after the first.
 An attempt that goes 20 s without progress before
@@ -1049,7 +1050,7 @@ In-process delivery replies and AskGate records name a minute of their own (`DIS
 At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
 The same request under that key collects the outcome once Dispatch's run ends.
 Callers post no replacement error reply over a reply that may still be running.
-`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`).
+`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`), and a silence of 22 s (`JOB_WRITE_SILENCE_MS`), past the slowest answer Dispatch gives before a handler runs, so that answer is read as a token it did not check.
 The credential gets the remaining budget less the request's reserve (`#credentialSignal`).
 Its trade still runs under its own 30 s bound for other requests that share it.
 The original retry and silence values come from 3,612 successful `dispatch` write commands timed whole between 2026-10-31 21:00Z and 2026-11-02 07:30Z (p50 1.8 s, p95 19.6 s, p99 45.5 s).
@@ -1085,7 +1086,15 @@ A final refusal is one of these:
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
-  that answer for the key.
+  that answer for the key;
+- a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
+  check states its issue's results changed ran out, which records nothing. Dispatch keeps it for
+  the key on every route, as it keeps another 5xx only of a run that keeps its failure
+  (`storedAnswer` in `request_keys.go`), so it is not asked again, and a repeat under the key,
+  such as the poll after an attempt cut off for silence, is answered it again, replayed, rather
+  than writing the handoff once the states settle later.
+  `dispatch handoff-write` prints it as `CHECK_STATES_UNSETTLED: …` and exits 1; a second
+  `dispatch handoff-write` mints a new key and records the handoff once the states are published.
 
 An echoed 401 settles nothing either: the keyed layer releases the key on it, and it can come
 after the handler committed, so the write may have landed (`uncommitted-401`).
@@ -1157,7 +1166,8 @@ except read-only computations declared `NoRequestKey`, such as delivery rank.
 The deploy order below says when the client may rely on that.
 A keyed retry therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
 process or session memory of a server capability. A transport failure, a silence cut, a gateway or
-Dispatch 5xx, a 408, a 429 and `409 KEY_IN_FLIGHT` each retry within the write's pacing and
+Dispatch 5xx (but `503 CHECK_STATES_UNSETTLED`, which Dispatch keeps for the key), a 408, a 429 and
+`409 KEY_IN_FLIGHT` each retry within the write's pacing and
 deadline. `dispatch-keyed-resend.test.ts` uses a Bun stand-in that stores one comment for a retry
 under its key while `/healthz` is unavailable. `dispatch-keyed-resend-live.test.ts` starts a real
 Dispatch whose first caller lookup answers 503 before it stores anything, then proves the client's
@@ -1255,9 +1265,13 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 `key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
-write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`); its message says to check whether it took effect
-before retrying it, with no words of a key. A body lost so names the request and the status
+write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and
+`503 ACTIONS_ISSUER_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`), and
+its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing and that
+the keyed layer stores as a key's answer (`isStoredKeyAnswer`), which is thrown as the
+`DispatchServiceError` it is. The unsettled write's
+message says to check whether it took effect before retrying it, with no words of a key. A body
+lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
@@ -1380,8 +1394,9 @@ loopback, and no refusal names the URL or the token. It asks for a new token at 
 since the broker takes each GitHub token once, and the broker answers it from the workflow's
 entry. `AGENT_SECRETS_MACHINE_AUDIENCE` must equal the broker's `BROKER_EXCHANGE_GITHUB_AUDIENCE`.
 An identity with one of its variables missing is an error that names the variable.
-A CI job's `dispatch result --project` trades no identity: it holds the proxy placeholder of
-its run (`DISPATCH_RESULTS_TOKEN`, [`docs/ci-results.md`](docs/ci-results.md)).
+A CI job's `dispatch result --project` trades no identity: it holds its own GitHub Actions OIDC
+token, or the proxy placeholder of its run (`DISPATCH_RESULTS_TOKEN`,
+[`docs/ci-results.md`](docs/ci-results.md)).
 
 `device-login` is the identity of a machine that has none of its own, such as a person's laptop
 (`device-login.ts` in `@legion/cipher-client`). The machine logs in once with
@@ -1567,7 +1582,9 @@ the broker's words, unless an attempt of a keyed write may have landed: then tha
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
-and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, or
+and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
+`503 ACTIONS_ISSUER_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite
+refusal that recorded nothing, which the command prints as the refusal it is, or
 where it got no answer after it went out or its answer's body broke off after the status came,
 but for the caller's own stop in flight and a transport failure that reached no server, which are
 thrown as they are (`#send`, above). Dispatch's answer of no route does not repeat it, and the
@@ -1610,7 +1627,7 @@ on the machine, as above. A deployment sets the variable on a session whose Disp
 must be traded at the broker. The controller that `legion controller start` launches under
 `dispatch_token_broker` is such a session. It runs in the operator's own HOME, where that
 person's envoy.json holds their `dispatch.token`. Any other value of the variable is refused,
-naming it: `DISPATCH_TOKEN_BROKER is "<value>" and takes 1 …`. The start also sets
+naming the setting and the accepted value without quoting the supplied value. The start also sets
 `PERSON_SIGNIN_TRADE=off` for the controller, so its broker route trades the machine and never
 the operator's sign-in (above).
 
@@ -2030,9 +2047,12 @@ command's deadline; and once more after Dispatch answers that the token it prese
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE`: it
+other than its `503 BROKER_UNAVAILABLE`, `503 ACTIONS_ISSUER_UNAVAILABLE` and its
+`503 CHECK_STATES_UNSETTLED`: it
 exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
-which says so and to check whether it took effect before retrying it. On a 2xx answer it exits 0
+which says so and to check whether it took effect before retrying it. A test handoff it sends that
+Dispatch answers `503 CHECK_STATES_UNSETTLED` met Dispatch's definite refusal, which recorded
+nothing: it exits 1 printing the refusal, with none of those words. On a 2xx answer it exits 0
 and prints Dispatch's JSON, indented as every command prints it;
 any other 2xx body as it came, byte for byte, with nothing added and nothing else on standard
 output: a bodiless 204 as nothing, a body typed JSON that is empty or does not parse, and stored
@@ -2153,11 +2173,12 @@ does not exist, 126 for a command that cannot run, 128 plus the signal's number 
 a signal ended, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
-one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
-placeholder of its run and no Dispatch credential; a session reads those results, and the results
-Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
-checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
-works.
+one call that is no session's. It writes with the job's own GitHub Actions OIDC token, which
+`.github/actions/dispatch-results` gives it, or under `agent-secrets result-grant`, which gives it
+the airlock's placeholder of its run, and with no other Dispatch credential. A session reads those
+results, and the results Dispatch's own read of a CI-results run writes, with
+`dispatch results --project`, and an issue's checks with `dispatch results --issue`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
 

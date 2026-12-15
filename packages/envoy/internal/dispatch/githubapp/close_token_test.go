@@ -189,14 +189,16 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
-		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
+		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitParents": true, "CommitStatuses": true,
+		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
+		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
 	}
 	minting := []struct {
 		name               string
@@ -223,8 +225,16 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
+		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
+			return err
+		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {

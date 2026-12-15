@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The build of the commands of the composite actions .github/actions/architecture-check and
-# .github/actions/spec-check. Their standalone builds, the paired CI build and its cache fill run it as
+# The build of the commands of the composite actions .github/actions/architecture-check,
+# .github/actions/spec-check and .github/actions/dispatch-results. Their standalone builds, the
+# paired CI build and its cache fill run it as
 #
 #   bash .github/scripts/build-envoy-command.sh \
 #     <binary directory> <module cache> <build cache> <package>...

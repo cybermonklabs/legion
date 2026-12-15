@@ -173,6 +173,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait, a
+	// check state its results changed.
+	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.
@@ -784,6 +787,9 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
+	// /api/v2/reference-reads with no read.
+	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}

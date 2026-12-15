@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -95,6 +96,15 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow := startup.mergeWindow
+	actionsTokens, err := actionsTokenVerifier(boot, serverURL)
+	if err != nil {
+		slog.Error("dispatch: build the GitHub Actions token verifier", "error", err)
+		os.Exit(1)
+	}
+	if actionsTokens != nil {
+		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", serverURL, "served_origins", boot.ServedOrigins)
+	}
+
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
 	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
@@ -151,7 +161,8 @@ func (startup *startupState) configureRuntime() {
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so the two share this one Latency.
+	// (textversions.Run, in prepareServer) and the BM25 counts fill (api.RunBM25CountsFill, in
+	// startStoreLoops) pause on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -203,6 +214,7 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
+	built.ActionsTokens = actionsTokens
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
@@ -228,6 +240,11 @@ func (startup *startupState) configureRuntime() {
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
+	// serving is closed once this process serves (serve, once the registry of live server processes
+	// admits it). The fills that pause on answersLatency take nothing and write nothing before, since
+	// a process that does not serve times no answers read, so it is made here, before
+	// startStoreLoops and prepareServer start them.
+	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
 }

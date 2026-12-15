@@ -2207,6 +2207,15 @@ check "deleting the second of three forced-order files fails and lists both invo
   "$(is "$status:$(contains "$out" '^base run 93001 -> head run 93002, envoy-go-race / envoy-go-race (leg 6): invocations: base \[forced-order#1, forced-order#2, forced-order#3\]; head \[forced-order#1, forced-order#2\]$')" '1:true')"
 kept_expect "a deleted invocation's test is absent, not matched to the other invocation" 1 'TestForcedOrderHoldsAStreamUpdateBeforeItStoresItsNewDuplicateWindow #1: absent'
 
+# Under Bazel forced-order.sh names its events file for its target as well.
+kept_variant="$work/kept-forced-order-target-names"
+cp -R "$kept_random" "$kept_variant"
+for file in "$kept_variant/artifacts/go-test-events-143658823241"/forced-order-*.jsonl; do
+  mv -- "$file" "${file%/*}/forced-order-packages.envoy.scripts.forced_order_linked_test-${file##*/forced-order-}"
+done
+kept_read "$kept_variant" "$kept_changed_go"
+kept_expect "forced-order files named for their target read as forced-order#1, #2 and #3, as the base's unrenamed files do" 0 '0 failure(s)'
+
 echo "case Kept2: Go removals, renames, moves and generated names"
 kept_go="$work/kept-go"
 base_leg=143658482392

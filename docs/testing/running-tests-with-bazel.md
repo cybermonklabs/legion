@@ -87,9 +87,11 @@ The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; 
 `exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
 There is no `--run_under` wrapper.
 The Go `go_test` and `go_test_part` macros accept `tools = [...]`: a target that names tools but no services is a `with_tools_test` of that name around the go_test `<name>_inner`.
-`<name>_inner` keeps every other attribute, the run attributes too, and its one tag is `manual`, so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
+The wrapper is tagged `wraps-go-test`, by which `.github/actions/bazel-test` converts that `sh_test`'s `test.log` into Go test events.
+Its `<name>_inner` keeps every other attribute, the run attributes too, and its one tag is `manual`, so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
 The wrapper also sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
-A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of`.
+A `go_test_part` whose `of` names tools or services reads its base from `<of>_inner` and its public tags from `of`.
+Unless it supplies its own tags, a part inherits those tags except `wraps-go-test`, which belongs to the target; service-specific tags and the `cacheable` opt-out are handled as described below.
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself.

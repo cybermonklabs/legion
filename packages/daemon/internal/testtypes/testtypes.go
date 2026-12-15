@@ -3,10 +3,9 @@
 // instead of type-checking the whole dependency tree from source as well. admit's held-reason
 // tests read the record package's words that way, and supervise's ProcessEnds guard reads its
 // own package's. CheckPackage then type-checks a package's own directory against whichever types
-// the test's importer opens: the daemon's decision-senders test and supervise's outcome source
-// test, ProcessEnds guard and sealed all ask it, so they choose the files they read by one rule.
-// CheckFiles is the check CheckPackage makes, for a test that parsed its source itself: the
-// decision-senders test's planted rows go through it, so they are read as the packages are.
+// the test's importer opens: supervise's outcome source test, ProcessEnds guard and sealed all ask
+// it, so they choose the files they read by one rule. CheckFiles is the check CheckPackage makes,
+// for a test that parsed its source itself.
 //
 // It is an ordinary package rather than a _test.go file so every test package can import it; Go
 // cannot share test-only code across packages.

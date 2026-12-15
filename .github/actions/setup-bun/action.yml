@@ -11,6 +11,8 @@ description: >-
   commits: the new version's row in .github/ci-images.yaml first, then .bun-version, the
   `ARG BUN_VERSION` default of packages/daemon/docker/worker.Dockerfile and every `FROM`, with
   the three bun-* rows of .github/ci-tools.yaml moving in that second commit beside .bun-version.
+  That commit keeps the `oven/bun` rows of .github/ci-images.yaml it leaves, and a kept row may
+  go once no pin or `FROM` names it (that file's header says why).
 
   Bun has a second source, because oven-sh/setup-bun reads one: the npm package upstream
   publishes the same binary in, which needs no copy of ours and which every job already reaches

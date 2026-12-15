@@ -1,4 +1,5 @@
 name: CI
+run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}"
 
 on:
   pull_request:
@@ -13,6 +14,14 @@ on:
           With none, a run on another branch compares envoy-go-build's migrations and
           text-checks' move registry with the branch's merge base with main, and the clone gate
           of dispatch-ui compares the head's clone baseline with the head's own.
+        type: string
+        required: false
+      merge-bot-staging:
+        description: Test the merge bot's staged group from migration-base.
+        type: string
+        default: 'false'
+      merge-bot-intent:
+        description: Identifies a merge-bot staging dispatch for recovery.
         type: string
         required: false
       every-job:
@@ -50,8 +59,8 @@ on:
     - cron: "37 16 * * *"
 
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && !inputs.merge-bot-intent }}
 
 permissions:
   contents: read
@@ -147,7 +156,11 @@ jobs:
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
+          FORMAL_MODELS_MODELS: ${{ inputs.formal-models-models }}
+          ROUND_TRIPS: ${{ inputs.round-trips }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
+          BOT_INTENT: ${{ inputs.merge-bot-intent }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -157,6 +170,22 @@ jobs:
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
           if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
             echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" != true ] && [ "$BOT_STAGING" != false ] && [ -n "$BOT_STAGING" ]; then
+            echo "::error::merge-bot-staging must be exactly true, false or empty; got '$BOT_STAGING'" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$BOT_INTENT" ] && { [ "$BOT_STAGING" != true ] || [[ ! "$BOT_INTENT" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; }; then
+            echo "::error::merge-bot-intent requires a UUID and merge-bot-staging exactly true" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$BOT_INTENT" ] && { [ "$EVERY_JOB" = true ] || [ -n "$FORMAL_MODELS_MODELS" ] || { [ -n "$ROUND_TRIPS" ] && [ "$ROUND_TRIPS" != default ]; }; }; then
+            echo "::error::merge-bot-intent requires the default workflow scope inputs" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ] && { [ -z "$MIGRATION_BASE" ] || [ -n "$t" ] || [ -n "$d" ]; }; then
+            echo "::error::merge-bot-staging requires migration-base and cannot run with two-builds-previous or formal-models-deep" >&2
             exit 1
           fi
           # The base step needs the commit main pointed at before the push a dispatch of main tests.
@@ -177,8 +206,13 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ]; then
+            sha=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
+          else
+            sha=$(.github/scripts/edited-migrations-base.sh)
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Record the actual event identity
         id: event
@@ -203,10 +237,11 @@ jobs:
         timeout-minutes: 30
         env:
           BASE: ${{ steps.base.outputs.sha }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           set -euo pipefail
           mode='head'
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$BOT_STAGING" = true ]; }; }; then
             mode='merged-range'
           fi
           mkdir -p "$RUNNER_TEMP/configured-plan"
@@ -256,6 +291,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
+      merge-bot-staging: ${{ inputs.merge-bot-staging }}
 
   priority-conflicts:
     needs: changes
@@ -277,6 +313,8 @@ jobs:
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
+          MIGRATION_BASE: ${{ needs.changes.outputs.base }}
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -312,6 +350,7 @@ jobs:
     uses: ./.github/workflows/ci-job-tool-fallback.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      merge-bot-staging: ${{ inputs.merge-bot-staging }}
 
   tool-fallback-arm:
     # ci-images fills the ghcr copies this proof installs from, so it runs first; !cancelled()
@@ -360,9 +399,18 @@ jobs:
   daemon-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    # Results reporting reuses the cache's OIDC grant and adds only its config to the shared secrets.
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
+    secrets: &go-test-secrets
+      LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+      LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+      LEGION_CACHE_WRITER_ROLE: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      LEGION_CACHE_R2_ENDPOINT: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+      LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+      LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      dispatch_results: ${{ secrets.DISPATCH_RESULTS }}
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -370,8 +418,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    secrets: *go-test-secrets
     with:
       job: plugin-pack
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -380,7 +428,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
+    secrets: *go-test-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
       job: step-models-chain
@@ -540,8 +588,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
@@ -559,8 +607,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       round-trips: ${{ inputs.round-trips }}
@@ -569,8 +617,8 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    secrets: *go-test-secrets
     with:
       job: envoy-infra-go
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -579,8 +627,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    secrets: *go-test-secrets
     with:
       job: envoy-infra-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -589,8 +637,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
@@ -599,17 +647,17 @@ jobs:
     needs: changes
     if: needs.changes.outputs.envoy_go_race == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-race.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   envoy-go-race-api:
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -617,19 +665,20 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_go_claim_model == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-claim-model.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   envoy-go-race-docs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    # The job runs no Bazel, so no remote cache: id-token: write is for its results step, which
+    # asks GitHub for the job's own token to read its claims and to write.
+    permissions: *bazel-cache
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
+    secrets:
+      dispatch_results: ${{ secrets.DISPATCH_RESULTS }}
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -637,8 +686,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -646,8 +695,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -655,19 +704,20 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
+      merge-bot-staging: ${{ inputs.merge-bot-staging }}
 
   listener-server-change:
     needs: changes
     if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-listener-server-change.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -675,8 +725,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.broker_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -697,8 +747,8 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_smoke == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-smoke.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -754,7 +804,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run
   worker-image:
     needs: changes
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')) && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
@@ -833,8 +883,8 @@ jobs:
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true' && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -893,6 +943,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
+      - private-names
       - lint
       - priority-conflicts
       - ci-images
@@ -988,6 +1039,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
           PULL_REQUEST_ON_SCHEDULE: ${{ steps.classes.outputs.pull_request_on_schedule }}
@@ -1012,7 +1064,7 @@ jobs:
         run: .github/scripts/ci-ok-hold.sh
 
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

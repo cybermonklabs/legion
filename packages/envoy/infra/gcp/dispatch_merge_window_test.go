@@ -238,7 +238,7 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 // mergeBotModes renders DISPATCH_MERGE_BOT_MODES only where it names a mode: each repository's
 // `owner/name=<mode>`, in the order of their names, joined by commas. Each repository is one of
 // mergeWindowRepos, compared as Dispatch compares them, without case, named once, and each mode is
-// off or print; anything else is refused, as Dispatch would refuse to start on it.
+// off, print, stage or land; anything else is refused, as Dispatch would refuse to start on it.
 func TestMergeBotModesRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_MODES"
@@ -249,6 +249,8 @@ func TestMergeBotModesRender(t *testing.T) {
 		wantValue string
 		wantError string
 	}{
+		{name: "stage", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "stage"}, wantValue: "owner-a/repo-a=stage"},
+		{name: "land", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "land"}, wantValue: "owner-a/repo-a=land"},
 		{name: "unset", repos: []string{"owner-a/repo-a"}},
 		{name: "empty", repos: []string{"owner-a/repo-a"}, modes: map[string]string{}},
 		{
@@ -265,7 +267,7 @@ func TestMergeBotModesRender(t *testing.T) {
 		},
 		{
 			name: "a mode the bot does not have", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "act"},
-			wantError: `mergeBotModes["owner-a/repo-a"] must be off or print`,
+			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage or land`,
 		},
 		{
 			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "print", "Owner-A/Repo-A": "off"},
@@ -298,6 +300,50 @@ func TestMergeBotModesRender(t *testing.T) {
 				return
 			}
 			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+// mergeBotCI renders DISPATCH_MERGE_BOT_CI only when set: `staging` or `dispatch`, the two values
+// Dispatch starts with. Unset, the component omits the variable and Dispatch uses staging CI. Any
+// other value is refused, as Dispatch would refuse to start on it, without echoing the value.
+func TestMergeBotCIRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_BOT_CI"
+	for _, row := range []struct {
+		name, value, wantError string
+		set                    bool
+	}{
+		{name: "unset"},
+		{name: "staging", value: "staging", set: true},
+		{name: "dispatch", value: "dispatch", set: true},
+		{name: "empty is unset", value: "", set: true},
+		{name: "another case", value: "STAGING", set: true, wantError: "mergeBotCI must be staging or dispatch"},
+		{name: "another mode", value: "push", set: true, wantError: "mergeBotCI must be staging or dispatch"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a")
+			if row.set {
+				inputs["mergeBotCI"] = property.New(row.value)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				if row.value != "" {
+					require.NotContains(t, err.Error(), row.value)
+				}
+				require.Empty(t, m.Types(), "no resource registers with an invalid CI mode")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.value == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.value, env[variable])
 		})
 	}
 }

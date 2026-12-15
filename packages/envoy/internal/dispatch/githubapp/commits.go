@@ -1,10 +1,10 @@
 package githubapp
 
 // commits.go holds this package's reads about one repository's commits: whether the repository
-// holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch, a repository's default branch, and the reads of one pull request's
-// head a background pass fills Envoy's listener records in from (its check runs, its check suites
-// and its commit statuses).
+// holds a commit at all, a commit's parents, and the reads a recorded check result is placed by —
+// whether a commit sits on a branch, a repository's default branch, and the reads of one pull
+// request's head a background pass fills Envoy's listener records in from (its check runs, its
+// check suites and its commit statuses).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -176,6 +176,30 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
 }
 
+// MergeBase reads the comparison base of main and head without requesting the first page's files.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, head string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/compare/main..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var comparison struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode merge base: %w", ShownErr(err))
+	}
+	if !commitSHA.MatchString(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("GitHub answered no whole merge base for %s", head)
+	}
+	return comparison.MergeBase.SHA, nil
+}
+
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
 // diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
 // GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to
@@ -262,6 +286,39 @@ func responseMessage(body []byte) string {
 		return ""
 	}
 	return answer.Message
+}
+
+// CommitParents is the parents of commit sha, first parent first, as GitHub's Git database answers
+// the commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`, `parents[].sha` alone): an object of
+// a few hundred bytes, where the commits read sends every file's patch too. A merge commit's
+// first parent is the commit it merged into, the base a pull request's run tested its head on.
+// A 403 or 404 is ErrRepositoryUnreadable, GitHub's answer for a repository the installation
+// cannot see and for a commit it does not hold; a parent that is not 40 lowercase hex digits is
+// an error, as an answer GitHub never writes.
+func (c *Client) CommitParents(ctx context.Context, token, owner, repo, sha string) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	if err != nil {
+		return nil, err
+	}
+	var commit struct {
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return nil, fmt.Errorf("decode the commit %s of %s/%s: %w", sha, owner, repo, ShownErr(err))
+	}
+	parents := make([]string, len(commit.Parents))
+	for i, parent := range commit.Parents {
+		if !commitSHA.MatchString(parent.SHA) {
+			return nil, fmt.Errorf("the commit %s of %s/%s: GitHub names a parent %q that is no commit's", sha, owner, repo, ShownBody(parent.SHA))
+		}
+		parents[i] = parent.SHA
+	}
+	return parents, nil
 }
 
 // DefaultBranch is the name of the repository's default branch (`GET /repos/{owner}/{repo}`,

@@ -30,48 +30,82 @@ func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubapptest.Webhoo
 	return client, webhook
 }
 
-// The listing returns every attempt whatever its status, follows GitHub's Link cursor across
-// pages, and stops at the first attempt older than since; it returns them newest first.
-func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
+// A page holds every attempt whatever its status, newest first, and names the link of the page
+// after it, which reads the next hundred; the last page names none.
+func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	base := time.Date(2026, 9, 26, 4, 0, 0, 0, time.UTC)
-	for i := range 500 {
+	for i := range 250 {
 		code := http.StatusOK
 		if i%2 == 1 {
 			code = http.StatusServiceUnavailable
 		}
 		webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
 	}
-	since := base.Add(100 * time.Second)
 
-	got, err := client.Deliveries(context.Background(), since, nil)
-	if err != nil {
-		t.Fatalf("deliveries: %v", err)
+	var ids []int64
+	var sizes []int
+	link := ""
+	for {
+		page, err := client.DeliveryPage(context.Background(), link)
+		if err != nil {
+			t.Fatalf("delivery page %q: %v", link, err)
+		}
+		sizes = append(sizes, len(page.Attempts))
+		for i, delivery := range page.Attempts {
+			ids = append(ids, delivery.ID)
+			wantStatus := "OK"
+			if delivery.StatusCode != http.StatusOK {
+				wantStatus = "Invalid HTTP Response: 503"
+			}
+			if delivery.Status != wantStatus || delivery.Event != "check_run" || delivery.Action != "created" || delivery.RepositoryID != 42 {
+				t.Fatalf("delivery %d decoded as %+v", i, delivery)
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		link = page.Next
 	}
 
 	var want []int64
 	log := webhook.Log()
 	for i := len(log) - 1; i >= 0; i-- {
-		if !log[i].DeliveredAt.Before(since) {
-			want = append(want, log[i].ID)
+		want = append(want, log[i].ID)
+	}
+	if !slices.Equal(sizes, []int{100, 100, 50}) || !slices.Equal(ids, want) {
+		t.Fatalf("read pages of %v attempts, want 100, 100 and 50, every attempt newest first", sizes)
+	}
+	if webhook.Listings() != 3 {
+		t.Fatalf("the pages cost %d listing requests, want 3", webhook.Listings())
+	}
+}
+
+// A page link is fetched with the App's JWT, and a caller may have kept it since a page named
+// it, so the client follows only a link to the deliveries listing at its own API origin: any other
+// is refused, naming the link, before a request is sent. GitHub's refusal of a link it does read
+// is a *githubapp.StatusError, which a caller tells from a failure of the network by its status.
+func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
+	client, webhook := newDeliveriesClient(t)
+	for _, link := range []string{
+		"https://api.github.invalid/app/hook/deliveries?per_page=100&cursor=v1_1",
+		webhook.URL() + "/repos/acme/web/hooks/7/deliveries?per_page=100&cursor=v1_1",
+		webhook.URL() + "/app/hook/deliveries/5/attempts",
+		"::not a link",
+	} {
+		if _, err := client.DeliveryPage(context.Background(), link); !errors.Is(err, githubapp.ErrPageLink) {
+			t.Errorf("delivery page %q: got %v, want ErrPageLink", link, err)
 		}
 	}
-	ids := make([]int64, len(got))
-	for i, delivery := range got {
-		ids[i] = delivery.ID
-		wantStatus := "OK"
-		if delivery.StatusCode != http.StatusOK {
-			wantStatus = "Invalid HTTP Response: 503"
-		}
-		if delivery.Status != wantStatus || delivery.Event != "check_run" || delivery.Action != "created" || delivery.RepositoryID != 42 {
-			t.Fatalf("delivery %d decoded as %+v", i, delivery)
-		}
+	if got := webhook.Listings(); got != 0 {
+		t.Fatalf("the refused links sent %d listing requests, want none", got)
 	}
-	if len(want) != 400 || !slices.Equal(ids, want) {
-		t.Fatalf("listed %d attempts, want the %d at or after since, newest first", len(ids), len(want))
-	}
-	if webhook.Listings() < 2 {
-		t.Fatalf("listing served %d page(s), want the Link cursor followed past the first", webhook.Listings())
+
+	webhook.FailListingAfter(0, http.StatusUnprocessableEntity)
+	_, err := client.DeliveryPage(context.Background(), webhook.URL()+"/app/hook/deliveries?per_page=100&cursor=v1_1")
+	var refused *githubapp.StatusError
+	if !errors.As(err, &refused) || refused.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("a link GitHub answered 422: got %v, want a *githubapp.StatusError of status 422", err)
 	}
 }
 
@@ -98,7 +132,7 @@ func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 // A client with no App key cannot sign the JWT these endpoints require.
 func TestDeliveriesWithoutAnAppKeyAreErrNoAppKey(t *testing.T) {
 	var client *githubapp.Client
-	if _, err := client.Deliveries(context.Background(), time.Now(), nil); !errors.Is(err, githubapp.ErrNoAppKey) {
+	if _, err := client.DeliveryPage(context.Background(), ""); !errors.Is(err, githubapp.ErrNoAppKey) {
 		t.Fatalf("list without a key: got %v, want ErrNoAppKey", err)
 	}
 	if err := client.Redeliver(context.Background(), 1); !errors.Is(err, githubapp.ErrNoAppKey) {

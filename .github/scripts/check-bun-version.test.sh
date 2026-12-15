@@ -335,8 +335,20 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
 run_check "$root"
 check "a row copying another Bun release fails" "$(is "$status" 1)"
 check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
-check "and says which file to raise, to what" "$(contains "$out" 'to oven/bun:1.3.14 and name its digest here')"
+check "and says to add the pinned row and keep the old one" \
+  "$(contains "$out" 'add a row for oven/bun:1.3.14 to .github/ci-images.yaml and name its digest here, and keep the row this FROM names')"
 
+# A FROM with a flag before its image (`--platform=`) is read at the image, not at the flag.
+root=$(fixture mirror-bun-drift-platform)
+mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+printf 'FROM --platform=linux/amd64 ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a FROM with --platform on a row copying another Bun release fails" "$(is "$status" 1)"
+check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
+
+# A digest no row holds says no Bun release, so it is refused: the row is the one place that says
+# which Bun a base image carries, and a Bun raise keeps the oven/bun row it leaves for that reason.
 root=$(fixture mirror-digest-unknown)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \

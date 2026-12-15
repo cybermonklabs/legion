@@ -65,8 +65,8 @@
 #      word for word, or by a `<condition> && '<check>' || <second condition> && '<other>' ||
 #      '<last>'` one whose `if:` is not `(<condition>) || <second condition>` word for word
 #      (GitHub evaluates the name only where the job runs); named by an expression that can yield
-#      the check's name in any other form (in an arm between the first and the last, or in the
-#      first of four arms or more), which this rule cannot read; and, in its
+#      the check's name in any other form, except ci.yaml's pinned staging-aware private-names
+#      expression; and, in its
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
@@ -117,7 +117,7 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
+# Rules 12 to 17 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
 # whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
 # touched. Rules 12, 13, 14 and 16 hold the router: ci.yaml where it holds its `changes` job,
 # and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
@@ -145,20 +145,16 @@
 #      `always()` call in the job-level `if:` of a job that can carry ci-ok, which is true on a
 #      cancelled run too (step conditions are not read);
 #  17. retired: Bazel builds the Go binaries the browser suite runs
-#      (//packages/envoy:dispatch_e2e_binaries), so no fill job repeats a workflow job's build;
-#  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
-#      REPORT_FORMS;
-#  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
-#      shape Dispatch takes a run of, letter by letter.
+#      (//packages/envoy:dispatch_e2e_binaries), so no fill job repeats a workflow job's build.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 19 pass over a tree that holds one.
+# faults; rules 12 to 17 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
-# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
-# directories is passed over. Files are discovered by listing the directories, not by asking git,
-# so an unsnapshotted change cannot read green locally.
+# actions' cache steps too. Any other file of those directories is passed over. Files are
+# discovered by listing the directories, not by asking git, so an unsnapshotted change cannot read
+# green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
 # CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml.
@@ -167,7 +163,7 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-# is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py; rule 7 also reads the command
+# is bun_test_steps.py and rules 12 to 17 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
@@ -186,8 +182,9 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
-                            key_mark, mapping_get, one_line, repeated_keys, scalar)
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, STAGING_CHECK_IF,
+                            KeyMarkLoader, events, key_mark, mapping_get, merge_group_check_name, one_line,
+                            repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -219,7 +216,7 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
+    a key holding a newline would start one. Rules 12 to 17's refusals are printed through it
     too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
@@ -499,7 +496,9 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         arms = name_arms(name)
         required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
-        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
+        staging_name = (str(path) == ".github/workflows/ci.yaml" and job_id in MERGE_GROUP_CHECKS
+                        and name == merge_group_check_name(job_id, True))
+        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3 and not staging_name):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
@@ -510,10 +509,12 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         if 0 not in required:
             continue  # it yields the check only where its conditions fail (the header's rule 9)
-        (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
+        (wanted, check), second = arms[0], (arms[1] if len(arms) >= 3 else None)
         if check == CI_VERDICT:
             verdict_named = True
         runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        if staging_name:
+            runs += f" || ({STAGING_CHECK_IF})"
         if runs != own:
             named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
@@ -896,7 +897,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12 to 17, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -909,7 +910,7 @@ preloaded = (
     and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
     else None
 )
-router_problems, router_report = ci_workflow_rules.check(
+router_problems = ci_workflow_rules.check(
     documents=preloaded,
     reported_inputs={path.as_posix() for path in actions if nodes[path][1] is not None},
     refused_workflows=refused_workflows,
@@ -954,8 +955,7 @@ router = os.path.join(WORKFLOWS, "ci.yaml")
 print(
     f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
     f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
-    f"paths, and keep the job shapes ci-ok's accounting reads; no other workflow runs on a merge "
-    f"group; " + "; ".join(router_report)
-    + "; and the results workflows hold rule 19"
+    f"paths, and keep the job shapes ci-ok's accounting reads; and no other workflow runs on a "
+    f"merge group"
 )
 PY

@@ -30,20 +30,7 @@
 #     refuses what it always did besides: a local `uses:` into a directory no checkout
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
-#     call, which triggers_for traces. One call by this repository's own name is read as the
-#     local call it stands for by the two readers that ask called_workflow: the scan of every
-#     job, which refuses a call outside this repository, and calling_jobs, through which
-#     triggers_for and unready_triggers trace a called file's triggers to its callers. To them
-#     .github/workflows/ci-results-push.yaml's job calling exactly
-#     cybermonklabs/legion/.github/workflows/ci-results.yaml@main is a call of
-#     ./.github/workflows/ci-results.yaml: the scan does not refuse it, and that file's
-#     triggers are traced through that caller. local_call, builds_only's reader of a call,
-#     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
-#     push run only where its referenced workflows name that file at `refs/heads/main`, so the
-#     call names main and not the local path, and rule 19 (p) of check-workflow-files.sh holds it
-#     exactly; this tree's copy of the file stands in for main's, which this check reads on
-#     main. The same text in another file, and another file or another ref in that one, is
-#     refused as any call outside this repository is.
+#     call, which triggers_for traces.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -109,14 +96,14 @@
 #     attest_digest, skips it. The caller picks that value, not the change, and every caller's
 #     triggers and gates are traced below as triggers of this workflow anyway. That shape is
 #     the one this check admits, because it knows it to be '' wherever no starter sets it; the
-#     check does not model GitHub's number coercion beyond it, so every other test of an input
-#     is refused rather than reasoned about, whether or not it would hold while the input is
+#     check does not model GitHub's number coercion beyond it. Except for the staging-dispatch
+#     arm below, every other test of an input is refused, whether or not it holds while the input is
 #     left out: `== ''` on a non-empty default, on a boolean or number input, or on one
 #     `workflow_dispatch` declares with a non-empty default or another type; any `!=`; and
 #     `== '<non-empty>'`. The one gap: this check does not read a caller's `with:`, so a
 #     caller passing a path-derived value (an output of the changes job's answer, say) into such an input
-#     would narrow by path unseen. No caller does that today, and review holds it. Everywhere
-#     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
+#     would narrow by path unseen. No caller does that today, and review holds it. Outside the
+#     staging-dispatch arm, an `inputs.` term is refused in a step's `if:`, in a workflow without
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
@@ -159,11 +146,11 @@
 # skipped need, but a `needs.<job>.result` the same `if:` demands re-imposes that job's gate
 # unless the comparison still admits `skipped`.
 #
-# Two more kinds of term in those same `if:`s are read. A top-level `&&` conjunct made only of
-# `github.event_name == '<event>'` terms joined by `||` admits just those events, and a
-# `github.event_name != '<event>'` conjunct excludes that one, so coverage is owed only on the
-# triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
-# called workflow sees its caller's event. Any other use of github.event_name is refused.
+# A top-level `&&` conjunct of `github.event_name == '<event>'` terms joined by `||` admits
+# just those events. The exact merge-bot-staging dispatch arm is also an event term: it can admit
+# no path-triggered event. A `github.event_name != '<event>'` conjunct excludes that event, so
+# coverage is owed only on admitted triggers. A called workflow sees its caller's event.
+# Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
 # output is the changes job's literal pull-request event expression, which only a `pull_request`
 # event makes true, so of the events coverage is owed on it admits `pull_request` alone. It is
@@ -485,6 +472,11 @@ DEFAULT_PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened")
 RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", re.I)
 # An event term: which trigger events reach a job. GitHub compares the value case-insensitively.
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
+# This arm can admit only a dispatch, which has no path-trigger coverage to prove.
+STAGING_DISPATCH_ARM = re.compile(
+    r"github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*"
+    r"inputs\.merge-bot-staging\s*==\s*'true'", re.I,
+)
 # The event term that reads the changes job's pull_request output (the header's paragraph on event
 # terms): true on a run that selects as a pull request. Read so only where the output is
 # the literal native event expression.
@@ -709,8 +701,9 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "tree holds it — the Dockerfile's path, every file of its build context directory, "
         ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. The callers in "
+        "two are equal, that is, only where the package already serves, under the digest the "
+        "row names, an image built from this very recipe; each consumer that must run that "
+        "image pins that digest, and the push that moves the row moves those pins. The callers in "
         ".github/workflows/ci.yaml are Bazel-gated: each image target holds its Dockerfile, "
         "and its caller's _steps target holds its complete context, this workflow, "
         ".github/ci-images.yaml and .github/scripts/ci_images.py, so every change to a recipe "
@@ -998,6 +991,7 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
+    "tailscale/github-action",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
 # build using only these is fully described by its `context` and `file`. `build-contexts` is
@@ -1193,9 +1187,9 @@ def gate_outputs(
     not narrow by path — `always()`, `success()`, `!cancelled()`, `needs.<job>.result`, the
     two event terms `!github.event.pull_request.draft` and `github.event.action != 'closed'`,
     `github.run_attempt == '1'`, and a CALL_MODE comparison on an input `modes` admits; or an
-    event term — `github.event_name == '<event>'` tests joined by `||`, which admits only those
-    events, or one `github.event_name != '<event>'`, which excludes that event, and which,
-    ||-joined with such neutral terms, excludes none of them, or the conjunct
+    event term — `github.event_name == '<event>'` tests and the exact staging-dispatch arm joined
+    by `||`, which admit only those events, or one `github.event_name != '<event>'`, which excludes
+    that event and, ||-joined with neutral terms, excludes none; or the conjunct
     `needs.<job>.outputs.pull_request == 'true'` (PULL_REQUEST_TERM), which admits `pull_request`
     alone; or it is refused, quoting
     the term. The `if:` skips a draft when one of those neutral conjuncts holds the draft term;
@@ -1236,8 +1230,9 @@ def gate_outputs(
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
             continue
         named = [EVENT_TERM.fullmatch(term) for term in terms]
-        if all(match and match.group(1) == "==" for match in named):
-            admitted &= {match.group(2).lower() for match in named}
+        if all((match and match.group(1) == "==") or STAGING_DISPATCH_ARM.fullmatch(term)
+               for term, match in zip(terms, named)):
+            admitted &= {match.group(2).lower() if match else "workflow_dispatch" for match in named}
             continue
         # One `github.event_name != '<event>'`, alone or ||-joined with neutral terms. Alone it
         # excludes that event. Beside a neutral term, as in
@@ -1265,7 +1260,7 @@ def gate_outputs(
                 "; an `inputs.<name> == ''` comparison is admitted only in a job's if:, on a "
                 "`type: string` input the workflow's `on.workflow_call.inputs` declares with no "
                 'default or `default: ""` and its `on.workflow_dispatch.inputs` leaves out or '
-                "declares the same way"
+                "declares the same way; the merge-bot-staging dispatch arm is the other admitted form"
             )
         else:
             hint = ""
@@ -1562,19 +1557,6 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
-# The one job-level call that names this repository's own workflow by the repository rather
-# than by its local path, as the header says, and the local call it is read as.
-MAIN_CALL_FILE = WORKFLOWS / "ci-results-push.yaml"
-MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
-MAIN_CALLED = f"./{WORKFLOWS / 'ci-results.yaml'}"
-
-
-def called_workflow(caller: Path, job: dict) -> str:
-    """The workflow a job of `caller` calls, as its `uses:` names it: MAIN_CALLED for the one
-    call of MAIN_CALL from MAIN_CALL_FILE, compared exactly, and the `uses:` text otherwise."""
-    called = str(job.get("uses", ""))
-    return MAIN_CALLED if caller == MAIN_CALL_FILE and called == MAIN_CALL else called
-
 
 def calling_jobs(workflow: Path):
     """(caller, its document, job id) for each job that calls `workflow` through
@@ -1583,7 +1565,7 @@ def calling_jobs(workflow: Path):
         return
     for caller, caller_document in documents.items():
         for job_name, job in (caller_document.get("jobs") or {}).items():
-            if isinstance(job, dict) and called_workflow(caller, job) == f"./{workflow}":
+            if isinstance(job, dict) and job.get("uses") == f"./{workflow}":
                 yield caller, caller_document, job_name
 
 
@@ -1989,7 +1971,7 @@ for workflow, document in documents.items():
     for job_name, job in (document.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
-        called = called_workflow(workflow, job)
+        called = str(job.get("uses", ""))
         if called and not called.startswith("./.github/workflows/"):
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} calls {called}, a "
