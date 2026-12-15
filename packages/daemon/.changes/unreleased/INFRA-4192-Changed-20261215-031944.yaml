@@ -7,7 +7,8 @@ body: |-
   read the checks before it decides. The daemon keeps each run's App from the settlement's
   `check_runs[].app_id`. A role message to a role a wake is bringing back, such as the CI message
   of a later settlement of the same head, waits until the woken session holds its topic and is
-  delivered then, where it was dropped.
+  delivered then, where it was dropped. The pod prompt no longer tells every role to read every page
+  of a head's checks and statuses; it reads CI as `legion-pr-state` says.
 time: 2026-12-15T03:19:44Z
 custom:
     Issue: INFRA-4192
