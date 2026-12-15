@@ -200,7 +200,21 @@
       "name": "Workflow.restart_changes_nothing",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_restart_changes_nothing"
-    }
+    },
+    { "name": "Workflow.enters_from", "module": "Cores.Workflow.Proofs", "test": "TestLean_enters_from" },
+    { "name": "Workflow.busy_review_entry", "module": "Cores.Workflow.Proofs", "test": "TestLean_busy_review_entry" },
+    { "name": "Workflow.merge_entry_clears_retro_hold", "module": "Cores.Workflow.Proofs", "test": "TestLean_merge_entry_clears_retro_hold" },
+    { "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_live_hold_keeps_record_and_obligations" },
+    { "name": "Workflow.Witnesses.held_pass_ends_run", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_held_pass_ends_run" },
+    { "name": "Workflow.Witnesses.late_review_reports_step", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_late_review_reports_step" },
+    { "name": "Workflow.Witnesses.row_falls_back_to_latest_run", "module": "Cores.Workflow.Witnesses.Restated", "test": "TestLean_Witnesses_row_falls_back_to_latest_run" },
+    { "name": "Workflow.oweFailedFrom_none", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_oweFailedFrom_none" },
+    { "name": "Workflow.oweFailedFrom_last", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_oweFailedFrom_last" },
+    { "name": "Workflow.returnInputStep_effects", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_returnInputStep_effects" },
+    { "name": "Workflow.returnInputTrace_chain", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_returnInputTrace_chain" },
+    { "name": "Workflow.enter_attests", "module": "Cores.Workflow.ProofsReturn", "test": "TestLean_enter_attests" },
+    { "name": "Workflow.Faults.ReturnOweFailure.refutes_first", "module": "Cores.Workflow.Faults.ReturnOweFailure", "test": "TestLean_Faults_ReturnOweFailure_refutes_first" },
+    { "name": "Workflow.Faults.ReturnOweFailure.refutes_from", "module": "Cores.Workflow.Faults.ReturnOweFailure", "test": "TestLean_Faults_ReturnOweFailure_refutes_from" }
   ],
   "faults": [
     {
@@ -218,6 +232,26 @@
       "refutes": "Workflow.oweFailedFrom_last_returned_owe",
       "witness": "Workflow.Faults.ReturnOweFailure.refutes",
       "test": "TestLean_Faults_ReturnOweFailure_refutes",
+      "valid": "Workflow.Faults.ReturnOweFailure.witness",
+      "valid_test": "TestLean_Faults_ReturnOweFailure_witness"
+    },
+    {
+      "id": "return-owe-failure-marks-first",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnOweFailure",
+      "refutes": "Workflow.oweFailedFrom_last_returned_owe",
+      "witness": "Workflow.Faults.ReturnOweFailure.refutes_first",
+      "test": "TestLean_Faults_ReturnOweFailure_refutes_first",
+      "valid": "Workflow.Faults.ReturnOweFailure.witness",
+      "valid_test": "TestLean_Faults_ReturnOweFailure_witness"
+    },
+    {
+      "id": "return-owe-failure-ignores-start",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnOweFailure",
+      "refutes": "Workflow.oweFailedFrom_last_returned_owe",
+      "witness": "Workflow.Faults.ReturnOweFailure.refutes_from",
+      "test": "TestLean_Faults_ReturnOweFailure_refutes_from",
       "valid": "Workflow.Faults.ReturnOweFailure.witness",
       "valid_test": "TestLean_Faults_ReturnOweFailure_witness"
     },
