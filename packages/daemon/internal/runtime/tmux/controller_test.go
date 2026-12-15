@@ -41,6 +41,7 @@ func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 // names for a tree pane, less those four, plus the controller's two (controllerOwned) and the
 // composed ones, which every pane carries (composed), so a spec can override none of them.
 func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
+	t.Parallel()
 	spec := controllerSpec(t, "omp")
 	spec.Env = nil
 	in := PaneInputs{
@@ -82,6 +83,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 // The controller works no checkout: its pane starts in <state_dir>/controller, made on the way, and
 // opens a window of its own named for it, which no issue's window ever is (an issue key holds a `-`).
 func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
+	t.Parallel()
 	f := newFakeServerRuntime(t, staticCredential, nil)
 	spec := controllerSpec(t, "omp")
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
@@ -125,6 +127,7 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 // does, so that is what refuses here; any other role with no owner is still refused through
 // Options.GitHubBundles.
 func TestAControllerWithNoGitHubOwnerRunsWithGhActingAsNobody(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	noOwner := func(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {

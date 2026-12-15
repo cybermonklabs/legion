@@ -14,6 +14,7 @@ import (
 // refused in pane_env, since through the scrub and the -e pairs it would stand on tmux's command
 // line, where every process on the host reads it.
 func TestAPaneGetsNoURLWhosePasswordIsInItsQuery(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{
 		"postgres://db.example/app?password=the-pane-must-not-see-this",
 		"postgresql://u@db.example:5432/app?sslmode=require&password=the-pane-must-not-see-this",

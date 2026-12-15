@@ -1037,6 +1037,7 @@ func hasKillPane(argvs [][]string) bool {
 // asked, resumes as the same session, and — when it will not end itself — is killed after the
 // grace.
 func TestRealTmuxLifecycle(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
@@ -1266,6 +1267,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 // its exec waits: a count of the runtime's own reads rather than a span of the clock, so the window
 // holds as many reads at any load.
 func TestRealTmuxSpawnReturnsOnlyOnceThePaneRunsItsCommand(t *testing.T) {
+	t.Parallel()
 	const forkReads = 20
 	r := newRig(t)
 	ctx := testwait.Context(t)
@@ -1327,6 +1329,7 @@ func TestRealTmuxSpawnReturnsOnlyOnceThePaneRunsItsCommand(t *testing.T) {
 // the launch waits for the pane's command (awaitPaneCommand), and once the command runs, when it
 // reads the process's start time (startTicks).
 func TestRealTmuxSpawnThatFailsAfterOpeningItsPaneKillsThePane(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		// refuse is whether to refuse a read of the pane process's stat: execed is whether the
 		// process runs its command yet (its comm is no longer the server's), and reads counts the
@@ -1405,6 +1408,7 @@ var procFile = regexp.MustCompile(`^/proc/[0-9]+/(stat|cmdline)$`)
 // Panes of one issue share its window, while a pane there still verifies; another issue gets a
 // window of its own; and one claim never has two processes.
 func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
+	t.Parallel()
 	// Each mint is a fresh token, as a daemon's re-minted lease is, so a refused launch that
 	// wrote its credential would change the live pane's gh files.
 	var mintMu sync.Mutex
@@ -1517,6 +1521,7 @@ func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
 // A tmux server that does not answer proves nothing about a pane: Probe says Uncertain, and a stop
 // that cannot confirm its process gone is an error, never a success.
 func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	socketDir := filepath.Join(r.dir, fmt.Sprintf("tmux-%d", os.Getuid()))
 	if err := os.MkdirAll(socketDir, 0o700); err != nil {
@@ -1594,6 +1599,7 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 // the way tmux prints raw to a UTF-8 client — and leaves the whole pane environment on the
 // server, each name at the value the daemon holds.
 func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsThePaneEnvironment(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-5", "LEGION-5", claim.RoleArchitect))
@@ -1645,6 +1651,7 @@ func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsThePaneEnvironment(t *testi
 // current one, and a session-table entry that would hide that value goes — so no pane opened
 // afterwards inherits what the server was forked with.
 func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
+	t.Parallel()
 	const stale, current, ledger = "/opt/errands/old", "/opt/errands/now", "/opt/errands/ledger"
 	r := newRig(t)
 	ctx := testwait.Context(t)
@@ -1721,6 +1728,7 @@ func environmentOf(t *testing.T, rt *Runtime, table envTable) map[string]string 
 // the shim, but that marker need not precede the report. The test waits for the marker before
 // reconciling with grace zero.
 func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-9", claim.RoleReviewer)
@@ -1770,6 +1778,7 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 // window, a window marked as the daemon's — is reaped once idle past the grace; a window without
 // the marker is a human's and stays. A restarted daemon told of a live pane watches it.
 func TestRealTmuxReconcileOrphans(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	live, err := r.rt.Spawn(ctx, r.spec("LEGION-4", "LEGION-4", claim.RoleArchitect))
@@ -1828,6 +1837,7 @@ func TestRealTmuxReconcileOrphans(t *testing.T) {
 // The sweep reports a watched process alive, then — once its pane is killed from outside — one
 // final verdict, Gone or NotRecordedProcess, and then never again.
 func TestRealTmuxObserveReportsGoneOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-6", "LEGION-6", claim.RoleArchitect))
@@ -1876,6 +1886,7 @@ func TestRealTmuxObserveReportsGoneOnce(t *testing.T) {
 // OMP — is NotRecordedProcess, and suspending or releasing it acts on nothing: no shutdown frame
 // reaches the claim's live agent, nothing is killed, and the pane's real occupant survives.
 func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	live, err := r.rt.Spawn(ctx, r.spec("LEGION-7", "LEGION-7", claim.RoleArchitect))
@@ -1959,6 +1970,7 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 // daemon with both launchers; the same live pane, read by a runtime whose one launcher's marker it
 // does not hold, is not its recorded process, and is said not to run that launcher's harness.
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
+	t.Parallel()
 	fakeClaude := filepath.Join(t.TempDir(), "claude")
 	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -2050,6 +2062,7 @@ func (m markedLauncher) SessionsDir(runtime.SpawnSpec, Host, map[string]string, 
 // what keeps a pane out of the store is that `secrets` there has no terminal and no session
 // token, which is why `omp_launch_prefix` refuses it (config's readLaunchPrefix).
 func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	bin := t.TempDir()
@@ -2130,6 +2143,7 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 // the operator's own Dispatch (a profile such as `legion` shared with the operator's sessions), and
 // a scratch proof writes to that deployment instead.
 func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	token := "dispatch-" + randomHex(t, 8)
 	r := newRig(t, func(o *Options) {
@@ -2181,6 +2195,7 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 // is told (LEGION_GH_PATH). The relay's hosts.yml links to the owner directory a command names:
 // sjawhar's for `gh api repos/sjawhar/…`, the issue owner's default for a command naming none.
 func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	realGH := filepath.Join(t.TempDir(), "gh")
 	// The stand-in answers `legion gh`'s reads of a command's help (`[<command>] --help`) with the
@@ -2312,6 +2327,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 // wrapper still gets a git wrapper here. The rig's spec gives the pane no git identity, so the
 // shell adds one.
 func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	requireTmux(t)
 	git := fixturegit.CompiledGit(t)
@@ -2387,6 +2403,7 @@ func paneShell(t *testing.T, what, dir, script string, env []string) []byte {
 // protects the pane while its claim has no locator. A known claim without a locator does not
 // protect a pane by itself.
 func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	worker, err := r.rt.Spawn(ctx, r.spec("LEGION-3", "LEGION-5", claim.RoleTester))
@@ -2446,6 +2463,7 @@ func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 // sweep whose known set no longer names the claim lets the pane go, and reaps it. A claim a sweep
 // still names keeps its pane watched: a stop that failed and will be asked again.
 func TestRealTmuxAPaneAStaleSweepAdoptedIsReapedByTheNextSweep(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	worker, err := r.rt.Spawn(ctx, r.spec("LEGION-3", "LEGION-5", claim.RoleTester))
