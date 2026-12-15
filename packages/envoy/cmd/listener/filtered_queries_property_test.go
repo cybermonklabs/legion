@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,9 +95,13 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	sessions := sessionsHandler(d.registry, d.sessions, nil)
 	const seed = 8474
 	t.Logf("filtered query seed: PCG(%d, 12)", seed)
+	// A session write is setup for the property, not a test of the JetStream request timeout.
+	// Give it the shared wait even under -timeout 0, when testwait.Context has no deadline.
+	writeCtx, cancelWrite := context.WithTimeout(testwait.Context(t), untilGiveUp(t))
+	defer cancelWrite()
 	walk := &filteredQueryWalk{
 		t: t, rng: rand.New(rand.NewPCG(seed, 12)), d: d, bucket: rawInterestBucket(t, d.client), clock: sessionClock,
-		rows: map[string]listenerwire.Interest{}, stamp: time.Now().UnixMilli(),
+		writeCtx: writeCtx, rows: map[string]listenerwire.Interest{}, stamp: time.Now().UnixMilli(),
 	}
 	crowdFrom := filteredQueryCases / 5
 	crowdUntil := crowdFrom + filteredQueryCrowdCases
@@ -195,6 +200,7 @@ type filteredQueryWalk struct {
 	d        *listenerDeps
 	bucket   nats.KeyValue
 	clock    *stateClock
+	writeCtx context.Context
 	advanced time.Duration
 	rows     map[string]listenerwire.Interest
 	stamp    int64
@@ -302,7 +308,7 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
-	if err := w.d.sessions.Put(sessionID, entry); err != nil {
+	if err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
 }
