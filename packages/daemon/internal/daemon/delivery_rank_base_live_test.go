@@ -50,10 +50,17 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
+// buildBase builds the base of the proof: DELIVERY_RANK_BASE_COMMIT, else main's first commit
+// before the delivery-rank reader (buildBaseAt).
 func (p *deliveryRankProof) buildBase() {
+	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
+}
+
+// buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
+// beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
+func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
 	started := time.Now()
-	rev := os.Getenv("DELIVERY_RANK_BASE_COMMIT")
 	if rev == "" {
 		main := "refs/remotes/origin/main"
 		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"

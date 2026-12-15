@@ -483,20 +483,20 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		}
 	}
 	// A pass's own promotions change the slot holders, and often the line, after the judgement
-	// they were made from, so the decision that judgement read no longer covers them. No later
-	// fact is sure to run a pass that asks for the next read: a fact that ran a pass owes none for
-	// its own writes, and a fact that writes no record owes none at all (the pass rule, Apply). So
-	// the pass asks here, where it admitted an issue and the judgement a reader above took finds
-	// the decision not current. The ask comes after the readers, so it lists the line and the
-	// holders they read. It writes no rank state: the block was taken from this judgement, and a
-	// rank write after it would change what a judgement reads (putRankState). It takes no
-	// judgement of its own either: with the state events on, the block's reader took one after
-	// every pass that admitted, and with them off the pass asks only where a wake took one. The
-	// ask's serial is above that of every ask the pass made before it, and above the one a rank
-	// read's answer reserved (applyRankRead), so it is the ask that stands once the fact commits
-	// (askRank). A pass the project's pause stops admits nothing, so it asks nothing here either
-	// (promoteHolds).
-	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && !judged.judgedFacts.RankCurrent {
+	// they were made from, so the decision that judgement read no longer covers them for the slots
+	// reading (record.LineFacts.RankRefresh). No later fact is sure to run a pass that asks for the
+	// next read: a fact that ran a pass owes none for its own writes, and a fact that writes no
+	// record owes none at all (the pass rule, Apply). So the pass asks here, where it admitted an
+	// issue and the judgement a reader above took finds the decision not current or due a refresh.
+	// The ask comes after the readers, so it lists the line and the holders they read. It writes no
+	// rank state: the block was taken from this judgement, and a rank write after it would change
+	// what a judgement reads (putRankState). It takes no judgement of its own either: with the
+	// state events on, the block's reader took one after every pass that admitted, and with them
+	// off the pass asks only where a wake took one. The ask's serial is above that of every ask the
+	// pass made before it, and above the one a rank read's answer reserved (applyRankRead), so it is
+	// the ask that stands once the fact commits (askRank). A pass the project's pause stops admits
+	// nothing, so it asks nothing here either (promoteHolds).
+	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
 		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
@@ -1566,7 +1566,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		rankInputs = []rankInput{bootRankInput}
 	} else {
 		for _, s := range summaries {
-			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.Status, s.Blockers))
+			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.RankRevision, s.Status, s.Blockers))
 		}
 	}
 	if err := op.observeRank(ctx, tx, rankInputs...); err != nil {
@@ -3159,9 +3159,10 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 // promote gives each issue of the waiting line what its promotion needs — a slot, a tree opened,
 // a first phase started, an architect resumed — in the line's own order, until the cap is full
 // or the line empties, and reports how many candidates it promoted and the slots it released.
-// It grants nothing from the line until a current Dispatch decision orders it, but where Dispatch
-// serves no delivery-rank route: that line takes the order before the reader release
-// (record.LineFacts.RankFallback), and the pass promotes from it and still asks for a decision.
+// It grants a slot only to an entry Dispatch's last decision ranks, in that decision's order
+// (record.LineFacts.RankRanked), and asks for a fresh read where that decision is not current,
+// but where Dispatch serves no delivery-rank route: that line takes the order before the reader
+// release (record.LineFacts.RankFallback), and the pass promotes from it and still asks.
 // Before it promotes any, every admitted root that now waits only on a person enters that wait
 // (workflow's ReconcileAwaiting), every issue that no longer needs its slot gives it back
 // (releaseSlots), and every root left in the workflow that nothing will ever start leaves it
@@ -3418,13 +3419,21 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
+	// Where the decision is not current, the pass asks for a fresh read and still promotes the
+	// entries the last decision ranks, in its order (record.LineFacts.RankRanked): an entry it does
+	// not rank stands behind them and waits for that read, and a changed rank of an entry it
+	// ranks reorders it at that read. Where it is current but read for other holders, other issues
+	// waiting for a slot, or other returned keys or another order of them within a band, the pass
+	// asks for the read the slots reading needs and writes no rank state.
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err
 		}
 		if !facts.RankFallback {
-			line = nil
+			line = line[:facts.RankRanked]
 		}
+	} else if facts.RankRefresh {
+		a.askRank(ctx, rankAskOf(a.project, judgement))
 	}
 	if a.cap <= 0 {
 		return 0, released, nil
@@ -3433,8 +3442,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// once until its issues change and its end once (logWaits, waitsLogged).
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
-		// The rank read holds this line; it has not ended the candidates' waits.
-		waits.stop(judgement.line)
+		// The rank read holds the entries the last decision does not rank; it has not ended their
+		// waits.
+		waits.stop(judgement.line[facts.RankRanked:])
 	}
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
@@ -3608,6 +3618,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// the row is claimable the moment it commits, and the grant wakes the issue's
 				// lifecycle lane (the daemon's projectRecords.PutSlot), so the task is delivered
 				// in the same second rather than at the next sweep.
+				// The grant is that task's start, so it is the issue's movement, as the architect
+				// start of a queued root is (record.Store.MarkIssueMoved): a later pass's stall
+				// measure reads the issue from here, not from when its work came back.
+				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
+					return admitted, released, err
+				}
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose work came back", "issue", issue.Key, "phase", issue.Phase)
 			case record.LineWaitingOnIssue:
 				// The wait is over — a candidate still waiting never reaches here, the skip
@@ -3768,7 +3784,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
-				break
+				line = line[:facts.RankRanked]
 			}
 		}
 	}

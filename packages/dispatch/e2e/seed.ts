@@ -110,6 +110,16 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // The delivery-rank revisions of each issue and each project (migrations
+  // 20261212070412_delivery_rank_revisions and 20261212070437_delivery_rank_project_revisions),
+  // which triggers write when a rank input changes. No foreign key reaches either, so the closure
+  // below does not find them: a row a scenario left would start the next scenario's issue or
+  // project of the same key at that scenario's revision, and every issue and project read
+  // answers it (rank_revision). The reset's own deletes of issue_links and project_rank_orders
+  // fire their delivery-rank triggers, which write revision rows again after this delete; since
+  // those two tables carry a delete trigger, the loop below runs another pass, which empties them.
+  "delivery_rank_issue_revisions",
+  "delivery_rank_project_revisions",
   "people",
   // The cross-project priority and its tuple log (migration 20261112024320_priority_nodes).
   // No foreign key reaches either table, so the closure below does not find them. A priority a

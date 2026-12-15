@@ -87,9 +87,9 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 // The backstop the turn exists for: the event closing a blocker never arrived, so the mirror
 // still shows it open and the root it holds has stood on the waiting line. The turn re-reads that
 // blocker, and the mirror handler writes what Dispatch answered ahead of the handlers that judge in
-// the same transaction: the judgement sees the root start to wait for a slot, which makes the
-// decision read while it was held back no longer current, so the turn asks for a new one, and the
-// root is admitted on the read that follows.
+// the same transaction: the judgement sees the root start to wait for a slot, and the decision read
+// while it was held back still ranks it, so the turn admits the root and asks for a fresh read for
+// the slots reading.
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -112,12 +112,16 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
 	}
-	if unread := tickRankUnread(t, pool); unread != record.RankReasonWaitingChanged {
-		t.Fatalf("the turn's rank state is unread %q, want %q: its judgement saw the root start to wait for a slot", unread, record.RankReasonWaitingChanged)
+	if unread := tickRankUnread(t, pool); unread != "" {
+		t.Fatalf("the turn's rank state is unread %q, want none: the decision read while the root was held back still ranks it", unread)
+	}
+	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
+		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
 	}
 	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
-	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
-		t.Fatalf("slots = %v, want the root admitted once the turn saw its blocker is done", slotted)
+	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
+		len(decision.Holders) != 1 || decision.Holders[0].Issue != "LEGION-BLOCKED" {
+		t.Fatalf("the decision after the turn is %d, %+v; want the fresh read the turn asked for, with the root holding", accepted, decision)
 	}
 }
 

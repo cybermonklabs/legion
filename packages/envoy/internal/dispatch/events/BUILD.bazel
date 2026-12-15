@@ -29,6 +29,7 @@ go_library(
 go_test(
     name = "events_test",
     srcs = [
+        "broker_revisions_test.go",
         "broker_test.go",
         "comment_delivery_test.go",
         "derived_test.go",

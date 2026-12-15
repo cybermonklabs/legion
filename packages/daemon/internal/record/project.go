@@ -782,7 +782,7 @@ func (k LineKind) String() string {
 }
 
 // LinePart is which of the waiting line's two parts an entry stands in. Within each band of
-// Dispatch's decision, OrderLine puts work that came back first, in the rule's order, then new starts
+// Dispatch's decision, RankLine puts work that came back first, in the rule's order, then new starts
 // in Dispatch's order. The kind does not give the part: LineFirstPhase is returned for a tree's
 // own root and starting for a child. The zero value is no part.
 type LinePart int
@@ -808,16 +808,16 @@ func (p LinePart) String() string {
 }
 
 // LineEntry is one issue that Waiting found eligible, with its reason, part and slot holding.
-// OrderLine adds its band and place from Dispatch's decision.
+// RankLine adds its band and place from Dispatch's decision.
 type LineEntry struct {
 	Issue Issue
 	Kind  LineKind
-	// Band is the label in Dispatch's decision. It is empty before OrderLine places the entry.
+	// Band is the label in Dispatch's decision. It is empty for an entry no decision ranks (RankLine).
 	Band string
 	// Priority is the band's priority, not the issue's own. It is NoPriority for an unplaced
 	// entry or a decision that uses board rank alone.
 	Priority Priority
-	// Part is set by Waiting. PartPlace counts from 1 within the band and part after OrderLine.
+	// Part is set by Waiting. PartPlace counts from 1 within the band and part after RankLine.
 	Part      LinePart
 	PartPlace int
 	// Since is the moment work came back: the owed start, the answer or open gate, or the slot
@@ -885,8 +885,21 @@ type LineFacts struct {
 	Now time.Time
 	// RankState is the stored decision and unread state JudgeLine read in its transaction.
 	RankState RankState
-	// RankCurrent says whether JudgeLine could order this line by the stored decision.
+	// RankCurrent says whether the stored decision orders every entry of this line with no unread
+	// state, no entry it does not rank, and no hidden input past its deadline. A current decision
+	// can still be due a fresh read for the slots reading (RankRefresh).
 	RankCurrent bool
+	// RankRanked is how many entries, from the front of the line JudgeLine gives, the last stored
+	// decision ranks, in its order (RankLine), whether or not it is current. Admission starts
+	// those while a fresh read is due, and an entry behind them, which the decision does not
+	// rank, waits for that read.
+	RankRanked int
+	// RankRefresh says that the current decision was read for other holders, other issues
+	// waiting for a slot, or other returned keys than the line has now or the same in another
+	// order within a band (RankDecision.CoversReturned): it still orders the line, but its
+	// comparison of the first waiting issue with each holder is out of date, so the slots reading
+	// has no count of the holders below it, and admission asks for a fresh read.
+	RankRefresh bool
 	// RankReason is why this line has no current decision.
 	RankReason string
 	// RankFallback says that the line has no current decision because Dispatch serves no
@@ -1660,7 +1673,7 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 
 // WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
 // under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (OrderLine). It states a
+// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
 // placement, never a position: which place it gives an issue depends on what else waits. The
 // texts that state the line's order carry this fragment word for word — the
 // daemon's own comments, the architect's skills and the operator's guides — and workflow's
@@ -1672,7 +1685,7 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in
-// the rule's order, then new starts in key order for determinism. OrderLine applies Dispatch's
+// the rule's order, then new starts in key order for determinism. RankLine applies Dispatch's
 // decision: it places both parts in bands and sets the order of the starting part within each band.
 //
 // The returned part holds issues the daemon has already started whose work has come back to
@@ -1706,7 +1719,7 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 // tree that runs, standing at admitted under an open design gate.
 //
 // The rule (LineFacts.Rule) puts returned work oldest first (LineReturnedOldestFirst) or
-// in board rank order (LineReturnedByRank). OrderLine keeps that order within each band.
+// in board rank order (LineReturnedByRank). RankLine keeps that order within each band.
 // Dispatch decides the starting part's order. Which issues are in the line is the same under
 // either returned order, except where the rule's phases decide whether an issue needs a slot
 // (LineFacts.NeedsSlot).
@@ -1994,7 +2007,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	// Set each entry's part from the slice it ended in, so no entry lacks a part or a waiting
 	// reason. The returned part is in the rule's order, with Since taken from the timed value.
-	// The starting part is in key order for Dispatch's decision to place. OrderLine assigns the
+	// The starting part is in key order for Dispatch's decision to place. RankLine assigns the
 	// bands and positions within each part.
 	line := make([]LineEntry, 0, len(returned)+len(starting))
 	for _, waiting := range returned {

@@ -896,7 +896,9 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 	return fmt.Sprintf("admission.held: %d %s — %s", len(held), noun, strings.Join(words, ", "))
 }
 
-// admissionRankLine reports an unread decision before any details of the last successful read.
+// admissionRankLine reports the last decision read and, where a fresh read is due, why: the last
+// decision still orders the line and starts the issues it ranks until the next one is read
+// (record.LineFacts.RankRanked), so its setting and read time stand beside the unread reason.
 func admissionRankLine(rank api.AdmissionRankView) string {
 	if rank.ReadAt == nil {
 		if rank.Unread != nil {
@@ -904,19 +906,21 @@ func admissionRankLine(rank api.AdmissionRankView) string {
 		}
 		return "rank: not read yet"
 	}
-	if rank.Unread != nil {
-		return "rank: not read: " + rank.Unread.Reason
-	}
-	return fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
+	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
 		rank.ReadAt.UTC().Format(time.RFC3339Nano))
+	if rank.Unread != nil {
+		line += "; unread: " + rank.Unread.Reason
+	}
+	return line
 }
 
 // waitingLineLines are the lines an operator reads for the issues waiting for an admission slot
 // (api.State.Admission.Waiting), under the counts the `admission:` line gives: a header with how
 // many wait, then one line per issue — its key, its place in the line, the part of the line it
 // waits in and the daemon's own rendered sentence for why it waits there
-// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say when
-// the daemon has no current order and cannot start an issue from the line.
+// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say which
+// issues wait for the next decision, and when no decision ranks the line, that the daemon starts
+// no issue from it.
 //
 // It names waitingLineNamedCap issues and then how many more there are, the shape every capped
 // list of these commands prints (claims.go's issuesOrNone): the line on a live deployment runs to

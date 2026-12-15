@@ -663,16 +663,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// what holds it is `admission.blocked` beside this. The line is built from the project's live
 	// records. A record request sets a place only for its projected issue.
 	//
-	// The parts are counted within the decision's bands. An unordered line still lists its
-	// members, but gives no place within a ranked part.
+	// The parts are counted within the last decision's bands, over the members it ranks, whether
+	// or not it is current: admission orders the line and starts from that decision while a fresh
+	// read is due (record.LineFacts.RankRanked). A member it does not rank gets no place within a
+	// ranked part.
 	type bandPart struct {
 		band string
 		part record.LinePart
 	}
-	var parts map[bandPart]int
-	if facts.RankCurrent {
-		parts = make(map[bandPart]int)
-		for _, entry := range line {
+	parts := make(map[bandPart]int)
+	for _, entry := range line {
+		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
 		}
 	}
@@ -690,7 +691,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
 		}
-		if facts.RankCurrent {
+		if entry.Band != "" {
 			view.WaitingLine.PartLength = parts[standsIn]
 			if judged.Block.Rank.Setting == record.PriorityFirst {
 				placed := api.PriorityView(entry.Priority)
@@ -711,9 +712,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		// New starts wait behind returned work in the same band.
 		returned := bandPart{entry.Band, record.PartReturned}
-		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
-		if facts.RankFallback {
+		switch {
+		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
+		case entry.Band == "" && facts.RankRanked > 0:
+			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		default:
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		}
 		projected.Issues[key] = view
 	}

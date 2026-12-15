@@ -437,8 +437,14 @@ An unfinished start prerequisite can inherit a higher band from the rank of an i
 Under board rank alone, the line has one band.
 Within each band, the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
-If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
-The one exception is a Dispatch that serves no delivery-rank route, a release before the reader release: the daemon then starts the line in the order it used before that release.
+Dispatch's decision carries revisions of its rank inputs.
+An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
+When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
+The last decision Dispatch answered orders the line whether or not it is current, and the daemon starts the issues it ranks in its order.
+A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot an issue gives back change no order, so they leave it current.
+An issue new to the line, or one that moved from one part to the other, waits behind the ranked issues until Dispatch's next decision ranks it.
+A change of a rank input, an issue's rank or priority among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once.
+Where Dispatch serves no delivery-rank route, a release before the reader release, the daemon instead starts the line in the order it used before that release.
 That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
 Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
 The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.

@@ -149,6 +149,7 @@ go_binary(
 go_test(
     name = "legion_test",
     srcs = [
+        "admission_rank_line_test.go",
         "bounds_test.go",
         "branch_refused_test.go",
         "claims_compact_test.go",

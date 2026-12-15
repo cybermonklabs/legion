@@ -253,6 +253,10 @@ type workflowRuntime struct {
 	// admission pass.
 	lingerWake *lingerWake
 	rankWake   chan struct{}
+	// rankClock is the rank reader's clock (rankReadClock): the request stamp of each decision, and
+	// the waits for a retry and for a decision's expiry. nil means real; a test supplies a
+	// clocktest.Fake to choose when a wait ends.
+	rankClock legionclock.Clock
 	// owedPasses carries each owe and each committed pass admission reports (admit's pass rule,
 	// Admission.Apply) to the daemon's one timer for the owed admission pass (wakeForOwedPasses);
 	// openWorkflow registers it with the admission. owedRest is the floor of the rest that timer

@@ -441,12 +441,18 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
 // tellStalledTrees), which takes the words of this judgement rather than walking the project's
 // issues again. The caller's clock decides whether a root still lingers and whether a decision
-// with hidden inputs has expired. When the stored rank cannot order this line, JudgeLine keeps
-// Waiting's order and records why in the facts, but for one unread state: where Dispatch answered
-// that it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the
-// daemon gave it before the reader release (record.LineBeforeRank, record.LineFacts.RankFallback).
-// A decision orders it only while it was read for the line's keys in their parts, the returned
-// keys in the line's own order, its holders and the issues that wait for a slot now (SlotWaiters).
+// with hidden inputs has expired. The last decision Dispatch answered orders the line whether or not
+// it is current (record.RankLine): each entry it ranks stands first, in its order, and the facts
+// say how many (record.LineFacts.RankRanked); an entry it does not rank, which joined the line or
+// changed part since, stands behind them and waits for a fresh read. Where Dispatch answered that
+// it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the daemon
+// gave it before the reader release instead (record.LineBeforeRank, record.LineFacts.RankFallback).
+// The decision is current while it ranks every entry, no fresh read is due (no unread state), and
+// no hidden input has passed its deadline: an entry that left the line, one admission started
+// among them, changes no order and keeps it current. A current decision read for other holders,
+// other issues waiting for a slot (SlotWaiters), or other returned keys than now or the same in
+// another order within a band (record.RankDecision.CoversReturned), is due a fresh read for the
+// slots reading alone (record.LineFacts.RankRefresh).
 //
 // It is the one place the line is judged: admission's own pass (admit's promoteHolds), the
 // projected state and the controller tick's read of what the project waits on all come through
@@ -482,31 +488,41 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
-	facts.RankCurrent, facts.RankFallback, facts.RankReason = false, false, ""
-	decision := facts.RankState.Decision
+	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
+	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
-	case facts.RankState.Unread != nil:
-		facts.RankReason = facts.RankState.Unread.Reason
-		// The one unread state whose line still moves: Dispatch serves no delivery-rank route.
-		if facts.RankReason == record.RankReasonNoRoute {
-			line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
-		}
+	case unread != nil && unread.Reason == record.RankReasonNoRoute:
+		// The one unread state whose line moves in its own order: Dispatch serves no delivery-rank
+		// route.
+		facts.RankReason = unread.Reason
+		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
+		return rows, facts, line, held, nil
 	case decision == nil:
 		facts.RankReason = record.RankReasonNoDecision
 	case decision.Project != project:
 		facts.RankReason = record.RankReasonLineChanged
+	}
+	if facts.RankReason != "" {
+		if unread != nil {
+			facts.RankReason = unread.Reason
+		}
+		return rows, facts, line, held, nil
+	}
+	ordered, ranked, ok := record.RankLine(line, *decision)
+	switch {
+	case unread != nil:
+		facts.RankReason = unread.Reason
+	case !ok || ranked < len(line):
+		facts.RankReason = record.RankReasonLineChanged
 	case decision.Expired(facts.Now):
 		facts.RankReason = record.RankReasonExpired
-	case !decision.CoversHolders(slots):
-		facts.RankReason = record.RankReasonHoldersChanged
-	case !decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts))):
-		facts.RankReason = record.RankReasonWaitingChanged
 	default:
-		if ordered, ok := record.OrderLine(line, *decision); ok && decision.CoversReturned(line) {
-			line, facts.RankCurrent = ordered, true
-		} else {
-			facts.RankReason = record.RankReasonLineChanged
-		}
+		facts.RankCurrent = true
+		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(ordered) ||
+			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts)))
+	}
+	if ok {
+		line, facts.RankRanked = ordered, ranked
 	}
 	return rows, facts, line, held, nil
 }

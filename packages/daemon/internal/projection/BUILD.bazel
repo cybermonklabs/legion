@@ -49,6 +49,7 @@ go_test(
         "role_entries_test.go",
         "slots_reading_test.go",
         "tasks_test.go",
+        "waiting_line_fresh_read_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_priority_reason_test.go",
         "waiting_line_reason_test.go",

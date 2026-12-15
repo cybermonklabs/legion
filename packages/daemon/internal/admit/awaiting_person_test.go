@@ -166,12 +166,13 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A person's answer resumes the root in the pass that reads it, with the cap full. The root
-// stands in the line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, holding the row it
+// A person's answer resumes the root, with the cap full, on the first pass whose decision ranks
+// it. The root stands in the line within its band of Dispatch's delivery rank, among the issues
+// whose work came back, oldest first, holding the row it
 // took at its admission and kept through the wait, so its promotion takes no second row and
 // the cap holds it back for nothing. The resume is a handout: what it handed back before is
 // cleared, so only its next hand-back starts the next wait.
-func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
+func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	// Two rows and two holders: the waiting root's own, and another issue's that fills the cap,
@@ -188,7 +189,9 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-300"})
+	// The decision read while the root held its slot ranks LEGION-300 and not the root, which
+	// stands behind it until the next pass reads Dispatch again.
+	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
 
 	tick(t, pool, admission, "tick-2")
 	root := issue(t, pool, "LEGION-208")
