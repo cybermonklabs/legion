@@ -30,5 +30,6 @@ go_test(
         "reference_changes_test.go",
     ],
     embed = [":model"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/contracts"],
 )
