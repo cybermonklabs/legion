@@ -252,18 +252,19 @@ function crashableDisk() {
   return { files, afterCrash: (path: string) => durable.get(path)?.toString() }
 }
 
-/** Real files whose first `failures` fsyncs fail as a disk's EIO does, and whose later ones are
- *  made. */
-function failingFsyncs(failures: number): RowSyncFiles {
+/** Real files whose first `failures` fsyncs fail as a disk's EIO does, of a directory alone where
+ *  `directories` says so, and whose other fsyncs are made. */
+function failingFsyncs(failures: number, directories = false): RowSyncFiles {
   let left = failures
   return {
     async open(path) {
       const handle = await open(path, "r")
+      const failing = !directories || (await handle.stat()).isDirectory()
       return {
         stat: () => handle.stat(),
         read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
         sync: async () => {
-          if (left <= 0) return await handle.sync()
+          if (!failing || left <= 0) return await handle.sync()
           left -= 1
           throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" })
         },
@@ -1388,6 +1389,44 @@ test("after one failed fsync, a later Send gets its written receipt, and the Sen
     ])
     await router.recover()
     expect(fake.writes()).toEqual([`written ${Y1}`])
+  } finally {
+    await pane.close()
+  }
+})
+
+// A failed fsync of the transcript's directory holds every Send of that file, a later one too,
+// though the file's own fsync then succeeds and so would a retried directory fsync: each row
+// needs the one directory entry, and a retried directory fsync can succeed without writing an
+// entry it dropped. Each held Send gets the cannot-tell reply coded `transcript_unread`.
+test("after a failed directory fsync, a later Send of the same transcript is held too: no written receipt, and its cannot-tell reply is coded transcript_unread", async () => {
+  const fake = dispatchFake()
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (path) => bridgeStandIn(path, true),
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsyncs(1, true)),
+  })
+  try {
+    const { state, router } = pane.routing()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toBeInstanceOf(
+      NativeRowUnsyncedError,
+    )
+    await expect(pane.channel.enqueue(personSend(Y, 1), openDelivery)).rejects.toBeInstanceOf(
+      NativeRowUnsyncedError,
+    )
+    expect(state.writeUnknown(Y1)).toBe(true)
+    await router.recover()
+    expect(fake.writes()).toEqual([])
+    expect(fake.replies.toSorted((a, b) => a.key.localeCompare(b.key))).toEqual(
+      [Z1, Y1].map((key) => ({
+        key,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread",
+        followUp: false,
+      })),
+    )
   } finally {
     await pane.close()
   }
