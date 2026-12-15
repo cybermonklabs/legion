@@ -24,7 +24,7 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 			if repo.String() != "acme/widgets" {
 				t.Errorf("repository = %q", repo.String())
 			}
-			return "private", time.Now(), nil
+			return "private", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), nil
 		},
 	})
 	const route = "/legion/v1/repositories/visibility"
@@ -51,6 +51,7 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 		t.Fatalf("current launch: status %d: %s", res.Code, res.Body)
 	}
 	decodeInto(t, res, &answer)
+	golden(t, "repository-visibility.json", answer)
 	if answer.Visibility != "private" || reads != 1 {
 		t.Fatalf("answer = %+v, reads = %d; want private and one read", answer, reads)
 	}
