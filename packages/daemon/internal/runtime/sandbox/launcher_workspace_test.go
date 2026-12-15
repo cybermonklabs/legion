@@ -339,8 +339,8 @@ func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	if !errors.Is(err, shimwire.ErrMalformedFrame) || work.PodUID != pod || work.HoldsWork() {
 		t.Fatalf("a read with %d merged heads = %+v, %v; want the frame's own refusal naming pod %s and no work", len(over), work, err, pod)
 	}
-	if sent := g.workspaceReadsSent(); len(sent) != 2 {
-		t.Fatalf("the launcher was sent %d reads, want the two before: a frame over the bound reached it", len(sent))
+	if sent := g.workspaceReadsSent(); len(sent) != 1 {
+		t.Fatalf("the launcher was sent %d reads, want the one before: a frame over the bound reached it", len(sent))
 	}
 }
 
