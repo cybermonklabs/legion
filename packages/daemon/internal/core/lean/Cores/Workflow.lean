@@ -10,6 +10,7 @@ import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.Faults.AwaitAgentRetakes
 import Cores.Workflow.SettlePasses
 import Cores.Workflow.C5
+import Cores.Workflow.Faults.HeadFailedMoots
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Witnesses.Restated
 import Cores.Workflow.Witnesses.ReturnSettle
