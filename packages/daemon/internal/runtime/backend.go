@@ -89,9 +89,11 @@ func LookupBackend(backend Backend) (BackendInfo, error) {
 }
 
 // Runs is whether the backend may run role: one of its Roles (every role where it names none), or,
-// where it runs StepRoles, a role the deployment defines.
+// where it runs StepRoles, a role the deployment defines. The sub-owner runs on every backend: its
+// loop is its declared owner role's, which selects the backend, while its claim role stays
+// claim.RoleSubOwner (specs.workerSpawnSpec).
 func (b BackendInfo) Runs(role claim.Role) bool {
-	return b.Roles == nil || slices.Contains(b.Roles, role) || b.StepRoles && claim.IsDeploymentRole(role)
+	return role == claim.RoleSubOwner || b.Roles == nil || slices.Contains(b.Roles, role) || b.StepRoles && claim.IsDeploymentRole(role)
 }
 
 // RunsWhat is what a refusal of a role the backend does not run says it runs: its Roles, followed

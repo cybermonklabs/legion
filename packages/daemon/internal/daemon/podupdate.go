@@ -3312,11 +3312,19 @@ func (s *supervision) sweepEnded(issue, round string) bool {
 	return s.podUpdateEnded[issue] == round
 }
 
-// groupRoles is the role of each claim of group, in its order.
+// groupRoles is the role of each claim of group, in its order, as the issue's pod was built to
+// hold it: a sub-owner agent's claim is named for the role claim.RoleSubOwner, which no issue pod
+// builds a launcher of, so the boot reading by issue reads it by the slot the pod holds its
+// launcher under (its own name, `sub-owner-2`), as the by-claim reading reads it through the
+// locator's slot (runtime.JudgedRole, PodDrift). Every other claim is read by its step role.
 func groupRoles(group []supervise.Claim) []claim.Role {
 	roles := make([]claim.Role, 0, len(group))
 	for _, c := range group {
-		roles = append(roles, c.Role)
+		role := c.Role
+		if slot, ok := c.Token.Slot(); ok {
+			role = runtime.JudgedRole(false, slot, c.Role)
+		}
+		roles = append(roles, role)
 	}
 	return roles
 }

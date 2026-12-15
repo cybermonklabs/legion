@@ -777,6 +777,7 @@ func (l launch) claudeArgv() []string {
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	args := claudelaunch.Args{
 		Role:       l.spec.Role,
+		OwnerRole:  claim.Role(l.spec.Env[runtime.OwnerRoleVariable]),
 		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
 		Session:    l.claude.session,
 		Resume:     l.claude.resume,
