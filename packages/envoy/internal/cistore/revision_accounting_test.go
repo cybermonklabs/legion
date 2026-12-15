@@ -618,6 +618,57 @@ func TestTheHourlyLineNamesTheMostRevisionsOneHeadOwes(t *testing.T) {
 	})
 }
 
+// endsAfterSleep is a clock whose Sleep ends a change's context as its pause returns: the
+// change's deadline then passes after its slot wait's pause and before it reads the head again.
+type endsAfterSleep struct {
+	clock.Clock
+	end context.CancelFunc
+}
+
+func (c endsAfterSleep) Sleep(ctx context.Context, d time.Duration) error {
+	if err := c.Clock.Sleep(ctx, d); err != nil {
+		return err
+	}
+	c.end()
+	return nil
+}
+
+// A change that waited for a revision slot is refused for full slots whenever its deadline ends the
+// wait: between two polls as well as during one. The webhook then answers its delivery failed, and
+// the refusal is counted and logged, as the hourly line's slots_full reads it.
+func TestAChangeWhoseDeadlineEndsItsSlotWaitBetweenPollsIsRefusedForFullSlots(t *testing.T) {
+	r := newRevisionRig(t, evidenceBucketConfig())
+	r.makeStream(t, nil)
+	durable := r.durable(t)
+	handle := &revisionsHandle{JetStream: r.js}
+	r.startLoop(t, r.store, RevisionLoopConfig{Revisions: handle, Send: true})
+	observeEvidence(t, r.store, runOn(t, shaA, 0))
+	r.receive(t, durable, 1)
+	head := evidenceHead(runOn(t, shaA, 0))
+	r.awaitSnapshot(t, head, "the head activated", func(snap headSnapshot) bool { return snap.activated() && len(snap.owed()) == 0 })
+	entered := make(chan int, 64)
+	release := handle.holdPublishes(entered)
+	defer release()
+	observeEvidence(t, r.store, runOn(t, shaA, 1))
+	testwait.Receive(t, "the held publish of the first change", entered)
+	observeEvidence(t, r.store, runOn(t, shaA, 2))
+	if snap := r.snapshot(t, head); len(snap.owed()) != 2 {
+		t.Fatalf("two changes owe %+v, want both slots taken", snap.owed())
+	}
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	waiting := r.reopen(t, WithClock(endsAfterSleep{Clock: clock.Real(), end: end}))
+	repo := head.Owner + "/" + head.Repo
+	err := waiting.Record(ctx, runOn(t, shaA, 3))
+	if !errors.Is(err, ErrRevisionSlotsFull) || waiting.refusals.count(repo, refusedSlotsFull) != 1 {
+		t.Fatalf("the change whose deadline passed between two slot polls answered %v with %d slot refusals counted, want ErrRevisionSlotsFull and one",
+			err, waiting.refusals.count(repo, refusedSlotsFull))
+	}
+	if snap := r.snapshot(t, head); len(snap.owed()) != 2 {
+		t.Fatalf("the refused change committed: %+v", snap.owed())
+	}
+}
+
 // Owed revisions expire with their evidence record (R4, R8, D15), on an injected lifetime of a few
 // seconds, as a source series does seven days after its last change. With publishing on, a head
 // whose first send failed and whose next change took the second slot owes two: the failed send's

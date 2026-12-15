@@ -653,8 +653,9 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 // state: no transition decides under it, and the head is read again, so no writer moves a head to an
 // older epoch or joins after an activation it did not see. A transition that waits for a revision
 // slot (errSlotWait) reads the head again after a short pause, until the caller's deadline, and then
-// fails with ErrRevisionSlotsFull; a writer whose state of the setting was older than the head's can
-// only wait so, or keep a revision, and its next read decides again. decide answers nil for no
+// fails with ErrRevisionSlotsFull wherever the deadline ends the wait, in a pause or in a read after
+// one, before a decision finds a slot; a writer whose state of the setting was older than the head's
+// can only wait so, or keep a revision, and its next read decides again. decide answers nil for no
 // transition; changeHead answers whether a transition committed.
 //
 // Every transition checks the series' deadline first (D3, D15): where the head's series is due, or
@@ -668,13 +669,20 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide func(snap *headSnapshot, op string) (*headWrite, error)) (bool, error) {
 	op := id.New()
 	unknown := false
+	waited := false
+	slotsFull := func(err error) error {
+		if waited && ctx.Err() != nil {
+			return fmt.Errorf("%w: %s owes two revisions and none was acknowledged within the write's deadline", ErrRevisionSlotsFull, head)
+		}
+		return err
+	}
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return false, slotsFull(err)
 		}
 		snap, err := s.readHead(ctx, head)
 		if err != nil {
-			return false, err
+			return false, slotsFull(err)
 		}
 		if unknown && (snap.source.Ledger.Delta.Op == op || snap.sent.Ledger.Delta.Op == op) {
 			if late := snap.late(); late == nil || late.Delta.Op != op {
@@ -685,7 +693,7 @@ func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide fun
 		unknown = false
 		if snap.epoch() > snap.publishing.Epoch {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
-				return false, err
+				return false, slotsFull(err)
 			}
 			continue
 		}
@@ -696,12 +704,13 @@ func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide fun
 			continue
 		}
 		write, err := decide(&snap, op)
-		if errors.Is(err, errSlotWait) {
+		waited = errors.Is(err, errSlotWait)
+		if waited {
 			if s.slotHook != nil {
 				s.slotHook(head)
 			}
 			if err := s.clock.Sleep(ctx, slotPoll(attempt)); err != nil {
-				return false, fmt.Errorf("%w: %s owes two revisions and none was acknowledged within the write's deadline", ErrRevisionSlotsFull, head)
+				return false, slotsFull(err)
 			}
 			continue
 		}
