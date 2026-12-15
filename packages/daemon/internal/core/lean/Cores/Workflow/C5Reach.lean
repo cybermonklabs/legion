@@ -119,11 +119,40 @@ elab "reach_at_step" : tactic => do
     | _, true => throwError "reach_at_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic ctor
 
+/-! The tactics the proofs below run come first: a command that defines a tactic waits until every proof before
+it is done. They name lemmas proved below, so they read them where they run (`hygiene false`). -/
+
+set_option hygiene false in
+/-- Closes a `WaitOK` goal of a task the step helpers write. -/
+macro "waitok" : tactic => `(tactic| first
+  | assumption
+  | exact WaitOK.of_state (by dsimp only; decide)
+  | exact WaitOK.of_wait (by dsimp only; decide)
+  | exact WaitOK.fields (by assumption) rfl rfl rfl rfl
+  | exact WaitOK.fields (Waits.getD (by assumption) _) rfl rfl rfl rfl
+  | exact WaitOK.of_state (by dsimp only; exact doneState_ne _ _)
+  | exact WaitOK.of_wait (by rw [countRound_wait]; dsimp only; decide)
+  | exact Waits.getD (by assumption) _)
+
+set_option hygiene false in
+/-- Closes a `Waits` goal on a list built from a `Waits` list by the step helpers. -/
+macro "waits_close" : tactic => `(tactic| (
+  (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
+    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+  repeat (first
+    | assumption
+    | (apply Waits.set (by assumption); waitok)
+    | (apply Waits.set; waitok))))
+
+set_option hygiene false in
+/-- The id of a task written from `l`'s at `i`, through `countRound` or not. -/
+macro "id_same" : tactic => `(tactic| first | rfl | (rw [(countRound_keeps _ _ _ _).1]))
+
 -- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
 set_option maxHeartbeats 1000000 in
-/-- `report_taken`, with the task each move moves: a taken report's output is a `ReachAt` stepping,
-settled. -/
-theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : FinishesAt s t r (report s t r) := by
+/-- `report_takenAt` where the report is of the task's current run. -/
+theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
+    FinishesAt s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -131,37 +160,52 @@ theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (h : Taken s r) 
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
-  by_cases hC : Current s r
-  · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
-    repeat' (with_reducible apply finishesAt_ite)
-    all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
-    all_goals repeat' reach_at_step
-    all_goals (apply Pre.base'; rfl)
-  · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
-    have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
-    repeat' (with_reducible apply finishesAt_ite)
-    all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
-    all_goals repeat' reach_at_step
-    all_goals (apply Pre.base'; rfl)
+  have fc : Case.current s r = true := hC
+  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+    Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+  repeat' (with_reducible apply finishesAt_ite)
+  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
+  all_goals repeat' reach_at_step
+  all_goals (apply Pre.base'; rfl)
 
-/-- info: 'Workflow.C5Reach.report_takenAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_takenAt
+set_option maxHeartbeats 1000000 in
+/-- `report_takenAt` where the report is not of the task's current run. -/
+theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
+    FinishesAt s t r (report s t r) := by
+  obtain ⟨hJ, hR⟩ := h
+  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  obtain ⟨fw1, fw2⟩ := hJ.1.bools
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
+  have hlf := RefusedLater.left hR hC
+  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+    Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
+  repeat' (with_reducible apply finishesAt_ite)
+  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
+  all_goals repeat' reach_at_step
+  all_goals (apply Pre.base'; rfl)
+
+/-- `report_taken`, with the task each move moves: a taken report's output is a `ReachAt` stepping,
+settled. Its two cases are separate lemmas, so they elaborate in parallel. -/
+theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : FinishesAt s t r (report s t r) := by
+  by_cases hC : Current s r
+  · exact report_takenAt_current h hC
+  · exact report_takenAt_left h hC
 
 /-! ## A `Pre` stepping moves no task -/
 
@@ -406,26 +450,6 @@ theorem countRound_wait (s' : State) (t : Task) (pr : PullRequest) (place : Int6
 theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning := by
   unfold doneState
   split <;> decide
-
-/-- Closes a `WaitOK` goal of a task the step helpers write. -/
-macro "waitok" : tactic => `(tactic| first
-  | assumption
-  | exact WaitOK.of_state (by dsimp only; decide)
-  | exact WaitOK.of_wait (by dsimp only; decide)
-  | exact WaitOK.fields (by assumption) rfl rfl rfl rfl
-  | exact WaitOK.fields (Waits.getD (by assumption) _) rfl rfl rfl rfl
-  | exact WaitOK.of_state (by dsimp only; exact doneState_ne _ _)
-  | exact WaitOK.of_wait (by rw [countRound_wait]; dsimp only; decide)
-  | exact Waits.getD (by assumption) _)
-
-/-- Closes a `Waits` goal on a list built from a `Waits` list by the step helpers. -/
-macro "waits_close" : tactic => `(tactic| (
-  (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks', putTask])
-  repeat (first
-    | assumption
-    | (apply Waits.set (by assumption); waitok)
-    | (apply Waits.set; waitok))))
 
 theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n).2.s.tasks := by
@@ -853,9 +877,6 @@ theorem ids_enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason :
     ids (enter st t mb c reason n).s.tasks = ids st.s.tasks :=
   (SettleFrame.frame_enter st t mb c reason n hf hN).1.2.2.1
 
-/-- The id of a task written from `l`'s at `i`, through `countRound` or not. -/
-macro "id_same" : tactic => `(tactic| first | rfl | (rw [(countRound_keeps _ _ _ _).1]))
-
 set_option backward.split false in
 theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool)
     (n : Notice) (w : StepRecord) (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
@@ -946,5 +967,11 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
+
+/-! ## The axioms check, at the end: `#print axioms` waits for the proof it reads, and so would every command
+after it. -/
+
+/-- info: 'Workflow.C5Reach.report_takenAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_takenAt
 
 end Workflow.C5Reach
