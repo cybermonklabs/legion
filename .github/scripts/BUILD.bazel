@@ -1410,8 +1410,7 @@ harness_test(
 )
 
 # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-# Docker, which pulls it from the package: requires-network. slow: it measures above 600 s
-# uncached in .github/ci/test-times.json, so pull requests leave it out.
+# Docker, which pulls it from the package: requires-network.
 harness_test(
     name = "shellcheck_changed",
     timeout = "long",
@@ -1430,7 +1429,19 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
+    ],
+)
+
+# Job test-arm64: shellcheck-changed.sh in a scratch git repository, with a stand-in docker and
+# shellcheck: the shell files a change hands ShellCheck (those it adds or edits, and those a
+# .gitattributes change brings into the class; every one, the largest first, when the pin or the
+# script changes), and a planted error in one of them fails the check.
+harness_test(
+    name = "shellcheck_changed_test",
+    src = "shellcheck-changed.test.sh",
+    data = [
+        "shellcheck-changed.sh",
+        "test-lib.sh",
     ],
 )
 

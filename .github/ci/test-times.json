@@ -6,7 +6,8 @@
     "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
-    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a"
+    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
+    "49492774461": "69ff066c5d94656fbe84fc7869157786e603d2ed"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -462,8 +463,8 @@
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:shellcheck_changed": {
-      "uncached_seconds": 730.7,
-      "uncached_runs": ["49384048764"]
+      "uncached_seconds": 6.6,
+      "uncached_runs": ["49492774461"]
     },
     "//.github/scripts:squawk_migrations_test": {
       "uncached_seconds": 1.9,

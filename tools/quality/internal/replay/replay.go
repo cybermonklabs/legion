@@ -29,10 +29,10 @@ import (
 // whose container runs one process for each file.
 type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Finding, error)
 
-// The stop runs ShellCheck as the lint job's gate does: shellCheckBatch files to a call, each call
-// one container that runs one process per file, since one process holds the memory of every file
-// it read; shellCheckParallel calls at once; and a file of shellCheckAloneBytes or more in a call
-// of its own with no other call beside it, since one such file can take gigabytes alone.
+// The stop runs ShellCheck in calls: shellCheckBatch files to a call, each call one container that
+// runs one process per file, since one process holds the memory of every file it read;
+// shellCheckParallel calls at once; and a file of shellCheckAloneBytes or more in a call of its own
+// with no other call beside it, since one such file can take gigabytes alone.
 const (
 	shellCheckBatch      = 32
 	shellCheckParallel   = 4
