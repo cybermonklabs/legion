@@ -222,7 +222,10 @@ type identifierBuiltRequest struct {
 	Renew func(t *testing.T)
 	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
 	// case, at that request (identifierExchangeHook).
-	ExchangeHook     identifierExchangeHook
+	ExchangeHook identifierExchangeHook
+	// WindowBound is the span bound the case names for the window of the request's capture, where
+	// it needs longer than identifierWindowSpanBound (identifierWindowSpan); zero names none.
+	WindowBound      time.Duration
 	inventoryEffects *identifierRequestEffectDelta
 }
 
@@ -1294,8 +1297,9 @@ func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 
 // captureEffectSnapshot reads a snapshot of the compared set on pool, and moves the stack serving
 // pool among its windows (identifierWindowState): the snapshot after a drain (openWindow) opens a
-// window, the next one closes it and logs its span (logWindowSpan), and a snapshot no drain readied
-// fails t where a write-bearing request came after the stack's last drain.
+// window, the next one closes it and checks its span (checkWindowSpan), and a snapshot no drain
+// readied fails t where a write-bearing request came after the stack's last drain. A window still
+// open as t ends is abandoned, so no later window takes it for one it opens inside.
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
@@ -1305,13 +1309,23 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	}
 	if s := identifierStackOfPool(pool); s != nil {
 		s.windowMu.Lock()
-		span, err := s.window.snapshot(time.Now())
+		span, err := s.window.snapshot(snap.At)
+		opened, openedAt := s.window.open(), s.window.openedAt
 		s.windowMu.Unlock()
 		if err != nil {
 			t.Fatalf("%s %s: %v", s.Role, t.Name(), err)
 		}
 		if span != nil {
-			s.logWindowSpan(t, *span)
+			s.checkWindowSpan(t, *span)
+		}
+		if opened {
+			t.Cleanup(func() {
+				s.windowMu.Lock()
+				defer s.windowMu.Unlock()
+				if s.window.open() && s.window.openedAt.Equal(openedAt) {
+					s.window.abandon()
+				}
+			})
 		}
 	}
 	return snap
@@ -3241,21 +3255,54 @@ func (w identifierSettleWaits) String() string {
 	return strings.Join(parts, ",")
 }
 
-// identifierSuggestionOwedWork is the work the suggestion outcome sweep owes, as readSuggestionPage
-// reads it (api/suggestion_outcomes.go, the same at W, B and H): each event past its cursor, every
-// event while that cursor is unset, and each suggestion not swept. It owes nothing once its cursor
-// stands at the newest event and every suggestion is swept. It judges a row once the row is
-// identifierSuggestionSettle old, in a pass that writes its cursor and the suggestions it sweeps,
-// so a row owed as a window opens can come due inside it. The recovery exercise's drain reads the
-// same work (recoveryOwedWork).
-var identifierSuggestionOwedWork = []struct{ work, count string }{
-	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
-	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
+// identifierWindowSpanBound is the span bound of a window whose case names none: how long the window
+// may last from the last read of its drain to its closing snapshot. A case names a longer one on
+// its window's opener (openWindowWithin, beginR4WindowWithin, identifierBuiltRequest.WindowBound).
+const identifierWindowSpanBound = 20 * time.Second
+
+// identifierSuggestionOwedAge is how old an event past the suggestion outcome cursor, or a
+// suggestion not swept, must be for a window bounded at bound to owe the sweep its pass first: a
+// row older than the settle less the bound as the window is readied is identifierSuggestionSettle
+// old before the window ends. The sweep judges a row only once it is that old, and a pass that
+// finds none that old writes nothing (api/suggestion_outcomes.go judgeSuggestionPage, :377-378 at
+// W 6cece6d2, B d6f876b1 and H), so a younger row comes due inside no window that keeps its bound.
+// A bound at or past the settle owes every row.
+func identifierSuggestionOwedAge(bound time.Duration) time.Duration {
+	return max(identifierSuggestionSettle-bound, 0)
 }
 
-// identifierSuggestionDrainBound is how long a drain waits for the sweep to owe nothing: the last
-// row written before it is judged once it is identifierSuggestionSettle old, in a pass that comes
-// within identifierSuggestionPassGrace of that.
+// identifierSuggestionOwedRead reads whether the suggestion outcome cursor is set, and how many
+// events past it and suggestions not swept are at least $1 seconds old, on the database's clock,
+// which the sweep reads their ages by (readSuggestionPage).
+const identifierSuggestionOwedRead = `
+SELECT (SELECT event_id FROM suggestion_outcome_cursor) IS NOT NULL,
+       (SELECT count(*) FROM events
+         WHERE id > (SELECT event_id FROM suggestion_outcome_cursor)
+           AND created_at <= now() - $1::float8 * interval '1 second'),
+       (SELECT count(*) FROM write_suggestions
+         WHERE NOT swept AND created_at <= now() - $1::float8 * interval '1 second')`
+
+// identifierSuggestionOwed is what the suggestion outcome sweep owes a window, from a read of
+// whether its cursor is set and of the events past it and suggestions not swept that are
+// identifierSuggestionOwedAge old. A cursor still unset owes the first pass on the database, which
+// judges every suggestion and sets the cursor whatever their ages (judgeSuggestionPage, :348-360
+// at W, B and H): the pass a process makes as it starts on a database whose cursor no process has
+// set.
+func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identifierOwed {
+	var unset int64
+	if !cursorSet {
+		unset = 1
+	}
+	return identifierOwed{
+		"suggestion outcome cursor unset":           unset,
+		"events past the suggestion outcome cursor": events,
+		"write_suggestions not swept":               suggestions,
+	}
+}
+
+// identifierSuggestionDrainBound is how long a drain waits for the sweep to owe a window nothing:
+// the last row written before it is judged once it is identifierSuggestionSettle old, in a pass
+// that comes within identifierSuggestionPassGrace of that.
 const identifierSuggestionDrainBound = identifierSuggestionSettle + identifierSuggestionPassGrace
 
 // identifierOwed is, by the work that owes them, how many rows that work still owes.
@@ -3328,18 +3375,20 @@ func identifierDrain(bound time.Duration, clock identifierDrainClock, read func(
 	}
 }
 
-// identifierWindowOpenRefusal is the failure of a window labelled label that would open while the
-// suggestion outcome sweep still owes the work owed names; nil where it owes nothing.
-func identifierWindowOpenRefusal(label string, owed identifierOwed) error {
+// identifierWindowOpenRefusal is the failure of a window labelled label, bounded at bound, that
+// would open while the suggestion outcome sweep still owes it the work owed names; nil where it owes
+// nothing.
+func identifierWindowOpenRefusal(label string, bound time.Duration, owed identifierOwed) error {
 	if names := owed.names(); len(names) > 0 {
-		return fmt.Errorf("window %q would open with the suggestion outcome sweep still owing %s", label, strings.Join(names, "; "))
+		return fmt.Errorf("window %q, bounded at %s, would open with the suggestion outcome sweep owing its pass for rows at least %s old: %s",
+			label, bound, identifierSuggestionOwedAge(bound), strings.Join(names, "; "))
 	}
 	return nil
 }
 
-// suggestionsOwed is what the suggestion outcome sweep owes on the stack's database
-// (identifierSuggestionOwedWork); nothing on a database without its cursor.
-func (s *identifierRoleStack) suggestionsOwed(ctx context.Context) (identifierOwed, error) {
+// suggestionsOwed is what the suggestion outcome sweep owes a window bounded at bound on the
+// stack's database (identifierSuggestionOwed); nothing on a database without its cursor.
+func (s *identifierRoleStack) suggestionsOwed(ctx context.Context, bound time.Duration) (identifierOwed, error) {
 	var sweeps bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.suggestion_outcome_cursor') IS NOT NULL`).Scan(&sweeps); err != nil {
 		return nil, fmt.Errorf("find the suggestion outcome cursor: %w", err)
@@ -3347,15 +3396,20 @@ func (s *identifierRoleStack) suggestionsOwed(ctx context.Context) (identifierOw
 	if !sweeps {
 		return identifierOwed{}, nil
 	}
-	return identifierReadOwed(ctx, s.Pool, identifierSuggestionOwedWork)
+	var cursorSet bool
+	var events, suggestions int64
+	if err := s.Pool.QueryRow(ctx, identifierSuggestionOwedRead, identifierSuggestionOwedAge(bound).Seconds()).Scan(&cursorSet, &events, &suggestions); err != nil {
+		return nil, fmt.Errorf("read what the suggestion outcome sweep owes: %w", err)
+	}
+	return identifierSuggestionOwed(cursorSet, events, suggestions), nil
 }
 
-// drainSuggestions waits until the suggestion outcome sweep owes nothing on the stack's database,
-// for at most identifierSuggestionDrainBound, and answers what it found owed first and how long it
-// waited (identifierDrain).
-func (s *identifierRoleStack) drainSuggestions(ctx context.Context) (identifierOwed, time.Duration, error) {
+// drainSuggestions waits until the suggestion outcome sweep owes a window bounded at bound nothing
+// on the stack's database, for at most identifierSuggestionDrainBound, and answers what it found
+// owed first and how long it waited (identifierDrain).
+func (s *identifierRoleStack) drainSuggestions(ctx context.Context, bound time.Duration) (identifierOwed, time.Duration, error) {
 	return identifierDrain(identifierSuggestionDrainBound, identifierRealDrainClock, func() (identifierOwed, error) {
-		return s.suggestionsOwed(ctx)
+		return s.suggestionsOwed(ctx, bound)
 	})
 }
 
@@ -3369,57 +3423,123 @@ func (s *identifierRoleStack) logSuggestionDrain(t testing.TB, label string, owe
 	t.Logf("suggestion-drain: role=%s case=%s label=%q waited=%s owed=%q", s.Role, t.Name(), label, waited.Round(time.Millisecond), found)
 }
 
-// openWindow readies the stack for a probe's window, whose before snapshot follows it: it settles
-// the stack (quiesce), drains the suggestion outcome sweep to nothing owed (drainSuggestions),
-// settles again after a drain that found work owed, for what the sweep's pass started, and fails t
-// before the window's request where the sweep still owes anything then
-// (identifierWindowOpenRefusal). It readies the next window of each stack serving the database
-// (drainedWindows). A settle waits for no pass of the sweep, so the settle that closes the window
-// lets none in, and the drain leaves only the window's own request's rows owed, which come due no
-// sooner than identifierSuggestionSettle after it (logWindowSpan).
+// identifierWindowReadiness is how a window bounded at bound is readied on a stack: settle settles
+// the stack, drain drains the suggestion outcome sweep for the window (drainSuggestions), owed reads
+// what the sweep still owes it (suggestionsOwed), logDrain logs a drain (logSuggestionDrain) and now
+// reads the clock. nested is whether the window opens inside another window open on its database.
+type identifierWindowReadiness struct {
+	bound    time.Duration
+	nested   bool
+	settle   func(label string) error
+	drain    func() (identifierOwed, time.Duration, error)
+	owed     func() (identifierOwed, error)
+	logDrain func(label string, owed identifierOwed, waited time.Duration)
+	now      func() time.Time
+}
+
+// ready settles the stack, drains the suggestion outcome sweep, settles again after a drain that
+// found work owed, for what the sweep's pass started, and reads once more what the sweep owes the
+// window labelled label. It answers when that last read began, from which the window's span counts
+// (identifierWindowSpan), and what keeps the window from opening: a settle or a drain that gave up,
+// a read that failed, or work the sweep still owes then (identifierWindowOpenRefusal). A nested
+// window only settles, and answers the zero time: a drain there would wait for a pass that writes
+// inside the open window, whose own drain and bound hold for both.
+func (r identifierWindowReadiness) ready(label string) (time.Time, error) {
+	if err := r.settle(label); err != nil {
+		return time.Time{}, err
+	}
+	if r.nested {
+		return time.Time{}, nil
+	}
+	first, waited, err := r.drain()
+	r.logDrain(label, first, waited)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(first.names()) > 0 {
+		if err := r.settle(label + " after the suggestion drain"); err != nil {
+			return time.Time{}, err
+		}
+	}
+	readyAt := r.now()
+	left, err := r.owed()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return readyAt, identifierWindowOpenRefusal(label, r.bound, left)
+}
+
+// windowReadiness readies windows bounded at bound on s, settling it with settle.
+func (s *identifierRoleStack) windowReadiness(t *testing.T, bound time.Duration, settle func(t *testing.T, label string)) identifierWindowReadiness {
+	return identifierWindowReadiness{
+		bound: bound,
+		settle: func(label string) error {
+			settle(t, label)
+			return nil
+		},
+		drain: func() (identifierOwed, time.Duration, error) { return s.drainSuggestions(context.Background(), bound) },
+		owed:  func() (identifierOwed, error) { return s.suggestionsOwed(context.Background(), bound) },
+		logDrain: func(label string, owed identifierOwed, waited time.Duration) {
+			s.logSuggestionDrain(t, label, owed, waited)
+		},
+		now: time.Now,
+	}
+}
+
+// openWindow is openWindowWithin for a window of identifierWindowSpanBound.
 func (s *identifierRoleStack) openWindow(t *testing.T, label string) {
 	t.Helper()
-	s.quiesce(t, label)
-	owed, waited, err := s.drainSuggestions(context.Background())
-	s.logSuggestionDrain(t, label, owed, waited)
+	s.openWindowWithin(t, label, identifierWindowSpanBound)
+}
+
+// openWindowWithin readies the stack for a probe's window bounded at bound, whose before snapshot
+// follows it: it settles the stack (quiesce), drains the suggestion outcome sweep until it owes the
+// window nothing, settles again after a drain that found work owed, and fails t before the
+// window's request where the sweep still owes it anything then (identifierWindowReadiness). It
+// readies the next window of each stack serving the database (drainedWindows). A settle waits for
+// no pass of the sweep, so the settle that closes the window lets none in; a window that lasts past
+// bound fails (identifierWindowSpan).
+func (s *identifierRoleStack) openWindowWithin(t *testing.T, label string, bound time.Duration) {
+	t.Helper()
+	readyAt, err := s.windowReadiness(t, bound, s.quiesce).ready(label)
 	if err != nil {
 		t.Fatalf("%s %s: %v", s.Role, label, err)
 	}
-	if len(owed.names()) > 0 {
-		s.quiesce(t, label+" after the suggestion drain")
-	}
-	left, err := s.suggestionsOwed(context.Background())
-	if err == nil {
-		err = identifierWindowOpenRefusal(label, left)
-	}
-	if err != nil {
-		t.Fatalf("%s: %v", s.Role, err)
-	}
-	s.drainedWindows(label)
+	s.drainedWindows(label, readyAt, bound)
 }
 
-// drainedWindows readies the next window, labelled label, of s and of each other stack serving its
-// database (identifierStacksOnDatabaseOf): the database has one sweep, which the drain left owing
-// nothing.
-func (s *identifierRoleStack) drainedWindows(label string) {
+// windowOpenOnDatabase reports whether a window is open on s or on another stack serving its
+// database (identifierWindowState.open).
+func (s *identifierRoleStack) windowOpenOnDatabase() bool {
 	for _, each := range identifierStacksOnDatabaseOf(s) {
 		each.windowMu.Lock()
-		each.window.drain(label)
+		open := each.window.open()
+		each.windowMu.Unlock()
+		if open {
+			return true
+		}
+	}
+	return false
+}
+
+// drainedWindows readies the next window, labelled label and bounded at bound from readyAt, of s
+// and of each other stack serving its database (identifierStacksOnDatabaseOf): the database has
+// one sweep, which the drain left owing such a window nothing.
+func (s *identifierRoleStack) drainedWindows(label string, readyAt time.Time, bound time.Duration) {
+	for _, each := range identifierStacksOnDatabaseOf(s) {
+		each.windowMu.Lock()
+		each.window.drain(label, readyAt, bound)
 		each.windowMu.Unlock()
 	}
 }
 
-// sentWindows records on s's window the request named request, sent at at, and, where it is
-// write-bearing, on the window of each other stack serving s's database too, since the database's
-// one sweep then owes its rows whichever stack opens a window next.
-func (s *identifierRoleStack) sentWindows(request string, writes bool, at time.Time) {
+// wroteWindows records the write-bearing request named request on the window of s and of each
+// other stack serving s's database, since the database's one sweep then owes its rows whichever
+// stack opens a window next.
+func (s *identifierRoleStack) wroteWindows(request string) {
 	for _, each := range identifierStacksOnDatabaseOf(s) {
 		each.windowMu.Lock()
-		if each == s {
-			each.window.sent(request, writes, at)
-		} else if writes {
-			each.window.wroteBy(request)
-		}
+		each.window.wroteBy(request)
 		each.windowMu.Unlock()
 	}
 }
@@ -3445,47 +3565,55 @@ func identifierStackOfPool(pool *pgxpool.Pool) *identifierRoleStack {
 }
 
 // identifierWindowState is where a stack stands among its probes' windows. A drain (openWindow)
-// readies the next window: the first snapshot after it opens the window and the second closes it,
-// and the first request sendBuiltWitnessed sends between the two is the window's own. A snapshot no
-// drain readied passes only where no write-bearing request came after the last drain: the sweep can
-// still owe that request's rows, which would then come due in the window that snapshot opens.
+// readies the next window, bounded at bound from readyAt, when the drain's last read began: the
+// first snapshot after it opens the window and the second closes it. A snapshot no drain readied
+// passes only where no write-bearing request came after the last drain: the sweep can still owe
+// that request's rows, which would then come due in the window that snapshot opens.
 type identifierWindowState struct {
 	drained   bool
 	label     string
+	readyAt   time.Time
+	bound     time.Duration
 	snapshots int
 	openedAt  time.Time
-	sentAt    time.Time
 	wrote     string
 }
 
-// identifierWindowSpan is how long the window labelled label lasted: from its request's send, or
-// from its opening snapshot where sendBuiltWitnessed sent none in it (from), to its closing
-// snapshot. A send precedes every row its request writes, its events and its suggestions alike,
-// and is read on the same clock as the closing snapshot.
+// identifierWindowSpan is how long the window labelled label lasted, from when the last read of its
+// drain began (identifierWindowReadiness) to when its closing snapshot began, against its bound. A
+// row that read left owed nothing is younger than the settle less the bound then, so the sweep can
+// judge none inside a window that keeps its bound (identifierSuggestionOwedAge); the window's own
+// rows are younger still.
 type identifierWindowSpan struct {
-	label, from string
-	span        time.Duration
+	label       string
+	span, bound time.Duration
 }
 
-// reachesSweep reports whether the window lasted long enough for the sweep to judge a row its own
-// request wrote: identifierSuggestionSettle.
-func (w identifierWindowSpan) reachesSweep() bool {
-	return w.span >= identifierSuggestionSettle
-}
-
-// drain readies the next window, labelled label.
-func (w *identifierWindowState) drain(label string) {
-	*w = identifierWindowState{drained: true, label: label}
-}
-
-// sent records the request named request, sent at at, a write-bearing one where writes is set.
-func (w *identifierWindowState) sent(request string, writes bool, at time.Time) {
-	if w.drained && w.snapshots == 1 && w.sentAt.IsZero() {
-		w.sentAt = at
+// failure is the failure of a window that lasted past its bound, naming the window, its span and
+// its bound; nil for one within it.
+func (w identifierWindowSpan) failure() error {
+	if w.span <= w.bound {
+		return nil
 	}
-	if writes {
-		w.wroteBy(request)
-	}
+	return fmt.Errorf("window %q lasted %s from its drain's last read to its closing snapshot, past its bound %s: the suggestion outcome sweep may have judged inside it a row its drain left",
+		w.label, w.span.Round(time.Millisecond), w.bound)
+}
+
+// drain readies the next window, labelled label and bounded at bound from readyAt.
+func (w *identifierWindowState) drain(label string, readyAt time.Time, bound time.Duration) {
+	*w = identifierWindowState{drained: true, label: label, readyAt: readyAt, bound: bound}
+}
+
+// open reports whether a window a drain readied is open: its opening snapshot read, its closing one
+// not.
+func (w *identifierWindowState) open() bool {
+	return w.drained && w.snapshots == 1
+}
+
+// abandon closes an open window its test left open. What the window's request wrote is not known,
+// so the next snapshot no drain readied fails naming the window.
+func (w *identifierWindowState) abandon() {
+	*w = identifierWindowState{wrote: fmt.Sprintf("of the window %q, which its test left open,", w.label)}
 }
 
 // wroteBy records the write-bearing request named request. One that comes before the window's
@@ -3497,32 +3625,27 @@ func (w *identifierWindowState) wroteBy(request string) {
 	}
 }
 
-// snapshot records a snapshot read at at, and answers the span of the window it closes, or an error
-// where it opens a window no drain readied after a write-bearing request.
+// snapshot records a snapshot begun at at, and answers the span of the window it closes, or an
+// error where it opens a window no drain readied after a write-bearing request.
 func (w *identifierWindowState) snapshot(at time.Time) (*identifierWindowSpan, error) {
 	switch {
 	case w.drained && w.snapshots == 0:
 		w.snapshots, w.openedAt = 1, at
 	case w.drained && w.snapshots == 1:
 		w.snapshots = 2
-		if w.sentAt.IsZero() {
-			return &identifierWindowSpan{label: w.label, from: "opening snapshot", span: at.Sub(w.openedAt)}, nil
-		}
-		return &identifierWindowSpan{label: w.label, from: "request", span: at.Sub(w.sentAt)}, nil
+		return &identifierWindowSpan{label: w.label, span: at.Sub(w.readyAt), bound: w.bound}, nil
 	case w.wrote != "":
 		return nil, fmt.Errorf("the snapshot opens a window no drain of the suggestion outcome sweep readied: the write-bearing request %s came after the last drain (openWindow)", w.wrote)
 	}
 	return nil, nil
 }
 
-// logWindowSpan logs a window's span on a line prefixed "window-span:", and on a line prefixed
-// "window-span-reaches-sweep-settle:" a span that reaches identifierSuggestionSettle, in which the
-// sweep may have judged a row the window's own request wrote.
-func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowSpan) {
-	t.Logf("window-span: role=%s case=%s label=%q from=%s span=%s", s.Role, t.Name(), span.label, span.from, span.span.Round(time.Millisecond))
-	if span.reachesSweep() {
-		t.Logf("window-span-reaches-sweep-settle: role=%s case=%s label=%q from=%s span=%s settle=%s",
-			s.Role, t.Name(), span.label, span.from, span.span.Round(time.Millisecond), identifierSuggestionSettle)
+// checkWindowSpan logs a window's span on a line prefixed "window-span:" and fails t where it
+// lasted past its bound (identifierWindowSpan.failure).
+func (s *identifierRoleStack) checkWindowSpan(t testing.TB, span identifierWindowSpan) {
+	t.Logf("window-span: role=%s case=%s label=%q span=%s bound=%s", s.Role, t.Name(), span.label, span.span.Round(time.Millisecond), span.bound)
+	if err := span.failure(); err != nil {
+		t.Errorf("%s: %v", s.Role, err)
 	}
 }
 
@@ -3540,12 +3663,14 @@ func identifierWrites(method string) bool {
 // the workers a request's writes start whose tables a case compares: the search index
 // (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy), the term statistics
 // refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
-// a goroutine of its own (identifierDisplayTreeStoreBusy). It also waits for a listener_ready
-// report, a document compaction (identifierCompactionOwed) and the lapse of a hook stack's relay
-// viewer's sign-in confirmation (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0
-// waits for none of these three. It waits for no pass of the suggestion outcome sweep, whose writes
-// would land in the window a settle closes: a window's opening drains the sweep (openWindow). It
-// adds to waits, where waits is not nil, how long it held for each kind of work it found busy
+// a goroutine of its own (identifierDisplayTreeStoreBusy). It waits too for the BM25 count fill a
+// B or H process runs once on a database W's seeds hold search items in
+// (identifierBM25FillBusy). It also waits for a listener_ready report, a document compaction
+// (identifierCompactionOwed) and the lapse of a hook stack's relay viewer's sign-in confirmation
+// (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none of these
+// three. It waits for no pass of the suggestion outcome sweep, whose writes would land in the
+// window a settle closes: a window's opening drains the sweep (openWindow). It adds to waits,
+// where waits is not nil, how long it held for each kind of work it found busy
 // (identifierSettleWaits).
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
 	if s == nil || s.Pool == nil || s.stopped {
@@ -3582,11 +3707,11 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
 		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL,
-		to_regclass('public.text_trees') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees); err != nil {
+		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -3807,6 +3932,18 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				mark("keyword_fill", reason)
 			}
 		}
+		if hasBM25Fill {
+			var done bool
+			if err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM search_items_bm25_fill WHERE NOT done)`).Scan(&done); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the BM25 count fill: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierBM25FillBusy(done); owed {
+				if fillDeadline := start.Add(identifierBM25FillBound); fillDeadline.After(deadline) {
+					deadline = fillDeadline
+				}
+				mark("bm25_fill", reason)
+			}
+		}
 		if hasTermStats {
 			var active int
 			if err := s.Pool.QueryRow(ctx, `
@@ -3881,6 +4018,26 @@ func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool)
 // and its next pass passes every event up to the safe horizon.
 const identifierKeywordFillBound = time.Minute
 
+// identifierBM25FillBusy is the settle's reading of the BM25 count fill (api.RunBM25CountsFill at B
+// and H; W has no such table): busy until its row records it done (search_items_bm25_fill.done).
+// The migration that adds it records it done on a database with no search items, and a B or H
+// process runs it once on a database W's seeds wrote search items in, each batch moving the fill's
+// row, a table outside every compared set.
+func identifierBM25FillBusy(done bool) (string, bool) {
+	if done {
+		return "", false
+	}
+	return "search_items_bm25_fill not done", true
+}
+
+// identifierBM25FillBound is how long a settle waits for the BM25 count fill: it starts once its
+// process serves, after the boot's search items fill on the same goroutine, takes the
+// search-items-fill lease and pauses before each batch while the process is slow to answer, as the
+// keyword fill does (sessionanswers.Pause), over the few search items a seeded database holds. A
+// fill whose lease another process holds tries again only after searchItemsFillRetry, 5 minutes,
+// which the settle does not wait out: it fails naming the fill.
+const identifierBM25FillBound = time.Minute
+
 // identifierTermStatsRefreshBusy is the settle's reading of the term statistics refresh
 // (api.refreshSearchTermStats), which a related-item check starts for a project with no totals row
 // and which no row marks: busy while active, the database's statements naming search_term_totals
@@ -3905,9 +4062,9 @@ func identifierDisplayTreeStoreBusy(active int) (string, bool) {
 
 // TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
 // tables a case compares: a queued search index row, a keyword fill cursor before the newest
-// event, a running term statistics query and a running display tree store are each busy, and an
-// empty queue, a cursor at or past the newest event, a stack with no fill cursor and no running
-// query are not.
+// event, a running term statistics query, a running display tree store and a BM25 count fill not
+// done are each busy, and an empty queue, a cursor at or past the newest event, a stack with no
+// fill cursor, no running query and a fill done are not. A fill not done is named by its table.
 func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -3925,41 +4082,94 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		{"no running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(0) }, false},
 		{"a running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(1) }, true},
 		{"no running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(0) }, false},
+		{"a BM25 count fill not done", func() (string, bool) { return identifierBM25FillBusy(false) }, true},
+		{"a BM25 count fill done", func() (string, bool) { return identifierBM25FillBusy(true) }, false},
 	} {
 		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
 			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
 		}
 	}
+	if reason, _ := identifierBM25FillBusy(false); !strings.Contains(reason, "search_items_bm25_fill") {
+		t.Errorf("a BM25 count fill not done is named %q, not by its table", reason)
+	}
 }
 
-// TestIdentifierWindowsOpenOnADrainedSweep holds the windows of a stack's probes to a drained
-// suggestion outcome sweep and measures each. A window that would open with a suggestion owed
-// fails before its request, naming what is owed. The drain gives up at
-// identifierSuggestionDrainBound naming what is still owed, and answers what it found first and
-// how long it waited where the sweep catches up. The snapshot that closes a window asks no drain
-// though the window's own request wrote, and neither does one after reads alone, while a snapshot
-// no drain readied after a write-bearing request fails naming it, as does one whose drain a write
-// spent before the window opened, from its own stack or another serving its database. A window
-// whose span, from its request's send or else its opening snapshot, reaches
-// identifierSuggestionSettle is reported.
+// TestIdentifierWindowsOpenOnADrainedSweep holds each window, a probe's, a request capture's and an
+// R4 window, to a suggestion outcome sweep drained for its span bound, and to that bound. A window
+// owes the sweep its pass for each event past the cursor and each suggestion not swept that is the
+// settle less its bound old, and for a cursor no first pass on the database has set; a window
+// opened with any of those owed fails before its request, naming what is owed, its bound and that
+// age, and a case-named longer bound owes only rows the settle less that bound old. Readying a
+// window settles, drains, settles again after a drain that found work and reads the clock and then
+// what is owed once more; a settle or a drain that gives up, a read that fails or work owed after
+// the drain refuses the window, and a window nested in another open one only settles. The drain
+// gives up at identifierSuggestionDrainBound naming what is still owed, and answers what it found
+// first and how long it waited where the sweep catches up. A window's span, from that last read to
+// its closing snapshot, past its bound fails naming the window, its span and its bound, and a
+// case-named longer bound lets a longer span pass. The snapshot that closes a window asks no drain
+// though the window's own request wrote, while a snapshot no drain readied after a write-bearing
+// request fails naming it, as does one whose drain a write spent before the window opened, from its
+// own stack or another serving its database; only a request that can write marks a window. A
+// window is open from its opening snapshot to its closing one, and one its test left open is
+// abandoned: no longer open, and the next snapshot no drain readied fails naming it.
 func TestIdentifierWindowsOpenOnADrainedSweep(t *testing.T) {
 	t.Parallel()
-	const events, suggestions = "events past the suggestion outcome cursor", "write_suggestions not swept"
+	const cursor, events, suggestions = "suggestion outcome cursor unset", "events past the suggestion outcome cursor", "write_suggestions not swept"
 	began := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
-	t.Run("a-window-opened-with-a-suggestion-owed-fails-before-its-request", func(t *testing.T) {
-		err := identifierWindowOpenRefusal("H-reply before probe", identifierOwed{suggestions: 1, events: 0})
-		if err == nil || !strings.Contains(err.Error(), suggestions+": 1") || !strings.Contains(err.Error(), `"H-reply before probe"`) || strings.Contains(err.Error(), events) {
-			t.Errorf("a window opened with one suggestion owed was not refused naming it alone: %v", err)
+	refusedNaming := func(t *testing.T, err error, want, never []string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("the window opened, want it refused naming %q", want)
 		}
-		if err := identifierWindowOpenRefusal("H-reply before probe", identifierOwed{suggestions: 0, events: 0}); err != nil {
-			t.Errorf("a window opened with nothing owed was refused: %v", err)
+		for _, w := range want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("the refusal %q does not name %q", err, w)
+			}
+		}
+		for _, n := range never {
+			if strings.Contains(err.Error(), n) {
+				t.Errorf("the refusal %q names %q, which nothing owes", err, n)
+			}
+		}
+	}
+	t.Run("a-window-opened-with-a-row-within-its-bound-of-the-settle-age-fails-before-its-request", func(t *testing.T) {
+		if got := identifierSuggestionOwedAge(identifierWindowSpanBound); got != 40*time.Second {
+			t.Errorf("a window of the default bound owes the sweep rows %s old, want 40s", got)
+		}
+		refusedNaming(t, identifierWindowOpenRefusal("H-reply before probe", identifierWindowSpanBound, identifierSuggestionOwed(true, 0, 1)),
+			[]string{suggestions + ": 1", `"H-reply before probe"`, "bounded at 20s", "at least 40s old"}, []string{events, cursor})
+		refusedNaming(t, identifierWindowOpenRefusal("H-reply before probe", identifierWindowSpanBound, identifierSuggestionOwed(true, 3, 0)),
+			[]string{events + ": 3"}, []string{suggestions, cursor})
+		if err := identifierWindowOpenRefusal("H-reply before probe", identifierWindowSpanBound, identifierSuggestionOwed(true, 0, 0)); err != nil {
+			t.Errorf("a window owed nothing was refused: %v", err)
+		}
+	})
+	t.Run("a-case-named-longer-bound-drains-to-the-settle-less-that-bound", func(t *testing.T) {
+		const longer = 45 * time.Second
+		if got := identifierSuggestionOwedAge(longer); got != 15*time.Second {
+			t.Errorf("a window bounded at %s owes the sweep rows %s old, want 15s", longer, got)
+		}
+		if got := identifierSuggestionOwedAge(identifierSuggestionSettle + time.Second); got != 0 {
+			t.Errorf("a window bounded past the settle owes the sweep rows %s old, want every row", got)
+		}
+		refusedNaming(t, identifierWindowOpenRefusal("H-r4p POST", longer, identifierSuggestionOwed(true, 2, 0)),
+			[]string{events + ": 2", "bounded at 45s", "at least 15s old"}, []string{suggestions, cursor})
+	})
+	t.Run("the-first-pass-on-a-database-is-drained", func(t *testing.T) {
+		owed := identifierSuggestionOwed(false, 0, 0)
+		if names := owed.names(); !slices.Equal(names, []string{cursor + ": 1"}) {
+			t.Errorf("a database whose cursor no pass has set owes %v, want the first pass alone", names)
+		}
+		refusedNaming(t, identifierWindowOpenRefusal("B before probe", identifierWindowSpanBound, owed), []string{cursor + ": 1"}, []string{events, suggestions})
+		if names := identifierSuggestionOwed(true, 0, 0).names(); len(names) != 0 {
+			t.Errorf("a database whose cursor is set and owes no row owes %v", names)
 		}
 	})
 	t.Run("the-drain-gives-up-at-its-bound-naming-what-is-owed", func(t *testing.T) {
 		at := began
 		clock := identifierDrainClock{now: func() time.Time { return at }, pause: func() { at = at.Add(200 * time.Millisecond) }}
 		_, waited, err := identifierDrain(identifierSuggestionDrainBound, clock, func() (identifierOwed, error) {
-			return identifierOwed{events: 3, suggestions: 0}, nil
+			return identifierSuggestionOwed(true, 3, 0), nil
 		})
 		if err == nil || !strings.Contains(err.Error(), events+": 3") || !strings.Contains(err.Error(), identifierSuggestionDrainBound.String()) || strings.Contains(err.Error(), suggestions) {
 			t.Errorf("a drain the sweep never caught up with did not give up naming what is owed: %v", err)
@@ -3971,78 +4181,195 @@ func TestIdentifierWindowsOpenOnADrainedSweep(t *testing.T) {
 		reads := 0
 		first, waited, err := identifierDrain(identifierSuggestionDrainBound, clock, func() (identifierOwed, error) {
 			if reads++; reads < 4 {
-				return identifierOwed{events: 2, suggestions: 1}, nil
+				return identifierSuggestionOwed(true, 2, 1), nil
 			}
-			return identifierOwed{events: 0, suggestions: 0}, nil
+			return identifierSuggestionOwed(true, 0, 0), nil
 		})
 		if err != nil || first[events] != 2 || first[suggestions] != 1 || waited != 600*time.Millisecond {
 			t.Errorf("a drain the sweep caught up with on its fourth read answered first=%v waited=%s err=%v, want the first read's counts, 600ms and no failure", first, waited, err)
 		}
 	})
+	t.Run("readying-a-window", func(t *testing.T) {
+		const label = "H-r4p POST"
+		readAt := began.Add(time.Minute)
+		gaveUp := errors.New("waited 2m5s for the timed loops to owe nothing; still owed: " + events + ": 2")
+		readFailed := errors.New("read what the suggestion outcome sweep owes: connection reset")
+		settleFailed := errors.New("H-r4p quiesce (H-r4p POST) timed out after 1m0s; still busy: search_items_bm25_fill not done")
+		for _, c := range []struct {
+			name    string
+			nested  bool
+			settle  error
+			drained identifierOwed
+			drain   error
+			left    identifierOwed
+			read    error
+			steps   []string
+			fails   []string
+		}{
+			{"a-settle-that-gives-up", false, settleFailed, nil, nil, nil, nil,
+				[]string{"settle " + label}, []string{settleFailed.Error()}},
+			{"a-drain-that-gives-up", false, nil, identifierSuggestionOwed(true, 2, 0), gaveUp, nil, nil,
+				[]string{"settle " + label, "drain", "log " + events + ": 2"}, []string{events + ": 2"}},
+			{"the-sweep-owing-again-after-the-drain", false, nil, identifierSuggestionOwed(true, 0, 0), nil, identifierSuggestionOwed(true, 0, 1), nil,
+				[]string{"settle " + label, "drain", "log nothing", "now", "owed"}, []string{suggestions + ": 1", `"` + label + `"`, "bounded at 20s"}},
+			{"a-read-that-fails", false, nil, identifierSuggestionOwed(true, 0, 0), nil, nil, readFailed,
+				[]string{"settle " + label, "drain", "log nothing", "now", "owed"}, []string{readFailed.Error()}},
+			{"a-drain-that-found-work-and-caught-up", false, nil, identifierSuggestionOwed(false, 2, 1), nil, identifierSuggestionOwed(true, 0, 0), nil,
+				[]string{"settle " + label, "drain", "log " + events + ": 2; " + cursor + ": 1; " + suggestions + ": 1", "settle " + label + " after the suggestion drain", "now", "owed"}, nil},
+			{"nothing-owed", false, nil, identifierSuggestionOwed(true, 0, 0), nil, identifierSuggestionOwed(true, 0, 0), nil,
+				[]string{"settle " + label, "drain", "log nothing", "now", "owed"}, nil},
+			{"a-nested-window-with-work-owed", true, nil, identifierSuggestionOwed(true, 2, 1), nil, identifierSuggestionOwed(true, 2, 1), nil,
+				[]string{"settle " + label}, nil},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				var steps []string
+				readyAt, err := identifierWindowReadiness{
+					bound:  identifierWindowSpanBound,
+					nested: c.nested,
+					settle: func(label string) error {
+						steps = append(steps, "settle "+label)
+						return c.settle
+					},
+					drain: func() (identifierOwed, time.Duration, error) {
+						steps = append(steps, "drain")
+						return c.drained, time.Second, c.drain
+					},
+					owed: func() (identifierOwed, error) {
+						steps = append(steps, "owed")
+						return c.left, c.read
+					},
+					logDrain: func(_ string, owed identifierOwed, _ time.Duration) {
+						found := "nothing"
+						if names := owed.names(); len(names) > 0 {
+							found = strings.Join(names, "; ")
+						}
+						steps = append(steps, "log "+found)
+					},
+					now: func() time.Time {
+						steps = append(steps, "now")
+						return readAt
+					},
+				}.ready(label)
+				if !slices.Equal(steps, c.steps) {
+					t.Errorf("readying the window took the steps %q, want %q", steps, c.steps)
+				}
+				if len(c.fails) > 0 {
+					refusedNaming(t, err, c.fails, nil)
+					return
+				}
+				if err != nil {
+					t.Errorf("the window was refused: %v", err)
+				}
+				switch {
+				case c.nested && !readyAt.IsZero():
+					t.Errorf("a nested window answered %s, want the zero time: its span is the open window's", readyAt)
+				case !c.nested && !readyAt.Equal(readAt):
+					t.Errorf("the window's span counts from %s, want %s, when its last read began", readyAt, readAt)
+				}
+			})
+		}
+	})
+	t.Run("a-span-past-its-bound-fails-naming-it", func(t *testing.T) {
+		closing := func(label string, bound, at time.Duration) identifierWindowSpan {
+			var w identifierWindowState
+			w.drain(label, began, bound)
+			if _, err := w.snapshot(began.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			span, err := w.snapshot(began.Add(at))
+			if err != nil || span == nil {
+				t.Fatalf("the closing snapshot answered span=%+v err=%v", span, err)
+			}
+			return *span
+		}
+		late := closing("H-reply before probe", identifierWindowSpanBound, identifierWindowSpanBound+time.Millisecond)
+		if late.span != identifierWindowSpanBound+time.Millisecond {
+			t.Errorf("the span counts %s, want from the drain's last read to the closing snapshot", late.span)
+		}
+		refusedNaming(t, late.failure(), []string{`"H-reply before probe"`, "lasted 20.001s", "past its bound 20s"}, nil)
+		if err := closing("H-reply before probe", identifierWindowSpanBound, identifierWindowSpanBound).failure(); err != nil {
+			t.Errorf("a window that kept its bound failed: %v", err)
+		}
+	})
+	t.Run("a-case-named-longer-bound-lets-a-longer-span-pass", func(t *testing.T) {
+		const longer = 45 * time.Second
+		var w identifierWindowState
+		w.drain("H-r4p POST", began, longer)
+		if _, err := w.snapshot(began.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		span, err := w.snapshot(began.Add(30 * time.Second))
+		if err != nil || span == nil || span.bound != longer {
+			t.Fatalf("the closing snapshot answered span=%+v err=%v, want one bounded at %s", span, err, longer)
+		}
+		if err := span.failure(); err != nil {
+			t.Errorf("a 30s window bounded at %s failed: %v", longer, err)
+		}
+		past := identifierWindowSpan{label: "H-r4p POST", span: longer + time.Millisecond, bound: longer}
+		refusedNaming(t, past.failure(), []string{"past its bound 45s"}, nil)
+	})
+	t.Run("a-window-is-open-until-it-closes-or-its-test-abandons-it", func(t *testing.T) {
+		var w identifierWindowState
+		w.drain("B-reply before probe", began, identifierWindowSpanBound)
+		if w.open() {
+			t.Errorf("a window was open before its opening snapshot")
+		}
+		if _, err := w.snapshot(began); err != nil || !w.open() {
+			t.Fatalf("the opening snapshot did not open the window: open=%t err=%v", w.open(), err)
+		}
+		if _, err := w.snapshot(began.Add(time.Second)); err != nil || w.open() {
+			t.Errorf("the closing snapshot did not close the window: open=%t err=%v", w.open(), err)
+		}
+		var left identifierWindowState
+		left.drain("H-reply before probe", began, identifierWindowSpanBound)
+		if _, err := left.snapshot(began); err != nil {
+			t.Fatal(err)
+		}
+		left.abandon()
+		if left.open() {
+			t.Errorf("an abandoned window is still open")
+		}
+		if _, err := left.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `"H-reply before probe"`) {
+			t.Errorf("a snapshot after an abandoned window and no drain did not fail naming it: %v", err)
+		}
+		left.drain("H-reply before the next probe", began.Add(2*time.Second), identifierWindowSpanBound)
+		if _, err := left.snapshot(began.Add(3 * time.Second)); err != nil || !left.open() {
+			t.Errorf("a drain after an abandoned window did not ready the next: open=%t err=%v", left.open(), err)
+		}
+	})
 	t.Run("the-closing-snapshot-asks-no-drain", func(t *testing.T) {
 		var w identifierWindowState
-		w.drain("B-reply before probe")
+		w.drain("B-reply before probe", began, identifierWindowSpanBound)
 		if span, err := w.snapshot(began); span != nil || err != nil {
 			t.Fatalf("the snapshot after a drain did not open the window: span=%+v err=%v", span, err)
 		}
-		w.sent(`POST by "probe"`, true, began.Add(time.Second))
+		w.wroteBy(`POST by "probe"`)
 		span, err := w.snapshot(began.Add(10 * time.Second))
-		if err != nil || span == nil || span.label != "B-reply before probe" || span.from != "request" || span.span != 9*time.Second {
-			t.Errorf("the snapshot closing a window whose request wrote answered span=%+v err=%v, want 9s from the request and no failure", span, err)
+		if err != nil || span == nil || span.label != "B-reply before probe" || span.span != 10*time.Second {
+			t.Errorf("the snapshot closing a window whose request wrote answered span=%+v err=%v, want 10s and no failure", span, err)
 		}
 		if _, err := w.snapshot(began.Add(20 * time.Second)); err == nil || !strings.Contains(err.Error(), `POST by "probe"`) {
 			t.Errorf("a snapshot after the closed window's write and no drain did not fail naming the write: %v", err)
 		}
 		var seeded identifierWindowState
-		seeded.sent(`PATCH by "seed"`, true, began)
+		seeded.wroteBy(`PATCH by "seed"`)
 		if _, err := seeded.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `PATCH by "seed"`) {
 			t.Errorf("a snapshot on a stack never drained after a write did not fail naming the write: %v", err)
 		}
-		var read identifierWindowState
-		read.sent(`GET by "reader"`, false, began)
-		if _, err := read.snapshot(began.Add(time.Second)); err != nil {
-			t.Errorf("a snapshot after reads alone failed: %v", err)
-		}
 		var spent identifierWindowState
-		spent.drain("H-reply before probe")
-		spent.sent(`POST by "seed"`, true, began)
-		if _, err := spent.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `POST by "seed"`) {
+		spent.drain("H-reply before probe", began, identifierWindowSpanBound)
+		spent.wroteBy(`POST by "H-reply"`)
+		if _, err := spent.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `POST by "H-reply"`) {
 			t.Errorf("a snapshot after a drain a write then spent did not fail naming the write: %v", err)
 		}
-		var shared identifierWindowState
-		shared.drain("B-reply before probe")
-		shared.wroteBy(`POST by "H-reply"`)
-		if _, err := shared.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `POST by "H-reply"`) {
-			t.Errorf("a snapshot after a drain another stack's write on the database spent did not fail naming the write: %v", err)
+		var untouched identifierWindowState
+		if _, err := untouched.snapshot(began); err != nil {
+			t.Errorf("a snapshot on a stack no write reached failed: %v", err)
 		}
-		var readFirst identifierWindowState
-		readFirst.drain("B-reply before probe")
-		readFirst.sent(`GET by "reader"`, false, began)
-		if _, err := readFirst.snapshot(began.Add(time.Second)); err != nil {
-			t.Errorf("a snapshot after a drain and reads alone failed: %v", err)
-		}
-	})
-	t.Run("a-span-at-or-past-a-minute-is-reported", func(t *testing.T) {
-		for _, c := range []struct {
-			span     time.Duration
-			reported bool
-		}{
-			{identifierSuggestionSettle - time.Millisecond, false},
-			{identifierSuggestionSettle, true},
-			{identifierSuggestionSettle + time.Second, true},
-		} {
-			if got := (identifierWindowSpan{span: c.span}).reachesSweep(); got != c.reported {
-				t.Errorf("a %s span reported=%t, want %t", c.span, got, c.reported)
+		for method, writes := range map[string]bool{http.MethodGet: false, http.MethodHead: false, http.MethodOptions: false, http.MethodPost: true, http.MethodPatch: true, http.MethodPut: true, http.MethodDelete: true} {
+			if got := identifierWrites(method); got != writes {
+				t.Errorf("a %s request marks a window as writing: %t, want %t", method, got, writes)
 			}
-		}
-		var w identifierWindowState
-		w.drain("keyed before")
-		if _, err := w.snapshot(began); err != nil {
-			t.Fatal(err)
-		}
-		span, err := w.snapshot(began.Add(identifierSuggestionSettle))
-		if err != nil || span == nil || span.from != "opening snapshot" || !span.reachesSweep() {
-			t.Errorf("a minute-long window no request was sent in answered span=%+v err=%v, want one measured from its opening snapshot and reported", span, err)
 		}
 	})
 }
@@ -4086,25 +4413,6 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]ti
 		}
 	}
 	return due, rows.Err()
-}
-
-// suggestionPendingAge is the age, on the database's clock, of the oldest row the suggestion outcome
-// pass has yet to judge: an event past the cursor or a suggestion not yet swept, the two it judges
-// once they are identifierSuggestionSettle old (api/suggestion_outcomes.go readSuggestionPage); nil
-// where none is pending. Before the pass's first run the cursor is null and nothing reads pending.
-func (s *identifierRoleStack) suggestionPendingAge(ctx context.Context) (*time.Duration, error) {
-	var seconds *float64
-	if err := s.Pool.QueryRow(ctx, `
-		SELECT extract(epoch FROM now() - least(
-			(SELECT min(e.created_at) FROM events e WHERE e.id > (SELECT c.event_id FROM suggestion_outcome_cursor c)),
-			(SELECT min(w.created_at) FROM write_suggestions w WHERE NOT w.swept)))::float8`).Scan(&seconds); err != nil {
-		return nil, err
-	}
-	if seconds == nil {
-		return nil, nil
-	}
-	age := time.Duration(*seconds * float64(time.Second))
-	return &age, nil
 }
 
 func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
@@ -4204,10 +4512,10 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
 	// proof's window, so that proof is signed again here. What the request's own credential writes
 	// (identifierOwnRequestTablesOf) joins the compared set of its capture.
-	var windowOpen, sentAt time.Time
+	var windowOpen time.Time
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
-		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req))
+		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
 		if capture.drained {
 			s.logSuggestionDrain(t, "inventory before request", capture.drainOwed, capture.drainWaited)
@@ -4218,8 +4526,8 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 			finishAt := time.Now()
 			delta, guard, closedAt := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables)
 			phases.since("capture-finish", finishAt)
-			if !closedAt.IsZero() {
-				s.logWindowSpan(t, identifierWindowSpan{label: "inventory capture", from: "request", span: closedAt.Sub(sentAt)})
+			if !closedAt.IsZero() && !capture.readyAt.IsZero() {
+				s.checkWindowSpan(t, identifierWindowSpan{label: "inventory capture", span: closedAt.Sub(capture.readyAt), bound: capture.bound})
 			}
 			*req.inventoryEffects = *delta
 			if len(guard) > 0 {
@@ -4257,7 +4565,6 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Errorf("%s %s: %v", s.Role, req.Method, err)
 	}
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
-	sentAt = time.Now()
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
 	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
@@ -4266,7 +4573,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	s.listenerSessionsMu.Lock()
 	s.lastSentAt = time.Now()
 	s.listenerSessionsMu.Unlock()
-	s.sentWindows(fmt.Sprintf("%s by %q in %s", req.Method, req.UserAgent, t.Name()), identifierWrites(req.Method), sentAt)
+	if identifierWrites(req.Method) {
+		s.wroteWindows(fmt.Sprintf("%s by %q in %s", req.Method, req.UserAgent, t.Name()))
+	}
 	s.readAroundExchange(t, req, identifierAfterExchange)
 	if req.UserAgent != "" {
 		identifierAwait(identifierAccessLineBound, func() bool {
@@ -6622,6 +6931,10 @@ type identifierInventoryEffectCapture struct {
 	drained     bool
 	drainOwed   identifierOwed
 	drainWaited time.Duration
+	// readyAt is when the last read of the drain began, from which the window's span counts, and
+	// bound the span's bound (identifierWindowSpan).
+	readyAt time.Time
+	bound   time.Duration
 	// readyReports counts the listener_ready reports the listener had logged at the before
 	// snapshot (latestListenerReadyLog).
 	readyReports int
@@ -6644,52 +6957,57 @@ type identifierInventoryEffectCapture struct {
 const identifierWakeSettle = 300 * time.Millisecond
 
 // beginInventoryEffectCapture gives every project its meaning vector partition (settlePartitions),
-// failing the case naming each project still without one, settles the stack, drains the suggestion
-// outcome sweep to nothing owed (drainSuggestions), settling again after a drain that found work
-// owed, and fails the case before its request, naming what is owed, where the sweep still owes
-// anything then (identifierWindowOpenRefusal). It then reads the before snapshot of one request's
-// effects. A request introspects a broker token only where no Dispatch process holds the broker's
-// answer (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds
-// its last read of it, so the snapshot waits until every earlier answer has left each cache
+// failing the case naming each project still without one, and readies a window bounded at bound
+// (identifierWindowReadiness): it settles the stack, drains the suggestion outcome sweep until it
+// owes the window nothing, settles again after a drain that found work owed, and fails the case
+// before its request, naming what is owed, where the sweep still owes the window anything then. A
+// capture inside a window open on the database (windowOpenOnDatabase) settles alone, under that
+// window's drain and bound. It then reads the before snapshot of one request's effects. A request
+// introspects a broker token only where no Dispatch process holds the broker's answer
+// (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds its
+// last read of it, so the snapshot waits until every earlier answer has left each cache
 // (identifierBrokerCacheWait): each stack then asks the broker itself.
-func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool) identifierInventoryEffectCapture {
-	partitions, err := s.settlePartitions(identifierAgentRelayCaseContext(context.Background(), t))
+func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool, bound time.Duration) identifierInventoryEffectCapture {
+	caseCtx := identifierAgentRelayCaseContext(context.Background(), t)
+	partitions, err := s.settlePartitions(caseCtx)
 	if err != nil {
 		t.Errorf("%s quiesce (inventory before request): %v", s.Role, err)
 		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
 	}
-	settle := func(label string) error {
-		ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), t), 120*time.Second)
-		defer cancel()
-		return s.quiesceResult(ctx, label, true, identifierCaptureReadyLead, nil)
+	capture := identifierInventoryEffectCapture{partitions: partitions, bound: bound}
+	stage := "before-drain"
+	readiness := identifierWindowReadiness{
+		bound:  bound,
+		nested: s.windowOpenOnDatabase(),
+		settle: func(label string) error {
+			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
+			defer cancel()
+			if err := s.quiesceResult(ctx, label, true, identifierCaptureReadyLead, nil); err != nil {
+				stage = "before-quiesce"
+				return err
+			}
+			return nil
+		},
+		drain: func() (identifierOwed, time.Duration, error) { return s.drainSuggestions(caseCtx, bound) },
+		owed: func() (identifierOwed, error) {
+			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
+			defer cancel()
+			return s.suggestionsOwed(ctx, bound)
+		},
+		logDrain: func(_ string, owed identifierOwed, waited time.Duration) {
+			capture.drained, capture.drainOwed, capture.drainWaited = true, owed, waited
+		},
+		now: time.Now,
 	}
-	if err := settle("inventory before request"); err != nil {
-		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
-	}
-	capture := identifierInventoryEffectCapture{partitions: partitions, drained: true}
-	capture.drainOwed, capture.drainWaited, err = s.drainSuggestions(identifierAgentRelayCaseContext(context.Background(), t))
-	if err != nil {
-		t.Errorf("%s inventory before request: %v", s.Role, err)
-		capture.failure = identifierFailedEffects("before-drain", err)
-		return capture
-	}
-	if len(capture.drainOwed.names()) > 0 {
-		if err := settle("inventory before request after the suggestion drain"); err != nil {
-			capture.failure = identifierFailedEffects("before-quiesce", err)
-			return capture
+	if capture.readyAt, err = readiness.ready("inventory before request"); err != nil {
+		if stage == "before-drain" {
+			t.Errorf("%s: %v", s.Role, err)
 		}
-	}
-	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), t), 120*time.Second)
-	defer cancel()
-	left, err := s.suggestionsOwed(ctx)
-	if err == nil {
-		err = identifierWindowOpenRefusal("inventory capture", left)
-	}
-	if err != nil {
-		t.Errorf("%s: %v", s.Role, err)
-		capture.failure = identifierFailedEffects("before-drain", err)
+		capture.failure = identifierFailedEffects(stage, err)
 		return capture
 	}
+	ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
+	defer cancel()
 	if s.Probes != nil && s.Probes.BrokerFront != nil {
 		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
 	}
@@ -6714,7 +7032,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // on its own schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes,
 // makes the capture a failure where it falls inside the window: the effects are then reported
 // unexamined, never compared with it, and the guard's findings stand. It also answers when the
-// after snapshot was read, which closes the window, zero where none was.
+// after snapshot, which closes the window, began, zero where none was read.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		return c.failure, nil, time.Time{}
@@ -6732,7 +7050,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	if err != nil {
 		return identifierFailedEffects("after-snapshot", err), nil, time.Time{}
 	}
-	closedAt := time.Now()
+	closedAt := after.At
 	guard := identifierTableGuard(c.before, after)
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
 	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)

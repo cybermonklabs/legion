@@ -4408,8 +4408,9 @@ const recoveryPruneInterval = time.Minute
 // the same at H:
 //   - the suggestion outcome sweep (startup_late_background.go:21, no lease) judges each event past
 //     its cursor and each suggestion not swept, once each is a minute old, in passes at least a
-//     minute apart (api/suggestion_outcomes.go:51, :245-278), the work the core's drain reads too
-//     (identifierSuggestionOwedWork);
+//     minute apart (api/suggestion_outcomes.go:51, :245-278): every such row is owed, not only
+//     those a window's bound reaches (identifierSuggestionOwedAge), since the image's startup check
+//     refuses any change to suggestion_outcome_cursor or write_suggestions;
 //   - the edit notices sweep (startup_store_loops.go:194) sends each notice once its document has
 //     been quiet 30 s (docs/edit_notices.go:20, :142-157), appending an event;
 //   - the registry's prune (registry.go:83) deletes each row recoveryStartupPruneAge stale, with
@@ -4426,7 +4427,9 @@ const recoveryPruneInterval = time.Minute
 //   - the BM25 counts fill (startup_store_loops.go:105-108) counts each long search text once its
 //     process serves, until it records its pass done (search_items_bm25_fill.done, migration
 //     20261213152844), which H's process does now that H's schema holds that migration.
-var recoveryOwedWork = append(slices.Clone(identifierSuggestionOwedWork), []struct{ work, count string }{
+var recoveryOwedWork = []struct{ work, count string }{
+	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
+	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
 	{"document_edit_notices due", `SELECT count(*) FROM document_edit_notices WHERE due_at IS NOT NULL`},
 	{"server_processes rows the prune comes due for", fmt.Sprintf(`SELECT count(*) FROM server_processes WHERE heartbeat_at < now() - make_interval(secs => %d)`,
 		int((recoveryStartupPruneAge-recoveryWindowSpan)/time.Second))},
@@ -4446,7 +4449,7 @@ var recoveryOwedWork = append(slices.Clone(identifierSuggestionOwedWork), []stru
 	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
 	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
 	{"search_items_bm25_fill not done", `SELECT count(*) FROM search_items_bm25_fill WHERE NOT done`},
-}...)
+}
 
 // recoveryDrainBound is how long the loops may take to drain recoveryOwedWork: an edit notice goes
 // once its document has been quiet 30 s, and the suggestion outcome sweep judges the event it
