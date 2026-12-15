@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -262,22 +263,31 @@ func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 	}
 }
 
-// ghRelayHoldJournalLock takes the lock of the session's journal directory once that directory
-// holds the session's journal, as another `legion gh` of the same session does, and holds it for
-// hold. It answers a channel that is closed once the lock is given back.
-func ghRelayHoldJournalLock(t *testing.T, env map[string]string, hold time.Duration) <-chan struct{} {
+// ghRelayCloseGrace is how long the lock is held after gh has closed its connection to the
+// relay: the relay's server learns of the closed connection by a read of its own, and its lock
+// wait looks at its context every 100 ms (ghFlockContext). It stays well inside the 10 s the
+// relay gives an answer's journal write (ghKeyedJournalBound).
+const ghRelayCloseGrace = 2 * time.Second
+
+// ghRelayHoldJournalLock takes the lock of the session's journal directory, as another `legion
+// gh` of the same session does, once the fake GitHub has the post (arrived), when the relay has
+// already journaled the attempt; it then sends held, and gives the lock back only once gh has
+// closed its connection (done, the stand-in's GH_STANDIN_RELAY_DONE) and ghRelayCloseGrace has
+// passed. It answers a channel that is closed once the lock is given back.
+func ghRelayHoldJournalLock(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, done string) <-chan struct{} {
 	t.Helper()
 	given := make(chan struct{})
 	go func() {
 		defer close(given)
-		journal := ghRelayJournalPath(env)
-		for range 600 {
-			if _, err := os.Stat(journal); err == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		var release sync.Once
+		defer release.Do(func() { close(held) })
+		select {
+		case <-arrived:
+		case <-time.After(time.Minute):
+			t.Error("the post never reached GitHub")
+			return
 		}
-		lock, err := os.OpenFile(filepath.Join(filepath.Dir(journal), ".lock"), os.O_CREATE|os.O_RDONLY, 0o600)
+		lock, err := os.OpenFile(filepath.Join(filepath.Dir(ghRelayJournalPath(env)), ".lock"), os.O_CREATE|os.O_RDONLY, 0o600)
 		if err != nil {
 			t.Errorf("open the journal's lock: %v", err)
 			return
@@ -287,27 +297,42 @@ func ghRelayHoldJournalLock(t *testing.T, env map[string]string, hold time.Durat
 			t.Errorf("take the journal's lock: %v", err)
 			return
 		}
-		time.Sleep(hold)
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-			t.Errorf("give the journal's lock back: %v", err)
+		defer func() {
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+				t.Errorf("give the journal's lock back: %v", err)
+			}
+		}()
+		release.Do(func() { close(held) })
+		for deadline := time.Now().Add(time.Minute); ; {
+			if _, err := os.Stat(done); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Error("gh never closed its connection to the relay")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
+		time.Sleep(ghRelayCloseGrace)
 	}()
 	return given
 }
 
 // The relay journals a write's answer after gh has it, and gh's exit ends the request's context,
-// so that write must be made on a context of its own. Another `legion gh` of the session holds the
-// journal's lock while GitHub answers the post; the relay waits for the lock and marks the attempt
-// answered. An attempt left unanswered would make the session's next post of that text answer with
-// this comment instead of posting.
+// so that write must be made on a context of its own. Another `legion gh` of the session takes the
+// journal's lock once the post has reached GitHub, and GitHub answers only once that lock is held;
+// the lock is given back only after gh has closed its connection. The relay waits for the lock and
+// marks the attempt answered. An attempt left unanswered would make the session's next post of
+// that text answer with this comment instead of posting.
 func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	const comments = "/repos/acme/widgets/issues/7/comments"
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: comments, Body: `{"body":"Review done."}`})
-	// GitHub answers a second after the post, so the lock is taken before the answer is journaled.
-	proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Status: 201, Body: `{"id":42}`, Delay: time.Second})
-	given := ghRelayHoldJournalLock(t, env, 3*time.Second)
+	env["GH_STANDIN_RELAY_DONE"] = filepath.Join(t.TempDir(), "done")
+	arrived, held := make(chan struct{}, 1), make(chan struct{})
+	proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Status: 201, Body: `{"id":42}`, Arrived: arrived, After: held})
+	given := ghRelayHoldJournalLock(t, env, arrived, held, env["GH_STANDIN_RELAY_DONE"])
 
 	if run := ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done."); run.code != 0 {
 		t.Fatalf("the post = exit %d: %s", run.code, run.stderr)
