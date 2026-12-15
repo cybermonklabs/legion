@@ -1178,31 +1178,58 @@ func settleAsTheBuildBefore(t *testing.T, s *Store, key string) State {
 	return published
 }
 
-// A completion the build before took over a run this build holds queued carries no start: a pull
-// request's record keeps none. Bridged, it takes none from the queued state either, whose start
-// GitHub moves when the run starts, so the redelivery of that same completion to this build is the
-// same observation, not a second one that leaves the run unresolved. This build's write then only
-// restores what main's write dropped, so the record stays at main's generation (ce-v-mixed).
+// A completion the build before took over a queued run carries no start: a pull request's record
+// keeps none. Bridged, it takes none from the queued state either, whose start GitHub moves when the
+// run starts, so the redelivery of that same completion to this build is the same observation, not a
+// second one that leaves the run unresolved. This build's write then only restores what main's write
+// dropped, so the record stays at main's generation (ce-v-mixed). The queued state is this build's
+// own observation, or an entry of main's record that this build bridged, which keeps the queued
+// start as its observed time.
 func TestABridgedCompletionTakesNoStartFromTheQueuedRunItCompletes(t *testing.T) {
-	r := newBridgeRig(t)
 	completed := capturedEvidenceRun(t)
 	queued := completed
-	queued.Status, queued.Conclusion, queued.CompletedAt, queued.StartedAt = "queued", "", "", "2019-05-15T15:20:12Z"
+	queued.Status, queued.Conclusion, queued.CompletedAt = "queued", "", ""
+	queued.StartedAt, queued.ObservedAt = "2019-05-15T15:20:12Z", "2019-05-15T15:20:12Z"
 	if queued.StartedAt == completed.StartedAt || completed.StartedAt == "" {
 		t.Fatalf("the queued start %q must differ from the completion's %q", queued.StartedAt, completed.StartedAt)
 	}
-	observeEvidence(t, r.store, queued)
-	if err := r.mainFold(t).Record(t.Context(), completed); err != nil {
-		t.Fatal(err)
-	}
-	published := settleAsTheBuildBefore(t, r.store, keyOf(completed))
-	observeEvidence(t, r.store, completed)
-	if run := runIn(t, evidenceOf(t, r.store, completed), completed); run.Unresolved {
-		t.Fatalf("the redelivered completion left the run unresolved: %+v", run)
-	}
-	st := getState(t, r.store, completed.Owner, completed.Repo, completed.Number, completed.SHA)
-	if check := st.Checks[completed.CheckName]; check.Status != "completed" || check.Conclusion != completed.Conclusion || st.Generation != published.Generation {
-		t.Fatalf("the record holds %+v at generation %d, want the completion at main's %d", check, st.Generation, published.Generation)
+	other := completed
+	other.CheckRunID, other.CheckName = completed.CheckRunID+1, "another check"
+	for _, tc := range []struct {
+		name   string
+		queued func(t *testing.T, r *bridgeRig)
+	}{
+		{"this build's queued observation", func(t *testing.T, r *bridgeRig) { observeEvidence(t, r.store, queued) }},
+		// The head's series wrote the pull request's record before main wrote it queued, so the
+		// bridge knows the record and guards none of its runs (Option X stays out of the row).
+		{"main's queued entry, bridged", func(t *testing.T, r *bridgeRig) {
+			observeEvidence(t, r.store, other)
+			if err := r.mainFold(t).Record(t.Context(), queued); err != nil {
+				t.Fatal(err)
+			}
+			observeEvidence(t, r.store, other)
+			value := evidenceOf(t, r.store, queued)
+			if run := runIn(t, value, queued); run.Status != cievidence.RunQueued || run.StartedAt.IsZero() || value.guarded(run.ID) {
+				t.Fatalf("the bridged queued entry is %+v (guarded %t), want it queued at its start and unguarded", run, value.guarded(run.ID))
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBridgeRig(t)
+			tc.queued(t, r)
+			if err := r.mainFold(t).Record(t.Context(), completed); err != nil {
+				t.Fatal(err)
+			}
+			published := settleAsTheBuildBefore(t, r.store, keyOf(completed))
+			observeEvidence(t, r.store, completed)
+			if run := runIn(t, evidenceOf(t, r.store, completed), completed); run.Unresolved {
+				t.Fatalf("the redelivered completion left the run unresolved: %+v", run)
+			}
+			st := getState(t, r.store, completed.Owner, completed.Repo, completed.Number, completed.SHA)
+			if check := st.Checks[completed.CheckName]; check.Status != "completed" || check.Conclusion != completed.Conclusion || st.Generation != published.Generation {
+				t.Fatalf("the record holds %+v at generation %d, want the completion at main's %d", check, st.Generation, published.Generation)
+			}
+		})
 	}
 }
 
