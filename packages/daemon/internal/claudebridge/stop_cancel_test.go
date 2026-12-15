@@ -1961,15 +1961,15 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 }
 
 // F, a frame given back, goes to Claude Code again under its row, and Claude Code runs it there
-// without echoing it: its init names the row, its turn's result names no input, and its user row
-// in the transcript is under the row id. The read after F's step finds that row, which the bridge
-// reads as F's (asLines), so it takes F by its row, and F is answered taken naming the row. A head
-// that reads the row id as no attempt's finds no row of F and leaves it undecided.
+// without echoing it: its init names the row, its turn's result names the row with no turn, which
+// decides nothing, and its user row in the transcript is under the row id. The read after F's step
+// finds that row, which the bridge reads as F's (asLines), so it takes F by its row, and F is
+// answered taken naming the row. A head that reads the row id as no attempt's finds no row of F.
 func TestARowUnderItsRowIdTakesAFrameHandedOverAgain(t *testing.T) {
 	clock := &stopClock{}
 	r := cancelRig(t, clock, nil)
 	dropped := droppedAtCancel[0]
-	script := strings.Replace(dropped.script, "cancelscript once,", "cancelscript once:queued;started;init:self;row;assistant;result:empty:1;completed,", 1)
+	script := strings.Replace(dropped.script, "cancelscript once,", "cancelscript once:queued;started;init:self;row;assistant;result:self:0;completed,", 1)
 	_, turn, fc := queueBehindOwnTurn(t, r, rehanded("f", cancelF, script))
 	receipts := r.rehandReceipts("receipts")
 	stopGivesBack(t, r, clock, turn, dropped.after)
