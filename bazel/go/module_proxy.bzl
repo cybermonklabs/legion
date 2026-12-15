@@ -7,10 +7,9 @@ are named below).
 
 The tree is a build action's output, not a repository rule's. A repository is fetched while its
 BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`
-again, about 650 MB (measured on 2026-12-15: 657 module zips, 954 go.mod files), even for a test
-the remote cache serves. An action's output is keyed by its inputs, so a leg whose go.sum files
-match an earlier run's reads the tree from the remote cache, and only where a test that holds it
-runs.
+again, some hundreds of MB, even for a test the remote cache serves. An action's output is keyed by
+its inputs, so a leg whose go.sum files match an earlier run's reads the tree from the remote
+cache, and only where a test that holds it runs.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
 their workspace paths and runs, with the SDK rules_go selects for go.work, `go mod download` in

@@ -8,8 +8,8 @@ ci_tools_registry: the package the manifest's `registry:` line names, where ever
 ci_tools_archive: a row's asset, from each source the row names, in the row's order, each held to
   the row's one digest, as .github/scripts/ci-tools.sh holds every install a CI job makes: an hour
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
-  tgz, tar.xz or zip); a single-file asset, or the member of an archive a row's digest is of (jj),
-  is written as one executable.
+  tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
+  of (jj), is written as one executable.
 pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
@@ -70,11 +70,9 @@ _DOWNLOADS = "_ci_tools_downloads"
 # from a single file: every other asset is the tool itself.
 _ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", ".whl")
 
-# The second sources a row reads at an address it writes out (`second_url`, with `second_member`).
+# The sources a row reads at an address it writes out: its primary (`primary`, with
+# `primary_member`), or a second source (`second_url`, with `second_member`).
 _URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
-
-# The words a primary may be written in, each an address the row writes out.
-_PRIMARY_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
 
 def _base_name(url):
     return url.rpartition("/")[2]
@@ -119,8 +117,8 @@ def _row_sides(row, name, registry):
     mirror_from = row.get("mirror_from", "")
     mirror_member = row.get("mirror_member", "")
     if primary:
-        if row.get("primary_source") not in _PRIMARY_SOURCES:
-            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its primary with %r, and this rule reads %s" % (name, row.get("primary_source"), ", ".join(_PRIMARY_SOURCES)))
+        if row.get("primary_source") not in _URL_SOURCES:
+            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its primary with %r, and this rule reads %s" % (name, row.get("primary_source"), ", ".join(_URL_SOURCES)))
         sides.append(struct(word = row["primary_source"], url = primary, member = row.get("primary_member", ""), served_digest = row.get("primary_digest", ""), file = _base_name(primary), token = ""))
     elif second == "ghcr-mirror" and mirror_member:
         # A third party fetches this row's primary bytes (mise, for jj), so the row writes no

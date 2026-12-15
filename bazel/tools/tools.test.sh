@@ -122,8 +122,9 @@ case $tool in
     # A simulation on the Rust backend runs that evaluator; Quint would fetch one it cannot find.
     model=$TEST_TMPDIR/control.qnt
     printf 'module control {\n  var n: int\n  action init = n'"'"' = 0\n  action step = n'"'"' = n + 1\n}\n' > "$model"
-    out=$(cd "$TEST_TMPDIR" && quint run --backend=rust --max-samples=1 --max-steps=2 --verbosity=1 "$model" 2>&1) || fail "quint run on the Rust backend failed: $out"
-    case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator: $out" ;; esac
+    out=$(cd "$TEST_TMPDIR" && quint run --backend=rust --max-samples=1 --max-steps=2 --verbosity=1 "$model" 2>&1) ||
+      fail "quint run on the Rust backend failed with QUINT_HOME holding rust-evaluator-v$evaluator, the evaluator its row pins: $out"
+    case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;

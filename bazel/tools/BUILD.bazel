@@ -186,6 +186,7 @@ linux_tool(
 [
     tool_harness_test(
         name = "tool_%s_test" % tool,
+        size = "medium" if tool == "go" else "small",
         src = "tools.test.sh",
         args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
         data = [":%s_row" % row for row in rows],

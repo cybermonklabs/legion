@@ -613,8 +613,8 @@ tools:
   # The Pulumi CLI for an arm64 machine: the release of the row above, built for arm64, which
   # bazel/ci_tools.bzl's ci_tools_archive reads for the repository pulumi_cli_linux_arm64 that
   # MODULE.bazel names it to, so a test that runs pulumi on an arm64 leg reads a declared CLI.
-  # Its two sides are the row above's: one tarball at both addresses, measured on 2026-12-15
-  # (sha256 47c1b928… from each).
+  # Its two sides are the row above's: one tarball at both addresses. The digest is the one the
+  # release's own pulumi-3.268.0-checksums.txt gives for it.
   - name: pulumi-cli-aarch64
     version: 3.268.0
     digest: 47c1b9283b7997337b0a373d240f771a6aeb42ee5dd2e213c14604247c7ff15a
@@ -930,9 +930,8 @@ tools:
   # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
   # shellcheck tool). ci_tools_archive reads this row and the -aarch64 row below for the
   # repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The release
-  # publishes no checksum file; the digest is the one GitHub records for this release asset,
-  # which a download on 2026-12-15 matched. The tarball holds the binary at
-  # shellcheck-v0.11.0/shellcheck.
+  # publishes no checksum file; the digest is the one GitHub records for this release asset. The
+  # tarball holds the binary at shellcheck-v0.11.0/shellcheck.
   - name: shellcheck
     version: 0.11.0
     digest: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
@@ -1003,8 +1002,7 @@ tools:
   # musl build, which is statically linked, so no library of the runner's is read. ci_tools_archive
   # reads this row and the -aarch64 row below for the repositories squawk_linux_amd64 and
   # squawk_linux_arm64. Its own pin. The release ships bare binaries and no checksum file; the
-  # digest is the one GitHub records for this release asset, which a download on 2026-12-15
-  # matched.
+  # digest is the one GitHub records for this release asset.
   - name: squawk
     version: 2.75.0
     digest: 52aca7f94616f2fee276d6815ed96d34f307e74227166a20ff3f7318d56369ca
