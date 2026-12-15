@@ -183,7 +183,6 @@ go_test(
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_google_uuid//:uuid",
     ],
